@@ -258,10 +258,94 @@ fi
 '''
 
 
+def spec_sections(lines):
+    # Retain exact vendor recipe lines, not expanded or executed macros.
+    start = [i for i, line in enumerate(lines) if re.match(r'^%prep(?:\s|$)', line)]
+    build = [i for i, line in enumerate(lines) if re.match(r'^%build(?:\s|$)', line)]
+    end = [i for i, line in enumerate(lines) if re.match(r'^%install(?:\s|$)', line)]
+    require(len(start) == len(build) == 1 and start[0] < build[0], 'ambiguous spec sections')
+    stop = next((i for i in end if i > build[0]), len(lines))
+    return [{'line': i + 1, 'text': lines[i]} for i in range(start[0], stop)]
+
+
+BINUTILS_PIN = 'bb8fcd4bb9ffcdcabf1ff292cd5c6824b87b89d9e7eb60829aa32b2b49ae3677'
+BINUTILS_REPLAY = r'''set -euo pipefail
+export LC_ALL=C
+umask 022
+cd /probe
+. /etc/os-release
+[[ $ID == fedora && $VERSION_ID == 45 ]]
+mkdir repos signing sources
+keys=(--define '_keyring fs' --define '_keyringpath /probe/signing' --define '_pkgverify_level all')
+rpmkeys "${keys[@]}" --import /probe/key.asc
+for repo in fedora-source updates-source; do
+    case "$repo" in
+        fedora-source) path='releases/45/Everything/source/tree/' ;;
+        updates-source) path='updates/45/Everything/source/tree/' ;;
+    esac
+    printf '[%s]\nname=%s\nbaseurl=https://dl.fedoraproject.org/pub/fedora/linux/%s\nenabled=1\npkg_gpgcheck=1\ngpgkey=file:///probe/key.asc\nsslverify=1\nskip_if_unavailable=0\n' \
+        "$repo" "$repo" "$path" > "repos/$repo.repo"
+done
+opts=(--releasever=45 --setopt=reposdir=/probe/repos --setopt=system_cachedir=/probe/cache
+      --setopt=keepcache=1 --setopt=skip_unavailable=0)
+dnf5 "${opts[@]}" --repo=fedora-source,updates-source repoquery --available --arch=src --queryformat '%{full_nevra} %{downloadsize}\n' binutils | sort -u > available.txt
+[[ -s available.txt ]]
+dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --srpm binutils-0:2.47-1.fc45.src
+shopt -s nullglob
+packages=(sources/*.rpm)
+[[ ${#packages[@]} == 1 && ${packages[0]} == sources/binutils-2.47-1.fc45.src.rpm ]]
+printf '%s  %s\n' "$1" "${packages[0]}" | sha256sum -c -
+rpmkeys "${keys[@]}" --checksig "${packages[0]}"
+[[ $(rpm -qp --qf '%{SOURCEPACKAGE} %{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE}' "${packages[0]}") == '1 binutils 0 2.47 1.fc45' ]]
+rpm -qp --qf '[%{FILENAMES}\t%{FILESIZES}\t%{FILEDIGESTS}\n]' "${packages[0]}" > source-files.tsv
+rpm2archive --nocompression "${packages[0]}" > source.tar
+'''
+
+
+def replay_binutils(arch, image_id, key, work, evidence):
+    root = work / 'binutils-replay'
+    root.mkdir()
+    shutil.copyfile(key, root / 'key.asc')
+    cidfile = work / 'binutils-replay.cid'
+    try:
+        run(['docker', 'run', '--rm', '-i', '--cidfile', str(cidfile), '--pull=never',
+             '--platform=linux/' + arch, '--security-opt=no-new-privileges', '--entrypoint=/bin/bash',
+             '--network=bridge', '--mount', f'type=bind,src={root},dst=/probe', image_id,
+             '-s', '--', BINUTILS_PIN], timeout=480, data=BINUTILS_REPLAY.encode())
+        available = (root / 'available.txt').read_text().splitlines()
+        require(available and all(re.fullmatch(r'binutils-[0-9]+:[A-Za-z0-9_.+~-]+\.src [1-9][0-9]*', row)
+                                  for row in available), 'invalid available source inventory')
+        (evidence / 'available.txt').write_text('\n'.join(available) + '\n')
+        files = root / 'source-files.tsv'
+        require(files.stat().st_size <= 2**20, 'oversize source inventory')
+        shutil.copyfile(files, evidence / 'source-files.tsv')
+        try:
+            details = source_payload_evidence(root / 'source.tar', 'binutils')
+        except (ValueError, OSError, tarfile.TarError) as exc:
+            # Report a fixed diagnostic reason without raw third-party data.
+            (evidence / 'source-failure.txt').write_text((str(exc) if type(exc) is ValueError else type(exc).__name__) + '\n')
+            raise
+        (evidence / 'source-evidence.json').write_text(json.dumps({**details, 'srpm_sha256': BINUTILS_PIN,
+            'architecture': arch, 'admission': 'not_qualified'}, indent=2) + '\n')
+    finally:
+        if cidfile.is_file():
+            cid = cidfile.read_text().strip()
+            require(re.fullmatch(r'[a-f0-9]{64}', cid), 'invalid owned container ID')
+            subprocess.run(['docker', 'rm', '-f', cid], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+
+
 def source_payload_evidence(path, component):
     wanted = {'glibc': ('localedata/charmaps/CP1255', 'localedata/charmaps/CP1258'),
               'binutils': ('bfd/cache.c', 'ld/ldelf.c', 'bfd/elf-eh-frame.c')}[component]
     result = {'component': component, 'payloads': [], 'source_files': {}, 'patch_references': []}
+    # Different source archives in one SRPM can contain the same logical
+    # filename (for example the separate gold and BFD trees). Collect
+    # candidates by archive, without silently deciding which was built.
+    candidates = {target: [] for target in wanted}
+    if component == 'binutils':
+        result['source_candidates'] = candidates
+        result['selection'] = 'unresolved'
     # The input is an archive converted from a verified vendor SRPM. Never
     # unpack a path or run a spec/script; inspect bounded regular-file data.
     with tarfile.open(path, 'r:*') as archive:
@@ -277,6 +361,21 @@ def source_payload_evidence(path, component):
             require(total <= LIMIT, 'oversize source payload')
             data = archive.extractfile(member).read()
             result['payloads'].append({'name': str(name), 'sha256': sha(data), 'size': len(data)})
+            if component == 'binutils' and name.name.endswith('.spec'):
+                require('spec' not in result and 0 < len(data) <= 1024**2, 'invalid or ambiguous source spec')
+                lines = data.decode('utf-8').splitlines()
+                # Preserve the declarations and relevant section boundaries
+                # for subsequent review; do not evaluate RPM macros here.
+                directives = re.compile(
+                    r'^\s*(?:Source[0-9]*:|Patch[0-9]*:|%(?:prep|setup|autosetup|autopatch|'
+                    r'patch[0-9]*|build|if(?:arch|narch|os|nos)?|elif(?:arch|narch|os|nos)?|'
+                    r'else|endif|global|define|bcond(?:_with|_without)?)(?:\s|$))', re.I)
+                result['spec'] = {
+                    'name': str(name), 'sha256': sha(data),
+                    'directives': [{'line': number, 'text': line} for number, line in enumerate(lines, 1)
+                                   if directives.match(line)],
+                    'prep_and_build': spec_sections(lines)
+                }
             if name.name.endswith(('.patch', '.diff')):
                 for target in wanted:
                     if target.encode() in data:
@@ -286,7 +385,7 @@ def source_payload_evidence(path, component):
             # Stream nested source archives. Only the listed files are read
             # into memory; record their hashes and the charmap directive.
             with tarfile.open(fileobj=io.BytesIO(data), mode='r|*') as source:
-                expanded, count = 0, 0
+                expanded, count, archive_seen = 0, 0, set()
                 for item in source:
                     expanded += item.size
                     count += 1
@@ -295,15 +394,25 @@ def source_payload_evidence(path, component):
                     for target in wanted:
                         if '/'.join(parts[-len(target.split('/')):]) != target:
                             continue
-                        require(item.isfile() and 0 < item.size <= 8 * 2**20 and target not in result['source_files'],
-                                'invalid or ambiguous source file')
+                        require(not PurePosixPath(item.name).is_absolute() and '..' not in parts
+                                and item.isfile() and 0 < item.size <= 8 * 2**20
+                                and target not in archive_seen, 'invalid or ambiguous source file within archive')
+                        archive_seen.add(target)
+                        if component != 'binutils':
+                            require(target not in result['source_files'], 'ambiguous selected source file across archives')
                         raw = source.extractfile(item).read()
                         record = {'archive': str(name), 'path': item.name, 'sha256': sha(raw)}
                         if component == 'glibc':
                             record['mb_cur_max'] = re.findall(rb'^\s*<mb_cur_max>\s+([0-9]+)', raw, re.M)
                             record['mb_cur_max'] = [int(x) for x in record['mb_cur_max']]
-                        result['source_files'][target] = record
-    require(set(result['source_files']) == set(wanted), 'selected source files missing')
+                        if component == 'binutils':
+                            candidates[target].append(record)
+                        else:
+                            result['source_files'][target] = record
+    if component == 'binutils':
+        require('spec' in result and all(candidates.values()), 'source spec or candidate files missing')
+    else:
+        require(set(result['source_files']) == set(wanted), 'selected source files missing')
     return result
 
 
@@ -419,7 +528,7 @@ class Scanner:
         return curl_control(result)
 
 
-def probe(arch, evidence):
+def probe(arch, evidence, *, binutils_only=False):
     machine, pin, go_pin = PINS[arch]
     require(platform.machine() == machine, 'non-native runner')
     evidence.mkdir()
@@ -453,11 +562,12 @@ def probe(arch, evidence):
                 require(total <= LIMIT, 'OCI transport archive too large')
                 output.write(chunk)
         ident = archive_identity(work / 'image.tar', arch)
-        fetch(prefix + image, work / 'refetch.tar.xz', 128 * 2**20)
-        require(file_hash(work / 'refetch.tar.xz') == pin, 'historical image refetch mismatch')
+        if not binutils_only:
+            fetch(prefix + image, work / 'refetch.tar.xz', 128 * 2**20)
+            require(file_hash(work / 'refetch.tar.xz') == pin, 'historical image refetch mismatch')
         (evidence / 'base.json').write_text(json.dumps({**ident, 'archive': image, 'archive_sha256': pin,
             'key_fingerprint': KEY, 'signed_checksum_sha256': file_hash(work / checksum),
-            'historical_refetch': True, 'bytes': (work / image).stat().st_size}, indent=2) + '\n')
+            'historical_refetch': not binutils_only, 'bytes': (work / image).stat().st_size}, indent=2) + '\n')
         run(['bash', 'tools/install-skopeo.sh'], timeout=300)
         # Skopeo's Docker daemon transport uses the exact verified config and
         # uncompressed layer identities; no registry retrieval is involved.
@@ -469,6 +579,9 @@ def probe(arch, evidence):
             local = json.loads(run(['docker', 'image', 'inspect', tag], capture=True))[0]
             require(local['Id'] == ident['config'] and local['Os'] == 'linux' and local['Architecture'] == arch
                     and local['RootFS']['Layers'] == ident['diff_ids'], 'local image identity mismatch')
+            if binutils_only:
+                replay_binutils(arch, ident['config'], key, work, evidence)
+                return
             fetch(f'https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz', work / 'go.tar.gz', 128 * 2**20)
             require(file_hash(work / 'go.tar.gz') == go_pin, 'Go SDK checksum mismatch')
             sdk = work / 'sdk'
@@ -507,7 +620,15 @@ def probe(arch, evidence):
                                         (target / (component + '-source-evidence.json')).write_text(json.dumps(details, indent=2) + '\n')
                                     except (ValueError, OSError, tarfile.TarError) as exc:
                                         failures.append(component + '/source-evidence: ' + type(exc).__name__)
-                                        (target / (component + '-source-failure.txt')).write_text(type(exc).__name__ + '\n')
+                                        # Only emit fixed, program-generated validation reasons.
+                                        allowed = {'unsafe source payload member', 'invalid source payload member',
+                                                   'oversize source payload', 'invalid or ambiguous source spec',
+                                                   'oversize nested source archive',
+                                                   'invalid or ambiguous source file within archive',
+                                                   'ambiguous selected source file across archives',
+                                                   'source spec or candidate files missing', 'selected source files missing'}
+                                        reason = str(exc) if type(exc) is ValueError and str(exc) in allowed else type(exc).__name__
+                                        (target / (component + '-source-failure.txt')).write_text(reason + '\n')
                             if phase == 'install' and scanner:
                                 try:
                                     cid = cidfile.read_text().strip()
@@ -582,9 +703,45 @@ class Controls(unittest.TestCase):
             path.write_bytes(make_tar({'source.tar': source, '../escape': b'x'}))
             with self.assertRaises(ValueError):
                 source_payload_evidence(path, 'glibc')
+            path.write_bytes(make_tar({'source.tar': source, 'second.tar': source}))
+            with self.assertRaisesRegex(ValueError, 'ambiguous selected source file across archives'):
+                source_payload_evidence(path, 'glibc')
             path.write_bytes(make_tar({'source.tar': make_tar({'wrong': b'x'})}))
             with self.assertRaises(ValueError):
                 source_payload_evidence(path, 'glibc')
+
+    def test_binutils_archive_candidates(self):
+        def make_tar(files):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                for name, data in files:
+                    item = tarfile.TarInfo(name)
+                    item.size = len(data)
+                    archive.addfile(item, io.BytesIO(data))
+            return stream.getvalue()
+        targets = ('bfd/cache.c', 'ld/ldelf.c', 'bfd/elf-eh-frame.c')
+        primary = [('primary/' + target, b'primary') for target in targets]
+        secondary = [('secondary/' + target, b'secondary') for target in targets]
+        spec = b'Source0: main.tar\nSource1: alternate.tar\n%prep\n%setup -q\n%build\n'
+        files = [('main.tar', make_tar(primary)), ('alternate.tar', make_tar(secondary)), ('example.spec', spec)]
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'source.tar'
+            path.write_bytes(make_tar(files))
+            evidence = source_payload_evidence(path, 'binutils')
+            self.assertEqual(evidence['selection'], 'unresolved')
+            self.assertEqual(evidence['source_files'], {})
+            self.assertEqual(evidence['spec']['sha256'], sha(spec))
+            self.assertEqual([x['text'] for x in evidence['spec']['directives']], spec.decode().splitlines())
+            for target in targets:
+                self.assertEqual([(x['archive'], x['sha256']) for x in evidence['source_candidates'][target]],
+                                 [('main.tar', sha(b'primary')), ('alternate.tar', sha(b'secondary'))])
+            for invalid in (files[:-1], files + [('second.spec', spec)],
+                            [('main.tar', make_tar(primary + primary[:1])), files[-1]],
+                            [('main.tar', make_tar(primary[:-1])), files[-1]],
+                            [('main.tar', make_tar(primary + [('../bad/bfd/cache.c', b'bad')])), files[-1]]):
+                path.write_bytes(make_tar(invalid))
+                with self.assertRaises(ValueError):
+                    source_payload_evidence(path, 'binutils')
 
     def test_source_plan(self):
         helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
@@ -704,5 +861,9 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         unittest.main(argv=[sys.argv[0]])
     else:
-        require(len(sys.argv) == 3 and sys.argv[1] in PINS, 'usage: fedora-probe.py ARCH EVIDENCE')
-        probe(sys.argv[1], Path(sys.argv[2]))
+        args = sys.argv[1:]
+        binutils_only = args[:1] == ['--binutils-replay']
+        if binutils_only:
+            args = args[1:]
+        require(len(args) == 2 and args[0] in PINS, 'usage: fedora-probe.py [--binutils-replay] ARCH EVIDENCE')
+        probe(args[0], Path(args[1]), binutils_only=binutils_only)

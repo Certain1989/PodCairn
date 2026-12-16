@@ -1140,18 +1140,34 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      # The comparison is deliberately not an admitted application build.
-      # Keep the existing qualification gate red until the experiment is removed.
-      - name: Measure authenticated Fedora builder inputs
-        id: fedora-experiment
+      # These bounded input diagnostics cannot admit an application build.
+      - name: Verify native BuildKit release acquisition
+        id: buildkit-release-experiment
         if: github.event_name == 'pull_request'
-        timeout-minutes: 75
+        timeout-minutes: 30
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/buildkit-release-probe.py --self-test
+          python3 -B tools/buildkit-release-probe.py "$ARCH" "$RUNNER_TEMP/buildkit-release-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.buildkit-release-experiment.outcome != 'skipped' && steps.buildkit-release-experiment.outcome != '' }}
+        with:
+          name: buildkit-release-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildkit-release-${{ matrix.arch }}/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Inspect exact signed binutils source payload
+        id: fedora-experiment
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        timeout-minutes: 20
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           python3 -B tools/fedora-probe.py --self-test
-          python3 -B tools/fedora-probe.py "$ARCH" "$RUNNER_TEMP/fedora-experiment-$ARCH"
+          python3 -B tools/fedora-probe.py --binutils-replay "$ARCH" "$RUNNER_TEMP/fedora-experiment-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.fedora-experiment.outcome != 'skipped' && steps.fedora-experiment.outcome != '' }}
         with:
@@ -1160,19 +1176,10 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Refuse experimental application admission
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           echo 'Experimental builder inputs are not application qualification'
           exit 1
-      - name: Check pinned BuildKit input availability
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 4
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          python3 -B tools/test-buildkit-preflight.py
-          python3 -B tools/buildkit-preflight.py moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c "$ARCH"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'

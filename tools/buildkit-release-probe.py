@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Experimental official release acquisition; no BuildKit execution or admission."""
+import base64
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import platform
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+VERSION = 'v0.35.2'
+COMMIT = '44bd8481ac316b532d5514834d7796cfcd1f4ec6'
+ISSUER = 'https://token.actions.githubusercontent.com'
+SIGNER = 'https://github.com/docker/github-builder/.github/workflows/bake.yml@cbc9d42f8c89a55623392aadd03600965b80e963'
+COSIGN = 'v3.1.6'
+# The release KMS key is also pinned in the verified upstream cosign-installer
+# action at 881c63bd87e38389154debd8331404ce7ca8a3ab. Do not bootstrap with its
+# affected v3.1.5 verifier; use OpenSSL with the independently pinned key.
+KEY_SHA = 'f4cea466e5e887a45da5031757fa1d32655d83420639dc1758749b744179f126'
+PINS = {
+    'amd64': {
+        'tar.gz': '4c4f173e211d644cc02b04f6af5701d570888edcc28509e2b2835fa1cff49b67',
+        'provenance.json': 'c30f1bf7d1ee1b73ca4097800d89645f3767a1801be9de72b7e6a54e6fba7b01',
+        'sbom.json': '0bae043fbf37a53b0e9ccc30bde14f44c22b7afc838632dd770577ad65bd4afe',
+        'sigstore.json': '0182fc6735af0767ea91dbddf59b570854b59dd21e41308aada8658e2d1d0fa6',
+        'cosign': '318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6',
+        'cosign-kms': '08a51657fa371fa91b518c13ba3491402762b31f97e00dd1b4054a8222630faf',
+        'cosign-keyless': '018f5d1e338d5f360a805fa55d8a18a90243ea8f766f01d21ba0d154c99f7fc6',
+    },
+    'arm64': {
+        'tar.gz': '57def7822b3159b49843bcce41adde80f5622d0f28352acd5779a082b6ab9eb1',
+        'provenance.json': 'e260236b746d0caacdf64dd68e5522e0087261011c5826cb6b6824f84f273046',
+        'sbom.json': '344b517dc2b336c977500d84f5f0fd3a878aca36326ab795f0628dd6036a57df',
+        'sigstore.json': '0aab25d784fdd0c6841f5e6b5abd82a3fe8d331536b460d3d4224e6fa068dfa0',
+        'cosign': 'bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334',
+        'cosign-kms': '5f635740aa77add2eb55d955483133ae07fa18a71bf98475e95759e5b4f03b75',
+        'cosign-keyless': '9d9a2d28b11413b894d9accd111f1f0707487e039f0360222b399f98fca1bf7c',
+    },
+}
+REQUIRED = {'buildctl', 'buildkitd', 'buildkit-runc', 'buildkit-cni-bridge',
+            'buildkit-cni-loopback', 'buildkit-cni-host-local', 'buildkit-cni-firewall'}
+OPTIONAL = {'buildkit-qemu-' + a for a in ('aarch64', 'arm', 'i386', 'ppc64le', 'riscv64', 's390x', 'x86_64')}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, 'duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def decode(data):
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def checked(path, expected, limit):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+            'missing or oversized input')
+    require(digest(path) == expected, 'input digest mismatch')
+
+
+def command(args, stage, env=None, negative=False, timeout=180):
+    # Never echo third-party diagnostic text or inherited runner secrets.
+    result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    if negative:
+        require(result.returncode != 0, stage + ' accepted invalid input')
+    elif result.returncode:
+        # Categorize rather than disclose arbitrary subprocess output.
+        message = (result.stdout + result.stderr).lower()
+        categories = ((b'certificate identity', 'certificate identity'), (b'certificate issuer', 'certificate issuer'),
+                      (b'workflow', 'workflow identity'), (b'tuf', 'trusted root'), (b'rekor', 'transparency'),
+                      (b'certificate', 'certificate'), (b'signature', 'signature'), (b'subject', 'subject'),
+                      (b'could not resolve', 'DNS'), (b'404', 'not found'), (b'429', 'rate limit'))
+        category = next((label for marker, label in categories if marker in message), 'unclassified')
+        raise ValueError(f'{stage} failed ({category})')
+
+
+def fetch(url, path, expected, limit, env):
+    command(['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
+             '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
+             '--connect-timeout', '20', '--max-time', '180', '--max-filesize', str(limit),
+             '--output', str(path), url], 'official asset download ' + path.name, env, timeout=190)
+    checked(path, expected, limit)
+
+
+def elf(header, arch):
+    require(len(header) >= 64 and header[:6] == b'\x7fELF\x02\x01'
+            and struct.unpack_from('<H', header, 18)[0] == {'amd64': 62, 'arm64': 183}[arch],
+            'wrong native ELF architecture')
+
+
+def kms_verify(binary, bundle, key, work, env=None):
+    # Standard Sigstore message signature, not DSSE or an arbitrary payload.
+    document = decode(bundle.read_bytes())
+    require(document['mediaType'] in ('application/vnd.dev.sigstore.bundle.v0.3+json',
+                                     'application/vnd.dev.sigstore.bundle+json;version=0.3'),
+            'unexpected KMS bundle format')
+    require('dsseEnvelope' not in document and 'messageSignature' in document, 'not a blob signature')
+    signed = document['messageSignature']
+    claimed = signed['messageDigest']
+    require(claimed['algorithm'] == 'SHA2_256' and
+            base64.b64decode(claimed['digest'], validate=True).hex() == digest(binary),
+            'KMS subject digest mismatch')
+    signature = work / 'signature.der'
+    signature.write_bytes(base64.b64decode(signed['signature'], validate=True))
+    command(['openssl', 'dgst', '-sha256', '-verify', str(key), '-signature', str(signature), str(binary)],
+            'independent KMS signature verification', env)
+
+
+def provenance(bundle, separate, archive_name, archive_digest):
+    envelope = decode(bundle.read_bytes())['dsseEnvelope']
+    require(envelope['payloadType'] == 'application/vnd.in-toto+json' and len(envelope['signatures']) == 1,
+            'unexpected provenance envelope')
+    statement = decode(base64.b64decode(envelope['payload'], validate=True))
+    require(statement == decode(separate.read_bytes()), 'published provenance differs from signed statement')
+    require(statement['_type'] in ('https://in-toto.io/Statement/v1', 'https://in-toto.io/Statement/v0.1')
+            and statement['predicateType'] == 'https://slsa.dev/provenance/v1', 'unexpected provenance type')
+    require(statement['subject'] == [{'name': archive_name, 'digest': {'sha256': archive_digest}}],
+            'unexpected provenance subject')
+    build = statement['predicate']['buildDefinition']
+    require(build['buildType'] == 'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
+            'unexpected build type')
+    source = build['externalParameters']['configSource']
+    uri = 'https://github.com/moby/buildkit.git#refs/tags/' + VERSION
+    require(source['uri'] == uri and source['digest'] == {'sha1': COMMIT} and source['path'] == 'Dockerfile',
+            'unexpected provenance source')
+    require(any(x.get('uri') == uri and x.get('digest') == {'sha1': COMMIT}
+                for x in build['resolvedDependencies']), 'source missing from resolved dependencies')
+
+
+def inventory(archive, arch):
+    found = {}
+    total = 0
+    with tarfile.open(archive, 'r|gz') as tar:
+        for item in tar:
+            name = PurePosixPath(item.name)
+            if item.isdir() and str(name) == 'bin':
+                continue
+            require(len(name.parts) == 2 and name.parts[0] == 'bin' and name.name in REQUIRED | OPTIONAL
+                    and item.isfile() and item.mode & 0o111 and not item.mode & 0o7000
+                    and name.name not in found and 64 <= item.size <= 256 * 2**20,
+                    'unexpected archive member')
+            total += item.size
+            require(total <= 768 * 2**20, 'expanded archive too large')
+            stream = tar.extractfile(item)
+            header = stream.read(64)
+            elf(header, arch)
+            h = hashlib.sha256(header)
+            while chunk := stream.read(2**20):
+                h.update(chunk)
+            found[name.name] = {'sha256': h.hexdigest(), 'size': item.size}
+    require(REQUIRED <= found.keys(), 'incomplete BuildKit release')
+    return found
+
+
+def probe(arch, out):
+    require(platform.machine() == {'amd64': 'x86_64', 'arm64': 'aarch64'}[arch], 'non-native runner')
+    out.mkdir()
+    pins = PINS[arch]
+    with tempfile.TemporaryDirectory(prefix='buildkit-release-') as name:
+        work = Path(name)
+        home = work / 'home'
+        home.mkdir(mode=0o700)
+        env = {'PATH': '/usr/bin:/bin:/usr/local/bin', 'HOME': str(home), 'LC_ALL': 'C'}
+        cosign = work / 'cosign'
+        kms, keyless, key = (work / f for f in ('kms.json', 'keyless.json', 'release.pub'))
+        prefix = f'https://github.com/sigstore/cosign/releases/download/{COSIGN}/cosign-linux-{arch}'
+        fetch(prefix, cosign, pins['cosign'], 256 * 2**20, env)
+        fetch(prefix + '-kms.sigstore.json', kms, pins['cosign-kms'], 2**20, env)
+        fetch(prefix + '.sigstore.json', keyless, pins['cosign-keyless'], 2**20, env)
+        fetch('https://raw.githubusercontent.com/sigstore/cosign/252f10a80ba871152a12e5ee324ad1e02c85d079/release/release-cosign.pub',
+              key, KEY_SHA, 4096, env)
+        kms_verify(cosign, kms, key, work, env)
+        (out / 'verifier-key-signature.txt').write_text('Independent release KMS signature verified\n')
+        with cosign.open('rb') as stream:
+            elf(stream.read(64), arch)
+        # Only after the independent cryptographic verification can the fixed
+        # verifier execute. Additionally check its official keyless bundle.
+        cosign.chmod(0o500)
+        command([str(cosign), 'verify-blob', '--certificate-identity=keyless@projectsigstore.iam.gserviceaccount.com',
+                 '--certificate-oidc-issuer=https://accounts.google.com', '--bundle', str(keyless), str(cosign)],
+                'verifier keyless signature', env)
+        command([str(cosign), 'verify-blob', '--key', str(key), '--bundle', str(kms), str(cosign)],
+                'verifier KMS bundle', env)
+        (out / 'verifier-bundles.txt').write_text('Release KMS and keyless bundles verified\n')
+        basename = f'buildkit-{VERSION}.linux-{arch}'
+        prefix = f'https://github.com/moby/buildkit/releases/download/{VERSION}/{basename}.'
+        assets = {}
+        for ext in ('tar.gz', 'sigstore.json', 'provenance.json', 'sbom.json'):
+            assets[ext] = work / (basename + '.' + ext)
+            fetch(prefix + ext, assets[ext], pins[ext], 256 * 2**20 if ext == 'tar.gz' else 4 * 2**20, env)
+        archive = assets['tar.gz']
+        bundle = assets['sigstore.json']
+        base = [str(cosign), 'verify-blob-attestation', '--type', 'slsaprovenance1']
+        policies = {'certificate-identity': SIGNER, 'certificate-oidc-issuer': ISSUER,
+                    'certificate-github-workflow-repository': 'moby/buildkit',
+                    'certificate-github-workflow-ref': 'refs/tags/' + VERSION,
+                    'certificate-github-workflow-sha': COMMIT}
+        def verify(policies, bundle=bundle, negative=False, subject=archive):
+            command(base + [f'--{k}={v}' for k, v in policies.items()] + ['--bundle', str(bundle), str(subject)],
+                    'BuildKit attestation' + (' negative control' if negative else ''), env, negative)
+        verify(policies)
+        (out / 'buildkit-attestation.txt').write_text('Pinned publisher, issuer, source workflow and subject verified\n')
+        for field in ('certificate-identity', 'certificate-oidc-issuer', 'certificate-github-workflow-repository',
+                      'certificate-github-workflow-ref', 'certificate-github-workflow-sha'):
+            verify({**policies, field: 'https://example.invalid' if field.endswith(('identity', 'issuer')) else 'wrong'}, negative=True)
+        mutated = decode(bundle.read_bytes())
+        signature = mutated['dsseEnvelope']['signatures'][0]
+        raw = bytearray(base64.b64decode(signature['sig'], validate=True))
+        raw[-1] ^= 1
+        signature['sig'] = base64.b64encode(raw).decode('ascii')
+        bad = work / 'bad.json'
+        bad.write_text(json.dumps(mutated))
+        verify(policies, bad, negative=True)
+        verify(policies, negative=True, subject=cosign)
+        verify(policies)
+        provenance(bundle, assets['provenance.json'], archive.name, pins['tar.gz'])
+        (out / 'provenance.txt').write_text('Signed provenance and source commit verified\n')
+        members = inventory(archive, arch)
+        sbom = decode(assets['sbom.json'].read_bytes())
+        require(sbom['spdxVersion'].startswith('SPDX-2.') and isinstance(sbom['packages'], list)
+                and sbom['packages'], 'missing SPDX package inventory')
+        for ext in assets:
+            fetch(prefix + ext, work / ('refetch.' + ext), pins[ext],
+                  256 * 2**20 if ext == 'tar.gz' else 4 * 2**20, env)
+        # No executable is exported, installed or invoked here. The SBOM
+        # completeness and advisory reconciliation, then execution, are
+        # separate mandatory qualification steps.
+        (out / 'receipt.json').write_text(json.dumps({'version': VERSION, 'commit': COMMIT, 'arch': arch,
+            'assets': pins, 'key_sha256': KEY_SHA, 'verifier': COSIGN, 'signature_controls': 'passed',
+            'archive_refetch': True, 'members': members, 'sbom_packages': len(sbom['packages']),
+            'execution': 'not_run', 'admission': 'not_qualified'}, indent=2) + '\n')
+
+
+class Tests(unittest.TestCase):
+    def test_digest_and_duplicate_json(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'data'
+            path.write_bytes(b'example')
+            checked(path, digest(path), 7)
+            for expected, limit in [('0' * 64, 7), (digest(path), 6)]:
+                with self.assertRaises(ValueError):
+                    checked(path, expected, limit)
+            with self.assertRaises(ValueError):
+                decode(b'{"a":1,"a":2}')
+
+    def test_independent_kms(self):
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            key, private, data, sig, bundle = (work / s for s in ('key', 'private', 'data', 'sig', 'bundle'))
+            command(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', str(private)], 'synthetic key')
+            command(['openssl', 'pkey', '-in', str(private), '-pubout', '-out', str(key)], 'synthetic public key')
+            data.write_bytes(b'example')
+            command(['openssl', 'dgst', '-sha256', '-sign', str(private), '-out', str(sig), str(data)], 'synthetic signature')
+            statement = {'mediaType': 'application/vnd.dev.sigstore.bundle.v0.3+json', 'messageSignature': {
+                'messageDigest': {'algorithm': 'SHA2_256', 'digest': base64.b64encode(bytes.fromhex(digest(data))).decode()},
+                'signature': base64.b64encode(sig.read_bytes()).decode()}}
+            bundle.write_text(json.dumps(statement))
+            kms_verify(data, bundle, key, work)
+            data.write_bytes(b'altered')
+            with self.assertRaisesRegex(ValueError, 'subject digest mismatch'):
+                kms_verify(data, bundle, key, work)
+            statement['messageSignature']['messageDigest']['digest'] = base64.b64encode(bytes.fromhex(digest(data))).decode()
+            bundle.write_text(json.dumps(statement))
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                kms_verify(data, bundle, key, work)
+
+    def test_provenance(self):
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            bundle, separate = work / 'bundle', work / 'provenance'
+            uri = 'https://github.com/moby/buildkit.git#refs/tags/' + VERSION
+            subject = 'buildkit-' + VERSION + '.linux-amd64.tar.gz'
+            h = 'a' * 64
+            source = {'uri': uri, 'digest': {'sha1': COMMIT}}
+            doc = {'_type': 'https://in-toto.io/Statement/v1', 'predicateType': 'https://slsa.dev/provenance/v1',
+                   'subject': [{'name': subject, 'digest': {'sha256': h}}],
+                   'predicate': {'buildDefinition': {'buildType': 'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
+                   'externalParameters': {'configSource': {**source, 'path': 'Dockerfile'}}, 'resolvedDependencies': [source]}}}
+            separate.write_text(json.dumps(doc))
+            bundle.write_text(json.dumps({'dsseEnvelope': {'payloadType': 'application/vnd.in-toto+json',
+                'signatures': [{'sig': 'synthetic'}], 'payload': base64.b64encode(separate.read_bytes()).decode()}}))
+            provenance(bundle, separate, subject, h)
+            with self.assertRaisesRegex(ValueError, 'subject'):
+                provenance(bundle, separate, subject, 'b' * 64)
+            separate.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                provenance(bundle, separate, subject, h)
+
+    def test_archive_members_and_arch(self):
+        import io
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'archive'
+            header = bytearray(64)
+            header[:6] = b'\x7fELF\x02\x01'
+            struct.pack_into('<H', header, 18, 62)
+            def write(names):
+                with tarfile.open(path, 'w:gz') as tar:
+                    for n in names:
+                        item = tarfile.TarInfo(n)
+                        item.size, item.mode = len(header), 0o755
+                        tar.addfile(item, io.BytesIO(header))
+            names = ['bin/' + n for n in REQUIRED]
+            write(names)
+            self.assertEqual(set(inventory(path, 'amd64')), REQUIRED)
+            with self.assertRaisesRegex(ValueError, 'architecture'):
+                inventory(path, 'arm64')
+            for bad in (names[:-1], names + ['../bad'], names + names[:1], names + ['bin/unexpected']):
+                write(bad)
+                with self.assertRaises(ValueError):
+                    inventory(path, 'amd64')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        unittest.main(argv=[sys.argv[0]])
+    else:
+        try:
+            require(len(sys.argv) == 3 and sys.argv[1] in PINS, 'usage: buildkit-release-probe.py ARCH EVIDENCE')
+            probe(sys.argv[1], Path(sys.argv[2]))
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            print('Release acquisition failed:', str(exc) if type(exc) is ValueError and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__, file=sys.stderr)
+            sys.exit(1)
