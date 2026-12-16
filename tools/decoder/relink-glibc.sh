@@ -22,6 +22,33 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# glibc builds with -nostdinc. Debian puts the native asm UAPI headers in
+# a multiarch directory, which the ordinary GCC include search no longer
+# supplies. Give configure a kernel-header-only view of the installed,
+# authenticated linux-libc-dev package; never import installed libc headers
+# or change /usr/include. Preserve symlink targets in Debian's UAPI layout.
+arch=$(dpkg --print-architecture)
+multiarch=$(gcc -print-multiarch)
+case "$arch:$multiarch" in
+    amd64:x86_64-linux-gnu|arm64:aarch64-linux-gnu) ;;
+    *) echo "Unsupported native kernel header architecture" >&2; exit 1;;
+esac
+dpkg-query -L linux-libc-dev > "$work/kernel-files"
+mkdir "$work/headers"
+for path in /usr/include/linux /usr/include/asm-generic "/usr/include/$multiarch/asm"; do
+    if [[ ! -d $path ]] || ! grep -Fxq "$path" "$work/kernel-files"; then
+        printf 'Missing installed Linux UAPI directory: %s\n' "$path" >&2
+        exit 1
+    fi
+    ln -s "$path" "$work/headers/${path##*/}"
+done
+# Fail before the expensive libc build if its actual restricted header search
+# cannot resolve common and native UAPI headers.
+{
+    printf '#include <linux/errno.h>\n#include <linux/version.h>\n#include <linux/futex.h>\n#include <asm/unistd.h>\n'
+    if [[ $arch == amd64 ]]; then printf '#include <asm/prctl.h>\n'; fi
+} | gcc -nostdinc -isystem "$(gcc -print-file-name=include)" -isystem "$work/headers" -E -x c - >/dev/null
+printf 'Verified native Linux UAPI header view for %s\n' "$multiarch"
 dpkg-source -x "$dsc" "$work/glibc"
 # An additive, retained marker in the actual libc startup translation unit
 # makes replacement observable in the linked executable without changing ABI
@@ -34,7 +61,7 @@ C
 mkdir "$work/build" "$work/replacement"
 (
     cd "$work/build"
-    CFLAGS=-O2 "$work/glibc/configure" --prefix=/usr --disable-werror --with-headers=/usr/include
+    CFLAGS=-O2 "$work/glibc/configure" --prefix=/usr --disable-werror --with-headers="$work/headers"
     make -j"${BUILD_JOBS:-2}"
 )
 install -m 0444 "$work/build/libc.a" "$work/replacement/libc.a"

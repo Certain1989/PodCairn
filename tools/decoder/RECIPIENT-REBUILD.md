@@ -47,8 +47,14 @@ verifies the upstream signature and exact signed input hashes.
 
 Extract the glibc `.dsc` with `dpkg-source -x` to apply the Debian
 source patches. Keep the system libraries unchanged; build the modified source
-in a separate directory. For an ABI-compatible replacement of the static
-`libc.a` itself, put the rebuilt archive into a separate directory and run:
+in a separate directory. On Debian, glibc's `-nostdinc` build requires an
+explicit kernel-header view: use the installed `linux-libc-dev` package's
+`linux` and `asm-generic` directories and the native `asm` directory at
+`/usr/include/$(gcc -print-multiarch)/asm`. The supplied rebuild script prepares
+this temporary view and passes it to `configure --with-headers`, without
+mixing installed libc headers into the glibc build. For an ABI-compatible
+replacement of the static `libc.a` itself, put the rebuilt archive into a
+separate directory and run:
 
 ```sh
 sh tools/decoder/build.sh ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc \

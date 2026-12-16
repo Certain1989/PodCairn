@@ -5,10 +5,12 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import tempfile
 import unittest
 
@@ -46,6 +48,67 @@ class StaticPIE(unittest.TestCase):
 
 
 class RecipientRelink(unittest.TestCase):
+    def test_native_kernel_headers_in_actual_rebuild_entrypoint(self):
+        # Stub source extraction and stop at configure, but exercise the real
+        # script, native package listing and GCC -nostdinc preprocessing.
+        # This catches a wrong --with-headers path before native compilation.
+        script = Path(__file__).with_name('decoder') / 'relink-glibc.sh'
+        version = subprocess.check_output(['dpkg-query', '-W', '-f=${source:Version}', 'libc6-dev'], text=True)
+        multiarch = subprocess.check_output(['gcc', '-print-multiarch'], text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            material = root / 'material'; (material / 'tools/decoder').mkdir(parents=True)
+            (material / 'tools/decoder/build.sh').touch()
+            sources = root / 'sources'; sources.mkdir()
+            (sources / ('glibc_' + version.split(':')[-1] + '.dsc')).touch()
+            bin_dir = root / 'bin'; bin_dir.mkdir()
+            extract = bin_dir / 'dpkg-source'
+            extract.write_text(r'''#!/bin/bash
+set -eu
+[[ $1 == -x && -f $2 ]]
+mkdir -p "$3/csu"
+touch "$3/csu/libc-start.c"
+cat > "$3/configure" <<'CONFIGURE'
+#!/bin/bash
+set -euo pipefail
+headers=''
+for arg in "$@"; do
+    case "$arg" in --with-headers=*) headers=${arg#*=};; esac
+done
+[[ $headers == */headers && -d $headers ]]
+[[ $(realpath "$headers/asm") == "$(realpath /usr/include/$(gcc -print-multiarch)/asm)" ]]
+[[ $(realpath "$headers/linux") == "$(realpath /usr/include/linux)" ]]
+[[ $(realpath "$headers/asm-generic") == "$(realpath /usr/include/asm-generic)" ]]
+[[ $(find "$headers" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) == $'asm\nasm-generic\nlinux' ]]
+{
+    printf '#include <linux/errno.h>\n#include <asm/unistd.h>\n'
+    if [[ $(dpkg --print-architecture) == amd64 ]]; then printf '#include <asm/prctl.h>\n'; fi
+} | gcc -nostdinc -isystem "$(gcc -print-file-name=include)" -isystem "$headers" -E -x c - >/dev/null
+printf 'configure kernel headers verified\n'
+exit 73
+CONFIGURE
+chmod +x "$3/configure"
+''')
+            extract.chmod(0o755)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'])
+            def run(output):
+                return subprocess.run(['bash', str(script), str(material), str(sources), str(output)],
+                                      env=env, text=True, capture_output=True, timeout=30)
+            result = run(root / 'output')
+            self.assertEqual(result.returncode, 73, result.stderr + result.stdout)
+            self.assertIn('Verified native Linux UAPI header view for ' + multiarch, result.stdout)
+            self.assertIn('configure kernel headers verified', result.stdout)
+            # Refuse a compiler targeting the wrong native multiarch tuple
+            # before source extraction or configuring glibc.
+            gcc = bin_dir / 'gcc'
+            wrong = 'aarch64-linux-gnu' if multiarch == 'x86_64-linux-gnu' else 'x86_64-linux-gnu'
+            gcc.write_text('#!/bin/sh\nprintf "%s\\n" ' + wrong + '\n')
+            gcc.chmod(0o755)
+            result = run(root / 'wrong-output')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Unsupported native kernel header architecture', result.stderr)
+            self.assertNotIn('configure kernel headers verified', result.stdout)
+
     def test_actual_evidence_contract(self):
         marker = b'podcairn_recipient_libc_rebuild_v1'
         original = elf(62)
