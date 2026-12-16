@@ -190,6 +190,92 @@ class HistoricalVendorReview(unittest.TestCase):
             review(closure, changed, tracker)
 
 
+
+class BuilderLocaleReview(unittest.TestCase):
+    def test_exact_builder_locale_metadata_absence(self):
+        source, version, ident = 'glibc', '2.41-12+deb13u6', 'CVE-2026-146838'
+        image = 'sha256:' + 'a'*64
+        tracker = {source: {ident: issue('open', version=version)}}
+        group = {'source': source, 'version': version, 'id': ident,
+                 'vendor': {'reason': 'open'}, 'findings': [{'PkgName': 'libc6'}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for path in set(security['LOCALE_RECIPES']['native'] + security['LOCALE_RECIPES']['go']):
+                file = root / path; file.parent.mkdir(parents=True, exist_ok=True); file.write_text('fixture')
+            inputs = root / 'tools/debian-inputs.json'
+            images = {name: {'platforms': {arch: 'sha256:' + marker*64 for arch in ('amd64', 'arm64')}}
+                      for name, marker in (('docker.io/library/debian:trixie-slim', 'b'),
+                                           ('docker.io/library/golang:1.27.5-trixie', 'c'))}
+            inputs.write_text(json.dumps({'images': images}))
+            def fixture(arch, role):
+                package = {'name': 'libc6', 'architecture': arch, 'version': version,
+                           'source': source, 'source_version': version, 'sha256': 'd'*64, 'bytes': 1}
+                closure = {'architecture': arch, 'role': role, 'packages': [package],
+                           'sources': [{'name': source, 'version': version, 'files': {
+                               'fixture.dsc': {'sha256': 'e'*64, 'bytes': 1}}}]}
+                raw = json.dumps(closure).encode()
+                files = {'architecture': arch, 'role': role, 'image_id': image,
+                         'closure_sha256': security['sha'](raw), 'package_declarations': [
+                             {'name': 'libc6', 'architecture': arch, 'paths': ['/usr/lib/locale/C.utf8/LC_CTYPE'],
+                              'list_sha256': 'f'*64}],
+                         'locale_roots': list(security['builder_locale_roots'](arch)),
+                         'locale_entries': {'usr/lib/locale': {'type': 'directory', 'mode': 493},
+                                            'usr/lib/locale/C.utf8/LC_CTYPE': {'type': 'file', 'mode': 420,
+                                                'bytes': 1, 'sha256': 'f'*64}}}
+                return closure, files
+            def actual(c, f):
+                return security['builder_locale_identity'](f, json.dumps(c).encode(), c['architecture'],
+                                                          c['role'], image, root, version)
+            review = {'format': 1, 'source': source, 'version': version, 'id': ident,
+                      'record_sha256': security['history_fingerprint'](tracker[source][ident]),
+                      'affected': 'fixture generated metadata', 'reason': 'fixture reviewed absence',
+                      'architectures': {a: {r: actual(*fixture(a, r)) for r in ('native', 'go')}
+                                        for a in ('amd64', 'arm64')}}
+            closure, files = fixture('amd64', 'native')
+            verified = actual(closure, files)
+            evaluate = lambda x, t=tracker, r=review, groups=[group]: security['review_builder_locale'](
+                r, x, groups, t, 'amd64', 'native')
+            self.assertEqual(len(evaluate(verified)), 1)
+            self.assertEqual(evaluate(verified)[0]['status'], 'affected-locale-data-absent')
+            self.assertEqual(evaluate(None), [])
+            self.assertEqual(evaluate(actual(*fixture('arm64', 'native'))), [])
+            self.assertEqual(evaluate(actual(*fixture('amd64', 'go'))), [])
+            for path in ('usr/lib/locale/yi_US', 'usr/lib/locale/locale-archive', 'usr/share/i18n/charmaps/CP1255.gz'):
+                changed = copy.deepcopy(files); changed['locale_entries'][path] = {'type': 'file'}
+                self.assertFalse(actual(closure, changed)['affected_locale_data_absent'])
+                self.assertEqual(evaluate(actual(closure, changed)), [])
+            changed = copy.deepcopy(files); del changed['locale_entries']['usr/lib/locale/C.utf8/LC_CTYPE']
+            self.assertEqual(evaluate(actual(closure, changed)), [])
+            changed = copy.deepcopy(files); changed['image_id'] = 'sha256:' + '0'*64
+            with self.assertRaisesRegex(ValueError, 'inventory identity mismatch'):
+                actual(closure, changed)
+            changed = copy.deepcopy(files); changed['package_declarations'] = []
+            with self.assertRaisesRegex(ValueError, 'paths differ'):
+                actual(closure, changed)
+            changed = copy.deepcopy(closure); changed['packages'][0]['sha256'] = '0'*64
+            material = dict(files, closure_sha256=security['sha'](json.dumps(changed).encode()))
+            self.assertEqual(evaluate(actual(changed, material)), [])
+            changed = copy.deepcopy(closure); changed['sources'][0]['files']['fixture.dsc']['sha256'] = '0'*64
+            material = dict(files, closure_sha256=security['sha'](json.dumps(changed).encode()))
+            self.assertEqual(evaluate(actual(changed, material)), [])
+            changed = copy.deepcopy(tracker); changed[source][ident]['description'] = 'changed affected code'
+            self.assertEqual(evaluate(verified, changed), [])
+            self.assertEqual(evaluate(verified, {}), [])
+            self.assertEqual(evaluate(verified, groups=[]), [])
+            changed = dict(review, format=True)
+            with self.assertRaisesRegex(ValueError, 'invalid builder locale review'):
+                evaluate(verified, r=changed)
+            inputs.write_text(json.dumps({'images': images, 'irrelevant': 'new snapshot'}))
+            self.assertEqual(evaluate(actual(closure, files)), evaluate(verified))
+            images['docker.io/library/debian:trixie-slim']['platforms']['amd64'] = 'sha256:' + '0'*64
+            inputs.write_text(json.dumps({'images': images}))
+            self.assertEqual(evaluate(actual(closure, files)), [])
+            images['docker.io/library/debian:trixie-slim']['platforms']['amd64'] = 'sha256:' + 'b'*64
+            inputs.write_text(json.dumps({'images': images}))
+            (root / 'tools/debian-provision.sh').write_text('changed')
+            self.assertEqual(evaluate(actual(closure, files)), [])
+
+
 class LinkedReview(unittest.TestCase):
     def fixture(self):
         source, version, ident = 'glibc', '2.41-12+deb13u6', 'CVE-2000-0001'

@@ -83,6 +83,21 @@ or stale tracker snapshots. Source-only kernel advisories require independent
 implementation-to-installed-header evidence; the actual runner kernel is a
 separate security boundary.
 
+During Debian input qualification, the PR source-security job collects bounded
+public kernel CNA records independently of native registry availability. These
+source-only records are not installed package evidence or an admission result.
+Use the actual native UAPI inventory and complete scanner/vendor union to
+reconcile individual implementation paths before any reviewed disposition.
+The diagnostic does not change any mandatory security or native check.
+
+The builder locale review for CVE-2026-146838 is separate from the linked
+executable's review. It applies only to the affected generated CP1255/CP1258
+locale metadata, not to the installed conversion modules in general. It requires
+the same exact locale filesystem, glibc source/package material, provisioned
+package set, selected base/SDK manifests, reviewed recipes and advisory
+fingerprint. Changes to provisioning inputs may change maintainer-script
+behavior; refresh the evidence instead of reusing the disposition.
+
 ### Dependency inventory and incident handling
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded

@@ -293,6 +293,34 @@ jobs:
           retention-days: 35
           compression-level: 0
 
+      # Source-level diagnostics remain separate from admission. Obtain the
+      # public CNA records even when native container image acquisition fails.
+      # The selected version is the last verified native header source pin;
+      # the records must be reconciled with the actual current builder later.
+      - name: Collect kernel source advisory diagnostics
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.source-verified.outcome == 'success' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/kernel-diagnostic.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          evidence="$RUNNER_TEMP/kernel-source-diagnostic"
+          mkdir "$evidence"
+          python3 -B tools/debian-security.py fetch "$work/tracker"
+          python3 -B tools/debian-kernel-evidence.py "$evidence" "$work/tracker" "$work/vulns" --source-version 6.12.121-1
+          gzip -n -c "$work/tracker/debian-tracker.json" > "$evidence/debian-tracker.json.gz"
+          cp "$work/tracker/retrieval.json" "$evidence/debian-tracker-retrieval.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.source-verified.outcome == 'success' }}
+        continue-on-error: true
+        with:
+          name: kernel-source-diagnostic-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kernel-source-diagnostic/
+          if-no-files-found: warn
+          retention-days: 10
+          compression-level: 1
+
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:
     needs: classify

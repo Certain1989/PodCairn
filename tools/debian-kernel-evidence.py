@@ -160,6 +160,14 @@ def collect(directory, tracker_directory, repository):
                 path.endswith('.h') and entry['type'] in ('file', 'symlink')) or
                 (path.startswith('/usr/share/doc/') and entry['type'] in ('file', 'missing', 'symlink')),
                 'unexpected non-header UAPI package entry')
+    provenance, results, raw_records = fetch_records(repository, groups, tracker)
+    output = {**provenance, 'tracker': receipt, 'closure_sha256': sha(closure_raw),
+              'uapi_sha256': sha(uapi_raw), 'uapi_entries_sha256': security['canonical_digest'](uapi['entries']),
+              'records': results, 'admission': 'diagnostic-only'}
+    write_evidence(directory, output, raw_records)
+
+
+def fetch_records(repository, groups, tracker):
     # Fetch once, without checking out or executing any upstream files. TLS and
     # Git object verification stay enabled; limit transfer, disk and duration.
     require(not repository.exists(), 'kernel evidence repository already exists')
@@ -183,10 +191,33 @@ def collect(directory, tracker_directory, repository):
     updated = dt.datetime.fromtimestamp(int(git('show', '-s', '--format=%ct', commit)), dt.timezone.utc)
     require(dt.timedelta(0) <= now - updated <= dt.timedelta(days=7), 'stale kernel advisory repository')
     results, raw_records = collect_records(git, commit, groups, tracker)
-    output = {'origin': URL, 'commit': commit, 'tree': tree, 'retrieved': now.isoformat(),
-              'commit_time': updated.isoformat(), 'tracker': receipt, 'closure_sha256': sha(closure_raw),
-              'uapi_sha256': sha(uapi_raw), 'uapi_entries_sha256': security['canonical_digest'](uapi['entries']),
-              'records': results, 'admission': 'diagnostic-only'}
+    return {'origin': URL, 'commit': commit, 'tree': tree, 'retrieved': now.isoformat(),
+            'commit_time': updated.isoformat()}, results, raw_records
+
+
+def source_groups(tracker, version):
+    require(security['VERSION'].fullmatch(version) and tracker.get('linux'), 'missing kernel source identity')
+    groups = [{'source': 'linux', 'version': version, 'id': row['id']} for row in
+              security['assess_source'](tracker, 'linux', version) if row['status'] == 'unresolved']
+    require(0 < len(groups) <= 10000, 'unexpected unresolved kernel advisory count')
+    return groups
+
+
+def collect_source(directory, tracker_directory, repository, version):
+    # Diagnostic collection of public upstream records is independent of
+    # registry access. This is a source-level selection only; it is not an
+    # installed package inventory or a scanner/vendor union. Reconcile it
+    # against actual builder evidence separately before considering a review.
+    tracker, receipt = security['load_tracker'](tracker_directory)
+    groups = source_groups(tracker, version)
+    provenance, results, raw_records = fetch_records(repository, groups, tracker)
+    output = {**provenance, 'tracker': receipt, 'requested_source_version': version,
+              'scope': 'source-selection-only', 'records': results, 'admission': 'diagnostic-only'}
+    write_evidence(directory, output, raw_records)
+
+
+def write_evidence(directory, output, raw_records):
+    results = output['records']
     with (directory / 'kernel-cna-evidence.json').open('x') as out:
         json.dump(output, out, sort_keys=True, indent=2); out.write('\n')
     with (directory / 'kernel-cna-records.json.gz').open('xb') as out:
@@ -202,8 +233,12 @@ if __name__ == '__main__':
     parser.add_argument('evidence', type=Path)
     parser.add_argument('tracker', type=Path)
     parser.add_argument('repository', type=Path)
+    parser.add_argument('--source-version', help='diagnostic source-only selection, without builder evidence')
     args = parser.parse_args()
     try:
-        collect(args.evidence, args.tracker, args.repository)
+        if args.source_version is None:
+            collect(args.evidence, args.tracker, args.repository)
+        else:
+            collect_source(args.evidence, args.tracker, args.repository, args.source_version)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         raise SystemExit('Kernel CNA evidence unavailable: ' + str(error)) from None

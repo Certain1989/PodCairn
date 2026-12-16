@@ -27,6 +27,7 @@ SUITE = 'trixie'
 LIMIT = 256 * 1024 * 1024
 CLOSURE_LIMIT = 4 * 1024 * 1024
 VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
+BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -509,6 +510,120 @@ def review_vendor_history(history, closure, tracker, record, groups):
     return matched
 
 
+# CVE-2026-146838 is a defect in the generated CP1255/CP1258 locale
+# metadata, not a blanket defect in every gconv conversion routine. The
+# builder contains the generic routines and conversion modules. Keep this
+# review separate from the linked-runtime review and bind it to the actual
+# installed locale data and the recipes that can generate or use it.
+LOCALE_RECIPES = {
+    'native': ('tools/debian-provision.sh', 'tools/decoder/Dockerfile.native',
+               'tools/decoder/build.sh', 'tools/decoder/ffmpeg.patch', 'tools/decoder/sandbox.h',
+               'tools/debian-link-inputs.sh', 'tools/debian-source-material.sh'),
+    'go': ('tools/debian-provision.sh', 'Dockerfile', 'go.mod', 'go.sum'),
+}
+
+
+def locale_build_inputs(root, arch, role):
+    images = decode(read(root / 'tools/debian-inputs.json', 4 * 1024 * 1024))['images']
+    # The base and (for Go) SDK can carry additional programs and data not
+    # represented by the glibc binary package inventory. Bind their selected
+    # platform manifests, not the unrelated historical repository timestamps.
+    selected = {'base': images['docker.io/library/debian:trixie-slim']['platforms'][arch]}
+    if role == 'go':
+        selected['sdk'] = images['docker.io/library/golang:1.27.5-trixie']['platforms'][arch]
+    require(all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) for value in selected.values()),
+            'invalid builder locale image input')
+    return canonical_digest(selected)
+
+
+def builder_locale_identity(files, closure_raw, arch, role, image_id, root, version):
+    closure = decode(closure_raw)
+    packages, _ = identities(closure, arch, role)
+    require(type(files) is dict and set(files) == {'architecture', 'role', 'image_id', 'closure_sha256',
+            'package_declarations', 'locale_roots', 'locale_entries'} and files['architecture'] == arch and
+            files['role'] == role and files['image_id'] == image_id and
+            files['closure_sha256'] == sha(closure_raw), 'builder locale inventory identity mismatch')
+    require(type(files['package_declarations']) is list and type(files['locale_entries']) is dict,
+            'invalid builder locale inventory')
+    declared = set()
+    for row in files['package_declarations']:
+        require(type(row) is dict and set(row) == {'name', 'architecture', 'paths', 'list_sha256'} and
+                type(row['paths']) is list and re.fullmatch(r'[a-f0-9]{64}', row['list_sha256']),
+                'invalid builder path declaration')
+        key = (row['name'], row['architecture'])
+        require(key in packages and key not in declared, 'unexpected builder path declaration')
+        declared.add(key)
+    require(declared == set(packages), 'builder paths differ from authenticated closure')
+    # The affected locale data is supplied by locales/locales-all, or by
+    # generating a locale using character-map inputs. Neither those packages
+    # nor locale source data may be present. The C.UTF-8 data installed by
+    # libc-bin is not the affected locale. Conversion .so modules alone are
+    # not affected metadata and are intentionally not excluded by name.
+    roots = builder_locale_roots(arch)
+    entries = files['locale_entries']
+    require(files['locale_roots'] == list(roots), 'unexpected builder locale roots')
+    locale_absent = not any(name in ('locales', 'locales-all', 'libc-l10n') for name, _ in packages)
+    for name in entries:
+        if name == 'usr/lib/locale' or name == 'usr/lib/locale/C.utf8' or name.startswith('usr/lib/locale/C.utf8/'):
+            if entries[name]['type'] not in ('file', 'directory'):
+                locale_absent = False
+        elif name.startswith(('usr/lib/locale/', 'usr/share/i18n', 'usr/local/lib/locale')):
+            locale_absent = False
+    if entries.get('usr/lib/locale', {}).get('type') != 'directory' or \
+            entries.get('usr/lib/locale/C.utf8/LC_CTYPE', {}).get('type') != 'file':
+        locale_absent = False
+    if not any(row['name'] == 'glibc' and row['version'] == version for row in closure['sources']):
+        return None
+    return {'packages': source_packages(closure, 'glibc', version),
+            'source_files_sha256': source_material(closure, 'glibc', version),
+            'locale_entries_sha256': canonical_digest(entries),
+            'recipes': {path: sha(read(root / path, 4 * 1024 * 1024)) for path in LOCALE_RECIPES[role]},
+            'build_inputs_sha256': locale_build_inputs(root, arch, role),
+            'provisioned_packages_sha256': canonical_digest(sorted(canonical_digest({
+                k: p[k] for k in ('name', 'architecture', 'version', 'source', 'source_version', 'sha256', 'bytes')})
+                for p in closure['packages'])),
+            'affected_locale_data_absent': locale_absent}
+
+
+def review_builder_locale(review, actual, groups, tracker, arch, role):
+    """Apply only the individually reviewed locale metadata absence case."""
+    digest = lambda x: type(x) is str and re.fullmatch(r'[a-f0-9]{64}', x)
+    require(type(review) is dict and set(review) == {'format', 'source', 'version', 'id', 'record_sha256',
+            'affected', 'reason', 'architectures'} and type(review['format']) is int and review['format'] == 1 and
+            (review['source'], review['id']) == ('glibc', 'CVE-2026-146838') and
+            VERSION.fullmatch(review['version']) and
+            digest(review['record_sha256']) and all(type(review[key]) is str and 0 < len(review[key]) <= 2048
+                for key in ('affected', 'reason')) and set(review['architectures']) == {'amd64', 'arm64'},
+            'invalid builder locale review')
+    for roles in review['architectures'].values():
+        require(type(roles) is dict and set(roles) == {'native', 'go'}, 'invalid builder locale review roles')
+        for r, value in roles.items():
+            require(type(value) is dict and set(value) == {'packages', 'source_files_sha256', 'locale_entries_sha256',
+                    'recipes', 'build_inputs_sha256', 'provisioned_packages_sha256', 'affected_locale_data_absent'} and value['affected_locale_data_absent'] is True and
+                    digest(value['build_inputs_sha256']) and digest(value['provisioned_packages_sha256']) and
+                    type(value['packages']) is list and 0 < len(value['packages']) <= 16 and
+                    all(digest(x) for x in value['packages']) and len(set(value['packages'])) == len(value['packages']) and
+                    digest(value['source_files_sha256']) and digest(value['locale_entries_sha256']) and
+                    type(value['recipes']) is dict and set(value['recipes']) == set(LOCALE_RECIPES[r]) and
+                    all(digest(x) for x in value['recipes'].values()), 'invalid builder locale review evidence')
+    # Absence in a new source version or any changed advisory/locale material
+    # is not inferred by this review. A new review must establish the scope.
+    if actual != review['architectures'][arch][role]:
+        return []
+    key = (review['source'], review['version'], review['id'])
+    current = tracker.get(key[0], {}).get(key[2], {})
+    if current.get('releases', {}).get(SUITE, {}).get('status') != 'open' or \
+            history_fingerprint(current) != review['record_sha256']:
+        return []
+    matches = [group for group in groups if (group['source'], group['version'], group['id']) == key]
+    if not matches:
+        return []
+    require(len(matches) == 1 and matches[0]['vendor'] is not None, 'incomplete builder locale advisory union')
+    return [{'source': key[0], 'version': key[1], 'id': key[2], 'status': 'affected-locale-data-absent',
+             'record_sha256': review['record_sha256'], 'affected': review['affected'], 'reason': review['reason'],
+             'evidence': actual}]
+
+
 # Review inputs for the exact distributed static executable. A reviewed code
 # absence is not a vendor fix and never resolves a builder finding. Refresh the
 # individual review whenever source, configuration, executable, linker map or
@@ -680,7 +795,20 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
                            'closure_sha256': sha(closure), 'matched': historical}, out, sort_keys=True)
                 out.write('\n')
         print(f'Debian {arch} {role}: {len(historical)} unchanged exact historical vendor observations matched')
-        builder_unresolved += len(grouped) - len(historical)
+        locale = []
+        if BUILDER_LOCALE_REVIEW.exists() and (directory / f'{role}-files.json').exists():
+            review = decode(read(BUILDER_LOCALE_REVIEW, 64 * 1024))
+            files = decode(read(directory / f'{role}-files.json', 16 * 1024 * 1024))
+            actual = builder_locale_identity(files, closure, arch, role, scan['image_id'], Path(__file__).resolve().parent.parent, review['version'])
+            locale = review_builder_locale(review, actual, grouped, tracker, arch, role)
+            with (directory / f'{role}-builder-locale-review.json').open('x') as out:
+                json.dump({'architecture': arch, 'role': role, 'tracker': record,
+                           'closure_sha256': sha(closure), 'image_id': scan['image_id'],
+                           'matched': locale}, out, sort_keys=True)
+                out.write('\n')
+        matched = {(row['source'], row['version'], row['id']) for row in historical + locale}
+        require(len(matched) == len(historical) + len(locale), 'overlapping builder dispositions')
+        builder_unresolved += len(grouped) - len(matched)
         if role == 'native':
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
             require(linked_result == assess(closure, tracker, record, arch, role, linked), 'linked runtime advisory evidence mismatch')
@@ -751,6 +879,12 @@ def collect_uapi(image_id):
             'version': identity[3], 'source': identity[4], 'source_version': identity[5], 'entries': entries}
 
 
+def builder_locale_roots(arch):
+    triplet = {'amd64': 'x86_64-linux-gnu', 'arm64': 'aarch64-linux-gnu'}[arch]
+    return ('usr/lib/locale', 'usr/share/i18n', 'usr/share/locale/locale.alias',
+            f'usr/lib/{triplet}/gconv', 'usr/lib/gconv', 'usr/local/lib/locale')
+
+
 def builder_files(stream, closure_raw, arch, role, image_id):
     """Inspect an exact builder export; retain no package payload bytes.
 
@@ -765,9 +899,7 @@ def builder_files(stream, closure_raw, arch, role, image_id):
         names.setdefault(key[0], []).append(key)
     declared, locale, seen = {}, {}, set()
     total = retained = 0
-    triplet = {'amd64': 'x86_64-linux-gnu', 'arm64': 'aarch64-linux-gnu'}[arch]
-    roots = ('usr/lib/locale', 'usr/share/i18n', 'usr/share/locale/locale.alias',
-             f'usr/lib/{triplet}/gconv', 'usr/lib/gconv', 'usr/local/lib/locale')
+    roots = builder_locale_roots(arch)
     ancestors = {str(parent) for root in roots for parent in PurePosixPath(root).parents}
     ancestors.update(('lib', 'lib64'))
 

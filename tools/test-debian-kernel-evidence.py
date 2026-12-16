@@ -43,6 +43,21 @@ class KernelEvidenceTests(unittest.TestCase):
         changed['containers']['cna']['affected'].append({'vendor': 'Other'})
         self.assertEqual(kernel['affected_files'](changed, ident), [])
 
+    def test_source_only_selection_never_claims_installed_applicability(self):
+        def issue(status, fixed=None):
+            row = {'status': status, 'repositories': {'trixie': '2.0-1'}}
+            if fixed is not None:
+                row['fixed_version'] = fixed
+            return {'releases': {'trixie': row}}
+        tracker = {'linux': {'CVE-2000-0001': issue('open'),
+                            'CVE-2000-0002': issue('resolved', '0'),
+                            'CVE-2000-0003': issue('resolved', '1.0-1')}}
+        self.assertEqual(kernel['source_groups'](tracker, '1.0-1'),
+                         [{'source': 'linux', 'version': '1.0-1', 'id': ident}
+                          for ident in ('CVE-2000-0001', 'CVE-2000-0002')])
+        with self.assertRaises(ValueError):
+            kernel['source_groups']({}, '1.0-1')
+
     def test_exact_batch_reads_missing_and_changed_records(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)
