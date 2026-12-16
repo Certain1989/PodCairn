@@ -8,7 +8,7 @@ baseline uses schema 29 and does not convert earlier archives.
 
 - **Go 1.27.5** (the pinned development and CI toolchain)
 - **[Task](https://taskfile.dev)** — optional task runner; the Go commands below also work directly.
-- Native Linux amd64 or arm64 with Docker/Buildx for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
+- Native Linux amd64 or arm64 with Docker/Buildx and curl 8.4 or newer for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
 
 ## Build and run
 

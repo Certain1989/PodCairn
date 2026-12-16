@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Local boundary tests for candidate Debian input resolution."""
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+import subprocess
+import tempfile
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('debian_inputs', Path(__file__).with_name('debian-inputs.py'))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+
+class Inputs(unittest.TestCase):
+    def test_select_exact_import(self):
+        cutoff = m.stamp('20261215T235959Z')
+        listing = (b'<a href="/archive/debian/20261215T021504Z/">first</a>'
+                   b'<a href="../../20261215T190034Z/">last</a>'
+                   b'<a href="/archive/debian/20261216T014301Z/">future</a>')
+        self.assertEqual(m.resolve_import(listing, 'debian', cutoff), '20261215T190034Z')
+        for bad in (b'', b'<a href="../../20261210T235959Z/">old</a>',
+                    b'<a href="/archive/debian-security/20261215T190034Z/">wrong</a>',
+                    b'<a href="../../20261216T000000Z/">future</a>'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.resolve_import(bad, 'debian', cutoff)
+
+    def index(self):
+        return {'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json',
+                'manifests': [{'digest': 'sha256:' + '1'*64, 'platform': {'os': 'linux', 'architecture': 'amd64'}},
+                              {'digest': 'sha256:' + '2'*64, 'platform': {'os': 'linux', 'architecture': 'arm64', 'variant': 'v8'}},
+                              {'digest': 'sha256:' + '3'*64, 'platform': {'os': 'unknown', 'architecture': 'unknown'}}]}
+
+    def test_exact_native_platforms(self):
+        index = self.index()
+        self.assertEqual(m.platform_digests(index), {'amd64': 'sha256:'+'1'*64, 'arm64': 'sha256:'+'2'*64})
+        for change in (lambda i: i['manifests'].pop(1),
+                       lambda i: i['manifests'].append(i['manifests'][0]),
+                       lambda i: i['manifests'][0].update(digest='bogus'),
+                       lambda i: i.update(mediaType='not-index')):
+            index = self.index()
+            change(index)
+            with self.assertRaises(ValueError):
+                m.platform_digests(index)
+
+    def test_registry_bytes_bound_to_digest(self):
+        raw = json.dumps(self.index()).encode()
+        digest = 'sha256:' + m.sha(raw)
+        with patch.object(m, 'run', side_effect=[digest.encode(), raw+b'\n']) as run:
+            resolved = m.image(m.IMAGES[0])
+            self.assertEqual(resolved['index'], digest)
+            self.assertEqual(run.call_args.args[-1], m.IMAGES[0]+'@'+digest)
+        with patch.object(m, 'run', side_effect=[digest.encode(), raw+b' ']), self.assertRaises(ValueError):
+            m.image(m.IMAGES[0])
+
+    def release(self):
+        return ('Origin: Debian\nCodename: trixie-security\nDate: Tue, 15 Dec 2026 12:00:00 UTC\nSHA256:\n' +
+                ''.join(f' {"a"*64} 100 {p}\n' for p in
+                        ('main/binary-amd64/Packages.xz', 'main/binary-arm64/Packages.xz', 'main/source/Sources.xz'))).encode()
+
+    def test_signed_metadata_fields(self):
+        data = self.release()
+        self.assertEqual(len(m.release_indexes(data, 'trixie-security', '20261215T190034Z')['indexes']), 3)
+        self.assertIn('main/source/Sources.gz', m.release_indexes(data.replace(b'Sources.xz', b'Sources.gz'), 'trixie-security', '20261215T190034Z')['indexes'])
+        for bad in (data.replace(b'Origin: Debian', b'Origin: other'),
+                    data.replace(b'trixie-security', b'trixie'),
+                    data.replace(b'12:00:00', b'22:00:00'),
+                    data.replace(b'binary-arm64', b'binary-amd64'),
+                    data.replace(b'Sources.xz', b'Sources.unknown'),
+                    data.replace(b' 100 ', b' 0 ')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.release_indexes(bad, 'trixie-security', '20261215T190034Z')
+
+    def test_real_signature_and_wrong_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            signing = root / 'signing'; signing.mkdir(mode=0o700)
+            checking = root / 'checking'; checking.mkdir(mode=0o700)
+            def gpg(*args):
+                return subprocess.check_output(['gpg', '--homedir', str(signing), '--batch',
+                    '--pinentry-mode', 'loopback', '--passphrase', '', *args], stderr=subprocess.DEVNULL, timeout=30)
+            gpg('--quick-generate-key', 'Synthetic fixture <fixture@example.invalid>', 'ed25519', 'sign', '0')
+            key = root / 'keyring.gpg'; key.write_bytes(gpg('--export'))
+            release = root / 'fixture.txt'; release.write_bytes(self.release())
+            signed = root / 'fixture.InRelease'
+            gpg('--output', str(signed), '--clearsign', str(release))
+            self.assertEqual(len(m.verify_release(signed, key, checking, 'trixie-security', '20261215T190034Z')['indexes']), 3)
+            changed = root / 'changed.InRelease'; changed.write_bytes(signed.read_bytes().replace(b'Origin: Debian', b'Origin: altered'))
+            with self.assertRaises(subprocess.CalledProcessError):
+                m.verify_release(changed, key, checking, 'trixie-security', '20261215T190034Z')
+            wrong = root / 'wrong.gpg'; wrong.touch()
+            other = root / 'other.InRelease'; other.write_bytes(signed.read_bytes())
+            with self.assertRaises(subprocess.CalledProcessError):
+                m.verify_release(other, wrong, checking, 'trixie-security', '20261215T190034Z')
+
+
+if __name__ == '__main__':
+    unittest.main()
