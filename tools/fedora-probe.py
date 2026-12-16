@@ -208,7 +208,7 @@ else
     cut -f6 installed.tsv | sort -u > expected-sources.tsv
     source_plan source-plan.txt expected-sources.tsv
     mapfile -t source_specs < <(cut -d ' ' -f1 source-plan.txt)
-    dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --arch=src "${source_specs[@]}"
+    dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --srpm "${source_specs[@]}"
     check_rpms sources sources.tsv
     cut -f1 sources.tsv | sort > actual-sources.tsv
     same actual-sources.tsv expected-sources.tsv
@@ -223,13 +223,71 @@ else
     same historical-inventory.tsv expected-historical.tsv
     historical_source=$(awk -F '\t' '$1 == "glibc" {print $6}' before.tsv)
     mkdir historical-source
-    dnf5 "${opts[@]}" --repo=fedora-source download --destdir=/probe/historical-source --arch=src "${historical_source%.rpm}"
+    dnf5 "${opts[@]}" --repo=fedora-source download --destdir=/probe/historical-source --srpm "${historical_source%.rpm}"
     check_rpms historical-source historical-source.tsv
     [[ $(cut -f1 historical-source.tsv) == "$historical_source" ]]
     find recovery-cache -type f -name repomd.xml -exec sha256sum {} + | sort > recovery-metadata.sha256
     [[ -s recovery-metadata.sha256 ]]
+    # Record source payload identity, not just package names or a changelog.
+    if [[ $role == native ]]; then
+        for component in glibc binutils; do
+            mapfile -t selected < <(awk -F '\t' -v name="$component" '$4 == name {print $1}' sources.tsv)
+            ((${#selected[@]} == 1))
+            rpm -qp --qf '[%{FILENAMES}\t%{FILESIZES}\t%{FILEDIGESTS}\n]' "sources/${selected[0]}" > "$component-source-files.tsv"
+            rpm2archive --nocompression "sources/${selected[0]}" > "$component-source.tar"
+        done
+    fi
 fi
 '''
+
+
+def source_payload_evidence(path, component):
+    wanted = {'glibc': ('localedata/charmaps/CP1255', 'localedata/charmaps/CP1258'),
+              'binutils': ('bfd/cache.c', 'ld/ldelf.c', 'bfd/elf-eh-frame.c')}[component]
+    result = {'component': component, 'payloads': [], 'source_files': {}, 'patch_references': []}
+    # The input is an archive converted from a verified vendor SRPM. Never
+    # unpack a path or run a spec/script; inspect bounded regular-file data.
+    with tarfile.open(path, 'r:*') as archive:
+        total, seen = 0, set()
+        for member in archive:
+            name = PurePosixPath(member.name)
+            require(not name.is_absolute() and '..' not in name.parts, 'unsafe source payload member')
+            if member.isdir():
+                continue
+            require(member.isfile() and str(name) not in seen and len(seen) < 4096, 'invalid source payload member')
+            seen.add(str(name))
+            total += member.size
+            require(total <= LIMIT, 'oversize source payload')
+            data = archive.extractfile(member).read()
+            result['payloads'].append({'name': str(name), 'sha256': sha(data), 'size': len(data)})
+            if name.name.endswith(('.patch', '.diff')):
+                for target in wanted:
+                    if target.encode() in data:
+                        result['patch_references'].append({'patch': str(name), 'file': target})
+            if not name.name.endswith(('.tar.xz', '.tar.gz', '.tar.bz2', '.tar')):
+                continue
+            # Stream nested source archives. Only the listed files are read
+            # into memory; record their hashes and the charmap directive.
+            with tarfile.open(fileobj=io.BytesIO(data), mode='r|*') as source:
+                expanded, count = 0, 0
+                for item in source:
+                    expanded += item.size
+                    count += 1
+                    require(expanded <= 2 * 1024**3 and count <= 200000, 'oversize nested source archive')
+                    parts = PurePosixPath(item.name).parts
+                    for target in wanted:
+                        if '/'.join(parts[-len(target.split('/')):]) != target:
+                            continue
+                        require(item.isfile() and 0 < item.size <= 8 * 2**20 and target not in result['source_files'],
+                                'invalid or ambiguous source file')
+                        raw = source.extractfile(item).read()
+                        record = {'archive': str(name), 'path': item.name, 'sha256': sha(raw)}
+                        if component == 'glibc':
+                            record['mb_cur_max'] = re.findall(rb'^\s*<mb_cur_max>\s+([0-9]+)', raw, re.M)
+                            record['mb_cur_max'] = [int(x) for x in record['mb_cur_max']]
+                        result['source_files'][target] = record
+    require(set(result['source_files']) == set(wanted), 'selected source files missing')
+    return result
 
 
 SCANNER_PINS = {
@@ -425,6 +483,14 @@ def probe(arch, evidence):
                              ident['config'], '-s', '--', phase, role, machine],
                                 timeout=1200, data=RPM_PROBE.encode())
                             (target / (phase + '-seconds.txt')).write_text(f'{time.monotonic()-mark:.2f}\n')
+                            if phase == 'recover' and role == 'native':
+                                for component in ('glibc', 'binutils'):
+                                    try:
+                                        details = source_payload_evidence(root / (component + '-source.tar'), component)
+                                        (target / (component + '-source-evidence.json')).write_text(json.dumps(details, indent=2) + '\n')
+                                    except (ValueError, OSError, tarfile.TarError) as exc:
+                                        failures.append(component + '/source-evidence: ' + type(exc).__name__)
+                                        (target / (component + '-source-failure.txt')).write_text(type(exc).__name__ + '\n')
                             if phase == 'install' and scanner:
                                 try:
                                     cid = cidfile.read_text().strip()
@@ -461,7 +527,8 @@ def probe(arch, evidence):
                     # configuration leave the ephemeral runner.
                     for filename in ('before.tsv', 'downloaded.tsv', 'installed.tsv', 'files.tsv', 'versions.txt',
                                      'recovered.tsv', 'sources.tsv', 'historical.tsv', 'historical-source.tsv',
-                                     'repo-trust.txt', 'metadata.sha256', 'recovery-metadata.sha256', 'source-plan.txt', 'actual-source-plan.txt'):
+                                     'repo-trust.txt', 'metadata.sha256', 'recovery-metadata.sha256', 'source-plan.txt', 'actual-source-plan.txt',
+                                     'glibc-source-files.tsv', 'binutils-source-files.tsv'):
                         item = root / filename
                         if item.is_file() and not item.is_symlink():
                             require(item.stat().st_size <= 32 * 2**20, 'oversize evidence')
@@ -478,6 +545,30 @@ def probe(arch, evidence):
 
 
 class Controls(unittest.TestCase):
+    def test_source_payload_evidence(self):
+        def make_tar(files):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                for name, data in files.items():
+                    item = tarfile.TarInfo(name)
+                    item.size = len(data)
+                    archive.addfile(item, io.BytesIO(data))
+            return stream.getvalue()
+        source = make_tar({'glibc/localedata/charmaps/CP1255': b'<mb_cur_max> 3\n',
+                           'glibc/localedata/charmaps/CP1258': b'<mb_cur_max> 3\n'})
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'source.tar'
+            path.write_bytes(make_tar({'source.tar': source, 'test.patch': b'localedata/charmaps/CP1255'}))
+            evidence = source_payload_evidence(path, 'glibc')
+            self.assertEqual(evidence['source_files']['localedata/charmaps/CP1255']['mb_cur_max'], [3])
+            self.assertEqual(evidence['patch_references'], [{'patch': 'test.patch', 'file': 'localedata/charmaps/CP1255'}])
+            path.write_bytes(make_tar({'source.tar': source, '../escape': b'x'}))
+            with self.assertRaises(ValueError):
+                source_payload_evidence(path, 'glibc')
+            path.write_bytes(make_tar({'source.tar': make_tar({'wrong': b'x'})}))
+            with self.assertRaises(ValueError):
+                source_payload_evidence(path, 'glibc')
+
     def test_source_plan(self):
         helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
         with tempfile.TemporaryDirectory() as name:
