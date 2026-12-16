@@ -89,9 +89,13 @@ for role in native go; do
     cid=$(docker create --entrypoint /bin/true "$builder_id")
     mkdir "$work/$role-builder"
     docker cp "$cid:/provision/evidence" "$work/$role-builder/evidence"
+    python3 -B tools/debian-inventory.py "$work/$role-builder/evidence" "$arch" "$role" "$evidence/$role-closure.json"
+    # Inspect the same immutable builder image, including generated locale
+    # data not listed by dpkg. Retain only path and digest evidence.
+    docker export "$cid" | python3 -B tools/debian-security.py builder-files \
+        "$evidence/$role-closure.json" "$arch" "$role" "$builder_id" > "$evidence/$role-files.json"
     docker rm "$cid" >/dev/null
     cid=''
-    python3 -B tools/debian-inventory.py "$work/$role-builder/evidence" "$arch" "$role" "$evidence/$role-closure.json"
     if [[ "$role" == native ]]; then
         # Actual installed header file evidence for the kernel-source review.
         # Do not publish package payloads or infer a waiver from the name.
@@ -144,7 +148,6 @@ volumes=$(docker image inspect --format '{{json .Config.Volumes}}' "$expected")
 docker export --output "$work/runtime-filesystem.tar" "$cid"
 python3 -B tools/debian-security.py runtime-files "$work/runtime-filesystem.tar" "$expected" \
     "$work/application" "$work/distributed-decoder" > "$evidence/runtime-files.json"
-rm "$work/runtime-filesystem.tar"
 docker rm "$cid" >/dev/null
 cid=''
 opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
@@ -163,6 +166,8 @@ cp "$work/trivy-before.json" "$evidence/trivy-db.json"
 # this qualification tests the actual production Dockerfile's original CLI.
 # Require a fresh complete builder scan and linked-runtime review before any
 # new Debian runtime can be admitted. Keep all evidence even on refusal.
-python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv" --native-export "$work/native"
+python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv" \
+    --native-export "$work/native" --runtime-filesystem "$work/runtime-filesystem.tar" \
+    --runtime-image "$expected" --application "$work/application"
 [[ $scan_failed == 0 ]]
 printf 'Native %s Debian construction, builder scans and local service-image checks passed (not distribution admission)\n' "$arch"

@@ -19,6 +19,7 @@ import tarfile
 import re
 import runpy
 import subprocess
+import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 URL = 'https://security-tracker.debian.org/tracker/data/json'
@@ -333,6 +334,31 @@ def summarize_findings(findings):
             for key, rows in sorted(groups.items())]
 
 
+def builder_advisory_union(advisory, findings):
+    """Retain scanner-only, vendor-only and overlapping builder records.
+
+    Group by exact source/version/advisory for review, not by severity or
+    binary package count. Non-Debian findings stay in their own namespace.
+    Neither a missing tracker entry nor a vendor disposition may silently
+    remove an actual scanner finding.
+    """
+    groups = {(row['source'], row['version'], row['id']): dict(row, vendor=None)
+              for row in summarize_findings(findings)}
+    unresolved = 0
+    for component in advisory['components']:
+        for issue in component['issues']:
+            key = (component['source'], component['version'], issue['id'])
+            if issue['status'] == 'unresolved':
+                unresolved += 1
+                groups.setdefault(key, {'source': key[0], 'version': key[1],
+                                        'id': key[2], 'findings': [], 'vendor': None})
+            if key in groups:
+                require(groups[key]['vendor'] is None, 'duplicate builder vendor advisory')
+                groups[key]['vendor'] = issue
+    require(unresolved == advisory['unresolved'], 'builder vendor advisory inventory mismatch')
+    return [groups[key] for key in sorted(groups)]
+
+
 # Review inputs for the exact distributed static executable. A reviewed code
 # absence is not a vendor fix and never resolves a builder finding. Refresh the
 # individual review whenever source, configuration, executable, linker map or
@@ -361,7 +387,7 @@ def advisory_fingerprint(item):
                           ensure_ascii=True).encode())
 
 
-def assess_linked_review(review, evidence, linked_report, tracker):
+def assess_linked_review(review, evidence, linked_report, tracker, runtime_locale=None):
     """Apply only exact, individually recorded affected-code absence reviews.
 
     This is deliberately not a generic allowlist or risk-acceptance interface.
@@ -385,10 +411,12 @@ def assess_linked_review(review, evidence, linked_report, tracker):
             'invalid actual native review identity')
     reviewed = {}
     for row in review['issues']:
-        require(type(row) is dict and set(row) == {'source', 'version', 'id', 'record_sha256', 'affected', 'reason'} and
+        required = {'source', 'version', 'id', 'record_sha256', 'affected', 'reason'}
+        require(type(row) is dict and required <= set(row) <= required | {'runtime_locale_launcher_sha256'} and
                 NAME.fullmatch(row['source']) and VERSION.fullmatch(row['version']) and ISSUE.fullmatch(row['id']) and
                 digest(row['record_sha256']) and all(type(row[key]) is str and 0 < len(row[key]) <= 2048
-                for key in ('affected', 'reason')), 'invalid individual linked review')
+                for key in ('affected', 'reason')) and ('runtime_locale_launcher_sha256' not in row or
+                digest(row['runtime_locale_launcher_sha256'])), 'invalid individual linked review')
         key = (row['source'], row['version'], row['id'])
         require(key not in reviewed, 'duplicate linked review')
         reviewed[key] = row
@@ -404,7 +432,10 @@ def assess_linked_review(review, evidence, linked_report, tracker):
             current = tracker.get(source, {}).get(ident, {})
             item = {'source': source, 'version': version, 'id': ident,
                     'status': 'unresolved', 'reason': 'no matching affected-code absence review'}
-            if row and matches and type(current.get('releases', {}).get(SUITE)) is dict and \
+            extra_matches = row is not None and ('runtime_locale_launcher_sha256' not in row or
+                runtime_locale == {'launcher_sha256': row['runtime_locale_launcher_sha256'],
+                                   'locale_data_absent': True})
+            if extra_matches and matches and type(current.get('releases', {}).get(SUITE)) is dict and \
                     current['releases'][SUITE].get('status') == 'open' and \
                     advisory_fingerprint(current) == row['record_sha256']:
                 item.update(status='affected-code-absent', reason=row['reason'],
@@ -412,7 +443,7 @@ def assess_linked_review(review, evidence, linked_report, tracker):
             results.append(item)
     require(len(results) == linked_report['unresolved'], 'linked review inventory mismatch')
     return {'architecture': arch, 'evidence': evidence, 'tracker': linked_report['tracker'],
-            'reviewed_identity_matches': matches, 'issues': results,
+            'reviewed_identity_matches': matches, 'runtime_locale': runtime_locale, 'issues': results,
             'unresolved': sum(row['status'] == 'unresolved' for row in results)}
 
 
@@ -426,7 +457,7 @@ def linked_source_files_digest(closure, report):
                           sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode())
 
 
-def actual_linked_review(export, closure, linked, linked_report, tracker):
+def actual_linked_review(export, closure, linked, linked_report, tracker, runtime_inventory_result=None):
     """Bind the review to the actual verified binary and corresponding material."""
     root = Path(__file__).resolve().parent
     review = decode(read(root / 'debian-linked-review.json', 64 * 1024))
@@ -445,13 +476,26 @@ def actual_linked_review(export, closure, linked, linked_report, tracker):
         # file types, authenticated source hashes and checked recipe bytes.
         with (material / path).open('rb') as stream:
             evidence[key] = hashlib.file_digest(stream, 'sha256').hexdigest()
-    return assess_linked_review(review, evidence, linked_report, tracker)
+    runtime_locale = None
+    if runtime_inventory_result is not None:
+        runtime_locale = runtime_locale_evidence(runtime_inventory_result,
+                                                root.parent / 'pkg/podcairn/decoder_cli.go')
+    return assess_linked_review(review, evidence, linked_report, tracker, runtime_locale)
 
 
-def gate(directory, tracker_directory, arch, linked_path, native_export=None):
+def gate(directory, tracker_directory, arch, linked_path, native_export=None,
+         runtime_filesystem=None, runtime_image=None, application=None):
     tracker, record = load_tracker(tracker_directory)
     linked = read(linked_path, CLOSURE_LIMIT).decode('ascii')
-    findings = 0
+    runtime = None
+    runtime_inputs = (runtime_filesystem, runtime_image, application)
+    if any(value is not None for value in runtime_inputs):
+        require(native_export is not None and all(value is not None for value in runtime_inputs),
+                'incomplete runtime review evidence')
+        runtime = runtime_inventory(runtime_filesystem, runtime_image, application, native_export / 'podcairn-ffmpeg')
+        require(runtime == decode(read(directory / 'runtime-files.json', CLOSURE_LIMIT)),
+                'runtime review inventory mismatch')
+    builder_unresolved = 0
     unresolved = 0
     for role in ('native', 'go'):
         closure = read(directory / f'{role}-closure.json', CLOSURE_LIMIT)
@@ -467,16 +511,23 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None):
         report = decode(raw)
         require(scan['findings'] == check_builder_scan(closure, report, decode(sbom), arch, role,
                 report['ArtifactName'], scan['image_id']), 'builder scan evidence differs from actual report')
-        grouped = summarize_findings(scan['findings'])
-        print(f"Debian {arch} {role}: {len(scan['findings'])} exact scanner findings across "
-              f"{len(grouped)} source/version/advisory identities (all findings retained)")
-        findings += len(scan['findings'])
+        grouped = builder_advisory_union(advisory, scan['findings'])
+        with (directory / f'{role}-advisory-union.json').open('x') as out:
+            json.dump({'architecture': arch, 'role': role, 'tracker': record,
+                       'closure_sha256': sha(closure), 'report_sha256': sha(raw),
+                       'groups': grouped}, out, sort_keys=True)
+            out.write('\n')
+        vendor_only = sum(not row['findings'] for row in grouped)
+        print(f"Debian {arch} {role}: {len(scan['findings'])} exact scanner findings, "
+              f"{vendor_only} vendor-only records, {len(grouped)} unresolved grouped identities "
+              "(all findings retained)")
+        builder_unresolved += len(grouped)
         if role == 'native':
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
             require(linked_result == assess(closure, tracker, record, arch, role, linked), 'linked runtime advisory evidence mismatch')
             unresolved = linked_result['unresolved']
             if native_export is not None:
-                reviewed = actual_linked_review(native_export, closure, linked, linked_result, tracker)
+                reviewed = actual_linked_review(native_export, closure, linked, linked_result, tracker, runtime)
                 with (directory / 'linked-review.json').open('x') as out:
                     json.dump(reviewed, out, sort_keys=True, indent=2)
                     out.write('\n')
@@ -485,10 +536,12 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None):
     # Full source-package reports include code not installed in the builder
     # (e.g. Linux kernel code when only UAPI headers are present). They are
     # review inputs, not an assertion that all such code is installed.
-    # Every actual builder scanner finding and every still unresolved linked-source
-    # record remains a blocker; no no-DSA or severity-based suppression.
-    print(f'Debian {arch}: {findings} builder scan findings; {unresolved} unresolved linked-source records')
-    require(findings == 0 and unresolved == 0, 'Debian security review required before native admission')
+    # Every actual scanner finding, unresolved builder vendor record and still
+    # unresolved linked-source record blocks admission. Grouping cannot waive
+    # a finding, and neither no-DSA nor severity is an exclusion criterion.
+    print(f'Debian {arch}: {builder_unresolved} unresolved builder advisory groups; '
+          f'{unresolved} unresolved linked-source records')
+    require(builder_unresolved == 0 and unresolved == 0, 'Debian security review required before native admission')
 
 
 def collect_uapi(image_id):
@@ -539,6 +592,84 @@ def collect_uapi(image_id):
             'version': identity[3], 'source': identity[4], 'source_version': identity[5], 'entries': entries}
 
 
+def builder_files(stream, closure_raw, arch, role, image_id):
+    """Inspect an exact builder export; retain no package payload bytes.
+
+    Package declarations are distinct from the actual locale filesystem,
+    including generated (not package-owned) locale data and symlinks. This
+    evidence is collected for review, not itself an advisory disposition.
+    """
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image_id), 'invalid builder image identity')
+    packages, _ = identities(decode(closure_raw), arch, role)
+    names = {}
+    for key in packages:
+        names.setdefault(key[0], []).append(key)
+    declared, locale, seen = {}, {}, set()
+    total = retained = 0
+    triplet = {'amd64': 'x86_64-linux-gnu', 'arm64': 'aarch64-linux-gnu'}[arch]
+    roots = ('usr/lib/locale', 'usr/share/i18n', 'usr/share/locale/locale.alias',
+             f'usr/lib/{triplet}/gconv', 'usr/lib/gconv', 'usr/local/lib/locale')
+    ancestors = {str(parent) for root in roots for parent in PurePosixPath(root).parents}
+    ancestors.update(('lib', 'lib64'))
+
+    def safe_path(name):
+        return (0 < len(name) <= 4096 and not name.startswith('/') and
+                name == str(PurePosixPath(name)) and '..' not in PurePosixPath(name).parts and
+                all(ord(c) >= 32 and ord(c) != 127 for c in name))
+
+    def contents(tar, member, limit):
+        nonlocal retained
+        require(member.isfile() and 0 <= member.size <= limit, 'invalid builder evidence member')
+        retained += member.size
+        require(retained <= 256 * 1024 * 1024, 'builder evidence exceeds size limit')
+        with tar.extractfile(member) as payload:
+            data = payload.read(member.size + 1)
+        require(len(data) == member.size, 'truncated builder evidence member')
+        return data
+
+    with tarfile.open(fileobj=stream, mode='r|') as tar:
+        for member in tar:
+            name = member.name.removeprefix('./')
+            if name in ('', '.') and member.isdir():
+                continue
+            require(safe_path(name) and name not in seen and len(seen) < 200000 and
+                    type(member.size) is int and member.size >= 0, 'invalid or duplicate builder export member')
+            seen.add(name)
+            total += member.size
+            require(total <= 4 * 1024 * 1024 * 1024, 'builder export exceeds size limit')
+            match = re.fullmatch(r'var/lib/dpkg/info/([a-z0-9+.-]+)(?::([a-z0-9]+))?\.list', name)
+            if match:
+                package, suffix = match.groups()
+                candidates = [key for key in names.get(package, []) if suffix is None or key[1] == suffix]
+                require(len(candidates) == 1 and candidates[0] not in declared,
+                        'unexpected or duplicate installed package path list')
+                data = contents(tar, member, 8 * 1024 * 1024)
+                paths = data.decode('utf-8').splitlines()
+                require(len(paths) <= 100000 and len(set(paths)) == len(paths) and
+                        all(path == '/.' or (path.startswith('/') and safe_path(path[1:])) for path in paths),
+                        'invalid installed package path list')
+                declared[candidates[0]] = {'paths': sorted(paths), 'list_sha256': sha(data)}
+            if name in ancestors or any(name == root or name.startswith(root + '/') for root in roots):
+                row = {'mode': member.mode}
+                if member.isdir():
+                    row['type'] = 'directory'
+                elif member.issym() or member.islnk():
+                    require(0 < len(member.linkname) <= 4096 and
+                            all(ord(c) >= 32 and ord(c) != 127 for c in member.linkname),
+                            'invalid builder locale link')
+                    row.update(type='symlink' if member.issym() else 'hardlink', target=member.linkname)
+                else:
+                    data = contents(tar, member, 64 * 1024 * 1024)
+                    row.update(type='file', bytes=len(data), sha256=sha(data))
+                locale[name] = row
+    require(set(declared) == set(packages), 'builder path lists differ from authenticated closure')
+    return {'architecture': arch, 'role': role, 'image_id': image_id,
+            'closure_sha256': sha(closure_raw),
+            'package_declarations': [{'name': key[0], 'architecture': key[1], **declared[key]}
+                                     for key in sorted(declared)],
+            'locale_roots': list(roots), 'locale_entries': locale}
+
+
 def runtime_inventory(archive, image_id, application, decoder):
     """Inspect an actual local scratch container export without extracting it."""
     require(re.fullmatch(r'sha256:[0-9a-f]{64}', image_id) and archive.is_file() and
@@ -575,10 +706,25 @@ def runtime_inventory(archive, image_id, application, decoder):
     return {'image_id': image_id, 'entries': entries}
 
 
+def runtime_locale_evidence(inventory, launcher):
+    # The reviewed launcher fixes LC_ALL=C and does not inherit LOCPATH or
+    # GCONV_PATH. Verify that the actual scratch image has no system library
+    # or locale tree (including potential symlink aliases). Do not infer this
+    # from a scratch Dockerfile or requested configuration alone.
+    absent = not any(name.split('/', 1)[0] in ('usr', 'lib', 'lib64')
+                     for name in inventory['entries'])
+    return {'launcher_sha256': sha(read(launcher, 1024 * 1024)), 'locale_data_absent': absent}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
     p = commands.add_parser('uapi-files')
+    p.add_argument('image_id')
+    p = commands.add_parser('builder-files')
+    p.add_argument('closure', type=Path)
+    p.add_argument('arch', choices=('amd64', 'arm64'))
+    p.add_argument('role', choices=('native', 'go'))
     p.add_argument('image_id')
     p = commands.add_parser('runtime-files')
     p.add_argument('archive', type=Path)
@@ -601,6 +747,9 @@ def main():
     p.add_argument('arch', choices=('amd64', 'arm64'))
     p.add_argument('linked', type=Path)
     p.add_argument('--native-export', type=Path)
+    p.add_argument('--runtime-filesystem', type=Path)
+    p.add_argument('--runtime-image')
+    p.add_argument('--application', type=Path)
     p = commands.add_parser('builder-scan')
     p.add_argument('closure', type=Path)
     p.add_argument('report', type=Path)
@@ -614,11 +763,16 @@ def main():
     if args.operation == 'uapi-files':
         print(json.dumps(collect_uapi(args.image_id), sort_keys=True))
         return
+    if args.operation == 'builder-files':
+        print(json.dumps(builder_files(sys.stdin.buffer, read(args.closure, CLOSURE_LIMIT),
+                                       args.arch, args.role, args.image_id), sort_keys=True))
+        return
     if args.operation == 'runtime-files':
         print(json.dumps(runtime_inventory(args.archive, args.image_id, args.application, args.decoder), sort_keys=True))
         return
     if args.operation == 'gate':
-        gate(args.directory, args.tracker, args.arch, args.linked, args.native_export)
+        gate(args.directory, args.tracker, args.arch, args.linked, args.native_export,
+             args.runtime_filesystem, args.runtime_image, args.application)
         return
     if args.operation == 'builder-scan':
         raw = read(args.closure, CLOSURE_LIMIT)

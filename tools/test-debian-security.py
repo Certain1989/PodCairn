@@ -72,6 +72,34 @@ class Assessment(unittest.TestCase):
         with self.assertRaises(ValueError):
             security['assess'](raw, {}, record, 'amd64', 'native', rows)
 
+    def test_builder_union_retains_vendor_only_scanner_only_and_overlap(self):
+        source, version = 'fixture', '1.0-1'
+        tracker = {source: {'CVE-2000-0001': issue('open', version=version),
+                            'CVE-2000-0002': issue('open', version=version),
+                            'CVE-2000-0003': issue('resolved', version, version=version)}}
+        advisory = {'components': [{'source': source, 'version': version,
+                                    'issues': security['assess_source'](tracker, source, version)}],
+                    'unresolved': 2}
+        findings = [{'source': source, 'source_version': version, 'VulnerabilityID': ident,
+                     'PkgName': pkg, 'type': 'debian', 'InstalledVersion': version}
+                    for ident, pkg in [('CVE-2000-0001', 'one'), ('CVE-2000-0001', 'two'),
+                                       ('CVE-2000-0003', 'one'), ('CVE-2000-0004', 'one')]]
+        findings.append({'type': 'gobinary', 'PkgName': source, 'InstalledVersion': version,
+                         'VulnerabilityID': 'CVE-2000-0001'})
+        original = copy.deepcopy((advisory, findings))
+        groups = security['builder_advisory_union'](advisory, findings)
+        keyed = {(row['source'], row['id']): row for row in groups}
+        self.assertEqual(len(groups), 5)
+        self.assertEqual(sum(len(row['findings']) for row in groups), len(findings))
+        self.assertEqual(len(keyed[(source, 'CVE-2000-0001')]['findings']), 2)
+        self.assertEqual(keyed[(source, 'CVE-2000-0002')]['findings'], [])
+        self.assertEqual(keyed[(source, 'CVE-2000-0003')]['vendor']['status'], 'vendor-fixed')
+        self.assertIsNone(keyed[(source, 'CVE-2000-0004')]['vendor'])
+        self.assertIsNone(keyed[('gobinary:' + source, 'CVE-2000-0001')]['vendor'])
+        self.assertEqual((advisory, findings), original)
+        with self.assertRaisesRegex(ValueError, 'inventory mismatch'):
+            security['builder_advisory_union'](dict(advisory, unresolved=0), findings)
+
     def test_tracker_freshness_identity_and_shape(self):
         tracker = {'glibc': {'CVE-2000-0001': issue('open')}, 'gcc-14': {'CVE-2000-0002': issue('open')}}
         tracker.update({f'synthetic-{i}': {} for i in range(1000)})
@@ -146,6 +174,24 @@ class LinkedReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate linked review'):
             assess(review, evidence, report, tracker)
 
+    def test_linked_locale_review_requires_actual_absence_and_exact_launcher(self):
+        review, evidence, report, tracker = self.fixture()
+        review['issues'][0]['runtime_locale_launcher_sha256'] = 'd'*64
+        assess = security['assess_linked_review']
+        for extra in (None, {'launcher_sha256': 'd'*64, 'locale_data_absent': False},
+                      {'launcher_sha256': 'e'*64, 'locale_data_absent': True}):
+            self.assertEqual(assess(review, evidence, report, tracker, extra)['unresolved'], 2)
+        extra = {'launcher_sha256': 'd'*64, 'locale_data_absent': True}
+        self.assertEqual(assess(review, evidence, report, tracker, extra)['unresolved'], 1)
+        with tempfile.TemporaryDirectory() as work:
+            launcher = Path(work)/'launcher.go'; launcher.write_bytes(b'fixture')
+            inventory = {'entries': {'podcairn-ffmpeg': {'type': 'file'}}}
+            self.assertTrue(security['runtime_locale_evidence'](inventory, launcher)['locale_data_absent'])
+            for path in ('usr/lib/locale/locale-archive', 'lib', 'lib64', 'usr'):
+                inventory['entries'][path] = {'type': 'symlink'}
+                self.assertFalse(security['runtime_locale_evidence'](inventory, launcher)['locale_data_absent'])
+                del inventory['entries'][path]
+
     def test_source_file_identity_binds_all_linked_sources(self):
         closure = {'sources': [{'name': 'glibc', 'version': '2.41', 'files': {'glibc.dsc': {'sha256': 'a'*64, 'bytes': 1}}},
                                {'name': 'gcc-14', 'version': '14.2', 'files': {'gcc.dsc': {'sha256': 'b'*64, 'bytes': 2}}},
@@ -183,6 +229,42 @@ class ReviewEvidence(unittest.TestCase):
             for bad in (files+[str(header)], files+['/usr/include/../escape'], files+[str(base/'missing.h')]):
                 with self.assertRaises(ValueError):
                     collect(bad)
+
+    def test_builder_files_bound_to_closure_and_generated_locale_data(self):
+        image = 'sha256:' + 'b'*64
+        package = {'name': 'fixture', 'architecture': 'all', 'version': '1.0-1',
+                   'source': 'fixture', 'source_version': '1.0-1', 'sha256': 'a'*64, 'bytes': 1}
+        closure = json.dumps({'architecture': 'amd64', 'role': 'go', 'packages': [package],
+                              'sources': [{'name': 'fixture', 'version': '1.0-1'}]}).encode()
+        listing = ('var/lib/dpkg/info/fixture.list', b'/.\n/usr\n/usr/bin/fixture\n')
+        def evidence(files):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w') as archive:
+                for name, data in files:
+                    member = tarfile.TarInfo(name)
+                    if isinstance(data, str):
+                        member.type = tarfile.SYMTYPE; member.linkname = data
+                        archive.addfile(member)
+                    else:
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+            stream.seek(0)
+            return security['builder_files'](stream, closure, 'amd64', 'go', image)
+        result = evidence([listing, ('usr/lib/locale/locale-archive', b'generated'),
+                           ('usr/lib/x86_64-linux-gnu/gconv/fixture.so', b'conversion'),
+                           ('lib', 'usr/lib'), ('unrelated', b'not evidence')])
+        self.assertEqual(result['closure_sha256'], security['sha'](closure))
+        self.assertEqual(result['image_id'], image)
+        self.assertEqual(result['package_declarations'][0]['paths'], ['/.', '/usr', '/usr/bin/fixture'])
+        self.assertEqual(result['locale_entries']['usr/lib/locale/locale-archive']['sha256'],
+                         security['sha'](b'generated'))
+        self.assertEqual(result['locale_entries']['lib']['target'], 'usr/lib')
+        self.assertNotIn('unrelated', result['locale_entries'])
+        for files in ([], [listing, listing], [listing, ('var/lib/dpkg/info/other.list', b'/.\n')],
+                      [('var/lib/dpkg/info/fixture.list', b'/../escape\n')],
+                      [listing, ('../escape', b'bad')]):
+            with self.subTest(files=files), self.assertRaises(ValueError):
+                evidence(files)
 
     def test_runtime_files_are_bound_to_actual_executables(self):
         image = 'sha256:' + 'a'*64
@@ -310,6 +392,7 @@ class BuilderScan(unittest.TestCase):
                 return record
             def evidence(record, finding=False):
                 for role in ('native', 'go'):
+                    (directory/f'{role}-advisory-union.json').unlink(missing_ok=True)
                     raw, report, sbom, target, image, linked = self.fixture(role)
                     if finding and role == 'go':
                         report['Results'][0]['Vulnerabilities'] = [self.finding()]
@@ -331,7 +414,19 @@ class BuilderScan(unittest.TestCase):
             evidence(record, finding=True)
             with self.assertRaisesRegex(ValueError, 'security review'):
                 gate()
-            evidence(record)
+            # A complete clean scanner report must not mask a vendor-only
+            # unresolved advisory in a builder package outside linked libc/GCC.
+            tracker['fixture'] = {'CVE-2000-0005': issue('open', version='1:2.0~rc1-3')}
+            evidence(write_tracker())
+            with self.assertRaisesRegex(ValueError, 'security review'):
+                gate()
+            for role in ('native', 'go'):
+                union = json.loads((directory/f'{role}-advisory-union.json').read_text())
+                self.assertEqual(len(union['groups']), 1)
+                self.assertEqual(union['groups'][0]['id'], 'CVE-2000-0005')
+                self.assertEqual(union['groups'][0]['findings'], [])
+            del tracker['fixture']
+            evidence(write_tracker())
             (directory/'go.cdx.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
                 gate()
