@@ -123,7 +123,7 @@ def kms_verify(binary, bundle, key, work, env=None):
             'independent KMS signature verification', env)
 
 
-def provenance(bundle, separate, archive_name, archive_digest):
+def provenance(bundle, separate, archive_name, archive_digest, evidence=None):
     envelope = decode(bundle.read_bytes())['dsseEnvelope']
     require(envelope['payloadType'] == 'application/vnd.in-toto+json' and len(envelope['signatures']) == 1,
             'unexpected provenance envelope')
@@ -137,6 +137,13 @@ def provenance(bundle, separate, archive_name, archive_digest):
     require(build['buildType'] == 'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
             'unexpected build type')
     source = build['externalParameters']['configSource']
+    # Preserve bounded public source fields from the authenticated statement.
+    if evidence is not None:
+        observed = {'configSource': source, 'resolvedDependencies': [
+            x for x in build['resolvedDependencies'] if 'moby/buildkit' in x.get('uri', '')]}
+        serialized = json.dumps(observed, sort_keys=True, indent=2) + '\n'
+        require(len(serialized) <= 16384, 'oversize source evidence')
+        evidence.write_text(serialized)
     uri = 'https://github.com/moby/buildkit.git#refs/tags/' + VERSION
     require(source['uri'] == uri and source['digest'] == {'sha1': COMMIT} and source['path'] == 'Dockerfile',
             'unexpected provenance source')
@@ -230,15 +237,25 @@ def probe(arch, out):
         verify(policies, bad, negative=True)
         verify(policies, negative=True, subject=cosign)
         verify(policies)
-        provenance(bundle, assets['provenance.json'], archive.name, pins['tar.gz'])
-        (out / 'provenance.txt').write_text('Signed provenance and source commit verified\n')
+        # Inspect authenticated archive bytes without execution even if the
+        # stricter provenance schema check rejects admission.
+        provenance_error = None
+        try:
+            provenance(bundle, assets['provenance.json'], archive.name, pins['tar.gz'], out / 'source-observed.json')
+        except ValueError as exc:
+            provenance_error = exc
         members = inventory(archive, arch)
+        (out / 'members.json').write_text(json.dumps(members, indent=2) + '\n')
         sbom = decode(assets['sbom.json'].read_bytes())
         require(sbom['spdxVersion'].startswith('SPDX-2.') and isinstance(sbom['packages'], list)
                 and sbom['packages'], 'missing SPDX package inventory')
         for ext in assets:
             fetch(prefix + ext, work / ('refetch.' + ext), pins[ext],
                   256 * 2**20 if ext == 'tar.gz' else 4 * 2**20, env)
+        (out / 'archive-refetch.txt').write_text('All pinned release assets re-fetched and matched\n')
+        if provenance_error is not None:
+            raise provenance_error
+        (out / 'provenance.txt').write_text('Signed provenance and source commit verified\n')
         # No executable is exported, installed or invoked here. The SBOM
         # completeness and advisory reconciliation, then execution, are
         # separate mandatory qualification steps.
@@ -299,6 +316,14 @@ class Tests(unittest.TestCase):
             provenance(bundle, separate, subject, h)
             with self.assertRaisesRegex(ValueError, 'subject'):
                 provenance(bundle, separate, subject, 'b' * 64)
+            # Evidence may be captured for a mismatch, never admitted.
+            doc['predicate']['buildDefinition']['externalParameters']['configSource']['path'] = 'other'
+            separate.write_text(json.dumps(doc))
+            bundle.write_text(json.dumps({'dsseEnvelope': {'payloadType': 'application/vnd.in-toto+json',
+                'signatures': [{'sig': 'synthetic'}], 'payload': base64.b64encode(separate.read_bytes()).decode()}}))
+            with self.assertRaisesRegex(ValueError, 'unexpected provenance source'):
+                provenance(bundle, separate, subject, h, work / 'observed.json')
+            self.assertEqual(decode((work / 'observed.json').read_bytes())['configSource']['path'], 'other')
             separate.write_text('{}')
             with self.assertRaisesRegex(ValueError, 'differs'):
                 provenance(bundle, separate, subject, h)

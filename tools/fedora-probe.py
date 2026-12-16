@@ -333,6 +333,9 @@ def replay_binutils(arch, image_id, key, work, evidence):
             require(re.fullmatch(r'[a-f0-9]{64}', cid), 'invalid owned container ID')
             subprocess.run(['docker', 'rm', '-f', cid], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30)
+        # Match the full probe's cleanup: only the owned temporary root,
+        # never follow symlinks or change the runner's broader filesystem.
+        run(['sudo', 'chown', '-hR', str(work.stat().st_uid), str(root)])
 
 
 def source_payload_evidence(path, component):
