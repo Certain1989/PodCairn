@@ -1,0 +1,137 @@
+{
+  "architectures": {
+    "amd64": {
+      "config_components_sha256": "7a42e2119ec21f4a8ed7f5f5b5b665f988841a8e0b09a54df07a8319ca293684",
+      "config_mak_sha256": "a5489a77c2370ef21a65f2cacfa83f4b5f95a6b5e73144c32f61adbb7621e95b",
+      "config_sha256": "eba7bd9a8244eb21b32dfd8ab705c94aa2e032d289b8964f96341ae8effaec3f",
+      "decoder_sha256": "f27318ad7abd00cd5aa7ce9e6a13782692b7ad08a24a4c5e3456aa3ea6c46b93",
+      "ffmpeg_source_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+      "link_map_sha256": "6ed9a6650fe975ab19d1939fb7a3fc7895bb824e7a8315cef4b862b296d6df42",
+      "linked_inputs_sha256": "7c65d1c4a925fd1da7ec35dcb460d188b18c21c44a12b71baf4f2486ae660ff1",
+      "patch_sha256": "a7fc0506e9c469bd5271e4c30b2c038e1ee321215f2b619c3e9c9258ac5db144",
+      "recipe_sha256": "c48d996631bc40be6f8c25021a43d054d34dc03929512a1bdf4d50623063416d",
+      "sandbox_sha256": "4a822875c39c62e3cc07c17fd512469dbdba78d511839ecb4f21cf97514b8beb",
+      "source_files_sha256": "53e3fa3e17cebf473c016cf312a77ff2aa18f091220c179c4a02c2e0668cfb27"
+    },
+    "arm64": {
+      "config_components_sha256": "7a42e2119ec21f4a8ed7f5f5b5b665f988841a8e0b09a54df07a8319ca293684",
+      "config_mak_sha256": "6305c9857037279bc739d2d17b264f92fe45222c248fd0a0a1b17dadc6521ee7",
+      "config_sha256": "5b853830fc46291bbc237cee4ed9d6b83e6adc9fb19d7ee79c6e630e0d850a7f",
+      "decoder_sha256": "d2e84929ebb74bdacf32739b35912426af6296ad151b4b24b0a8a42dd8646049",
+      "ffmpeg_source_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+      "link_map_sha256": "b70bb69aad05616b16b6d996444d0a4269e970d66fc9635f3f9cfc8c1bb926c3",
+      "linked_inputs_sha256": "06209193af420a0f9b089ffbee7874f624dacb6fdf023878378fbfe0027668cc",
+      "patch_sha256": "a7fc0506e9c469bd5271e4c30b2c038e1ee321215f2b619c3e9c9258ac5db144",
+      "recipe_sha256": "c48d996631bc40be6f8c25021a43d054d34dc03929512a1bdf4d50623063416d",
+      "sandbox_sha256": "4a822875c39c62e3cc07c17fd512469dbdba78d511839ecb4f21cf97514b8beb",
+      "source_files_sha256": "53e3fa3e17cebf473c016cf312a77ff2aa18f091220c179c4a02c2e0668cfb27"
+    }
+  },
+  "format": 1,
+  "issues": [
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-102010",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "3e31a67fe74d7d97bec6c73583373ac76c542e5f2b32b4d3520da40e9f15d36b",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-114690",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "1b11a2dc45abfb2fda34c1bc14ddfc6f4a0da81af0413f9e64b277dfa3d72a29",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-114691",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "6e7f8ebd5a9298aa075fbfa1aadcb509cc048c7c29f456425780ef67a8b907a4",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-115455",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "cc8f56231506ddefb187470c8efbbe0519ff6d438d98faf5bbe18438f7e560fc",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-115456",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "d19400d61e658ccd3ef7df88ef1c3aabd7caefa7f29ff736720881957905640e",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-125709",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "b5b0da365671a27bedfa8fcdc9d56942d2c3116c282ba0d8a08601018e53fb6d",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "libstdc++",
+      "id": "CVE-2026-95619",
+      "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
+      "record_sha256": "cb55812ac45b5fe2406f890f22d9b521754417231cbd03c361000b4373e10d23",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
+      "affected": "posix/glob.c",
+      "id": "CVE-2010-4756",
+      "reason": "The affected glob implementation is not referenced or retained in the complete link map of the exact static executable.",
+      "record_sha256": "a2e3b8bc4d36c1fcaa4c30da0545038816967ffbd06f2a240b4fa6ea0dbf347b",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "affected": "posix/regex.c (includes regcomp.c and regexec.c)",
+      "id": "CVE-2018-20796",
+      "reason": "The affected regex compilation and execution implementation is absent from the complete link map; no regex archive member or affected symbols are referenced.",
+      "record_sha256": "64402ba3a87ab972cdc3d13a7fd077b7e0a2f8a7463714befaf3d88a3e7248c0",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "affected": "posix/regex.c (includes regcomp.c and regexec.c)",
+      "id": "CVE-2019-9192",
+      "reason": "The affected regex compilation and execution implementation is absent from the complete link map; no regex archive member or affected symbols are referenced.",
+      "record_sha256": "5908e8d3b7da705e8158f91233d0e9975c204f282042ea9fe48879aa319d1d2f",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "affected": "posix/regex.c (includes regcomp.c and regexec.c)",
+      "id": "CVE-2026-145112",
+      "reason": "The affected regex compilation and execution implementation is absent from the complete link map; no regex archive member or affected symbols are referenced.",
+      "record_sha256": "142d5161c78fcc70762827a73cebd907ba22019859e57b4806d2cb0620a20d21",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "affected": "catgets/catgets.c and open_catalog.c",
+      "id": "CVE-2026-146837",
+      "reason": "The affected message-catalogue loader is absent from the complete link map; no catopen or catalogue implementation archive members are referenced.",
+      "record_sha256": "a1bc0525983a2dfb330cf6c8654fb3d65d15bc3411748d0ebe508468ed7547b1",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "affected": "resolv/res-noaaaa.c",
+      "id": "CVE-2026-148716",
+      "reason": "The affected resolver routine is absent from the complete link map. Other resolver context objects are present and are not covered by this disposition.",
+      "record_sha256": "c4f31eae41a5c095d7f07657432837b7bdda972c913260a78a250cac2196137b",
+      "source": "glibc",
+      "version": "2.41-12+deb13u6"
+    }
+  ]
+}

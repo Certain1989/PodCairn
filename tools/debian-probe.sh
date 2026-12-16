@@ -93,6 +93,11 @@ for role in native go; do
     cid=''
     python3 -B tools/debian-inventory.py "$work/$role-builder/evidence" "$arch" "$role" "$evidence/$role-closure.json"
     if [[ "$role" == native ]]; then
+        # Actual installed header file evidence for the kernel-source review.
+        # Do not publish package payloads or infer a waiver from the name.
+        docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user 65534:65534 --entrypoint /usr/bin/python3 "$builder_id" -B - uapi-files "$builder_id" \
+            < tools/debian-security.py > "$evidence/native-uapi-files.json"
         setup_scan
         gzip -n -c "$work/tracker/debian-tracker.json" > "$evidence/debian-tracker.json.gz"
         cp "$work/tracker/retrieval.json" "$evidence/debian-tracker-retrieval.json"
@@ -132,6 +137,14 @@ cmp "$work/distributed-decoder" "$work/native/podcairn-ffmpeg"
 docker cp "$cid:/podcairn" "$work/application"
 docker cp "$cid:/licenses/ffmpeg" "$work/runtime-notices"
 diff -r "$work/native/notices" "$work/runtime-notices"
+# Record the complete actual local scratch filesystem, without publishing
+# its executable bytes. No external mounts or image-declared volumes.
+volumes=$(docker image inspect --format '{{json .Config.Volumes}}' "$expected")
+[[ "$volumes" == null || "$volumes" == '{}' ]]
+docker export --output "$work/runtime-filesystem.tar" "$cid"
+python3 -B tools/debian-security.py runtime-files "$work/runtime-filesystem.tar" "$expected" \
+    "$work/application" "$work/distributed-decoder" > "$evidence/runtime-files.json"
+rm "$work/runtime-filesystem.tar"
 docker rm "$cid" >/dev/null
 cid=''
 opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
@@ -150,6 +163,6 @@ cp "$work/trivy-before.json" "$evidence/trivy-db.json"
 # this qualification tests the actual production Dockerfile's original CLI.
 # Require a fresh complete builder scan and linked-runtime review before any
 # new Debian runtime can be admitted. Keep all evidence even on refusal.
-python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv"
+python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv" --native-export "$work/native"
 [[ $scan_failed == 0 ]]
 printf 'Native %s Debian construction, builder scans and local service-image checks passed (not distribution admission)\n' "$arch"

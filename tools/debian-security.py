@@ -12,8 +12,12 @@ import datetime as dt
 import hashlib
 from functools import lru_cache
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import os
+import stat
+import tarfile
 import re
+import runpy
 import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -329,7 +333,122 @@ def summarize_findings(findings):
             for key, rows in sorted(groups.items())]
 
 
-def gate(directory, tracker_directory, arch, linked_path):
+# Review inputs for the exact distributed static executable. A reviewed code
+# absence is not a vendor fix and never resolves a builder finding. Refresh the
+# individual review whenever source, configuration, executable, linker map or
+# the relevant advisory content changes. Current tracker freshness is enforced
+# independently by load_tracker, including on every admission attempt.
+LINKED_MATERIAL = {
+    'link_map_sha256': 'ffmpeg-link.map',
+    'linked_inputs_sha256': 'debian/linked-inputs.tsv',
+    'config_components_sha256': 'config_components.h',
+    'config_sha256': 'config.h', 'config_mak_sha256': 'config.mak',
+    'recipe_sha256': 'tools/decoder/build.sh',
+    'ffmpeg_source_sha256': 'ffmpeg-9.1.tar.xz',
+    'patch_sha256': 'tools/decoder/ffmpeg.patch',
+    'sandbox_sha256': 'tools/decoder/sandbox.h',
+
+}
+
+
+def advisory_fingerprint(item):
+    # Repository version lists change independently of the affected code. The
+    # vendor-version assessment still runs separately against the exact pins.
+    relevant = {key: value for key, value in item['releases'][SUITE].items()
+                if key != 'repositories'}
+    return sha(json.dumps({'description': item.get('description'), 'scope': item.get('scope'),
+                           'release': relevant}, sort_keys=True, separators=(',', ':'),
+                          ensure_ascii=True).encode())
+
+
+def assess_linked_review(review, evidence, linked_report, tracker):
+    """Apply only exact, individually recorded affected-code absence reviews.
+
+    This is deliberately not a generic allowlist or risk-acceptance interface.
+    Every unmatched or changed record remains unresolved. The original vendor
+    report is retained, and builder findings are assessed separately.
+    """
+    digest = lambda value: type(value) is str and re.fullmatch(r'[0-9a-f]{64}', value)
+    require(type(review) is dict and set(review) == {'format', 'architectures', 'issues'} and
+            type(review['format']) is int and review['format'] == 1 and
+            type(review['architectures']) is dict and set(review['architectures']) == {'amd64', 'arm64'} and
+            type(review['issues']) is list and 0 < len(review['issues']) <= 256,
+            'invalid linked review schema')
+    fields = {'decoder_sha256', 'source_files_sha256', *LINKED_MATERIAL}
+    for value in review['architectures'].values():
+        require(type(value) is dict and set(value) == fields and all(digest(x) for x in value.values()),
+                'invalid reviewed native evidence identity')
+    arch = linked_report['architecture']
+    require(arch in review['architectures'] and linked_report['scope'] == 'linked-runtime' and
+            type(evidence) is dict and set(evidence) == fields and all(digest(x) for x in evidence.values()) and
+            linked_report['linked_inputs_sha256'] == evidence['linked_inputs_sha256'],
+            'invalid actual native review identity')
+    reviewed = {}
+    for row in review['issues']:
+        require(type(row) is dict and set(row) == {'source', 'version', 'id', 'record_sha256', 'affected', 'reason'} and
+                NAME.fullmatch(row['source']) and VERSION.fullmatch(row['version']) and ISSUE.fullmatch(row['id']) and
+                digest(row['record_sha256']) and all(type(row[key]) is str and 0 < len(row[key]) <= 2048
+                for key in ('affected', 'reason')), 'invalid individual linked review')
+        key = (row['source'], row['version'], row['id'])
+        require(key not in reviewed, 'duplicate linked review')
+        reviewed[key] = row
+    matches = evidence == review['architectures'][arch]
+    results = []
+    for component in linked_report['components']:
+        source, version = component['source'], component['version']
+        for issue in component['issues']:
+            if issue['status'] != 'unresolved':
+                continue
+            ident = issue['id']
+            row = reviewed.get((source, version, ident))
+            current = tracker.get(source, {}).get(ident, {})
+            item = {'source': source, 'version': version, 'id': ident,
+                    'status': 'unresolved', 'reason': 'no matching affected-code absence review'}
+            if row and matches and type(current.get('releases', {}).get(SUITE)) is dict and \
+                    current['releases'][SUITE].get('status') == 'open' and \
+                    advisory_fingerprint(current) == row['record_sha256']:
+                item.update(status='affected-code-absent', reason=row['reason'],
+                            affected=row['affected'], record_sha256=row['record_sha256'])
+            results.append(item)
+    require(len(results) == linked_report['unresolved'], 'linked review inventory mismatch')
+    return {'architecture': arch, 'evidence': evidence, 'tracker': linked_report['tracker'],
+            'reviewed_identity_matches': matches, 'issues': results,
+            'unresolved': sum(row['status'] == 'unresolved' for row in results)}
+
+
+def linked_source_files_digest(closure, report):
+    selected = {(row['source'], row['version']) for row in report['components']}
+    files = [{'name': row['name'], 'version': row['version'], 'files': row['files']}
+             for row in closure['sources'] if (row['name'], row['version']) in selected]
+    require({(row['name'], row['version']) for row in files} == selected and len(files) == len(selected),
+            'missing linked source file identities')
+    return sha(json.dumps(sorted(files, key=lambda row: (row['name'], row['version'])),
+                          sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode())
+
+
+def actual_linked_review(export, closure, linked, linked_report, tracker):
+    """Bind the review to the actual verified binary and corresponding material."""
+    root = Path(__file__).resolve().parent
+    review = decode(read(root / 'debian-linked-review.json', 64 * 1024))
+    material = export / 'corresponding-source'
+    data = read(export / 'podcairn-ffmpeg', 32 * 1024 * 1024)
+    proof = runpy.run_path(str(root / 'debian-proof.py'))
+    arch = linked_report['architecture']
+    proof['static_pie'](data, arch)
+    decoder_digest = sha(data)
+    closure = decode(closure)
+    proof['verify_material'](material, closure, linked, arch, decoder_digest)
+    evidence = {'decoder_sha256': decoder_digest,
+                'source_files_sha256': linked_source_files_digest(closure, linked_report)}
+    for key, path in LINKED_MATERIAL.items():
+        # verify_material already checked the complete exact source inventory,
+        # file types, authenticated source hashes and checked recipe bytes.
+        with (material / path).open('rb') as stream:
+            evidence[key] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    return assess_linked_review(review, evidence, linked_report, tracker)
+
+
+def gate(directory, tracker_directory, arch, linked_path, native_export=None):
     tracker, record = load_tracker(tracker_directory)
     linked = read(linked_path, CLOSURE_LIMIT).decode('ascii')
     findings = 0
@@ -356,18 +475,116 @@ def gate(directory, tracker_directory, arch, linked_path):
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
             require(linked_result == assess(closure, tracker, record, arch, role, linked), 'linked runtime advisory evidence mismatch')
             unresolved = linked_result['unresolved']
+            if native_export is not None:
+                reviewed = actual_linked_review(native_export, closure, linked, linked_result, tracker)
+                with (directory / 'linked-review.json').open('x') as out:
+                    json.dump(reviewed, out, sort_keys=True, indent=2)
+                    out.write('\n')
+                unresolved = reviewed['unresolved']
+                print(f"Debian {arch}: {linked_result['unresolved'] - unresolved} exact linked affected-code absence reviews matched")
     # Full source-package reports include code not installed in the builder
     # (e.g. Linux kernel code when only UAPI headers are present). They are
     # review inputs, not an assertion that all such code is installed.
-    # Every actual builder scanner finding and every unresolved linked-source
+    # Every actual builder scanner finding and every still unresolved linked-source
     # record remains a blocker; no no-DSA or severity-based suppression.
     print(f'Debian {arch}: {findings} builder scan findings; {unresolved} unresolved linked-source records')
     require(findings == 0 and unresolved == 0, 'Debian security review required before native admission')
 
 
+def collect_uapi(image_id):
+    """Record actual installed UAPI package paths in the read-only native builder.
+
+    This is evidence for an individual kernel-source review, not a package
+    name-based vulnerability exclusion. No package bytes are exported.
+    """
+    require(re.fullmatch(r'sha256:[0-9a-f]{64}', image_id), 'invalid UAPI builder identity')
+    package = 'linux-libc-dev'
+    identity = subprocess.check_output(['dpkg-query', '-W', '-f=${db:Status-Abbrev}\t${Package}\t${Architecture}\t${Version}\t${source:Package}\t${source:Version}\n', package], timeout=15).decode('ascii').strip('\n').split('\t')
+    require(len(identity) == 6 and identity[0] == 'ii ' and identity[1] == package and
+            NAME.fullmatch(identity[2]) and VERSION.fullmatch(identity[3]) and identity[4] == 'linux' and
+            VERSION.fullmatch(identity[5]), 'invalid installed UAPI package identity')
+    paths = subprocess.check_output(['dpkg-query', '-L', package], timeout=15).decode('ascii').splitlines()
+    require(0 < len(paths) <= 10000 and len(set(paths)) == len(paths), 'invalid UAPI package path inventory')
+    entries = []
+    size = 0
+    for path in sorted(paths):
+        require(path == '/.' or (path.startswith('/') and path == str(PurePosixPath(path)) and
+                '..' not in PurePosixPath(path).parts and re.fullmatch(r'/[A-Za-z0-9_+./-]+', path)),
+                'unexpected UAPI package path')
+        try:
+            metadata = os.lstat(path)
+        except FileNotFoundError:
+            # Slim images may intentionally omit dpkg-declared documentation.
+            # Retain this observation; never treat a missing header as normal.
+            require(path.startswith('/usr/share/doc/'), 'installed UAPI header path missing')
+            entries.append({'path': path, 'type': 'missing'})
+            continue
+        entry = {'path': path, 'mode': stat.S_IMODE(metadata.st_mode)}
+        if stat.S_ISDIR(metadata.st_mode):
+            entry['type'] = 'directory'
+        elif stat.S_ISLNK(metadata.st_mode):
+            target = os.readlink(path)
+            require(re.fullmatch(r'[A-Za-z0-9_+./-]{1,1024}', target), 'unexpected UAPI symlink')
+            entry.update(type='symlink', target=target)
+        else:
+            require(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= 16 * 1024 * 1024,
+                    'unexpected UAPI file type or size')
+            size += metadata.st_size
+            require(size <= 128 * 1024 * 1024, 'UAPI file inventory exceeds size limit')
+            with open(path, 'rb') as stream:
+                entry.update(type='file', bytes=metadata.st_size,
+                             sha256=hashlib.file_digest(stream, 'sha256').hexdigest())
+        entries.append(entry)
+    return {'image_id': image_id, 'package': identity[1], 'architecture': identity[2],
+            'version': identity[3], 'source': identity[4], 'source_version': identity[5], 'entries': entries}
+
+
+def runtime_inventory(archive, image_id, application, decoder):
+    """Inspect an actual local scratch container export without extracting it."""
+    require(re.fullmatch(r'sha256:[0-9a-f]{64}', image_id) and archive.is_file() and
+            not archive.is_symlink() and 0 < archive.stat().st_size <= 128 * 1024 * 1024,
+            'invalid runtime filesystem export')
+    entries = {}
+    with tarfile.open(archive, mode='r:') as tar:
+        for member in tar:
+            name = member.name.removeprefix('./')
+            if name in ('', '.') and member.isdir():
+                continue
+            require(0 < len(entries) + 1 <= 512 and name == str(PurePosixPath(name)) and
+                    not name.startswith('/') and '..' not in PurePosixPath(name).parts and
+                    re.fullmatch(r'[A-Za-z0-9_+./-]{1,1024}', name) and name not in entries,
+                    'invalid or duplicate runtime filesystem member')
+            row = {'mode': member.mode}
+            if member.isdir():
+                row['type'] = 'directory'
+            elif member.issym():
+                require(re.fullmatch(r'[A-Za-z0-9_+./-]{1,1024}', member.linkname), 'invalid runtime symlink')
+                row.update(type='symlink', target=member.linkname)
+            else:
+                require(member.isfile() and 0 <= member.size <= 64 * 1024 * 1024,
+                        'unexpected runtime filesystem member type or size')
+                with tar.extractfile(member) as stream:
+                    data = stream.read(member.size + 1)
+                require(len(data) == member.size, 'truncated runtime filesystem member')
+                row.update(type='file', bytes=member.size, sha256=sha(data))
+            entries[name] = row
+    for name, path in (('podcairn', application), ('podcairn-ffmpeg', decoder)):
+        require(entries.get(name, {}).get('type') == 'file' and
+                entries[name]['sha256'] == sha(read(path, 64 * 1024 * 1024)),
+                'runtime filesystem differs from inspected executable')
+    return {'image_id': image_id, 'entries': entries}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
+    p = commands.add_parser('uapi-files')
+    p.add_argument('image_id')
+    p = commands.add_parser('runtime-files')
+    p.add_argument('archive', type=Path)
+    p.add_argument('image_id')
+    p.add_argument('application', type=Path)
+    p.add_argument('decoder', type=Path)
     f = commands.add_parser('fetch')
     f.add_argument('destination', type=Path)
     for command in ('report', 'require-clean'):
@@ -383,6 +600,7 @@ def main():
     p.add_argument('tracker', type=Path)
     p.add_argument('arch', choices=('amd64', 'arm64'))
     p.add_argument('linked', type=Path)
+    p.add_argument('--native-export', type=Path)
     p = commands.add_parser('builder-scan')
     p.add_argument('closure', type=Path)
     p.add_argument('report', type=Path)
@@ -393,8 +611,14 @@ def main():
     p.add_argument('image_id')
     p.add_argument('output', type=Path)
     args = parser.parse_args()
+    if args.operation == 'uapi-files':
+        print(json.dumps(collect_uapi(args.image_id), sort_keys=True))
+        return
+    if args.operation == 'runtime-files':
+        print(json.dumps(runtime_inventory(args.archive, args.image_id, args.application, args.decoder), sort_keys=True))
+        return
     if args.operation == 'gate':
-        gate(args.directory, args.tracker, args.arch, args.linked)
+        gate(args.directory, args.tracker, args.arch, args.linked, args.native_export)
         return
     if args.operation == 'builder-scan':
         raw = read(args.closure, CLOSURE_LIMIT)

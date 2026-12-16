@@ -3,11 +3,14 @@
 """Synthetic vendor evidence, with the real dpkg version comparator."""
 import copy
 import datetime as dt
+import io
 import json
+import tarfile
 from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 security = runpy.run_path(str(Path(__file__).with_name('debian-security.py')))
 
@@ -94,6 +97,116 @@ class Assessment(unittest.TestCase):
             security['decode'](b'{"a":1,"a":2}')
         with self.assertRaises(ValueError):
             security['validate_tracker']({'glibc': {}, 'gcc-14': {}})
+
+
+class LinkedReview(unittest.TestCase):
+    def fixture(self):
+        source, version, ident = 'glibc', '2.41-12+deb13u6', 'CVE-2000-0001'
+        record = issue('open', nodsa='Minor issue', urgency='unimportant')
+        record['description'] = 'Synthetic affected implementation'
+        tracker = {source: {ident: record, 'CVE-2000-0002': issue('open')}}
+        evidence = {key: 'a'*64 for key in ('decoder_sha256', 'source_files_sha256', *security['LINKED_MATERIAL'])}
+        review = {'format': 1, 'architectures': {'amd64': dict(evidence),
+                  'arm64': {key: 'b'*64 for key in evidence}}, 'issues': [{'source': source, 'version': version,
+                  'id': ident, 'record_sha256': security['advisory_fingerprint'](record),
+                  'affected': 'synthetic component', 'reason': 'synthetic exact build proof'}]}
+        report = {'architecture': 'amd64', 'scope': 'linked-runtime', 'tracker': {'synthetic': True},
+                  'linked_inputs_sha256': evidence['linked_inputs_sha256'], 'unresolved': 2,
+                  'components': [{'source': source, 'version': version,
+                                  'issues': security['assess_source'](tracker, source, version)}]}
+        return review, evidence, report, tracker
+
+    def test_exact_review_retains_all_unmatched_records(self):
+        review, evidence, report, tracker = self.fixture()
+        original = copy.deepcopy(report)
+        assess = security['assess_linked_review']
+        result = assess(review, evidence, report, tracker)
+        self.assertEqual(result['unresolved'], 1)
+        self.assertEqual([x['status'] for x in result['issues']], ['affected-code-absent', 'unresolved'])
+        self.assertEqual(report, original)  # vendor status not rewritten
+        for key in ('decoder_sha256', 'link_map_sha256', 'config_sha256', 'source_files_sha256',
+                    'config_components_sha256', 'config_mak_sha256', 'recipe_sha256', 'patch_sha256'):
+            with self.subTest(key=key):
+                changed = dict(evidence, **{key: 'c'*64})
+                self.assertEqual(assess(review, changed, report, tracker)['unresolved'], 2)
+        changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2000-0001']['description'] += ' new scope'
+        self.assertEqual(assess(review, evidence, report, changed)['unresolved'], 2)
+        changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2000-0001']['releases']['trixie']['status'] = 'undetermined'
+        self.assertEqual(assess(review, evidence, report, changed)['unresolved'], 2)
+        changed = copy.deepcopy(report)
+        changed['components'][0]['version'] = '2.41-12+deb13u7'
+        self.assertEqual(assess(review, evidence, changed, tracker)['unresolved'], 2)
+        changed = dict(report, architecture='arm64')
+        self.assertEqual(assess(review, evidence, changed, tracker)['unresolved'], 2)
+        with self.assertRaisesRegex(ValueError, 'actual native review identity'):
+            assess(review, dict(evidence, linked_inputs_sha256='c'*64), report, tracker)
+        review['issues'].append(dict(review['issues'][0]))
+        with self.assertRaisesRegex(ValueError, 'duplicate linked review'):
+            assess(review, evidence, report, tracker)
+
+    def test_source_file_identity_binds_all_linked_sources(self):
+        closure = {'sources': [{'name': 'glibc', 'version': '2.41', 'files': {'glibc.dsc': {'sha256': 'a'*64, 'bytes': 1}}},
+                               {'name': 'gcc-14', 'version': '14.2', 'files': {'gcc.dsc': {'sha256': 'b'*64, 'bytes': 2}}},
+                               {'name': 'fixture', 'version': '1', 'files': {'other': {'sha256': 'c'*64, 'bytes': 3}}}]}
+        report = {'components': [{'source': 'glibc', 'version': '2.41'}, {'source': 'gcc-14', 'version': '14.2'}]}
+        digest = security['linked_source_files_digest']
+        original = digest(closure, report)
+        changed = copy.deepcopy(closure); changed['sources'][2]['files']['other']['bytes'] = 10
+        self.assertEqual(digest(changed, report), original)
+        changed = copy.deepcopy(closure); changed['sources'][0]['files']['glibc.dsc']['sha256'] = 'd'*64
+        self.assertNotEqual(digest(changed, report), original)
+        with self.assertRaisesRegex(ValueError, 'missing linked source'):
+            digest({'sources': closure['sources'][1:]}, report)
+
+
+class ReviewEvidence(unittest.TestCase):
+    def test_uapi_inventory_includes_files_links_and_missing_docs(self):
+        image = 'sha256:' + 'a'*64
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            header = base/'uapi.h'; header.write_bytes(b'header')
+            link = base/'asm.h'; link.symlink_to(header.name)
+            missing = '/usr/share/doc/podcairn-synthetic-linux-fixture/missing'
+            identity = b'ii \tlinux-libc-dev\tall\t6.12.121-1\tlinux\t6.12.121-1\n'
+            files = [str(base), str(header), str(link), missing]
+            def collect(paths):
+                with patch.object(security['subprocess'], 'check_output', side_effect=[identity, ('\n'.join(paths)+'\n').encode()]):
+                    return security['collect_uapi'](image)
+            result = collect(files)
+            self.assertEqual(result['version'], '6.12.121-1')
+            rows = {r['path']: r for r in result['entries']}
+            self.assertEqual(rows[str(header)]['sha256'], security['sha'](b'header'))
+            self.assertEqual(rows[str(link)]['target'], 'uapi.h')
+            self.assertEqual(rows[missing]['type'], 'missing')
+            for bad in (files+[str(header)], files+['/usr/include/../escape'], files+[str(base/'missing.h')]):
+                with self.assertRaises(ValueError):
+                    collect(bad)
+
+    def test_runtime_files_are_bound_to_actual_executables(self):
+        image = 'sha256:' + 'a'*64
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            application = base/'app'; application.write_bytes(b'application')
+            decoder = base/'decoder'; decoder.write_bytes(b'decoder')
+            archive = base/'image.tar'
+            def write(extra=()):
+                with tarfile.open(archive, 'w:') as tar:
+                    for name, data in [('podcairn', application.read_bytes()), ('podcairn-ffmpeg', decoder.read_bytes()), *extra]:
+                        member = tarfile.TarInfo(name); member.size = len(data)
+                        tar.addfile(member, io.BytesIO(data))
+            write()
+            result = security['runtime_inventory'](archive, image, application, decoder)
+            self.assertEqual(result['image_id'], image)
+            self.assertEqual(result['entries']['podcairn-ffmpeg']['sha256'], security['sha'](b'decoder'))
+            decoder.write_bytes(b'wrong decoder')
+            with self.assertRaisesRegex(ValueError, 'differs from inspected executable'):
+                security['runtime_inventory'](archive, image, application, decoder)
+            for extra in ((('podcairn', b'duplicate'),), (('../escape', b'bad'),), (('/absolute', b'bad'),)):
+                write(extra)
+                with self.assertRaises(ValueError):
+                    security['runtime_inventory'](archive, image, application, decoder)
 
 
 class BuilderScan(unittest.TestCase):

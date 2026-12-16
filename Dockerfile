@@ -7,9 +7,14 @@ ARG DEBIAN_GO_BASE=scratch
 ARG APPLICATION_BUILDER=builder-base
 # Native Debian snapshot builder. The caller supplies the architecture-specific
 # image digest and rendered frozen inputs; an absent input fails closed.
-FROM ${DEBIAN_BASE} AS debian-trust
-FROM ${DEBIAN_GO_BASE} AS debian-builder
-COPY --from=debian-trust /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
+# Only the pinned official SDK is needed from the Go image. Keep the actual
+# build environment on the same slim Debian base as the native C compiler.
+# Pure-Go builds use the authenticated Go module proxy, never VCS tooling.
+FROM ${DEBIAN_GO_BASE} AS debian-sdk
+FROM ${DEBIAN_BASE} AS debian-builder
+COPY --from=debian-sdk /usr/local/go/ /usr/local/go/
+ENV GOPATH=/go PATH=/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN cp /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
 COPY --from=debian-inputs /snapshot.sources /inrelease.sha256 /keyring.sha256 /inputs/
 COPY tools/debian-provision.sh /debian-provision.sh
 RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch go /inputs /provision

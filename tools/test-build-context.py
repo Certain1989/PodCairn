@@ -132,6 +132,13 @@ class Context(unittest.TestCase):
                     for source in line.split()[1:-1]:
                         self.assertTrue(admitted(source), source)
                         self.assertTrue((ROOT / source).is_file(), source)
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("FROM ${DEBIAN_GO_BASE} AS debian-sdk\nFROM ${DEBIAN_BASE} AS debian-builder\n", dockerfile)
+        self.assertIn("COPY --from=debian-sdk /usr/local/go/ /usr/local/go/\n", dockerfile)
+        self.assertNotIn("FROM ${DEBIAN_GO_BASE} AS debian-builder", dockerfile)
+        self.assertEqual([line for line in dockerfile.splitlines() if line.startswith("COPY --from=debian-sdk ")],
+                         ["COPY --from=debian-sdk /usr/local/go/ /usr/local/go/"])
+        self.assertIn("GOVCS=*:off", dockerfile)
         native = (ROOT / "tools/decoder/Dockerfile.native").read_text()
         self.assertIn("/decoder --static-pie", native)
         self.assertIn("FROM scratch AS debian-decoder-artifacts", native)
