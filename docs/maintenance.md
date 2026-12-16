@@ -183,7 +183,10 @@ rebuilding the executables. Native source and advisory receipts and per-platform
 FFmpeg source packages are bound to the exact decoder and OCI identity alongside
 the existing runtime and builder SBOMs. Temporary CI binary artifacts are
 admitted only after same-attempt source transfer and verification, with actual
-source expiry checked to outlive the binary retention. Scheduled maintenance
+source expiry checked before and after each binary upload, with at least one
+hour of additional source availability. Native OCI, test-decoder and combined
+candidate artifacts have seven-day retention, compared with 35 days for the
+common source bundle and ten days for separate FFmpeg packages. Scheduled maintenance
 monitors FFmpeg releases, advisories and decoder builder package version drift;
 these are triage signals rather than proof of reachability or absence of defects.
 If registry publication partially succeeds, inspect the existing tag and recover

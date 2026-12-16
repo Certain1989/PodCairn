@@ -295,7 +295,7 @@ def put(tar, name, data):
 
 
 def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None,
-            evidence=None, layout=None):
+            evidence=None, layout=None, load_tag="podcairn:candidate"):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -462,6 +462,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         layout.update(entries=entries, outer=outer, descriptors=index["manifests"])
     print("verified image index", expected, "revision", revision)
     if output:
+        require(re.fullmatch(r"podcairn:(?:candidate|qualification-[a-z0-9]{8})", load_tag), "invalid local load tag")
         _, config_digest, config_raw, layers = images[arch]
         config_name = config_digest[7:] + ".json"
         names = [f"layer-{i}.tar" for i in range(len(layers))]
@@ -470,7 +471,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
             for name, data in zip(names, layers, strict=True):
                 put(tar, name, data)
             put(tar, "manifest.json", json.dumps([{
-                "Config": config_name, "RepoTags": ["podcairn:candidate"], "Layers": names
+                "Config": config_name, "RepoTags": [load_tag], "Layers": names
             }]).encode())
         print("expected loaded config", config_digest)
     return images
@@ -505,8 +506,10 @@ def main():
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
+    p.add_argument("--load-tag", default="podcairn:candidate")
     p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
+    require(a.docker_tar or a.load_tag == "podcairn:candidate", "load tag requires docker tar output")
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
             "expected public HTTPS origin without credentials")
@@ -516,7 +519,7 @@ def main():
         materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
     else:
         inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar,
-                origin=a.origin, native=a.native)
+                origin=a.origin, native=a.native, load_tag=a.load_tag)
 
 
 if __name__ == "__main__":

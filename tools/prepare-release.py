@@ -13,8 +13,8 @@ import re
 import subprocess
 import sys
 import zipfile
+import stat
 import runpy
-import shutil
 import tempfile
 
 REPO = "Certain1989/PodCairn"
@@ -29,16 +29,16 @@ CORE_JOBS = {"classify", "source-check", "source-security", "check", "candidate"
              *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
              *(f"image-smoke {platform}" for platform in PLATFORMS)}
 JOBS = CORE_JOBS | NATIVE_JOBS
-LIMIT = 128 * 1024 * 1024
-SOURCE_LIMIT = 321 * 1024 * 1024
-SOURCE_MEMBERS = {"native-runtime-source.tar": SOURCE_LIMIT, "native-advisories.json": 128 * 1024,
-                  "native-source-record.json": 128 * 1024}
-FFMPEG_INPUT_MEMBERS = {
-    "ffmpeg-inputs/ffmpeg-9.1.tar.xz": (64 * 1024 * 1024, "ffmpeg-9.1.tar.xz"),
-    "ffmpeg-inputs/ffmpeg-9.1.tar.xz.asc": (1024 * 1024, "ffmpeg-9.1.tar.xz.asc"),
-    "ffmpeg-inputs/ffmpeg-devel.asc": (1024 * 1024, "ffmpeg-devel.asc"),
+SKIPPED_MATRIX_FAMILIES = {
+    "race": RACE_JOBS,
+    "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
+    "qualification": NATIVE_JOBS,
+    "image-smoke": {f"image-smoke {platform}" for platform in PLATFORMS},
 }
-SOURCE_ARTIFACT_LIMIT = SOURCE_LIMIT + sum(limit for limit, _ in FFMPEG_INPUT_MEMBERS.values()) + 2 * 1024 * 1024
+LIMIT = 128 * 1024 * 1024
+SOURCE_ARTIFACT = runpy.run_path(str(Path(__file__).with_name("decoder") / "source-artifact.py"))
+SOURCE_MEMBERS = SOURCE_ARTIFACT["specification"]()
+SOURCE_ARTIFACT_LIMIT = sum(cap for cap, _ in SOURCE_MEMBERS.values())
 
 
 class PreflightError(ValueError):
@@ -125,26 +125,14 @@ def job_inventory(payload, revision, run, attempt, *, weekly=False):
     require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
     actual = set(names) - {"maintenance-incident"}
-    accepted = (JOBS,)
+    expected = JOBS
     if weekly:
-        weekly_groups = set()
-        renamed = (CORE_JOBS - {"classify", "check"}) | {"classify-security", "check"}
-        for race in (RACE_JOBS, {"race"}):
-            for filesystem in ({"filesystem (ext4)", "filesystem (xfs)"}, {"filesystem"}):
-                for native in (NATIVE_JOBS, {"qualification"}):
-                    weekly_groups.add(frozenset((renamed - RACE_JOBS - {"filesystem (ext4)", "filesystem (xfs)"})
-                                                | native | race | filesystem))
-        accepted = tuple(weekly_groups)
-    if weekly:
-        weekly_actual = frozenset(actual)
-        require(len(names) == len(set(names)) and weekly_actual in accepted,
-                "missing or duplicate weekly qualification job; use a fresh complete Validate dispatch")
-    else:
-        require(len(names) == len(set(names)) and actual in accepted,
-        "missing or duplicate qualification job; use a fresh complete Validate dispatch")
-    race_names = {name for name in names if name.startswith("race (")}
-    require(race_names == RACE_JOBS or weekly and "race" in names and not race_names,
-            "race qualification inventory changed")
+        expected = (JOBS - {"classify"}) | {"classify-security"}
+        for marker, members in SKIPPED_MATRIX_FAMILIES.items():
+            if marker in actual:
+                expected = (expected - members) | {marker}
+    require(len(names) == len(set(names)) and actual == expected,
+            "missing, unexpected or duplicate qualification job; use a fresh complete Validate dispatch")
     return {j["name"]: j for j in jobs}
 
 
@@ -214,24 +202,15 @@ def validate_weekly_active_attempt(record, payload, revision, run, attempt, repo
     require(check.get("status") == "in_progress" and check.get("conclusion") is None,
             "weekly aggregate job is not executing in this attempt")
     successful = {"classify-security", "source-security"}
-    matrix_members = NATIVE_JOBS | RACE_JOBS | {"filesystem (ext4)", "filesystem (xfs)"}
-    skipped = (CORE_JOBS | NATIVE_JOBS) - matrix_members - {"classify", "source-security", "check"}
+    # Inventory validation already requires exactly one representation of each
+    # skipped matrix family, including a collapsed job-level skip.
+    skipped = set(jobs) - successful - {"check", "maintenance-incident"}
     for name in successful:
         require(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "success",
                 "weekly required job is not successful: " + name)
     for name in skipped:
         require(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "skipped",
                 "unexpected weekly job result: " + name)
-    for marker, members in (("qualification", NATIVE_JOBS), ("race", RACE_JOBS),
-                            ("filesystem", {"filesystem (ext4)", "filesystem (xfs)"})):
-        if marker in jobs:
-            require(not (members & jobs.keys()) and jobs[marker].get("status") == "completed"
-                    and jobs[marker].get("conclusion") == "skipped", "unexpected weekly matrix family")
-        else:
-            require(all(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "skipped"
-                        for name in members), "unexpected weekly matrix job result")
-    require(jobs["deep"].get("status") == "completed" and jobs["deep"].get("conclusion") == "skipped",
-            "weekly deep qualification must be skipped")
     fresh_successes(jobs, successful, timestamp(record.get("run_started_at")),
                     timestamp(check.get("started_at")))
 
@@ -291,10 +270,17 @@ def extract_members(zpath, metadata, members):
     with zipfile.ZipFile(zpath) as z:
         entries = z.infolist()
         require(len(entries) == len(members) and {e.filename for e in entries} == set(members), "unexpected artifact ZIP contents")
-        require(all(0 < e.file_size <= members[e.filename][0] and not e.is_dir() for e in entries), "invalid artifact member size")
+        require(all(0 < e.file_size <= members[e.filename][0] and not e.is_dir()
+                    and stat.S_IFMT(e.external_attr >> 16) in (0, stat.S_IFREG)
+                    for e in entries), "invalid or nonregular artifact member")
         for entry in entries:
             with z.open(entry) as src, members[entry.filename][1].open("xb") as dst:
-                shutil.copyfileobj(src, dst, length=256 * 1024)  # CRC checked; no path extraction
+                size = 0
+                while chunk := src.read(256 * 1024):
+                    size += len(chunk)
+                    require(size <= entry.file_size, "artifact expanded beyond declared member size")
+                    dst.write(chunk)
+                require(size == entry.file_size, "artifact member size mismatch")
 
 
 def extract(zpath, metadata, member, cap, target):
@@ -314,8 +300,28 @@ def verify_prepared(work, revision, run, attempt, index, archive):
             "candidate inspection evidence changed")
     subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "check", str(work / "scans"),
                     str(work / "inspection.txt"), revision, index, archive], check=True, timeout=120)
-    subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(work / "scans"),
-                    str(work / "inspection.txt")], check=True, timeout=120)
+    # Reconstruct the verified SBOM exports and compare the actual files that
+    # will be staged, not just the original CI bundle from which they came.
+    sbom = runpy.run_path(str(Path(__file__).with_name("release-sbom.py")))
+    with tempfile.TemporaryDirectory() as temporary:
+        verified = Path(temporary) / "sboms"
+        sbom["check"](work / "scans", work / "inspection.txt", verified)
+        staged = work / "sboms"
+        require(staged.is_dir() and not staged.is_symlink()
+                and {p.name for p in staged.iterdir()} == {p.name for p in verified.iterdir()},
+                "prepared SBOM inventory changed")
+        for path in verified.iterdir():
+            target = staged / path.name
+            require(target.is_file() and not target.is_symlink() and target.stat().st_size == path.stat().st_size
+                    and target.read_bytes() == path.read_bytes(), "prepared SBOM evidence changed")
+        # Re-evaluate the exact native advisory dispositions against the retained
+        # source package and runtime source, in addition to metadata admission.
+        for arch in ("amd64", "arm64"):
+            identity = sbom["identity"](work / "scans" / f"{arch}.json", work / "inspection.txt", arch)
+            require((identity["run_id"], identity["run_attempt"]) == (run, attempt), "receipt attempt changed")
+            sbom["native"].check_platform_record(json.loads((verified / f"{arch}-native-evidence.json").read_bytes()), identity,
+                source_package=work / "sources" / f"ffmpeg-{arch}-source.tar.gz",
+                runtime_source_dir=work / "sources" / "runtime")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "verify-binding", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
 
@@ -379,10 +385,10 @@ def main(args):
         with zpath.open("xb") as f:
             subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=300)
         if member is None:
-            members = {name: (limit, runtime / name) for name, limit in SOURCE_MEMBERS.items()}
-            members.update({name: (limit, ffmpeg_inputs / target)
-                            for name, (limit, target) in FFMPEG_INPUT_MEMBERS.items()})
+            (ffmpeg_inputs / "native-notices").mkdir(mode=0o700)
+            members = SOURCE_ARTIFACT["destinations"](runtime, ffmpeg_inputs, SOURCE_MEMBERS)
             extract_members(zpath, a, members)
+            SOURCE_ARTIFACT["verify_tree"](runtime, ffmpeg_inputs, SOURCE_MEMBERS)
         else:
             extract(zpath, a, "ffmpeg-source.tar.gz", cap, sources / member)
         zpath.unlink()

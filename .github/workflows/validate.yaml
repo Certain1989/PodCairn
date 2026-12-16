@@ -276,6 +276,7 @@ jobs:
           python3 -B tools/decoder/native-security.py "$work/material" "$evidence/runtime/native-advisories.json" \
             --ffmpeg-source "$ffmpeg_source/ffmpeg-9.1.tar.xz"
           python3 -B tools/decoder/native-evidence.py record-source "$evidence/runtime"
+          python3 -B tools/decoder/source-artifact.py "$evidence"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
@@ -631,6 +632,8 @@ jobs:
           python3 -B tools/test-build-context.py
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
+          python3 -B tools/test-release-preparation.py
+          python3 -B tools/decoder/test-build-local.py
           python3 -B tools/test-qualification-mode.py
           python3 -B tools/test-check-documentation.py
           python3 -B tools/test-generate-media-fixtures.py
@@ -679,6 +682,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Confirm actual candidate source retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINARY_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-recipient both candidate-oci "$BINARY_ARTIFACT_ID"
 
   image-smoke:
     needs: [classify, candidate]
@@ -1228,15 +1236,29 @@ jobs:
             python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/native-qualified/test-decoder" "$RUNNER_TEMP/native-test-decoder"
           fi
           revision=$(git rev-parse HEAD)
-          printf '### Corresponding source for %s CI artifacts\n\nThe matching native source and qualification receipts are retained for 35 days. The separate FFmpeg source copy follows its own artifact retention.\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Corresponding source for %s CI artifacts\n\nNative OCI and test-decoder artifacts are retained for seven days; common runtime source for 35 days and separate FFmpeg source for ten days. Actual expiry is verified after binary upload.\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: native-oci-upload
         with:
           name: native-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-qualified/native/
           if-no-files-found: error
-          retention-days: 35
+          retention-days: 7
           compression-level: 0
+      - name: Confirm actual native OCI source retention
+        env:
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+          BINARY_ARTIFACT_ID: ${{ steps.native-oci-upload.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-recipient "$ARCH" native-oci "$BINARY_ARTIFACT_ID"
+      - name: Recheck source retention before test decoder distribution
+        if: matrix.arch == 'amd64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-retention amd64 "$SOURCE_ARTIFACT_ID"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: test-decoder-upload
         if: matrix.arch == 'amd64'
         with:
           name: test-decoder-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
@@ -1244,6 +1266,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Confirm actual test decoder source retention
+        if: matrix.arch == 'amd64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINARY_ARTIFACT_ID: ${{ steps.test-decoder-upload.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-recipient amd64 test-decoder "$BINARY_ARTIFACT_ID"
 
 
   maintenance-incident:

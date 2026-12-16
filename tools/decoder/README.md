@@ -65,7 +65,11 @@ anew; platform manifests, attestations, configs and layers are retained.
 The source-only artifact is uploaded before executable artifacts. Each native
 FFmpeg source package is uploaded and read back before its native OCI artifact
 is uploaded. Artifact downloads check GitHub's digest. The candidate repeats
-the source-retention check before uploading the application candidate. These
+the source-retention check before uploading the application candidate. Native OCI,
+test-decoder and combined candidate artifacts have seven-day retention; the
+common source bundle has 35 days and separate FFmpeg packages ten days. The
+service checks actual source expiry before and after each binary upload, with
+at least one hour of additional source availability. These
 short-lived Actions artifacts qualify one workflow run; they are not separate decoder
 registry publications or durable source distribution.
 
@@ -97,9 +101,12 @@ GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off go build -o ./pod
 
 On a native Linux Docker / Buildx host, the local image task downloads the
 pinned signed FFmpeg inputs, runs the same native qualification script, and
-loads a new local image tag. It refuses to overwrite an existing target tag.
-This is useful for development but does not replace exact-head hosted CI
-qualification or release evidence.
+loads a new local image tag. It refuses an existing target or the reserved
+`podcairn:candidate` tag, uses a disposable loading tag, and tests by immutable
+image ID. Cleanup checks the temporary tag still points to that ID. Do not
+run competing Docker tag operations against the same target during the build.
+Local mode does not require Actions identity and emits no promotable receipt.
+It does not replace exact-head hosted CI qualification or release evidence.
 
 The native `decoder-artifacts` Dockerfile target compiles on its target
 architecture. It uses the pinned Alpine / Go builder base, checks compiler APK

@@ -9,25 +9,15 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 command -v docker >/dev/null
-for image in podcairn:candidate "$1"; do
-    if docker image inspect "$image" >/dev/null 2>&1; then
-        echo "image already exists; refusing to overwrite: $image" >&2
-        exit 1
-    fi
-done
-source=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-local-source.XXXXXXXX")
-output=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-local-output.XXXXXXXX")
-rmdir "$output"
-loaded=0
-cleanup() {
-    if [[ "$loaded" == 1 ]]; then docker image rm podcairn:candidate >/dev/null || true; fi
-    rm -rf -- "$source" "$output"
-}
-trap cleanup EXIT
-bash tools/decoder/fetch-source.sh "$source"
-loaded=1
-PODCAIRN_KEEP_IMAGE=1 bash tools/decoder/qualify-native.sh "$output" "$source"
-docker tag podcairn:candidate "$1"
-docker image rm podcairn:candidate >/dev/null
-loaded=0
-printf 'Built and qualified local image %s\n' "$1"
+[[ "$1" != podcairn:candidate ]] || { echo 'reserved image tag' >&2; exit 1; }
+if docker image inspect "$1" >/dev/null 2>&1; then
+    echo "image already exists; refusing to overwrite: $1" >&2
+    exit 1
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-local.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+bash tools/decoder/fetch-source.sh "$work/source"
+bash tools/decoder/qualify-native.sh "$work/output" "$work/source" "$1"
+printf 'Built and qualified local image %s (not a CI release candidate)\n' "$1"

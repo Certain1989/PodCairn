@@ -167,6 +167,76 @@ class Admission(unittest.TestCase):
                 p.validate_weekly_active_attempt(record, {"jobs": changed, "total_count": len(changed)},
                                                  REV, "123", "1", p.REPO_ID)
 
+    def test_weekly_aggregate_matrix_inventory(self):
+        from itertools import product
+        record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
+        env = dict(CTX, EXPECTED_REVISION=REV, GITHUB_RUN_ID="123",
+                   GITHUB_EVENT_NAME="schedule", GITHUB_EVENT_SCHEDULE="17 5 * * 1")
+        # Independent expected job names, not the validator's matrix mapping.
+        families = {"race": {f"race ({i})" for i in range(race.SHARD_COUNT)},
+                    "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
+                    "qualification": {"qualification (ubuntu-24.04, amd64)",
+                                      "qualification (ubuntu-24.04-arm, arm64)"},
+                    "image-smoke": {"image-smoke (ubuntu-24.04, amd64)",
+                                    "image-smoke (ubuntu-24.04-arm, arm64)"}}
+        base = {"classify-security", "source-security", "source-check", "check",
+                "candidate", "deep", "race-compile"}
+
+        def inventory(names):
+            return [{"name": name, "id": i + 1, "run_id": 123,
+                     "run_attempt": 1, "head_sha": REV,
+                     "status": "in_progress" if name == "check" else "completed",
+                     "conclusion": None if name == "check" else
+                         "success" if name in {"classify-security", "source-security"} else "skipped",
+                     "started_at": "2026-01-01T10:03:00Z" if name == "check" else
+                         "2026-01-01T10:01:00Z",
+                     "completed_at": None if name == "check" else "2026-01-01T10:02:00Z"}
+                    for i, name in enumerate(sorted(names))]
+
+        def admit(jobs, rec=record):
+            with patch.object(p, "api", return_value=rec), \
+                    patch.object(p, "paginated", return_value={"jobs": jobs, "total_count": len(jobs)}):
+                p.check_attempt(env)
+
+        for collapsed in product((False, True), repeat=4):
+            names = base.copy()
+            for (marker, members), collapse in zip(families.items(), collapsed):
+                names |= {marker} if collapse else members
+            with self.subTest(collapsed=collapsed):
+                jobs = inventory(names)
+                admit(jobs)
+                # Neither weekly route is release admission, even with a
+                # successful completed run and aggregate.
+                completed = [dict(job, status="completed", conclusion="success")
+                             if job["name"] == "check" else job for job in jobs]
+                with self.assertRaises(p.PreflightError):
+                    p.validate_jobs({"jobs": completed, "total_count": len(completed)},
+                                    REV, "123", "1", dict(RUN, event="schedule"), release=True)
+                for marker, members in families.items():
+                    mixed = names | members | {marker}
+                    with self.assertRaises(p.PreflightError):
+                        admit(inventory(mixed))
+                for name in names - {"check"}:
+                    with self.assertRaises(p.PreflightError):
+                        admit(inventory(names - {name}))
+                for name in names - {"check", "classify-security", "source-security"}:
+                    for conclusion in ("success", "failure", "cancelled"):
+                        with self.assertRaises(p.PreflightError):
+                            admit([dict(job, conclusion=conclusion) if job["name"] == name else job
+                                   for job in jobs])
+                for fields in ({"run_attempt": 2}, {"head_sha": "0" * 40},
+                               {"conclusion": "failure"}, {"conclusion": "cancelled"},
+                               {"started_at": "2025-12-31T23:59:00Z"}):
+                    with self.assertRaises(p.PreflightError):
+                        admit([dict(job, **fields) if job["name"] == "source-security" else job
+                               for job in jobs])
+                with self.assertRaises(p.PreflightError):
+                    admit(jobs + [dict(jobs[0], id=999)])
+                with self.assertRaises(p.PreflightError):
+                    admit(inventory(names | {"unexpected"}))
+                with self.assertRaises(p.PreflightError):
+                    admit(jobs, dict(record, run_attempt=2))
+
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         indices = list(range(race.SHARD_COUNT))

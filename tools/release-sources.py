@@ -78,10 +78,11 @@ def verify_binding(work, revision, run, attempt, index, archive):
             and value.get('attempt') == attempt and value.get('index') == index
             and value.get('archive_sha256') == archive,
             'release source binding identity changed')
-    native.check_source(sources / 'runtime', revision, run, attempt)
+    common = native.check_source(sources / 'runtime', revision, run, attempt)
     for arch in native.handoff.ARCHES:
         evidence = native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
-        decoder = evidence['producer']['decoder_sha256']
+        require(evidence['runtime_source'] == common, 'release source does not match native platform evidence')
+        decoder = native.handoff.check_receipt(evidence['producer'], arch, revision, run, attempt)['decoder_sha256']
         require(native.handoff.check_source(sources / f'ffmpeg-{arch}-source.tar.gz', decoder, arch)
                 == evidence['producer']['source_sha256'], 'FFmpeg source differs from native producer receipt')
     expected_assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
@@ -99,55 +100,71 @@ class SourceArtifactPending(SourceVerificationError):
     """An expected upload is not yet visible in the service inventory."""
 
 
-def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id=None):
+BINARY_RETENTION = dt.timedelta(days=7)
+SOURCE_MARGIN = dt.timedelta(hours=1)
+
+
+def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id=None, recipient=None):
     native.handoff.context(revision, run, attempt)
-    require(arches and set(arches) <= set(native.handoff.ARCHES), 'invalid native source architecture')
+    require(arches and len(arches) == len(set(arches)) and set(arches) <= set(native.handoff.ARCHES),
+            'invalid native source architecture')
     require(artifact_id is None or len(arches) == 1 and re.fullmatch(r'[1-9][0-9]*', artifact_id),
             'invalid source upload ID')
     records = payload['artifacts']
     total = payload['total_count']
     require(type(records) is list and type(total) is int and 0 <= total <= 100
             and len(records) <= 100, 'invalid CI artifact inventory')
-    # Concurrent producers may finish uploads between the service's count and
-    # list queries. Admission still requires a complete, coherent snapshot.
-    # Validate any present expected records before retrying an incomplete list.
-    incomplete = total != len(records)
-    names = {f'native-source-{revision}-{attempt}',
-             *(f'native-ffmpeg-source-{arch}-{revision}-{attempt}' for arch in arches)}
-    missing = False
-    for name in sorted(names):
+    require(all(type(row.get('id')) is int and row['id'] > 0 for row in records)
+            and len({row['id'] for row in records}) == len(records), 'invalid or duplicate CI artifact ID')
+    names = {f'native-source-{revision}-{attempt}': None,
+             **{f'native-ffmpeg-source-{arch}-{revision}-{attempt}': artifact_id for arch in arches}}
+    recipient_name = None
+    if recipient is not None:
+        kind, upload_id = recipient
+        require(re.fullmatch(r'[1-9][0-9]*', upload_id), 'invalid binary upload ID')
+        if kind == 'candidate-oci' and set(arches) == set(native.handoff.ARCHES):
+            recipient_name = f'{kind}-{revision}-{attempt}'
+        elif len(arches) == 1 and (kind == 'native-oci' or kind == 'test-decoder' and arches == ('amd64',)):
+            recipient_name = f'{kind}-{arches[0]}-{revision}-{attempt}'
+        else:
+            raise SourceVerificationError('invalid binary recipient')
+        names[recipient_name] = upload_id
+    expiries = {}
+    for name, upload_id in names.items():
         matches = [a for a in records if a['name'] == name]
         if not matches:
-            missing = True
             continue
-        require(len(matches) == 1, 'ambiguous CI corresponding source')
+        require(len(matches) == 1, 'ambiguous CI corresponding source or recipient')
         item = matches[0]
-        if artifact_id is not None and name.startswith('native-ffmpeg-source-'):
-            require(type(item['id']) is int and item['id'] == int(artifact_id), 'incorrect CI source upload ID')
+        if upload_id is not None:
+            require(item['id'] == int(upload_id), 'incorrect CI upload ID')
         origin = item['workflow_run']
         require(origin['id'] == int(run) and origin['repository_id'] == 1476064868
                 and origin['head_sha'] == revision and item['expired'] is False
                 and isinstance(item['digest'], str)
-                and re.fullmatch(r'sha256:[a-f0-9]{64}', item['digest']), 'incorrect CI source artifact identity')
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', item['digest']), 'incorrect CI artifact identity')
         expires = dt.datetime.fromisoformat(item['expires_at'])
-        # Seven-day binary retention plus an hour for the bounded remaining
-        # job. Verify actual service metadata rather than requested retention.
-        require(expires >= now + dt.timedelta(days=7, hours=1), 'CI source expires before binary retention')
-    if incomplete:
+        require(expires.tzinfo is not None and expires > now, 'CI artifact expired or invalid expiry')
+        expiries[name] = expires
+    # Reject known unsafe source lifetimes even during inventory convergence.
+    deadline = (now + BINARY_RETENTION if recipient_name is None else expiries.get(recipient_name, now)) + SOURCE_MARGIN
+    require(all(expiry >= deadline for name, expiry in expiries.items() if name != recipient_name),
+            'CI source expires before binary retention plus margin')
+    if total != len(records):
         raise SourceArtifactPending('incomplete CI artifact inventory')
-    if missing:
-        raise SourceArtifactPending('missing CI corresponding source')
-    print('Corresponding source artifacts exist and outlive seven-day CI binaries')
+    if expiries.keys() != names.keys():
+        raise SourceArtifactPending('missing CI corresponding source or recipient')
+    print('Exact CI corresponding source outlives ' + ('actual binary recipient' if recipient_name else 'planned seven-day binary retention'))
 
 
-def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep):
+def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep, *, recipient=None):
     # Immediately after a successful upload, the artifact inventory may lag.
     # Retry only absence or a bounded inconsistent inventory, never an
     # identity, expiry, digest or API failure.
     for i in range(6):
         try:
             check_ci_retention(fetch(), revision, run, attempt, arches,
-                               dt.datetime.now(dt.timezone.utc), artifact_id)
+                               dt.datetime.now(dt.timezone.utc), artifact_id, recipient)
             return
         except SourceArtifactPending:
             if i == 5:
@@ -155,7 +172,7 @@ def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, 
             sleep(5)
 
 
-def ci_retention(arch, artifact_id=None):
+def ci_retention(arch, artifact_id=None, *, recipient=None):
     require(os.environ['GITHUB_REPOSITORY'] == REPO and os.environ['GITHUB_REPOSITORY_ID'] == '1476064868',
             'incorrect CI repository')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
@@ -165,7 +182,8 @@ def ci_retention(arch, artifact_id=None):
         return json.loads(subprocess.check_output(['gh', 'api', '--hostname', 'github.com',
             f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30))
 
-    await_ci_retention(fetch, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,), artifact_id)
+    await_ci_retention(fetch, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,),
+                       artifact_id, recipient=recipient)
 
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
@@ -226,6 +244,9 @@ if __name__ == '__main__':
             verify_binding(Path(args[0]), *args[1:])
         elif mode == 'ci-retention':
             ci_retention(*args)
+        elif mode == 'ci-recipient':
+            arch, kind, upload_id = args
+            ci_retention(arch, recipient=(kind, upload_id))
         elif mode == 'public':
             tag, directory = args
             public_sources(tag, Path(directory))

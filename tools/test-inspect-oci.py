@@ -253,6 +253,20 @@ class Inspection(unittest.TestCase):
             self.assertEqual(oci.digest(tar.extractfile(manifest["Layers"][0]).read()),
                              json.loads(images["arm64"][2])["rootfs"]["diff_ids"][0])
 
+    def test_disposable_load_tag_does_not_change_config(self):
+        index = archive(self.path, self.root)
+        target = self.root / "platform.tar"
+        images = oci.inspect(self.path, index, REV, self.root, "amd64", target, origin=ORIGIN,
+                             load_tag="podcairn:qualification-1234abcd")
+        with tarfile.open(target) as tar:
+            manifest = json.load(tar.extractfile("manifest.json"))[0]
+            self.assertEqual(manifest["RepoTags"], ["podcairn:qualification-1234abcd"])
+            self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["amd64"][1])
+        with self.assertRaisesRegex(ValueError, "invalid local load tag"):
+            oci.inspect(self.path, index, REV, self.root, "amd64", self.root / "bad.tar", origin=ORIGIN,
+                        load_tag="example:foreign")
+        self.assertFalse((self.root / "bad.tar").exists())
+
     def test_materialized_layout_preserves_wrapper_and_blob_bytes(self):
         index = archive(self.path, self.root)
         target = self.root / "layout"
