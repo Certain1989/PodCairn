@@ -10,9 +10,12 @@ import shutil
 from pathlib import Path
 import runpy
 import struct
+import tarfile
+import gzip
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 proof = runpy.run_path(str(Path(__file__).with_name('debian-proof.py')))
 
@@ -143,6 +146,74 @@ chmod +x "$3/configure"
                     (replacement/name).write_bytes(files[name])
 
 
+class SourceArchive(unittest.TestCase):
+    def test_large_source_roundtrip_and_bounds(self):
+        archive = proof['ARCHIVE']
+        oci = proof['OCI']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); material = root / 'material'; material.mkdir()
+            name = 'debian/sources/gcc-14_14.2.0.orig.tar.gz'
+            path = material / name; path.parent.mkdir(parents=True)
+            # Synthetic data exercises the real expanded size boundary of the
+            # 94,299,633-byte GCC source; no upstream bytes or compiler needed.
+            size = 94_299_633
+            with path.open('xb') as data:
+                data.truncate(size)
+            limits = {name: size}
+            package = root / 'source.tar.gz'
+            archive['pack'](material, package, limits, proof['SOURCE_LIMIT'], proof['SOURCE_EXPANDED_LIMIT'])
+            target = root / 'restored'
+            digest = archive['restore'](package, target, limits, proof['SOURCE_LIMIT'],
+                proof['SOURCE_EXPANDED_LIMIT'], oci['checked_members'], oci['member_metadata'])
+            with package.open('rb') as data:
+                self.assertEqual(digest, hashlib.file_digest(data, 'sha256').hexdigest())
+            self.assertEqual((target / name).stat().st_size, size)
+            with path.open('rb') as a, (target / name).open('rb') as b:
+                self.assertEqual(hashlib.file_digest(a, 'sha256').digest(), hashlib.file_digest(b, 'sha256').digest())
+            with self.assertRaisesRegex(ValueError, 'source stream'):
+                with archive['decoded'](package, proof['SOURCE_LIMIT'], 64 * 1024 * 1024):
+                    self.fail('accepted oversized decompression')
+            with self.assertRaisesRegex(ValueError, 'expanded decoder source'):
+                archive['pack'](material, root / 'too-small.tar.gz', limits, proof['SOURCE_LIMIT'], 64 * 1024 * 1024)
+
+    def test_archive_inventory_and_hidden_suffix_refusals(self):
+        archive = proof['ARCHIVE']; oci = proof['OCI']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); material = root / 'material'; material.mkdir()
+            (material / 'source').write_bytes(b'synthetic')
+            limits = {'source': 128}
+            def read(package):
+                return archive['consume'](package, limits, 64 * 1024, 64 * 1024,
+                    oci['checked_members'], oci['member_metadata'], lambda name, data, size: data.read(size))
+            package = root / 'source.tar.gz'
+            archive['pack'](material, package, limits, 64 * 1024, 64 * 1024)
+            original = package.read_bytes(); read(package)
+            repeat = root / 'repeat.tar.gz'
+            archive['pack'](material, repeat, limits, 64 * 1024, 64 * 1024)
+            self.assertEqual(original, repeat.read_bytes())
+            with self.assertRaises(FileExistsError):
+                archive['pack'](material, package, limits, 64 * 1024, 64 * 1024)
+            self.assertEqual(package.read_bytes(), original)
+            for bad in (original + b'extra', original + gzip.compress(b''), original[:-1]):
+                package.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    read(package)
+            # A syntactically valid tar must still have only exact ordinary
+            # members, no extended metadata, duplicate, link or unsafe name.
+            for names in (['source', 'extra'], ['source', 'source'], ['../source'], ['source/../source']):
+                raw = io.BytesIO()
+                with tarfile.open(fileobj=raw, mode='w:', format=tarfile.USTAR_FORMAT) as tar:
+                    for name in names:
+                        info = tarfile.TarInfo(name); info.size = 9; info.mode = 0o644
+                        tar.addfile(info, io.BytesIO(b'synthetic'))
+                package.write_bytes(gzip.compress(raw.getvalue()))
+                with self.subTest(names=names), self.assertRaises(ValueError):
+                    read(package)
+            (material / 'extra').symlink_to('source')
+            with self.assertRaises(ValueError):
+                archive['pack'](material, root / 'linked.tar.gz', limits, 64 * 1024, 64 * 1024)
+
+
 class LinkedSources(unittest.TestCase):
     def setUp(self):
         self.inputs = [('libc.a', 'libc6-dev', 'glibc'), ('rcrt1.o', 'libc6-dev', 'glibc'),
@@ -220,6 +291,31 @@ class LinkedSources(unittest.TestCase):
             def verify():
                 proof['verify_recipient_material'](material, self.closure, self.rows, linked, 'amd64')
             verify()
+            # Complete source package, including generated build evidence and
+            # nested exact source files, round-trips through the shared writer.
+            synthetic = b'synthetic upstream'
+            pins = {name: hashlib.sha256(synthetic).hexdigest() for name in proof['VERIFY']['SOURCE']}
+            for name in pins:
+                (material / name).write_bytes(synthetic)
+            digest = 'b' * 64
+            (material / 'binary-sha256').write_text(digest + '  podcairn-ffmpeg\n')
+            (material / 'configure-arguments').write_text('\n'.join((
+                '--cc=cc', '--ld=cc', '--enable-pic', '--disable-iconv',
+                '--extra-ldflags=-static-pie -Wl,-z,relro,-z,now,-Map=ffmpeg-link.map')) + '\n')
+            (material / 'config.h').write_text(''.join(f'#define CONFIG_{flag} 0\n'
+                for flag in ('GPL', 'NONFREE', 'VERSION3', 'NETWORK', 'ICONV')))
+            (material / 'config_components.h').write_text('#define CONFIG_FD_PROTOCOL 1\n#define CONFIG_NULL_MUXER 1\n')
+            (material / 'configure-summary').write_text('License: LGPL version 2.1 or later\n')
+            (material / 'ffmpeg-link.map').write_text(self.map)
+            for name in ('elf-inventory', 'compiler-version', 'linker-version', 'config.mak'):
+                (material / name).write_bytes(b'synthetic build evidence')
+            with patch.dict(proof['VERIFY']['SOURCE'], pins, clear=True):
+                limits = proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)
+                proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits)
+                (material / 'unreviewed').write_text('synthetic unexpected file')
+                with self.assertRaises(ValueError):
+                    proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)
+                (material / 'unreviewed').unlink()
             for path in (debian/'snapshot.sources', debian/'package-closure.json',
                          sources/'glibc.dsc', material/'tools/decoder/relink-glibc.sh'):
                 data = path.read_bytes(); path.write_bytes(data+b'changed')

@@ -13,6 +13,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 VERIFY = runpy.run_path(str(ROOT / 'decoder' / 'verify-artifacts.py'))
+ARCHIVE = runpy.run_path(str(ROOT / 'decoder' / 'source-archive.py'))
+OCI = runpy.run_path(str(ROOT / 'inspect-oci.py'))
+# Measured GCC/glibc and FFmpeg source closure is approximately 125 MiB.
+# No automatic budget growth; future material changes require review.
+SOURCE_LIMIT = 256 * 1024 * 1024
+SOURCE_FILE_LIMIT = 128 * 1024 * 1024
+SOURCE_EXPANDED_LIMIT = 272 * 1024 * 1024
 require = VERIFY['require']
 regular = VERIFY['regular']
 
@@ -134,6 +141,31 @@ def verify_relink(export, closure, arch):
     print('recipient-decoder:', VERIFY['sha'](data), 'bytes=' + str(len(data)))
 
 
+def source_members(closure, rows, sources):
+    expected = set(VERIFY['SOURCE']) | {'LICENSE', 'configure-arguments', 'configure-summary',
+        'binary-sha256', 'config.h', 'config_components.h', 'ffmpeg-link.map', 'elf-inventory',
+        'compiler-version', 'linker-version', 'config.mak', 'debian/package-closure.json',
+        'debian/linked-inputs.tsv', 'debian/snapshot.json', 'debian/snapshot.sources',
+        'debian/inrelease.sha256', 'debian/keyring.sha256'}
+    expected |= {'tools/' + name for name in ('debian-inputs.py', 'debian-inventory.py',
+        'debian-provision.sh', 'debian-link-inputs.sh', 'debian-source-material.sh')}
+    expected |= {'tools/decoder/' + name for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h',
+        'relink-glibc.sh', 'RECIPIENT-REBUILD.md')}
+    expected |= {'debian/package-notices/' + row.split('\t')[2].split(':')[0] + '.copyright'
+                 for row in rows.splitlines()}
+    expected |= {'debian/licenses/' + name for name in ('GPL-2', 'GPL-3', 'LGPL-2.1', 'LGPL-3')}
+    limits = {name: VERIFY['MAX_FILE'] for name in expected}
+    for component in closure['sources']:
+        if (component['name'], component['version']) in sources:
+            for name, metadata in component['files'].items():
+                path = 'debian/sources/' + name
+                require(path not in limits and ARCHIVE['valid_name'](path) and
+                        '/' not in name and type(metadata['bytes']) is int and
+                        0 < metadata['bytes'] <= SOURCE_FILE_LIMIT, 'invalid linked source member')
+                limits[path] = metadata['bytes']
+    return limits
+
+
 def verify_recipient_material(material, closure, rows, sources, arch):
     debian = material / 'debian'
     require(directory_entries(debian) == {'package-closure.json', 'linked-inputs.tsv', 'package-notices',
@@ -173,13 +205,8 @@ def verify_recipient_material(material, closure, rows, sources, arch):
     verify_sources(debian / 'sources', closure, sources)
 
 
-def verify(export, closure, arch):
-    for name in ('podcairn-ffmpeg', 'sandbox-test', 'descriptor-test'):
-        data = regular(export / name)
-        static_pie(data, arch)
-        print(name, 'sha256=' + VERIFY['sha'](data), 'bytes=' + str(len(data)))
-    material = export / 'material'
-    expected_binary = VERIFY['sha'](regular(export / 'podcairn-ffmpeg')) + '  podcairn-ffmpeg\n'
+def verify_material(material, closure, rows, arch, decoder_digest):
+    expected_binary = decoder_digest + '  podcairn-ffmpeg\n'
     require(regular(material / 'binary-sha256').decode('ascii') == expected_binary, 'build material decoder digest mismatch')
     for name, digest in VERIFY['SOURCE'].items():
         require(VERIFY['sha'](regular(material / name)) == digest, 'build material source digest mismatch')
@@ -195,7 +222,42 @@ def verify(export, closure, arch):
                 'unexpected decoder protocol or muxer')
     require('License: LGPL version 2.1 or later' in regular(material / 'configure-summary').decode().splitlines(),
             'unexpected decoder licence')
+    linker_map = regular(material / 'ffmpeg-link.map').decode()
+    sources = linked_sources(rows, closure, linker_map, arch)
+    limits = source_members(closure, rows, sources)
+    ARCHIVE['files'](material, limits)
+    verify_recipient_material(material, closure, rows, sources, arch)
+    return limits
+
+
+def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limits):
+    # Exercise exactly the retained source form, including the much larger GCC
+    # source file, without another compiler build or publishing a proof binary.
+    with tempfile.TemporaryDirectory(prefix='podcairn-source-') as tmp:
+        root = Path(tmp)
+        package = root / 'ffmpeg-source.tar.gz'
+        ARCHIVE['pack'](material, package, limits, SOURCE_LIMIT, SOURCE_EXPANDED_LIMIT)
+        staged = root / 'source'
+        digest = ARCHIVE['restore'](package, staged, limits, SOURCE_LIMIT, SOURCE_EXPANDED_LIMIT,
+                                   OCI['checked_members'], OCI['member_metadata'])
+        require(verify_material(staged, closure, rows, arch, decoder_digest) == limits,
+                'corresponding source archive differs from producer inventory')
+        for name in sorted(limits):
+            with (material / name).open('rb') as original, (staged / name).open('rb') as restored:
+                require(hashlib.file_digest(original, 'sha256').digest() == hashlib.file_digest(restored, 'sha256').digest(),
+                        'corresponding source archive changed member bytes')
+        print('verified corresponding source archive:', digest, 'bytes=' + str(package.stat().st_size))
+
+
+def verify(export, closure, arch):
+    for name in ('podcairn-ffmpeg', 'sandbox-test', 'descriptor-test'):
+        data = regular(export / name)
+        static_pie(data, arch)
+        print(name, 'sha256=' + VERIFY['sha'](data), 'bytes=' + str(len(data)))
+    material = export / 'material'
+    digest = VERIFY['sha'](regular(export / 'podcairn-ffmpeg'))
     rows = regular(export / 'linked-inputs.tsv').decode()
+    limits = verify_material(material, closure, rows, arch, digest)
     linker_map = regular(material / 'ffmpeg-link.map').decode()
     sources = linked_sources(rows, closure, linker_map, arch)
     for row in rows.splitlines():
@@ -209,7 +271,7 @@ def verify(export, closure, arch):
             print('runtime-member-reference:', archive, member)
     for source, version in sources:
         print('linked source:', source, version)
-    verify_recipient_material(material, closure, rows, sources, arch)
+    verify_source_roundtrip(material, closure, rows, arch, digest, limits)
     # Full maps remain local to the proof; do not admit these bytes as
     # distributed corresponding source or recipient relink material.
 

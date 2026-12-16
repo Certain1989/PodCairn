@@ -25,6 +25,7 @@ def module(name, path):
 
 oci = module('oci', HERE.parent / 'inspect-oci.py')
 verify = module('decoder_verify', HERE / 'verify-artifacts.py')
+source_archive = module('source_archive', HERE / 'source-archive.py')
 ARCHES = ('amd64', 'arm64')
 FIELDS = {'revision', 'run', 'attempt', 'arch', 'index', 'archive_sha256', 'decoder_sha256', 'builder_fingerprint', 'source_sha256'}
 MAX_SOURCE = 32 * 1024 * 1024
@@ -70,48 +71,32 @@ def receipt(directory, arch, revision, run, attempt):
     return check_receipt(oci.decode(file_bytes(directory / 'native.json', 4096)), arch, revision, run, attempt)
 
 
-def source_package(export, dest):
-    # Native export was verified before this function. Do not copy test binaries,
-    # compiler logs, environment or worktree content into the source attachment.
-    source = export / 'corresponding-source'
-    with tarfile.open(dest, 'x:gz', format=tarfile.USTAR_FORMAT) as tar:
-        for path in sorted(source.rglob('*')):
-            if path.is_dir() and not path.is_symlink():
-                continue
-            data = file_bytes(path, verify.MAX_FILE)
-            name = path.relative_to(source).as_posix()
-            info = tarfile.TarInfo(name)
-            info.mode = 0o644
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    require(dest.stat().st_size <= MAX_SOURCE, 'oversize decoder source package')
-
-
-def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False, include_contents=False):
-    # Validate the exact pinned source and recipe inside the package and bind it
-    # to the binary. Never extract paths from a downloaded archive.
-    raw = file_bytes(path, MAX_SOURCE)
+def source_members():
     expected = set(verify.SOURCE) | {'LICENSE', 'configure-arguments', 'configure-summary',
         'binary-sha256', 'config.h', 'config_components.h', 'ffmpeg-link.map', 'elf-inventory',
         'compiler-version', 'linker-version', 'config.mak', 'installed-apks', 'native-inputs'}
     expected |= {'tools/decoder/' + name for name in verify.RECIPE}
     expected |= set(verify.BUILDER_RECIPE)
+    return {name: verify.MAX_FILE for name in expected}
+
+
+def source_package(export, dest):
+    # Native export was verified before this function. Do not copy test binaries,
+    # compiler logs, environment or worktree content into the source attachment.
+    source_archive.pack(export / 'corresponding-source', dest, source_members(),
+                        MAX_SOURCE, 64 * 1024 * 1024)
+
+
+def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False, include_contents=False):
+    # Verify the exact archive once, with bounded decompression and a strict
+    # member inventory. Never extract paths from a downloaded archive.
     files = {}
-    total = 0
-    decoder = zlib.decompressobj(wbits=31)
-    decoded = decoder.decompress(raw, 64 * 1024 * 1024 + 1)
-    require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
-            and len(decoded) <= 64 * 1024 * 1024, 'invalid or oversized decoder source stream')
-    with tarfile.open(fileobj=io.BytesIO(decoded), mode='r:') as tar:
-        for name, member in oci.checked_members(tar):
-            require(member.isfile() and member.name in expected and member.name not in files
-                    and not member.pax_headers and not member.linkname and member.mode == 0o644
-                    and 0 < member.size <= verify.MAX_FILE, 'unexpected decoder source member')
-            total += member.size
-            require(total <= 64 * 1024 * 1024, 'oversize expanded decoder source')
-            oci.member_metadata(member, 0o644)
-            files[name] = tar.extractfile(member).read()
-    require(set(files) == expected, 'incomplete decoder source package')
+    def visit(name, stream, size):
+        data = stream.read(size + 1)
+        require(len(data) == size, 'truncated decoder source member')
+        files[name] = data
+    digest = source_archive.consume(path, source_members(), MAX_SOURCE, 64 * 1024 * 1024,
+                                    oci.checked_members, oci.member_metadata, visit)
     for name, pin in verify.SOURCE.items():
         require(hashlib.sha256(files[name]).hexdigest() == pin, 'decoder upstream source mismatch')
     for name in verify.RECIPE:
@@ -125,7 +110,6 @@ def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=Fal
         ('config.h', 'config_components.h', 'configure-summary', 'installed-apks')}
         | {'apks.lock': files['tools/decoder/apks.lock']}, arch)
     verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
-    digest = hashlib.sha256(raw).hexdigest()
     if include_contents:
         return digest, files
     if include_members:
