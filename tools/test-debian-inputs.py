@@ -151,26 +151,23 @@ pathlib.Path(args[args.index('--output')+1]).write_text(args[-1].split('/')[-2])
             docker.write_text(r'''#!/usr/bin/env python3
 import pathlib, sys
 args = sys.argv[1:]
+if args[:2] == ['image', 'inspect']:
+    sys.exit(1) # no pre-existing local image
 with pathlib.Path(__file__).with_name('calls').open('a') as out:
     out.write(args[1] + '\n')
 assert args[0] == 'buildx'
 if args[1] == 'build':
     assert args[args.index('--secret')+1] == 'id=snapshot-ca,src=/etc/ssl/certs/ca-certificates.crt'
-    assert set(p.name for p in pathlib.Path(args[-1]).iterdir()) == {
-        'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'native-base', 'go-base', 'debian-provision.sh', 'debian-link-inputs.sh', 'proof', 'source'}
-    recipe = sys.stdin.read()
-    assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch' in recipe
-    assert 'RUN --network=none bash /debian-provision.sh install' in recipe
-    assert 'COPY --from=ca' not in recipe and 'ca-certificates.crt' not in recipe
-    assert 'COPY --from=builder /provision/evidence/ /evidence/' in recipe
-    assert 'RUN --network=none sh tools/decoder/build.sh' in recipe and '/decoder --static-pie' in recipe
-    assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh source native' in recipe
-    assert 'RUN --network=none bash tools/debian-source-material.sh' in recipe
-    assert 'RUN --network=none bash /decoder/corresponding-source/tools/decoder/relink-glibc.sh /decoder/corresponding-source /decoder/corresponding-source/debian/sources /relink' in recipe
-    assert '--target' in args and args[args.index('--target')+1] == 'proof-export'
-    assert '--push' not in args and '--load' not in args
-    assert set(p.name for p in (pathlib.Path(args[-1])/'source').iterdir()) == {
-        'ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'}
+    contexts = [args[i+1] for i, arg in enumerate(args) if arg == '--build-context']
+    frozen = pathlib.Path(next(c.split('=', 1)[1] for c in contexts if c.startswith('debian-inputs=')))
+    assert set(p.name for p in frozen.iterdir()) == {
+        'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'native-base', 'go-base'}
+    source = pathlib.Path(next(c.split('=', 1)[1] for c in contexts if c.startswith('ffmpeg-source=')))
+    assert set(p.name for p in source.iterdir()) == {'ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'}
+    assert args[args.index('--file')+1] == 'tools/decoder/Dockerfile.native'
+    assert args[args.index('--target')+1] == 'debian-native-builder'
+    assert '--push' not in args and '--load' in args
+    assert args[-1] == '.'
     sys.exit(73) # refuse to fabricate any package or build evidence
 assert args[1] in ('create', 'rm')
 ''')

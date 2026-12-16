@@ -311,7 +311,11 @@ class LinkedSources(unittest.TestCase):
                 (material / name).write_bytes(b'synthetic build evidence')
             with patch.dict(proof['VERIFY']['SOURCE'], pins, clear=True):
                 limits = proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)
-                proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits)
+                retained = Path(tmp)/'retained.tar.gz'
+                proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits, retained)
+                self.assertGreater(retained.stat().st_size, 0)
+                with self.assertRaises(FileExistsError):
+                    proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits, retained)
                 (material / 'unreviewed').write_text('synthetic unexpected file')
                 with self.assertRaises(ValueError):
                     proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)
@@ -324,6 +328,40 @@ class LinkedSources(unittest.TestCase):
                 path.write_bytes(data)
             (notices/'libc6-dev.copyright').unlink()
             with self.assertRaisesRegex(ValueError, 'notices'):
+                verify()
+
+
+class RuntimeNotices(unittest.TestCase):
+    def test_exact_package_and_upstream_notice_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); export = root/'export'; export.mkdir()
+            notices = export/'notices'; notices.mkdir()
+            material = root/'material'; material.mkdir()
+            for sub in ('package-notices', 'licenses'):
+                (material/'debian'/sub).mkdir(parents=True, exist_ok=True)
+            with tarfile.open(material/'ffmpeg-9.1.tar.xz', 'w:xz') as source:
+                for name in proof['VERIFY']['NOTICES'][:-1]:
+                    data = ('synthetic upstream ' + name).encode()
+                    item = tarfile.TarInfo('ffmpeg-9.1/'+name); item.size = len(data)
+                    source.addfile(item, io.BytesIO(data)); (notices/name).write_bytes(data)
+            (material/'LICENSE').write_text('synthetic integration notice')
+            (notices/'PodCairn-MIT').write_bytes((material/'LICENSE').read_bytes())
+            pins = {}
+            for name in proof['DEBIAN_NOTICES']:
+                data = ('synthetic package ' + name).encode()
+                directory = 'package-notices' if name.endswith('.copyright') else 'licenses'
+                (material/'debian'/directory/name).write_bytes(data)
+                (notices/('debian-'+name)).write_bytes(data)
+                pins[name] = hashlib.sha256(data).hexdigest()
+            verify = lambda: proof['verify_notices'](export, material, pins=pins)
+            verify()
+            for name in ('debian-GPL-2', 'PodCairn-MIT', 'CREDITS'):
+                file = notices/name; original = file.read_bytes(); file.write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    verify()
+                file.write_bytes(original)
+            (notices/'unexpected').write_text('synthetic unexpected notice')
+            with self.assertRaises(ValueError):
                 verify()
 
 

@@ -1,3 +1,37 @@
+# Native Debian snapshot compiler stage; no runtime dependencies are copied
+# from this stage other than the verified static decoder and notices.
+ARG DEBIAN_BASE=scratch
+FROM ${DEBIAN_BASE} AS debian-native-builder
+COPY --from=debian-inputs /snapshot.sources /inrelease.sha256 /keyring.sha256 /inputs/
+RUN cp /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
+COPY tools/debian-provision.sh /debian-provision.sh
+RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch native /inputs /provision
+RUN --network=none bash /debian-provision.sh install native /inputs /provision
+
+FROM debian-native-builder AS debian-decoder
+ARG BUILDARCH TARGETARCH
+RUN test "$BUILDARCH" = "$TARGETARCH"
+WORKDIR /src
+COPY LICENSE ./
+COPY tools/debian-inputs.json tools/debian-inputs.py tools/debian-inventory.py tools/debian-provision.sh tools/debian-link-inputs.sh tools/debian-source-material.sh ./tools/
+COPY tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/relink-glibc.sh tools/decoder/RECIPIENT-REBUILD.md ./tools/decoder/
+COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz /ffmpeg-9.1.tar.xz.asc /ffmpeg-devel.asc /source/
+RUN --network=none sh tools/decoder/build.sh /source/ffmpeg-9.1.tar.xz /source/ffmpeg-9.1.tar.xz.asc /source/ffmpeg-devel.asc /decoder --static-pie
+RUN --network=none bash tools/debian-link-inputs.sh /decoder/build/ffmpeg-link.map /decoder/linked-inputs.tsv && \
+    cc -static-pie -Wl,-z,relro,-z,now -pthread -O2 -Wall -Wextra -o /decoder/sandbox-test tools/decoder/sandbox-test.c && \
+    cc -static-pie -Wl,-z,relro,-z,now -O2 -Wall -Wextra -o /decoder/descriptor-test tools/decoder/descriptor-test.c
+RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh source native /inputs /provision
+RUN --network=none bash tools/debian-source-material.sh
+
+FROM scratch AS debian-decoder-artifacts
+COPY --from=debian-decoder /decoder/podcairn-ffmpeg /podcairn-ffmpeg
+COPY --from=debian-decoder /decoder/notices /notices
+COPY --from=debian-decoder /decoder/corresponding-source/ /corresponding-source/
+COPY --from=debian-decoder /decoder/sandbox-test /sandbox-test
+COPY --from=debian-decoder /decoder/descriptor-test /descriptor-test
+COPY --from=debian-decoder /decoder/linked-inputs.tsv /linked-inputs.tsv
+COPY --from=debian-decoder /provision/evidence/ /evidence/
+
 # Compile the decoder on its native target using the same pinned base builder.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/

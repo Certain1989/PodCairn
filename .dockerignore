@@ -37,3 +37,11 @@ tools/**
 !tools/decoder/native-inputs.lock
 !tools/decoder/native-inputs.sh
 !tools/decoder/Dockerfile.native
+!tools/debian-inputs.json
+!tools/debian-inputs.py
+!tools/debian-inventory.py
+!tools/debian-provision.sh
+!tools/debian-link-inputs.sh
+!tools/debian-source-material.sh
+!tools/decoder/relink-glibc.sh
+!tools/decoder/RECIPIENT-REBUILD.md

@@ -1,6 +1,24 @@
 # Compile on the build platform, targeting the requested runtime platform.
 # Global ARG is required for FROM substitution; scratch fails closed on missing decoder.
 ARG DECODER_IMAGE=scratch
+ARG DEBIAN_BASE=scratch
+ARG DEBIAN_GO_BASE=scratch
+# Temporary selector while the Debian admission review is outstanding.
+ARG APPLICATION_BUILDER=builder-base
+# Native Debian snapshot builder. The caller supplies the architecture-specific
+# image digest and rendered frozen inputs; an absent input fails closed.
+FROM ${DEBIAN_BASE} AS debian-trust
+FROM ${DEBIAN_GO_BASE} AS debian-builder
+COPY --from=debian-trust /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
+COPY --from=debian-inputs /snapshot.sources /inrelease.sha256 /keyring.sha256 /inputs/
+COPY tools/debian-provision.sh /debian-provision.sh
+RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch go /inputs /provision
+RUN --network=none bash /debian-provision.sh install go /inputs /provision
+RUN --network=none test "$(go env GOVERSION)" = go1.27.5 && \
+    test "$(id -u nobody):$(id -g nobody)" = 65534:65534 && \
+    getent passwd nobody > /tmp/podcairn-runtime-passwd && \
+    chmod 0644 /tmp/podcairn-runtime-passwd
+
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
 COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh
@@ -8,7 +26,7 @@ RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
 RUN --network=none sh /tmp/builder-fingerprint.sh
 
-FROM builder-base AS builder
+FROM ${APPLICATION_BUILDER} AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./

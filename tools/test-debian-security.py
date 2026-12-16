@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Synthetic vendor evidence, with the real dpkg version comparator."""
+import copy
+import datetime as dt
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+security = runpy.run_path(str(Path(__file__).with_name('debian-security.py')))
+
+
+def issue(status, fixed=None, *, version='2.41-12+deb13u6', **fields):
+    row = {'status': status, 'repositories': {'trixie': version}, **fields}
+    if fixed is not None:
+        row['fixed_version'] = fixed
+    return {'releases': {'trixie': row}}
+
+
+class Assessment(unittest.TestCase):
+    def test_exact_debian_versions_and_no_dsa(self):
+        data = {'glibc': {
+            'CVE-2000-0001': issue('resolved', '2.41-12+deb13u2'),
+            'CVE-2000-0002': issue('resolved', '2.41-12+deb13u10'),
+            'CVE-2000-0003': issue('open', nodsa='Minor issue', urgency='unimportant'),
+            'CVE-2000-0004': issue('undetermined'),
+            'CVE-2000-0005': issue('resolved', '0'),
+            'CVE-2000-0006': issue('resolved', '0', version='2.41-12+deb13u7'),
+            'CVE-2000-0007': {'releases': {'bookworm': {}}},
+            'CVE-2000-0008': issue('unknown'),
+        }}
+        rows = security['assess_source'](data, 'glibc', '2.41-12+deb13u6')
+        self.assertEqual([x['status'] for x in rows], ['vendor-fixed', 'unresolved', 'unresolved',
+            'unresolved', 'vendor-not-affected', 'unresolved', 'unresolved', 'unresolved'])
+        self.assertEqual(rows[1]['reason'], 'older-than-fix')
+        self.assertEqual(rows[2]['nodsa'], 'Minor issue')
+        self.assertEqual(rows[5]['reason'], 'historical-not-affected-unproven')
+        self.assertTrue(security['version_at_least']('1:1.0-1', '9.9-9'))
+        self.assertFalse(security['version_at_least']('1.0~rc1-1', '1.0-1'))
+
+    def test_closure_and_linked_scope(self):
+        pkgs = [{'name': p, 'architecture': 'amd64', 'version': v, 'source': s,
+                 'source_version': v, 'sha256': 'a'*64, 'bytes': 1}
+                for p, s, v in [('libc6-dev', 'glibc', '2.41-12+deb13u6'),
+                                ('libgcc-14-dev', 'gcc-14', '14.2.0-19'),
+                                ('make', 'make-dfsg', '4.4-1')]]
+        closure = {'architecture': 'amd64', 'role': 'native', 'packages': pkgs,
+                   'sources': [{'name': p['source'], 'version': p['source_version']} for p in pkgs]}
+        raw = json.dumps(closure).encode()
+        rows = '\n'.join('\t'.join(('b'*64, '/usr/lib/'+name, p['name']+':amd64', 'amd64',
+                         p['version'], p['source'], p['source_version']))
+                         for name, p in zip(('libc.a', 'libgcc.a'), pkgs))
+        tracker = {'glibc': {'CVE-2000-0001': issue('open')},
+                   'gcc-14': {'CVE-2000-0002': issue('resolved', '14.2.0-18', version='14.2.0-19')},
+                   'make-dfsg': {'CVE-2000-0003': issue('open')}}
+        record = {'synthetic': True}
+        builder = security['assess'](raw, tracker, record, 'amd64', 'native')
+        linked = security['assess'](raw, tracker, record, 'amd64', 'native', rows)
+        self.assertEqual((builder['unresolved'], linked['unresolved']), (2, 1))
+        self.assertEqual(linked['closure_sha256'], security['sha'](raw))
+        self.assertEqual(linked['linked_inputs_sha256'], security['sha'](rows.encode()))
+        for bad in (rows.replace('libc6-dev:amd64', 'libc6-dev:arm64'), rows.replace('2.41-12+deb13u6', '2.41-12+deb13u7'), rows.splitlines()[1]):
+            with self.assertRaises(ValueError):
+                security['assess'](raw, tracker, record, 'amd64', 'native', bad)
+        with self.assertRaises(ValueError):
+            security['assess'](raw, tracker, record, 'arm64', 'native')
+        with self.assertRaises(ValueError):
+            security['assess'](raw, {}, record, 'amd64', 'native', rows)
+
+    def test_tracker_freshness_identity_and_shape(self):
+        tracker = {'glibc': {'CVE-2000-0001': issue('open')}, 'gcc-14': {'CVE-2000-0002': issue('open')}}
+        tracker.update({f'synthetic-{i}': {} for i in range(1000)})
+        raw = json.dumps(tracker).encode()
+        now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        record = {'url': security['URL'], 'suite': 'trixie', 'sha256': security['sha'](raw),
+                  'bytes': len(raw), 'retrieved': '2026-01-01T00:00:00Z'}
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            (path/'debian-tracker.json').write_bytes(raw)
+            receipt = path/'retrieval.json'; receipt.write_text(json.dumps(record))
+            self.assertEqual(security['load_tracker'](path, now), (tracker, record))
+            for change in ({'retrieved': '2025-12-24T00:00:00Z'}, {'retrieved': '2026-01-02T00:00:00Z'},
+                           {'url': 'https://example.invalid/'}, {'bytes': 1}, {'sha256': '0'*64}):
+                receipt.write_text(json.dumps(record | change))
+                with self.assertRaises(ValueError):
+                    security['load_tracker'](path, now)
+            receipt.write_text(json.dumps(record))
+            (path/'debian-tracker.json').write_bytes(raw+b' ')
+            with self.assertRaises(ValueError):
+                security['load_tracker'](path, now)
+        with self.assertRaises(ValueError):
+            security['decode'](b'{"a":1,"a":2}')
+        with self.assertRaises(ValueError):
+            security['validate_tracker']({'glibc': {}, 'gcc-14': {}})
+
+
+class BuilderScan(unittest.TestCase):
+    def fixture(self, role='native'):
+        image = 'sha256:' + 'b'*64
+        target = 'fixture:builder'
+        packages = [{'name': 'libc6-dev', 'architecture': 'amd64', 'version': '2.41-12+deb13u6',
+                     'source': 'glibc', 'source_version': '2.41-12+deb13u6', 'sha256': 'a'*64, 'bytes': 1},
+                    {'name': 'libgcc-14-dev', 'architecture': 'amd64', 'version': '14.2.0-19',
+                     'source': 'gcc-14', 'source_version': '14.2.0-19', 'sha256': 'a'*64, 'bytes': 1},
+                    {'name': 'fixture', 'architecture': 'all', 'version': '1:2.0~rc1-3+b1',
+                     'source': 'fixture', 'source_version': '1:2.0~rc1-3', 'sha256': 'a'*64, 'bytes': 1}]
+        closure = {'architecture': 'amd64', 'role': role, 'packages': packages,
+                   'sources': [{'name': x['source'], 'version': x['source_version']} for x in packages]}
+        raw = json.dumps(closure).encode()
+        rows = [{'Name': 'libc6-dev', 'Arch': 'amd64', 'Version': '2.41', 'Release': '12+deb13u6',
+                 'SrcName': 'glibc', 'SrcVersion': '2.41', 'SrcRelease': '12+deb13u6'},
+                {'Name': 'libgcc-14-dev', 'Arch': 'amd64', 'Version': '14.2.0', 'Release': '19',
+                 'SrcName': 'gcc-14', 'SrcVersion': '14.2.0', 'SrcRelease': '19'},
+                {'Name': 'fixture', 'Arch': 'all', 'Version': '2.0~rc1', 'Release': '3+b1', 'Epoch': 1,
+                 'SrcName': 'fixture', 'SrcVersion': '2.0~rc1', 'SrcRelease': '3', 'SrcEpoch': 1}]
+        report = {'SchemaVersion': 2, 'ArtifactType': 'container_image', 'ArtifactName': target,
+                  'Metadata': {'ImageID': image, 'OS': {'Family': 'debian', 'Name': '13.3'}},
+                  'Results': [{'Class': 'os-pkgs', 'Type': 'debian', 'Packages': rows},
+                              {'Class': 'lang-pkgs', 'Type': 'gobinary', 'Packages': []}]}
+        sbom = {'bomFormat': 'CycloneDX', 'components': [
+            {'name': 'libc6-dev', 'version': '2.41-12+deb13u6',
+             'purl': 'pkg:deb/debian/libc6-dev@2.41-12%2Bdeb13u6?arch=amd64&distro=debian-13.3'},
+            {'name': 'libgcc-14-dev', 'version': '14.2.0-19',
+             'purl': 'pkg:deb/debian/libgcc-14-dev@14.2.0-19?arch=amd64&distro=debian-13.3'},
+            {'name': 'fixture', 'version': '1:2.0~rc1-3+b1',
+             'purl': 'pkg:deb/debian/fixture@2.0~rc1-3%2Bb1?arch=all&distro=debian-13.3&epoch=1'}]}
+        linked = '\n'.join('\t'.join(('b'*64, '/usr/lib/'+name, p['name']+':amd64', 'amd64',
+                             p['version'], p['source'], p['source_version']))
+                            for name, p in zip(('libc.a', 'libgcc.a'), packages))
+        return raw, report, sbom, target, image, linked
+
+    def test_exact_epoch_architecture_source_and_complete_sbom(self):
+        raw, report, sbom, target, image, _ = self.fixture()
+        check = security['check_builder_scan']
+        self.assertEqual(check(raw, report, sbom, 'amd64', 'native', target, image), [])
+        for change in (lambda r: r['Metadata']['OS'].update(Family='alpine'),
+                       lambda r: r['Metadata'].update(ImageID='sha256:'+'1'*64),
+                       lambda r: r['Results'][0]['Packages'].pop(),
+                       lambda r: r['Results'][0]['Packages'][2].update(Epoch=0),
+                       lambda r: r['Results'][0]['Packages'][2].update(Arch='amd64'),
+                       lambda r: r['Results'][0]['Packages'][2].update(SrcRelease='3+b1')):
+            bad = copy.deepcopy(report); change(bad)
+            with self.assertRaises(ValueError):
+                check(raw, bad, sbom, 'amd64', 'native', target, image)
+        for change in (lambda s: s['components'].pop(),
+                       lambda s: s['components'][2].update(version='2.0~rc1-3+b1'),
+                       lambda s: s['components'][2].update(purl=s['components'][2]['purl'].replace('arch=all', 'arch=amd64')),
+                       lambda s: s['components'].append(s['components'][0])):
+            bad = copy.deepcopy(sbom); change(bad)
+            with self.assertRaises(ValueError):
+                check(raw, report, bad, 'amd64', 'native', target, image)
+        finding = {'VulnerabilityID': 'CVE-2000-0001', 'PkgName': 'fixture', 'InstalledVersion': '1:2.0~rc1-3+b1'}
+        report['Results'][0]['Vulnerabilities'] = [finding]
+        self.assertEqual(check(raw, report, sbom, 'amd64', 'native', target, image), [finding])
+
+    def test_gate_requires_exact_clean_scans_and_linked_review(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            tracker_dir = directory/'tracker'; tracker_dir.mkdir()
+            tracker = {'glibc': {'CVE-2000-0001': issue('resolved', '2.41-12+deb13u2')},
+                       'gcc-14': {'CVE-2000-0002': issue('resolved', '14.2.0-18', version='14.2.0-19')}}
+            tracker.update({f'synthetic-{i}': {} for i in range(1000)})
+            def write_tracker():
+                raw = json.dumps(tracker).encode()
+                record = {'url': security['URL'], 'suite': 'trixie', 'sha256': security['sha'](raw),
+                          'bytes': len(raw), 'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')}
+                (tracker_dir/'debian-tracker.json').write_bytes(raw)
+                (tracker_dir/'retrieval.json').write_text(json.dumps(record))
+                return record
+            def evidence(record, finding=False):
+                for role in ('native', 'go'):
+                    raw, report, sbom, target, image, linked = self.fixture(role)
+                    if finding and role == 'go':
+                        report['Results'][0]['Vulnerabilities'] = [{'VulnerabilityID': 'CVE-2000-0003',
+                            'PkgName': 'fixture', 'InstalledVersion': '1:2.0~rc1-3+b1'}]
+                    findings = security['check_builder_scan'](raw, report, sbom, 'amd64', role, target, image)
+                    report, sbom = json.dumps(report).encode(), json.dumps(sbom).encode()
+                    (directory/f'{role}-closure.json').write_bytes(raw)
+                    (directory/f'{role}-vulns.json').write_bytes(report)
+                    (directory/f'{role}.cdx.json').write_bytes(sbom)
+                    (directory/f'{role}-advisories.json').write_text(json.dumps(security['assess'](raw, tracker, record, 'amd64', role)))
+                    (directory/f'{role}-scan.json').write_text(json.dumps({'architecture': 'amd64', 'role': role,
+                        'image_id': image, 'closure_sha256': security['sha'](raw), 'report_sha256': security['sha'](report),
+                        'sbom_sha256': security['sha'](sbom), 'findings': findings}))
+                    if role == 'native':
+                        (directory/'linked.tsv').write_text(linked)
+                        (directory/'linked-advisories.json').write_text(json.dumps(security['assess'](raw, tracker, record, 'amd64', role, linked)))
+            record = write_tracker(); evidence(record)
+            gate = lambda: security['gate'](directory, tracker_dir, 'amd64', directory/'linked.tsv')
+            gate()
+            evidence(record, finding=True)
+            with self.assertRaisesRegex(ValueError, 'security review'):
+                gate()
+            evidence(record)
+            (directory/'go.cdx.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
+                gate()
+            tracker['glibc']['CVE-2000-0001'] = issue('open', nodsa='Minor issue')
+            evidence(write_tracker())
+            with self.assertRaisesRegex(ValueError, 'security review'):
+                gate()
+
+
+if __name__ == '__main__':
+    unittest.main()

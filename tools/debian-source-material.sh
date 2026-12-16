@@ -32,6 +32,10 @@ for license in GPL-2 GPL-3 LGPL-2.1 LGPL-3; do
     install -m 0444 "/usr/share/common-licenses/$license" "$material/debian/licenses/$license"
 done
 mv /provision/sources "$material/debian/sources"
+for path in "$material/debian/package-notices/"* "$material/debian/licenses/"*; do
+    install -m 0444 "$path" "/decoder/notices/debian-${path##*/}"
+done
+chmod 0444 /decoder/notices/*
 # Do not include the native compiler packages or the build tree in distributed
 # source. The corresponding source, source recipe and exact package inventory
 # are the recipient materials; the alternate proof binary remains local.

@@ -245,6 +245,7 @@ jobs:
           python3 -B tools/test-debian-inputs.py
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
+          python3 -B tools/test-debian-security.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
@@ -1167,8 +1168,10 @@ jobs:
           fi
           cmp go.mod "$RUNNER_TEMP/go.mod"
           cmp go.sum "$RUNNER_TEMP/go.sum"
-      # Test the configured replacement on both native runners without admission.
-      - name: Prove authenticated Debian native static PIE decoder and recipient relink
+      # Exercise the actual Debian construction stages and scan the complete
+      # native and Go builder inventories before admitting a new runtime.
+      - name: Verify Debian construction stages and security evidence
+        id: debian-transition
         if: github.event_name == 'pull_request'
         timeout-minutes: 65
         env:
@@ -1176,6 +1179,14 @@ jobs:
         run: |
           bash tools/install-media-packages.sh deep
           bash tools/debian-probe.sh "$ARCH" "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.debian-transition.outcome != 'skipped' && steps.debian-transition.outcome != '' }}
+        with:
+          name: debian-builder-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/debian-builder-evidence-${{ matrix.arch }}/
+          if-no-files-found: warn
+          retention-days: 10
+          compression-level: 1
       - name: Qualify exact native confined decoder and service image
         timeout-minutes: 20
         run: |

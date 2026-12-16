@@ -3,6 +3,7 @@
 """Check shared native/application toolchain and scanner pins without network access."""
 from pathlib import Path
 import re
+import json
 import sys
 
 FILES = (
@@ -11,8 +12,9 @@ FILES = (
     ".github/workflows/maintenance.yaml", "tools/decoder/qualify-native.sh",
     "tools/decoder/build-local.sh",
     "tools/oci-transport.sh", "tools/go-vulndb.py", "tools/release-scan-evidence.py",
+    "tools/debian-probe.sh", "tools/debian-inputs.json",
 )
-BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh")
+BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh", "tools/debian-probe.sh")
 
 
 def require(ok, message):
@@ -42,7 +44,13 @@ def check(sources):
                                    sources[".github/workflows/maintenance.yaml"], "maintenance Go")
     builder_versions = values(r'go env GOVERSION\)"\s*=\s*go([0-9]+\.[0-9]+\.[0-9]+)',
                               sources["tools/patch-builder.sh"], "builder Go")
-    require(set(workflow_versions + maintenance_versions + builder_versions) == {go_version},
+    debian_versions = values(r'go env GOVERSION\)"\s*=\s*go([0-9]+\.[0-9]+\.[0-9]+)',
+                             sources["Dockerfile"], "Debian Go builder")
+    debian_spec = json.loads(sources["tools/debian-inputs.json"])
+    go_images = [name for name in debian_spec['images'] if name.startswith('docker.io/library/golang:')]
+    require(go_images == ['docker.io/library/golang:' + go_version + '-trixie'],
+            "Debian Go base and SDK versions diverge")
+    require(set(workflow_versions + maintenance_versions + builder_versions + debian_versions) == {go_version},
             "Go workflow, builder and shared base versions diverge")
 
     branch = values(r"^version=v([0-9]+\.[0-9]+)$", sources["tools/decoder/fetch-apk.sh"], "Alpine APK branch")
@@ -72,7 +80,9 @@ def check(sources):
                             sources[".github/workflows/validate.yaml"], "Trivy")
     release_trivy_receipt = values(r'image_scanner.*== "(v[0-9]+\.[0-9]+\.[0-9]+)"',
                                    sources["tools/release-scan-evidence.py"], "release Trivy receipt")
-    require(set(trivy_versions + release_trivy_receipt) == {trivy_versions[0]},
+    debian_trivy = values(r"trivy/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/",
+                           sources["tools/debian-probe.sh"], "Debian Trivy")
+    require(set(trivy_versions + release_trivy_receipt + debian_trivy) == {trivy_versions[0]},
             "Trivy and receipt versions diverge")
     return {"go": go_version, "go_base": go_tag + "@" + go_digest,
             "alpine": alpine_branch, "buildkit": next(iter(set.union(*buildkit.values()))),

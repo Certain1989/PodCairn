@@ -20,7 +20,7 @@ class ToolchainPins(unittest.TestCase):
         updated = dict(self.sources)
         for path in ("Dockerfile", "tools/decoder/Dockerfile.native",
                      "tools/patch-builder.sh", ".github/workflows/validate.yaml",
-                     ".github/workflows/maintenance.yaml"):
+                     ".github/workflows/maintenance.yaml", "tools/debian-inputs.json"):
             updated[path] = updated[path].replace("1.27.5", "1.27.6")
         old_digest = "b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968"
         for path in ("Dockerfile", "tools/decoder/Dockerfile.native"):

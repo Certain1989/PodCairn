@@ -14,7 +14,10 @@ RULES = ["**", "!Dockerfile", "!go.mod", "!go.sum", "!main.go", "!LICENSE",
          "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/patch-builder.sh", "!tools/builder-apks.lock", "!tools/builder-fingerprint.sh",
          "!tools/decoder/", "!tools/decoder/apks.lock", "!tools/decoder/lock.awk",
          "!tools/decoder/provision.sh", "!tools/decoder/fetch-apk.sh", "!tools/decoder/fetch-source.sh", "!tools/decoder/build.sh",
-         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c", "!tools/decoder/native-notices.lock", "!tools/decoder/native-inputs.lock", "!tools/decoder/native-inputs.sh", "!tools/decoder/Dockerfile.native"]
+         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c", "!tools/decoder/native-notices.lock", "!tools/decoder/native-inputs.lock", "!tools/decoder/native-inputs.sh", "!tools/decoder/Dockerfile.native",
+         "!tools/debian-inputs.json", "!tools/debian-inputs.py", "!tools/debian-inventory.py",
+         "!tools/debian-provision.sh", "!tools/debian-link-inputs.sh", "!tools/debian-source-material.sh",
+         "!tools/decoder/relink-glibc.sh", "!tools/decoder/RECIPIENT-REBUILD.md"]
 TOP = {rule[1:] for rule in RULES if rule.startswith("!") and not rule.endswith("/") and "*" not in rule}
 SCHEMA = re.compile(r"catalogue_v[0-9]+\.sql\Z")
 
@@ -57,7 +60,8 @@ class Context(unittest.TestCase):
         self.assertNotIn("COPY --from=builder /etc/passwd", dockerfile)
         self.assertNotIn("decoder-builder", dockerfile)
         copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
-        self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/",
+        self.assertEqual(copies, ["COPY tools/debian-provision.sh /debian-provision.sh",
+                                 "COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/",
                                  "COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh",
                                  "COPY go.mod go.sum ./",
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
@@ -115,6 +119,27 @@ class Context(unittest.TestCase):
         self.assertIn("COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz.asc", stage)
         self.assertIn("COPY --from=ffmpeg-source /ffmpeg-devel.asc", stage)
         self.assertNotIn("RUN sh fetch-source.sh", stage)
+
+    def test_debian_stages_share_authenticated_inputs(self):
+        for file, role in (("Dockerfile", "go"), ("tools/decoder/Dockerfile.native", "native")):
+            text = (ROOT / file).read_text()
+            self.assertIn("COPY --from=debian-inputs /snapshot.sources /inrelease.sha256 /keyring.sha256 /inputs/", text)
+            self.assertIn(f"RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch {role}", text)
+            self.assertIn(f"RUN --network=none bash /debian-provision.sh install {role}", text)
+            stage = text.split("FROM --platform=$BUILDPLATFORM golang:", 1)[0]
+            for line in stage.splitlines():
+                if line.startswith("COPY ") and not line.startswith("COPY --from="):
+                    for source in line.split()[1:-1]:
+                        self.assertTrue(admitted(source), source)
+                        self.assertTrue((ROOT / source).is_file(), source)
+        native = (ROOT / "tools/decoder/Dockerfile.native").read_text()
+        self.assertIn("/decoder --static-pie", native)
+        self.assertIn("FROM scratch AS debian-decoder-artifacts", native)
+        self.assertIn("RUN --network=none bash tools/debian-source-material.sh", native)
+        probe = (ROOT / "tools/debian-probe.sh").read_text()
+        self.assertIn("--target debian-decoder-artifacts", probe)
+        self.assertNotIn("relink-glibc.sh", probe)
+        self.assertIn("tools/debian-security.py gate", probe)
 
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")

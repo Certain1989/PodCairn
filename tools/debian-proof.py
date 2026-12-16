@@ -9,6 +9,7 @@ import posixpath
 import re
 import runpy
 import struct
+import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -20,6 +21,16 @@ OCI = runpy.run_path(str(ROOT / 'inspect-oci.py'))
 SOURCE_LIMIT = 256 * 1024 * 1024
 SOURCE_FILE_LIMIT = 128 * 1024 * 1024
 SOURCE_EXPANDED_LIMIT = 272 * 1024 * 1024
+# Exact package notices and common licence texts from the frozen authenticated
+# native closure. Both native architectures produced these identical bytes.
+DEBIAN_NOTICES = {
+    'libc6-dev.copyright': 'f5788886720a2605a946e81d571e6c8162b09f58d2e2ceb8d36e5768fccd850d',
+    'libgcc-14-dev.copyright': '20390f8a6f3b1e4d7cb45dd8652dabb259bbef688cbad839bcdb0b9ba7252f79',
+    'GPL-2': 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6',
+    'GPL-3': '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986',
+    'LGPL-2.1': '20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95',
+    'LGPL-3': 'e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118',
+}
 require = VERIFY['require']
 regular = VERIFY['regular']
 
@@ -230,7 +241,7 @@ def verify_material(material, closure, rows, arch, decoder_digest):
     return limits
 
 
-def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limits):
+def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limits, output=None):
     # Exercise exactly the retained source form, including the much larger GCC
     # source file, without another compiler build or publishing a proof binary.
     with tempfile.TemporaryDirectory(prefix='podcairn-source-') as tmp:
@@ -246,18 +257,51 @@ def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limit
             with (material / name).open('rb') as original, (staged / name).open('rb') as restored:
                 require(hashlib.file_digest(original, 'sha256').digest() == hashlib.file_digest(restored, 'sha256').digest(),
                         'corresponding source archive changed member bytes')
+        if output is not None:
+            with output.open('xb') as retained:
+                try:
+                    with package.open('rb') as original:
+                        shutil.copyfileobj(original, retained, 1024 * 1024)
+                    retained.flush()
+                    with output.open('rb') as check:
+                        require(hashlib.file_digest(check, 'sha256').hexdigest() == digest.removeprefix('sha256:'),
+                                'retained corresponding-source archive differs from verified archive')
+                except BaseException:
+                    output.unlink()
+                    raise
         print('verified corresponding source archive:', digest, 'bytes=' + str(package.stat().st_size))
 
 
-def verify(export, closure, arch):
+def verify_notices(export, material, *, pins=DEBIAN_NOTICES):
+    """The decoder's actual runtime notice files must match retained sources."""
+    import tarfile
+    notice = export / 'notices'
+    expected = set(VERIFY['NOTICES']) | {'debian-' + name for name in pins}
+    require(directory_entries(notice) == expected, 'unexpected decoder runtime notice inventory')
+    with tarfile.open(material / 'ffmpeg-9.1.tar.xz', 'r:xz') as source:
+        for name in VERIFY['NOTICES'][:-1]:
+            member = source.getmember('ffmpeg-9.1/' + name)
+            require(member.isfile() and 0 < member.size <= VERIFY['MAX_FILE'], 'invalid upstream notice')
+            with source.extractfile(member) as stream:
+                require(stream.read() == regular(notice / name), 'FFmpeg runtime notice mismatch')
+    require(regular(notice / 'PodCairn-MIT') == regular(material / 'LICENSE'), 'integration notice mismatch')
+    for name, pin in sorted(pins.items()):
+        directory = 'package-notices' if name.endswith('.copyright') else 'licenses'
+        data = regular(material / 'debian' / directory / name)
+        require(VERIFY['sha'](data) == pin and regular(notice / ('debian-' + name)) == data,
+                'Debian runtime notice mismatch')
+
+
+def verify(export, closure, arch, output=None):
     for name in ('podcairn-ffmpeg', 'sandbox-test', 'descriptor-test'):
         data = regular(export / name)
         static_pie(data, arch)
         print(name, 'sha256=' + VERIFY['sha'](data), 'bytes=' + str(len(data)))
-    material = export / 'material'
+    material = export / 'corresponding-source'
     digest = VERIFY['sha'](regular(export / 'podcairn-ffmpeg'))
     rows = regular(export / 'linked-inputs.tsv').decode()
     limits = verify_material(material, closure, rows, arch, digest)
+    verify_notices(export, material)
     linker_map = regular(material / 'ffmpeg-link.map').decode()
     sources = linked_sources(rows, closure, linker_map, arch)
     for row in rows.splitlines():
@@ -271,9 +315,9 @@ def verify(export, closure, arch):
             print('runtime-member-reference:', archive, member)
     for source, version in sources:
         print('linked source:', source, version)
-    verify_source_roundtrip(material, closure, rows, arch, digest, limits)
-    # Full maps remain local to the proof; do not admit these bytes as
-    # distributed corresponding source or recipient relink material.
+    verify_source_roundtrip(material, closure, rows, arch, digest, limits, output)
+    # The source-only archive is retained for review; do not admit this
+    # proof binary or any service image to distribution.
 
 
 if __name__ == '__main__':
@@ -282,8 +326,9 @@ if __name__ == '__main__':
     parser.add_argument('closure', type=Path)
     parser.add_argument('arch', choices=('amd64', 'arm64'))
     parser.add_argument('--require-relink', action='store_true')
+    parser.add_argument('--source-archive', type=Path)
     args = parser.parse_args()
     closure = json.loads(args.closure.read_text())
-    verify(args.export, closure, args.arch)
+    verify(args.export, closure, args.arch, args.source_archive)
     if args.require_relink:
         verify_relink(args.export, closure, args.arch)
