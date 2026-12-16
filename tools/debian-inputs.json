@@ -1,0 +1,61 @@
+{
+  "cutoff": "20261215T235959Z",
+  "images": {
+    "docker.io/library/debian:trixie-slim": {
+      "index": "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "platforms": {
+        "amd64": "sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+        "arm64": "sha256:65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b"
+      }
+    },
+    "docker.io/library/golang:1.27.5-trixie": {
+      "index": "sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c",
+      "platforms": {
+        "amd64": "sha256:6fe2543c0b54c17b8b2f76b53fa15c6b4136bcf5bbb2f3f142546d688ca39ae8",
+        "arm64": "sha256:415670ab4a30986227548917c70397d4197aaed50dd7d0e79a2bb29803b1ac1d"
+      }
+    }
+  },
+  "imports": {
+    "debian": "20261215T204305Z",
+    "debian-security": "20261215T211352Z"
+  },
+  "keyring": {
+    "image": "docker.io/library/debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+    "sha256": "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017",
+    "version": "2025.1"
+  },
+  "kind": "candidate-input-resolution",
+  "releases": {
+    "trixie": {
+      "date": "2026-11-21T09:15:44+00:00",
+      "indexes": {
+        "main/binary-amd64/Packages.xz": {"bytes": 9679304, "sha256": "be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412"},
+        "main/binary-arm64/Packages.xz": {"bytes": 9614816, "sha256": "5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab"},
+        "main/source/Sources.xz": {"bytes": 10538456, "sha256": "b449439c113900c8607c1005f7a1ec0704d0f3b7376ba312b2150c79e4e4e06c"}
+      },
+      "sha256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T204305Z/dists/trixie/InRelease"
+    },
+    "trixie-security": {
+      "date": "2026-12-15T21:13:20+00:00",
+      "indexes": {
+        "main/binary-amd64/Packages.xz": {"bytes": 329280, "sha256": "2197ec46290cdc4d5cb8419d0037cb8ca17027a92c0d3e52468b52fcf0a1d758"},
+        "main/binary-arm64/Packages.xz": {"bytes": 330308, "sha256": "3de8244db6a68a898a996a2b317420bc43d7ae58d9e0f497ba22f42cd0c32e02"},
+        "main/source/Sources.xz": {"bytes": 275692, "sha256": "ac57f45e2cc9d69430d19e5146b348e32b85b4b0a8b1cdc630850841580dfd4c"}
+      },
+      "sha256": "a0f74f341b307c49ae779332172f74b15669c734d8fd19a8909834b28d30b851",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261215T211352Z/dists/trixie-security/InRelease"
+    },
+    "trixie-updates": {
+      "date": "2026-12-15T20:16:47+00:00",
+      "indexes": {
+        "main/binary-amd64/Packages.xz": {"bytes": 1108, "sha256": "eea860c5dea11680e64299adb2736c2367c4235763a66f2b70ca61ce1b51978a"},
+        "main/binary-arm64/Packages.xz": {"bytes": 1108, "sha256": "eea860c5dea11680e64299adb2736c2367c4235763a66f2b70ca61ce1b51978a"},
+        "main/source/Sources.xz": {"bytes": 1400, "sha256": "810077786dba4b427b1f8aa18a6a3e72cf3e4226cd1c52dea02e91de020bdf50"}
+      },
+      "sha256": "569614ec30471ac03207b6bd5e76f6973de2c06dfa6754acfe37bed771f332ee",
+      "url": "https://snapshot.debian.org/archive/debian/20261215T204305Z/dists/trixie-updates/InRelease"
+    }
+  }
+}

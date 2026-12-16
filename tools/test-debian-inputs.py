@@ -41,6 +41,31 @@ class Inputs(unittest.TestCase):
                               {'digest': 'sha256:' + '2'*64, 'platform': {'os': 'linux', 'architecture': 'arm64', 'variant': 'v8'}},
                               {'digest': 'sha256:' + '3'*64, 'platform': {'os': 'unknown', 'architecture': 'unknown'}}]}
 
+    def test_materialize_frozen_snapshot(self):
+        lock = Path(__file__).with_name('debian-inputs.json')
+        data = json.loads(lock.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for arch in m.ARCHES:
+                output = root / arch
+                m.materialize(lock, arch, output)
+                self.assertEqual((output/'snapshot.sources').read_text().count('Check-Valid-Until: no'), 3)
+                self.assertEqual((output/'snapshot.sources').read_text().count('Architectures: '+arch), 3)
+                self.assertEqual((output/'inrelease.sha256').read_text().count('InRelease'), 3)
+                self.assertIn(data['images'][m.IMAGES[0]]['platforms'][arch], (output/'native-base').read_text())
+                self.assertIn(data['keyring']['sha256'], (output/'keyring.sha256').read_text())
+            for change in (lambda d: d['releases']['trixie'].update(url='https://invalid.example/'),
+                           lambda d: d['imports'].update(debian='20261216T000000Z'),
+                           lambda d: d['keyring'].update(sha256='invalid'),
+                           lambda d: d['images'][m.IMAGES[0]]['platforms'].pop('arm64'),
+                           lambda d: d['releases']['trixie']['indexes'].pop('main/source/Sources.xz')):
+                invalid = json.loads(lock.read_text())
+                change(invalid)
+                bad = root/'bad.json'; bad.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    m.materialize(bad, 'amd64', root/'refused')
+                self.assertFalse((root/'refused').exists())
+
     def test_exact_native_platforms(self):
         index = self.index()
         self.assertEqual(m.platform_digests(index), {'amd64': 'sha256:'+'1'*64, 'arm64': 'sha256:'+'2'*64})

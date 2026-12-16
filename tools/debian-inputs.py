@@ -190,9 +190,72 @@ def resolve(cutoff, output):
             out.write('\n')
 
 
+def materialize(lock, arch, output):
+    """Render exact historical APT sources and immutable base references."""
+    require(arch in ARCHES and not output.exists(), 'invalid snapshot build context')
+    require(lock.stat().st_size <= 64 * 1024, 'oversize input specification')
+    spec = json.loads(lock.read_bytes())
+    require(set(spec) == {'kind', 'cutoff', 'imports', 'images', 'keyring', 'releases'} and
+            spec['kind'] == 'candidate-input-resolution', 'unexpected input specification')
+    cutoff = stamp(spec['cutoff'])
+    require(set(spec['imports']) == set(SUITES.values()), 'snapshot archive inventory mismatch')
+    for value in spec['imports'].values():
+        require(dt.timedelta(0) <= cutoff - stamp(value) <= dt.timedelta(days=2), 'invalid frozen import')
+    require(set(spec['images']) == set(IMAGES), 'base image inventory mismatch')
+    bases = {}
+    for ref, role in zip(IMAGES, ('native', 'go')):
+        image = spec['images'][ref]
+        require(set(image) == {'index', 'platforms'} and DIGEST.fullmatch(image['index']) and
+                set(image['platforms']) == set(ARCHES) and
+                all(DIGEST.fullmatch(d) for d in image['platforms'].values()), 'invalid pinned image')
+        bases[role] = ref + '@' + image['platforms'][arch]
+    keyring = spec['keyring']
+    require(set(keyring) == {'image', 'version', 'sha256'} and
+            keyring['image'] == IMAGES[0] + '@' + spec['images'][IMAGES[0]]['platforms']['amd64'] and
+            re.fullmatch(r'[0-9A-Za-z.+:~\-]+', keyring['version']) and
+            re.fullmatch(r'[0-9a-f]{64}', keyring['sha256']), 'invalid frozen keyring')
+    require(set(spec['releases']) == set(SUITES), 'snapshot suite inventory mismatch')
+    sources, hashes = [], []
+    for suite, archive in SUITES.items():
+        release = spec['releases'][suite]
+        base = f'{SNAPSHOT}{archive}/{spec["imports"][archive]}/'
+        require(set(release) == {'date', 'indexes', 'sha256', 'url'} and
+                release['url'] == base + f'dists/{suite}/InRelease' and
+                re.fullmatch(r'[0-9a-f]{64}', release['sha256']), 'invalid frozen Release')
+        date = dt.datetime.fromisoformat(release['date'])
+        require(date.tzinfo and date <= stamp(spec['imports'][archive]), 'invalid signed date')
+        expected = [f'main/binary-{a}/Packages' for a in ARCHES] + ['main/source/Sources']
+        indexes = release['indexes']
+        require(len(indexes) == len(expected), 'invalid index inventory')
+        for path in expected:
+            entries = [v for k, v in indexes.items() if k in (path, path + '.xz', path + '.gz')]
+            require(len(entries) == 1 and set(entries[0]) == {'bytes', 'sha256'} and
+                    type(entries[0]['bytes']) is int and 0 < entries[0]['bytes'] <= 256 * 1024 * 1024 and
+                    re.fullmatch(r'[0-9a-f]{64}', entries[0]['sha256']), 'invalid pinned index')
+        sources.append(f'Types: deb deb-src\nURIs: {base}\nSuites: {suite}\nComponents: main\n'
+                       f'Architectures: {arch}\nSigned-By: /usr/share/keyrings/podcairn-debian-archive-keyring.gpg\n'
+                       'Check-Valid-Until: no\n')
+        hashes.append(f'{release["sha256"]}  snapshot.debian.org_archive_{archive}_{spec["imports"][archive]}_dists_{suite}_InRelease\n')
+    output.mkdir()
+    (output / 'snapshot.sources').write_text('\n'.join(sources), encoding='ascii')
+    (output / 'inrelease.sha256').write_text(''.join(hashes), encoding='ascii')
+    (output / 'keyring.sha256').write_text(keyring['sha256'] + '  /usr/share/keyrings/podcairn-debian-archive-keyring.gpg\n', encoding='ascii')
+    for role, base in bases.items():
+        (output / (role + '-base')).write_text(base + '\n', encoding='ascii')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('cutoff')
-    parser.add_argument('output', type=Path)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    refresh = commands.add_parser('resolve')
+    refresh.add_argument('cutoff')
+    refresh.add_argument('output', type=Path)
+    frozen = commands.add_parser('materialize')
+    frozen.add_argument('lock', type=Path)
+    frozen.add_argument('arch', choices=ARCHES)
+    frozen.add_argument('output', type=Path)
     args = parser.parse_args()
-    resolve(args.cutoff, args.output)
+    if args.operation == 'resolve':
+        resolve(args.cutoff, args.output)
+    else:
+        materialize(args.lock, args.arch, args.output)
