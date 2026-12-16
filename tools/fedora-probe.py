@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Experimental Fedora input acquisition, never application admission."""
+import datetime
 import hashlib
 import io
 import json
 import lzma
+import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
@@ -41,9 +43,9 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def run(args, *, timeout=120, data=None, capture=False):
+def run(args, *, timeout=120, data=None, capture=False, env=None):
     return subprocess.run(args, input=data, stdout=subprocess.PIPE if capture else None,
-                          check=True, timeout=timeout).stdout
+                          check=True, timeout=timeout, env=env).stdout
 
 
 def fetch(url, path, limit):
@@ -125,6 +127,12 @@ same() {
     local left right
     left=$(hash < "$1") && right=$(hash < "$2") && [[ $left =~ ^[a-f0-9]{64}$ && $left == "$right" ]]
 }
+source_plan() {
+    awk 'NF != 2 || $1 !~ /^[A-Za-z0-9_.+~-]+-[0-9]+:[A-Za-z0-9_.+~-]+\.src$/ || $2 !~ /^[0-9]+$/ || $2 <= 0 {bad=1; next}
+         {name=$1; sub(/-[0-9]+:/,"-",name); if (seen[name]++) bad=1; print name ".rpm"; bytes += $2}
+         END {exit (bad || NR == 0 || bytes > 2147483648)}' "$1" | sort > planned-sources.tsv
+    same planned-sources.tsv "$2"
+}
 keys=(--define '_keyring fs' --define '_keyringpath /probe/signing' --define '_pkgverify_level all')
 if [[ $phase == fetch ]]; then
     mkdir repos signing rpms
@@ -196,13 +204,16 @@ else
     awk 'NR==FNR {want[$0]=1;next} {delete want[$0]} END {for(row in want) exit 1}' downloaded.tsv recovered.tsv
     # Every installed package's exact corresponding SRPM, including noarch.
     mapfile -t sources < <(cut -f6 installed.tsv | sort -u | sed 's/\.rpm$//')
-    dnf5 "${opts[@]}" --repo=fedora-source,updates-source repoquery --available --arch=src --queryformat '%{full_nevra} %{downloadsize}' "${sources[@]}" | sort -u > source-plan.txt
-    awk 'NF != 2 || $2 !~ /^[0-9]+$/ {bad=1} {bytes += $2} END {exit (bad || NR == 0 || bytes > 2147483648)}' source-plan.txt
-    dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --arch=src "${sources[@]}"
+    dnf5 "${opts[@]}" --repo=fedora-source,updates-source repoquery --available --arch=src --queryformat '%{full_nevra} %{downloadsize}\n' "${sources[@]}" | sort -u > source-plan.txt
+    cut -f6 installed.tsv | sort -u > expected-sources.tsv
+    source_plan source-plan.txt expected-sources.tsv
+    mapfile -t source_specs < <(cut -d ' ' -f1 source-plan.txt)
+    dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --arch=src "${source_specs[@]}"
     check_rpms sources sources.tsv
     cut -f1 sources.tsv | sort > actual-sources.tsv
-    cut -f6 installed.tsv | sort -u > expected-sources.tsv
     same actual-sources.tsv expected-sources.tsv
+    awk -F '\t' '{print $4 "-" $5 ":" $6 "-" $7 "." $8 " " $3}' sources.tsv | sort > actual-source-plan.txt
+    same actual-source-plan.txt source-plan.txt
     mapfile -t historical < <(awk -F '\t' '$1 == "glibc" {print $1 "-" $2 ":" $3 "-" $4 "." $5}' before.tsv)
     ((${#historical[@]} == 1))
     dnf5 "${opts[@]}" --repo=fedora download --destdir=/probe/historical "${historical[@]}"
@@ -219,6 +230,118 @@ else
     [[ -s recovery-metadata.sha256 ]]
 fi
 '''
+
+
+SCANNER_PINS = {
+    'grype': ('0.122.1', {'amd64': 'f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538',
+                         'arm64': '819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da'}),
+    'syft': ('1.57.2', {'amd64': 'ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b',
+                        'arm64': '8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6'}),
+}
+CONTROL_CVE = 'CVE-2026-107929'  # FEDORA-2026-37b304a832, curl 8.21.0-13.fc45
+
+
+def check_sbom(doc, inventory):
+    distro = doc['distro']
+    require(distro['id'] == 'fedora' and distro['versionID'] == '45', 'unsupported SBOM distro')
+    expected = sorted(tuple(row.split('\t')) for row in inventory.splitlines())
+    actual = []
+    for pkg in doc['artifacts']:
+        if pkg['type'] != 'rpm' or pkg['name'] == 'gpg-pubkey':
+            continue
+        m = pkg['metadata']
+        require(pkg['metadataType'] == 'rpm-db-entry' and pkg['name'] == m['name'], 'unexpected RPM cataloger')
+        actual.append((m['name'], str(m['epoch'] or 0), m['version'], m['release'], m['architecture'], m['sourceRpm']))
+    require(expected and sorted(actual) == expected, 'incomplete or contradictory RPM SBOM')
+
+
+def check_db(status, now):
+    require(status['valid'] is True and status['schemaVersion'].startswith('v6.'), 'invalid scanner database')
+    age = now - datetime.datetime.fromisoformat(status['built'].replace('Z', '+00:00'))
+    require(datetime.timedelta(0) <= age <= datetime.timedelta(hours=72), 'stale or future scanner database')
+
+
+def curl_control(doc):
+    require(not doc.get('ignoredMatches'), 'scanner ignored findings')
+    return any(m['artifact']['name'] in ('curl', 'libcurl') and
+               any(v['id'] == CONTROL_CVE for v in [m['vulnerability'], *m.get('relatedVulnerabilities', [])])
+               for m in doc['matches'])
+
+
+class Scanner:
+    def __init__(self, arch, work, evidence):
+        self.work = work
+        allowed = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+                   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+                   'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'}
+        self.env = {k: v for k, v in os.environ.items() if k in allowed}
+        self.env.update(GRYPE_DB_CACHE_DIR=str(work / 'db'), GRYPE_DB_VALIDATE_AGE='true',
+                        GRYPE_DB_VALIDATE_BY_HASH_ON_START='true', GRYPE_DB_MAX_ALLOWED_BUILT_AGE='72h',
+                        GRYPE_CHECK_FOR_APP_UPDATE='false', SYFT_CHECK_FOR_APP_UPDATE='false')
+        self.config = work / 'scanner-config.json'
+        self.config.write_text('{}\n')
+        for name, (version, pins) in SCANNER_PINS.items():
+            asset = f'{name}_{version}_linux_{arch}.tar.gz'
+            archive = work / asset
+            fetch(f'https://github.com/anchore/{name}/releases/download/v{version}/{asset}', archive, 128 * 2**20)
+            require(file_hash(archive) == pins[arch], 'scanner archive checksum mismatch')
+            with tarfile.open(archive, 'r:gz') as package:
+                members = [m for m in package.getmembers() if m.name == name]
+                require(len(members) == 1 and members[0].isfile() and 0 < members[0].size <= 256 * 2**20,
+                        'invalid scanner executable member')
+                binary = work / name
+                with binary.open('xb') as output:
+                    shutil.copyfileobj(package.extractfile(members[0]), output)
+                binary.chmod(0o700)
+            version_doc = self.report(name, ['version', '-o', 'json'], evidence / (name + '-version.json'))
+            require(version_doc['version'] == version, 'scanner executable version mismatch')
+        self.report('grype', ['db', 'update'], None, timeout=600)
+        self.env['GRYPE_DB_AUTO_UPDATE'] = 'false'
+        self.status = self.report('grype', ['db', 'status', '-o', 'json'], evidence / 'grype-db.json')
+        check_db(self.status, datetime.datetime.now(datetime.timezone.utc))
+        self.db = Path(self.status['path']).resolve()
+        require(self.db.is_relative_to(work / 'db') and self.db.is_file(), 'unexpected database path')
+        self.digest = file_hash(self.db)
+        self.report('grype', ['db', 'providers', '-o', 'json'], evidence / 'grype-providers.json')
+        (evidence / 'grype-db.sha256').write_text(self.digest + '\n')
+
+    def report(self, name, args, output, timeout=300):
+        data = run([str(self.work / name), '--config', str(self.config), *args],
+                   capture=True, env=self.env, timeout=timeout)
+        if output is None:
+            return None
+        require(0 < len(data) <= 64 * 2**20, 'oversize or empty scanner report')
+        doc = json.loads(data)
+        # Raw public diagnostic reports may contain tool configuration, but
+        # must not include credential-bearing settings. No registry is used.
+        def inspect(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    require(key.lower() not in ('auth', 'authorization', 'username', 'password', 'token',
+                                               'credentials', 'secret') or not item, 'credential-bearing scanner report')
+                    inspect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    inspect(item)
+        if isinstance(doc, dict):
+            inspect(doc.get('descriptor', {}).get('configuration', {}))
+        output.write_bytes(data)
+        return doc
+
+    def scan(self, image, inventory, target):
+        control_rows = [line.split('\t') for line in inventory.splitlines() if line.startswith(('curl\t', 'libcurl\t'))]
+        expected = '6.fc45' if target.name == 'baseline' else '13.fc45'
+        require(len(control_rows) == 2 and all(row[1:4] == ['0', '8.21.0', expected] for row in control_rows),
+                'known vulnerable/fixed curl control input changed')
+        sbom_path = target / 'syft.json'
+        doc = self.report('syft', ['scan', 'docker:' + image, '-o', 'syft-json'], sbom_path)
+        check_sbom(doc, inventory)
+        require(doc['descriptor']['version'] == SCANNER_PINS['syft'][0] and
+                doc['source']['type'] == 'image' and doc['source']['metadata']['imageID'] == image,
+                'SBOM source or version mismatch')
+        result = self.report('grype', ['sbom:' + str(sbom_path), '-o', 'json'], target / 'grype.json')
+        require(file_hash(self.db) == self.digest, 'scanner database changed during experiment')
+        return curl_control(result)
 
 
 def probe(arch, evidence):
@@ -277,6 +400,12 @@ def probe(arch, evidence):
             sdk.mkdir()
             run(['tar', '-xzf', str(work / 'go.tar.gz'), '-C', str(sdk)])
             failures = []
+            scanner = None
+            try:
+                scanner = Scanner(arch, work, evidence)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError, KeyError) as exc:
+                failures.append('scanner/setup: ' + type(exc).__name__)
+                (evidence / 'scanner-failure.txt').write_text((str(exc) if type(exc) is ValueError else type(exc).__name__) + '\n')
             for role in ('native', 'go'):
                 root = work / role
                 root.mkdir()
@@ -287,19 +416,41 @@ def probe(arch, evidence):
                     for phase in ('fetch', 'install', 'recover'):
                         mark = time.monotonic()
                         cidfile = work / (role + '-' + phase + '.cid')
+                        image_id = None
                         try:
-                            run(['docker', 'run', '--rm', '-i', '--cidfile', str(cidfile), '--pull=never', '--platform=linux/' + arch,
+                            auto_rm = [] if phase == 'install' and scanner else ['--rm']
+                            run(['docker', 'run', *auto_rm, '-i', '--cidfile', str(cidfile), '--pull=never', '--platform=linux/' + arch,
                              '--security-opt=no-new-privileges', '--entrypoint=/bin/bash', '--network=' + ('none' if phase == 'install' else 'bridge'),
                              '--mount', f'type=bind,src={root},dst=/probe', '--mount', f'type=bind,src={sdk},dst=/sdk,readonly',
                              ident['config'], '-s', '--', phase, role, machine],
                                 timeout=1200, data=RPM_PROBE.encode())
+                            (target / (phase + '-seconds.txt')).write_text(f'{time.monotonic()-mark:.2f}\n')
+                            if phase == 'install' and scanner:
+                                try:
+                                    cid = cidfile.read_text().strip()
+                                    require(re.fullmatch(r'[a-f0-9]{64}', cid), 'invalid installed container ID')
+                                    image_id = run(['docker', 'commit', cid], capture=True, timeout=120).decode().strip()
+                                    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image_id), 'invalid experimental image ID')
+                                    (target / 'scanner-image.txt').write_text(image_id + '\n')
+                                    require(not scanner.scan(image_id, (root / 'installed.tsv').read_text(), target),
+                                            'known fixed curl advisory still matches')
+                                    if role == 'native':
+                                        baseline = evidence / 'baseline'
+                                        baseline.mkdir()
+                                        require(scanner.scan(ident['config'], (root / 'before.tsv').read_text(), baseline),
+                                                'known vulnerable Fedora baseline was not detected')
+                                    (target / 'scanner-control.txt').write_text('known fixed curl control passed\n')
+                                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError, KeyError) as exc:
+                                    failures.append(role + '/scanner: ' + type(exc).__name__)
+                                    (target / 'scanner-failure.txt').write_text((str(exc) if type(exc) is ValueError else type(exc).__name__) + '\n')
                         finally:
                             if cidfile.is_file():
                                 cid = cidfile.read_text().strip()
                                 require(re.fullmatch(r'[a-f0-9]{64}', cid), 'invalid owned container ID')
                                 subprocess.run(['docker', 'rm', '-f', cid], stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL, timeout=30)
-                        (target / (phase + '-seconds.txt')).write_text(f'{time.monotonic()-mark:.2f}\n')
+                            if image_id and re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):
+                                run(['docker', 'image', 'rm', image_id], timeout=120)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                     failure = f'{role}/{phase}: {type(exc).__name__}'
                     failures.append(failure)
@@ -310,7 +461,7 @@ def probe(arch, evidence):
                     # configuration leave the ephemeral runner.
                     for filename in ('before.tsv', 'downloaded.tsv', 'installed.tsv', 'files.tsv', 'versions.txt',
                                      'recovered.tsv', 'sources.tsv', 'historical.tsv', 'historical-source.tsv',
-                                     'repo-trust.txt', 'metadata.sha256', 'recovery-metadata.sha256', 'source-plan.txt'):
+                                     'repo-trust.txt', 'metadata.sha256', 'recovery-metadata.sha256', 'source-plan.txt', 'actual-source-plan.txt'):
                         item = root / filename
                         if item.is_file() and not item.is_symlink():
                             require(item.stat().st_size <= 32 * 2**20, 'oversize evidence')
@@ -327,6 +478,48 @@ def probe(arch, evidence):
 
 
 class Controls(unittest.TestCase):
+    def test_source_plan(self):
+        helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name)
+            expected = path / 'expected'
+            expected.write_text('a-1-2.fc45.src.rpm\nb-1-2.fc45.src.rpm\n')
+            plan = path / 'plan'
+            script = 'set -euo pipefail\nhash() {' + helpers + 'source_plan "$1" "$2"\n'
+            valid = 'a-0:1-2.fc45.src 10\nb-1:1-2.fc45.src 20\n'
+            for content, ok in ((valid, True), (valid.replace('\n', '', 1), False),
+                                (valid + valid, False), (valid.splitlines()[0] + '\n', False),
+                                (valid.replace(' 20', ' 2147483649'), False),
+                                (valid.replace('b-1:', 'c-1:'), False)):
+                plan.write_text(content)
+                result = subprocess.run(['bash', '-c', script, 'test', str(plan), str(expected)],
+                                        cwd=path, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok, content)
+
+    def test_scanner_inventory_and_freshness(self):
+        pkg = {'name': 'curl', 'type': 'rpm', 'metadataType': 'rpm-db-entry',
+               'metadata': {'name': 'curl', 'epoch': 0, 'version': '1', 'release': '2.fc45',
+                            'architecture': 'aarch64', 'sourceRpm': 'curl-1-2.fc45.src.rpm'}}
+        inventory = 'curl\t0\t1\t2.fc45\taarch64\tcurl-1-2.fc45.src.rpm\n'
+        doc = {'distro': {'id': 'fedora', 'versionID': '45'}, 'artifacts': [pkg]}
+        check_sbom(doc, inventory)
+        for bad in ({**doc, 'artifacts': []}, {**doc, 'artifacts': [pkg, pkg]},
+                    {**doc, 'distro': {'id': 'fedora', 'versionID': '44'}}):
+            with self.assertRaises(ValueError):
+                check_sbom(bad, inventory)
+        now = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
+        status = {'valid': True, 'schemaVersion': 'v6.1.3', 'built': now.isoformat()}
+        check_db(status, now)
+        for bad in ({**status, 'valid': False}, {**status, 'schemaVersion': 'v5.0.0'},
+                    {**status, 'built': '2026-01-01T00:00:00Z'}):
+            with self.assertRaises(ValueError):
+                check_db(bad, now)
+        match = {'artifact': {'name': 'libcurl'}, 'vulnerability': {'id': CONTROL_CVE}}
+        self.assertTrue(curl_control({'matches': [match]}))
+        self.assertFalse(curl_control({'matches': []}))
+        with self.assertRaises(ValueError):
+            curl_control({'matches': [], 'ignoredMatches': [match]})
+
     def test_exact_inventory_comparison(self):
         helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
         with tempfile.TemporaryDirectory() as name:
