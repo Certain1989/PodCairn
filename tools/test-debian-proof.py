@@ -309,13 +309,42 @@ class LinkedSources(unittest.TestCase):
             (material / 'ffmpeg-link.map').write_text(self.map)
             for name in ('elf-inventory', 'compiler-version', 'linker-version', 'config.mak'):
                 (material / name).write_bytes(b'synthetic build evidence')
-            with patch.dict(proof['VERIFY']['SOURCE'], pins, clear=True):
+            notice_pins = {name: hashlib.sha256((debian / ('package-notices' if name.endswith('.copyright') else 'licenses') / name).read_bytes()).hexdigest()
+                           for name in proof['DEBIAN_NOTICES']}
+            with patch.dict(proof['VERIFY']['SOURCE'], pins, clear=True), patch.dict(proof['DEBIAN_NOTICES'], notice_pins, clear=True):
                 limits = proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)
                 retained = Path(tmp)/'retained.tar.gz'
-                proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits, retained)
+                proof['verify_source_roundtrip'](material, 'amd64', digest, limits, retained)
                 self.assertGreater(retained.stat().st_size, 0)
+                with retained.open('rb') as data:
+                    archive_digest = hashlib.file_digest(data, 'sha256').hexdigest()
+                verify_detached = proof['verify_detached_source']
+                archive_hash, members = verify_detached(retained, digest, 'amd64', archive_digest)
+                self.assertEqual(archive_hash, archive_digest)
+                self.assertEqual(set(members), set(limits))
+                for invalid in ((digest, 'arm64', archive_digest), (digest, 'amd64', 'a'*64),
+                                ('c'*64, 'amd64', archive_digest)):
+                    with self.assertRaises(ValueError):
+                        verify_detached(retained, *invalid)
+                # A forged producer receipt does not authorize an extra member
+                # or a changed copyright notice in the source package.
+                for change in ('extra', 'notice'):
+                    path = material/'extra' if change == 'extra' else debian/'licenses/GPL-2'
+                    original = path.read_bytes() if path.exists() else None
+                    path.write_bytes(b'changed synthetic source material')
+                    changed = Path(tmp)/('changed-'+change+'.tar.gz')
+                    cap = dict(limits, extra=1024) if change == 'extra' else limits
+                    proof['ARCHIVE']['pack'](material, changed, cap, proof['SOURCE_LIMIT'], proof['SOURCE_EXPANDED_LIMIT'])
+                    with changed.open('rb') as data:
+                        forged = hashlib.file_digest(data, 'sha256').hexdigest()
+                    with self.assertRaises(ValueError):
+                        verify_detached(changed, digest, 'amd64', forged)
+                    if original is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(original)
                 with self.assertRaises(FileExistsError):
-                    proof['verify_source_roundtrip'](material, self.closure, self.rows, 'amd64', digest, limits, retained)
+                    proof['verify_source_roundtrip'](material, 'amd64', digest, limits, retained)
                 (material / 'unreviewed').write_text('synthetic unexpected file')
                 with self.assertRaises(ValueError):
                     proof['verify_material'](material, self.closure, self.rows, 'amd64', digest)

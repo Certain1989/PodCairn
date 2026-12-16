@@ -18,6 +18,30 @@ spec.loader.exec_module(m)
 
 
 class Inputs(unittest.TestCase):
+    def test_production_and_recipient_package_roots(self):
+        script = Path(__file__).with_name('debian-provision.sh')
+        def roots(role, arch, profile):
+            return subprocess.run(['bash', '-c', 'source "$1"; package_roots "$2" "$3" "$4"',
+                                   'roots', str(script), role, arch, profile],
+                                  capture_output=True, text=True, timeout=5)
+        extra = {'dpkg-dev', 'bison', 'gawk', 'texinfo'}
+        native = {'ca-certificates', 'gcc', 'libc6-dev', 'make', 'binutils', 'linux-libc-dev',
+                  'patch', 'xz-utils', 'gpg', 'gpg-agent', 'gnupg-utils', 'python3'}
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch):
+                expected = native | ({'nasm'} if arch == 'amd64' else set())
+                for role, profile, wanted in (('native', 'build', expected),
+                        ('native', 'recipient', expected | extra), ('go', 'build', {'ca-certificates'})):
+                    r = roots(role, arch, profile)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(set(r.stdout.splitlines()), wanted)
+                    self.assertEqual(len(r.stdout.splitlines()), len(wanted))
+        for role, arch, profile in (('go', 'amd64', 'recipient'), ('native', 'i386', 'build'),
+                                    ('native', 'amd64', 'other'), ('other', 'arm64', 'build')):
+            r = roots(role, arch, profile)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, '')
+
     def test_select_exact_import(self):
         cutoff = m.stamp('20261215T235959Z')
         def listing(archive, *values):

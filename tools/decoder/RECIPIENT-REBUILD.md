@@ -32,15 +32,19 @@ FROM ${DEBIAN_BASE}
 COPY --from=trust /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
 COPY snapshot.sources inrelease.sha256 keyring.sha256 /inputs/
 COPY debian-provision.sh /debian-provision.sh
-RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch native /inputs /provision
-RUN --network=none bash /debian-provision.sh install native /inputs /provision
+RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch native /inputs /provision recipient
+RUN --network=none bash /debian-provision.sh install native /inputs /provision recipient
 DOCKER
 rm -rf -- "$work"
 ```
 
 Compare the resulting installed inventory to the supplied package closure.
-The build dependencies for glibc include GCC, GNU binutils, make, GNU awk,
-Bison, Python 3 and `dpkg-dev`. On amd64 FFmpeg also needs NASM. Verify the
+Every package from that closure must have the same version and architecture.
+The explicit `recipient` selection adds only the build roots for reconstructing
+glibc itself (`dpkg-dev`, Bison, GNU awk and Texinfo), with their authenticated
+dependencies resolved from the same frozen snapshot. Those roots are not needed
+for ordinary FFmpeg compilation and are not requested in the production builder.
+On amd64 FFmpeg also needs NASM. Verify the
 source archive and the Debian source file digests against the corresponding
 source inventory before building. The ordinary FFmpeg source recipe also
 verifies the upstream signature and exact signed input hashes.

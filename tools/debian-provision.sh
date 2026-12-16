@@ -2,11 +2,37 @@
 # SPDX-License-Identifier: MIT
 # Run only inside the disposable pinned Debian builder. APT resolves the
 # complete installed closure. Keep acquisition and networkless install separate.
+# The production decoder does not rebuild libc. Its recipient source recipe
+# uses the same pinned packages and provisioning path, with extra tools only
+# when explicitly rebuilding the library itself.
+package_roots() {
+    [[ $# == 3 ]] || return 1
+    local role=$1 arch=$2 profile=$3
+    [[ $role =~ ^(native|go)$ && $arch =~ ^(amd64|arm64)$ && $profile =~ ^(build|recipient)$ ]] || return 1
+    [[ $profile == build || $role == native ]] || return 1
+    local -a packages=(ca-certificates)
+    if [[ $role == native ]]; then
+        packages+=(gcc libc6-dev make binutils linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils python3)
+        [[ $arch != amd64 ]] || packages+=(nasm)
+        if [[ $profile == recipient ]]; then
+            packages+=(dpkg-dev bison gawk texinfo)
+        fi
+    fi
+    printf '%s\n' "${packages[@]}"
+}
+# Permit testing the pure package-root selector without running APT or
+# modifying the caller's filesystem.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 umask 022
-[[ $# == 4 && $1 =~ ^(fetch|install|source)$ && $2 =~ ^(native|go)$ && $3 == /inputs && $4 == /provision ]]
+[[ ( $# == 4 || $# == 5 ) && $1 =~ ^(fetch|install|source)$ && $2 =~ ^(native|go)$ && $3 == /inputs && $4 == /provision ]]
 phase=$1 role=$2 inputs=$3 work=$4
+profile=build
+if [[ $# == 5 ]]; then
+    [[ $5 == recipient && $role == native && $phase != source ]]
+    profile=recipient
+fi
 [[ $(id -u) == 0 ]]
 . /etc/os-release
 [[ $ID == debian && $VERSION_CODENAME == trixie ]]
@@ -36,7 +62,7 @@ if [[ $phase != install ]]; then
     options+=(-o "Acquire::https::CAInfo=$transport_ca")
 fi
 if [[ $phase == source ]]; then
-    [[ $role == native && $(cat "$work/role") == native && -s /decoder/linked-inputs.tsv ]]
+    [[ $role == native && $(cat "$work/role") == native && $(cat "$work/profile") == build && -s /decoder/linked-inputs.tsv ]]
     check_release
     mapfile -t requested < <(awk -F '\t' 'NF==7 {print $6 "=" $7}' /decoder/linked-inputs.tsv | sort -u)
     ((${#requested[@]} > 0 && ${#requested[@]} <= 32))
@@ -52,12 +78,8 @@ fi
 if [[ $phase == fetch ]]; then
     mkdir "$work"; mkdir "$work/lists" "$work/archives" "$work/evidence"
     installed > "$work/evidence/before.tsv"
-    roots=(ca-certificates)
-    if [[ $role == native ]]; then
-        roots+=(gcc libc6-dev make binutils linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils dpkg-dev bison gawk python3 texinfo)
-        [[ $arch != amd64 ]] || roots+=(nasm)
-    fi
-    { cut -f1 "$work/evidence/before.tsv"; printf '%s\n' "${roots[@]}"; } | sort -u > "$work/requested"
+    roots=$(package_roots "$role" "$arch" "$profile")
+    { cut -f1 "$work/evidence/before.tsv"; printf '%s\n' "$roots"; } | sort -u > "$work/requested"
     if grep -Ev '^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?$' "$work/requested"; then exit 1; fi
     apt update -qq
     check_release
@@ -73,8 +95,9 @@ if [[ $phase == fetch ]]; then
     done) | sort > "$work/evidence/downloads.tsv"
     [[ $(du -sb "$work" | cut -f1) -le 2147483648 ]]
     printf '%s\n' "$role" > "$work/role"
+    printf '%s\n' "$profile" > "$work/profile"
 else
-    [[ $(cat "$work/role") == "$role" ]]
+    [[ $(cat "$work/role") == "$role" && $(cat "$work/profile") == "$profile" ]]
     check_release
     (cd "$work/archives"; shopt -s nullglob; debs=(*.deb); if ((${#debs[@]})); then sha256sum -- "${debs[@]}"; fi) > "$work/download.current"
     cmp "$work/download.sha256" "$work/download.current"

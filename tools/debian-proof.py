@@ -11,6 +11,7 @@ import runpy
 import struct
 import shutil
 import tempfile
+import tarfile
 
 ROOT = Path(__file__).resolve().parent
 VERIFY = runpy.run_path(str(ROOT / 'decoder' / 'verify-artifacts.py'))
@@ -241,21 +242,70 @@ def verify_material(material, closure, rows, arch, decoder_digest):
     return limits
 
 
-def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limits, output=None):
-    # Exercise exactly the retained source form, including the much larger GCC
-    # source file, without another compiler build or publishing a proof binary.
+def verify_detached_source(path, decoder_digest, arch, archive_digest):
+    """Verify source from a separately verified same-run producer receipt.
+
+    Decode once under explicit byte bounds. Validate every raw tar header,
+    derive the exact allowlist from the authenticated producer's source/linked
+    inventory, and only then copy files into a fresh private staging tree.
+    No unbounded archive extraction or reliance on a filename alone.
+    """
+    require(re.fullmatch(r'[a-f0-9]{64}', decoder_digest) and
+            re.fullmatch(r'[a-f0-9]{64}', archive_digest) and arch in ('amd64', 'arm64'),
+            'invalid source consumer identity')
+    with ARCHIVE['decoded'](path, SOURCE_LIMIT, SOURCE_EXPANDED_LIMIT) as (digest, stream):
+        require(digest == archive_digest, 'source archive differs from producer receipt')
+        with tarfile.open(fileobj=stream, mode='r:') as tar:
+            entries = {}
+            for name, member in OCI['checked_members'](tar):
+                require(member.isfile() and member.name == name and ARCHIVE['valid_name'](name) and
+                        0 < member.size <= SOURCE_FILE_LIMIT, 'unexpected corresponding source member')
+                OCI['member_metadata'](member, 0o644)
+                entries[name] = member
+            def metadata(name, limit):
+                require(name in entries and entries[name].size <= limit, 'missing or oversized source metadata')
+                with tar.extractfile(entries[name]) as data:
+                    raw = data.read(limit + 1)
+                require(len(raw) == entries[name].size, 'truncated source metadata')
+                return raw
+            closure = OCI['decode'](metadata('debian/package-closure.json', 4 * 1024 * 1024))
+            rows = metadata('debian/linked-inputs.tsv', 1024 * 1024).decode('ascii')
+            mapping = metadata('ffmpeg-link.map', VERIFY['MAX_FILE']).decode('ascii')
+            sources = linked_sources(rows, closure, mapping, arch)
+            limits = source_members(closure, rows, sources)
+            require(set(entries) == set(limits) and all(entries[name].size <= cap for name, cap in limits.items()),
+                    'detached source inventory differs from linked package closure')
+            with tempfile.TemporaryDirectory(prefix='podcairn-source-readback-') as tmp:
+                staged = Path(tmp)
+                for name, member in sorted(entries.items()):
+                    target = staged / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(member) as data, target.open('xb') as out:
+                        shutil.copyfileobj(data, out, 1024 * 1024)
+                    require(target.stat().st_size == member.size, 'truncated corresponding source member')
+                require(verify_material(staged, closure, rows, arch, decoder_digest) == limits,
+                        'detached source material changed')
+                verify_package_notices(staged)
+                hashes = {}
+                for name in sorted(limits):
+                    with (staged / name).open('rb') as data:
+                        hashes[name] = hashlib.file_digest(data, 'sha256').hexdigest()
+    return digest, hashes
+
+
+def verify_source_roundtrip(material, arch, decoder_digest, limits, output=None):
+    # Exercise the detached source consumer intended for release readback,
+    # without another compiler build or publishing a proof binary.
     with tempfile.TemporaryDirectory(prefix='podcairn-source-') as tmp:
-        root = Path(tmp)
-        package = root / 'ffmpeg-source.tar.gz'
+        package = Path(tmp) / 'ffmpeg-source.tar.gz'
         ARCHIVE['pack'](material, package, limits, SOURCE_LIMIT, SOURCE_EXPANDED_LIMIT)
-        staged = root / 'source'
-        digest = ARCHIVE['restore'](package, staged, limits, SOURCE_LIMIT, SOURCE_EXPANDED_LIMIT,
-                                   OCI['checked_members'], OCI['member_metadata'])
-        require(verify_material(staged, closure, rows, arch, decoder_digest) == limits,
-                'corresponding source archive differs from producer inventory')
+        with package.open('rb') as data:
+            expected = hashlib.file_digest(data, 'sha256').hexdigest()
+        digest, hashes = verify_detached_source(package, decoder_digest, arch, expected)
+        require(set(hashes) == set(limits), 'corresponding source archive differs from producer inventory')
         for name in sorted(limits):
-            with (material / name).open('rb') as original, (staged / name).open('rb') as restored:
-                require(hashlib.file_digest(original, 'sha256').digest() == hashlib.file_digest(restored, 'sha256').digest(),
+            with (material / name).open('rb') as original:
+                require(hashlib.file_digest(original, 'sha256').hexdigest() == hashes[name],
                         'corresponding source archive changed member bytes')
         if output is not None:
             with output.open('xb') as retained:
@@ -264,7 +314,7 @@ def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limit
                         shutil.copyfileobj(original, retained, 1024 * 1024)
                     retained.flush()
                     with output.open('rb') as check:
-                        require(hashlib.file_digest(check, 'sha256').hexdigest() == digest.removeprefix('sha256:'),
+                        require(hashlib.file_digest(check, 'sha256').hexdigest() == digest,
                                 'retained corresponding-source archive differs from verified archive')
                 except BaseException:
                     output.unlink()
@@ -272,9 +322,16 @@ def verify_source_roundtrip(material, closure, rows, arch, decoder_digest, limit
         print('verified corresponding source archive:', digest, 'bytes=' + str(package.stat().st_size))
 
 
+def verify_package_notices(material, *, pins=DEBIAN_NOTICES):
+    for name, pin in sorted(pins.items()):
+        directory = 'package-notices' if name.endswith('.copyright') else 'licenses'
+        require(VERIFY['sha'](regular(material / 'debian' / directory / name)) == pin,
+                'Debian corresponding-source notice mismatch')
+
+
 def verify_notices(export, material, *, pins=DEBIAN_NOTICES):
     """The decoder's actual runtime notice files must match retained sources."""
-    import tarfile
+    verify_package_notices(material, pins=pins)
     notice = export / 'notices'
     expected = set(VERIFY['NOTICES']) | {'debian-' + name for name in pins}
     require(directory_entries(notice) == expected, 'unexpected decoder runtime notice inventory')
@@ -315,7 +372,7 @@ def verify(export, closure, arch, output=None):
             print('runtime-member-reference:', archive, member)
     for source, version in sources:
         print('linked source:', source, version)
-    verify_source_roundtrip(material, closure, rows, arch, digest, limits, output)
+    verify_source_roundtrip(material, arch, digest, limits, output)
     # The source-only archive is retained for review; do not admit this
     # proof binary or any service image to distribution.
 

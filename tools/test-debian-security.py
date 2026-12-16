@@ -115,9 +115,12 @@ class BuilderScan(unittest.TestCase):
                  'SrcName': 'gcc-14', 'SrcVersion': '14.2.0', 'SrcRelease': '19'},
                 {'Name': 'fixture', 'Arch': 'all', 'Version': '2.0~rc1', 'Release': '3+b1', 'Epoch': 1,
                  'SrcName': 'fixture', 'SrcVersion': '2.0~rc1', 'SrcRelease': '3', 'SrcEpoch': 1}]
+        for row in rows:
+            row['ID'] = row['Name'] + '@' + security['scanner_version'](row)
+            row['Identifier'] = {'UID': row['Name']}
         report = {'SchemaVersion': 2, 'ArtifactType': 'container_image', 'ArtifactName': target,
                   'Metadata': {'ImageID': image, 'OS': {'Family': 'debian', 'Name': '13.3'}},
-                  'Results': [{'Class': 'os-pkgs', 'Type': 'debian', 'Packages': rows},
+                  'Results': [{'Class': 'os-pkgs', 'Type': 'debian', 'Target': 'fixture Debian', 'Packages': rows},
                               {'Class': 'lang-pkgs', 'Type': 'gobinary', 'Packages': []}]}
         sbom = {'bomFormat': 'CycloneDX', 'components': [
             {'name': 'libc6-dev', 'version': '2.41-12+deb13u6',
@@ -151,9 +154,32 @@ class BuilderScan(unittest.TestCase):
             bad = copy.deepcopy(sbom); change(bad)
             with self.assertRaises(ValueError):
                 check(raw, report, bad, 'amd64', 'native', target, image)
-        finding = {'VulnerabilityID': 'CVE-2000-0001', 'PkgName': 'fixture', 'InstalledVersion': '1:2.0~rc1-3+b1'}
+        finding = self.finding()
         report['Results'][0]['Vulnerabilities'] = [finding]
-        self.assertEqual(check(raw, report, sbom, 'amd64', 'native', target, image), [finding])
+        items = check(raw, report, sbom, 'amd64', 'native', target, image)
+        self.assertEqual(len(items), 1)
+        self.assertEqual((items[0]['source'], items[0]['source_version'], items[0]['architecture']),
+                         ('fixture', '1:2.0~rc1-3', 'all'))
+        for field, value in (('PkgID', 'unknown'), ('PkgIdentifier', {'UID': 'other'}),
+                             ('InstalledVersion', '1:2.0~rc1-3'), ('PkgName', 'other'), ('Severity', 'NONE')):
+            bad = copy.deepcopy(report)
+            bad['Results'][0]['Vulnerabilities'][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(raw, bad, sbom, 'amd64', 'native', target, image)
+        report['Results'][0]['Vulnerabilities'].append(finding)
+        with self.assertRaisesRegex(ValueError, 'duplicate scanner finding'):
+            check(raw, report, sbom, 'amd64', 'native', target, image)
+        # Grouping is a review aid, never a suppression or a gate input.
+        another = dict(items[0], PkgName='second', PkgID='second@1')
+        groups = security['summarize_findings']([items[0], another])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]['findings'], [items[0], another])
+
+    @staticmethod
+    def finding():
+        return {'VulnerabilityID': 'CVE-2000-0003', 'PkgName': 'fixture',
+                'PkgID': 'fixture@1:2.0~rc1-3+b1', 'PkgIdentifier': {'UID': 'fixture'},
+                'InstalledVersion': '1:2.0~rc1-3+b1', 'Severity': 'LOW', 'Status': 'affected'}
 
     def test_gate_requires_exact_clean_scans_and_linked_review(self):
         with tempfile.TemporaryDirectory() as work:
@@ -173,8 +199,7 @@ class BuilderScan(unittest.TestCase):
                 for role in ('native', 'go'):
                     raw, report, sbom, target, image, linked = self.fixture(role)
                     if finding and role == 'go':
-                        report['Results'][0]['Vulnerabilities'] = [{'VulnerabilityID': 'CVE-2000-0003',
-                            'PkgName': 'fixture', 'InstalledVersion': '1:2.0~rc1-3+b1'}]
+                        report['Results'][0]['Vulnerabilities'] = [self.finding()]
                     findings = security['check_builder_scan'](raw, report, sbom, 'amd64', role, target, image)
                     report, sbom = json.dumps(report).encode(), json.dumps(sbom).encode()
                     (directory/f'{role}-closure.json').write_bytes(raw)

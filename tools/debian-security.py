@@ -266,14 +266,67 @@ def check_builder_scan(closure_raw, report, sbom, arch, role, target, image_id):
     require(len(actual) == len(dict(actual)) and dict(actual) == {key: value[0] for key, value in packages.items()},
             'SBOM package inventory differs from installed closure')
     findings = []
+    seen = set()
     for result in results:
         require(type(result.get('Packages')) is list and
                 type(result.get('Vulnerabilities', [])) is list, 'missing scanner inventory or findings')
-        for finding in result.get('Vulnerabilities', []):
-            require(all(type(finding.get(key)) is str and finding[key] for key in ('VulnerabilityID', 'PkgName', 'InstalledVersion')),
+        vulnerabilities = result.get('Vulnerabilities', [])
+        if not vulnerabilities:
+            continue
+        # Bind every finding to the scanner's actual package row, not just
+        # its display name. A report that names an unknown package or a
+        # different installed version cannot be used for review/admission.
+        rows = result['Packages']
+        by_id = {row.get('ID'): row for row in rows}
+        require(len(by_id) == len(rows) and all(type(key) is str and key for key in by_id),
+                'invalid or duplicate scanner package ID')
+        for finding in vulnerabilities:
+            require(all(type(finding.get(key)) is str and finding[key] for key in
+                        ('VulnerabilityID', 'PkgName', 'InstalledVersion', 'PkgID', 'Severity', 'Status')),
                     'malformed scanner finding')
-            findings.append({key: finding[key] for key in ('VulnerabilityID', 'PkgName', 'InstalledVersion')})
+            row = by_id.get(finding['PkgID'])
+            require(row is not None and row.get('Name') == finding['PkgName'] and
+                    type(row.get('Identifier')) is dict and row['Identifier'] and
+                    row['Identifier'] == finding.get('PkgIdentifier'),
+                    'scanner finding does not match an inventoried package')
+            require(finding['Severity'] in ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'),
+                    'unknown scanner severity')
+            key = (result.get('Target'), finding['PkgID'], finding['VulnerabilityID'])
+            require(key not in seen, 'duplicate scanner finding')
+            seen.add(key)
+            item = {key: finding[key] for key in ('VulnerabilityID', 'PkgName', 'InstalledVersion',
+                                                 'PkgID', 'Severity', 'Status')}
+            item['target'] = result.get('Target')
+            item['class'] = result.get('Class')
+            item['type'] = result.get('Type')
+            item['fixed_version'] = finding.get('FixedVersion', '')
+            require(type(item['target']) is str and item['target'] and
+                    type(item['class']) is str and item['class'] and type(item['type']) is str and item['type'] and
+                    type(item['fixed_version']) is str, 'invalid finding metadata')
+            if result is os_results[0]:
+                installed = packages[(row['Name'], row['Arch'])]
+                require(finding['InstalledVersion'] == installed[0],
+                        'scanner finding installed version differs from authenticated closure')
+                item.update(architecture=row['Arch'], source=installed[1], source_version=installed[2])
+            else:
+                # Non-Debian findings are still blockers, and never acquire a
+                # Debian source identity merely because a name matches.
+                require(finding['InstalledVersion'] == row.get('Version'),
+                        'scanner finding version differs from inventory')
+            findings.append(item)
     return findings
+
+
+def summarize_findings(findings):
+    """Group review work without removing or resolving any finding."""
+    groups = {}
+    for finding in findings:
+        key = (finding.get('source'), finding.get('source_version'), finding['VulnerabilityID'])
+        if key[0] is None:
+            key = (finding['type'] + ':' + finding['PkgName'], finding['InstalledVersion'], finding['VulnerabilityID'])
+        groups.setdefault(key, []).append(finding)
+    return [{'source': key[0], 'version': key[1], 'id': key[2], 'findings': rows}
+            for key, rows in sorted(groups.items())]
 
 
 def gate(directory, tracker_directory, arch, linked_path):
@@ -295,6 +348,9 @@ def gate(directory, tracker_directory, arch, linked_path):
         report = decode(raw)
         require(scan['findings'] == check_builder_scan(closure, report, decode(sbom), arch, role,
                 report['ArtifactName'], scan['image_id']), 'builder scan evidence differs from actual report')
+        grouped = summarize_findings(scan['findings'])
+        print(f"Debian {arch} {role}: {len(scan['findings'])} exact scanner findings across "
+              f"{len(grouped)} source/version/advisory identities (all findings retained)")
         findings += len(scan['findings'])
         if role == 'native':
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
