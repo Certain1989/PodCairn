@@ -30,6 +30,12 @@ installed() {
         awk -F '\t' 'NF!=6 || $1!="ii " {bad=1; next} {sub(/^[^\t]*\t/, ""); print} END {exit bad}' | sort
 }
 if [[ $phase == fetch ]]; then
+    # Use the runner's already qualified HTTPS trust for this acquisition only.
+    # The required ephemeral mount must be readable by the _apt user. Do not
+    # install its contents as a CA package or use it for the runtime trust store.
+    transport_ca=/run/secrets/snapshot-ca
+    [[ -f $transport_ca && -s $transport_ca && $(stat -c %s "$transport_ca") -le 4194304 ]]
+    options+=(-o "Acquire::https::CAInfo=$transport_ca")
     mkdir "$work"; mkdir "$work/lists" "$work/archives" "$work/evidence"
     installed > "$work/evidence/before.tsv"
     roots=(ca-certificates)

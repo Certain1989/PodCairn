@@ -18,6 +18,7 @@ SNAPSHOT = 'https://snapshot.debian.org/archive/'
 TIMESTAMP_API = 'https://snapshot.debian.org/mr/timestamp/'
 STAMP = '%Y%m%dT%H%M%SZ'
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
+TRANSPORT_CA = Path('/etc/ssl/certs/ca-certificates.crt')
 
 
 def require(ok, message):
@@ -38,15 +39,17 @@ def run(*args, timeout=120):
     return subprocess.check_output(args, timeout=timeout)
 
 
-def fetch(url, dest, limit):
+def fetch(url, dest, limit, *, ca=None):
     # Only official, fixed HTTPS URLs. Bound individual transfers and redirects;
     # no fallback to another mirror, protocol or trust root.
     require(url.startswith(SNAPSHOT) or url in {timestamp_url(a) for a in SUITES.values()},
             'unexpected snapshot origin')
-    subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
-                    '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
-                    '--connect-timeout', '15', '--max-time', '60', '--max-filesize', str(limit),
-                    '--output', str(dest), url], check=True, timeout=65)
+    args = ['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
+            '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
+            '--connect-timeout', '15', '--max-time', '60', '--max-filesize', str(limit)]
+    if ca is not None:
+        args += ['--cacert', str(ca)]
+    subprocess.run([*args, '--output', str(dest), url], check=True, timeout=65)
     require(0 < dest.stat().st_size <= limit, 'snapshot response size outside limit')
     return dest.read_bytes()
 
@@ -190,7 +193,21 @@ def resolve(cutoff, output):
             out.write('\n')
 
 
-def materialize(lock, arch, output):
+def verify_transport(releases):
+    """Check the runner trust bundle against the exact frozen signed bytes.
+
+    The bundle is acquisition-only: never copy it into a build context,
+    installed certificate store, exported evidence or image.
+    """
+    require(TRANSPORT_CA.is_file() and 0 < TRANSPORT_CA.stat().st_size <= 4 * 1024 * 1024,
+            'missing or invalid runner CA bundle')
+    with tempfile.TemporaryDirectory() as temp:
+        for suite, release in releases.items():
+            data = fetch(release['url'], Path(temp) / suite, 2 * 1024 * 1024, ca=TRANSPORT_CA)
+            require(sha(data) == release['sha256'], 'frozen InRelease digest mismatch: ' + suite)
+
+
+def materialize(lock, arch, output, *, verify_https=False):
     """Render exact historical APT sources and immutable base references."""
     require(arch in ARCHES and not output.exists(), 'invalid snapshot build context')
     require(lock.stat().st_size <= 64 * 1024, 'oversize input specification')
@@ -236,6 +253,8 @@ def materialize(lock, arch, output):
                        f'Architectures: {arch}\nSigned-By: /usr/share/keyrings/podcairn-debian-archive-keyring.gpg\n'
                        'Check-Valid-Until: no\n')
         hashes.append(f'{release["sha256"]}  snapshot.debian.org_archive_{archive}_{spec["imports"][archive]}_dists_{suite}_InRelease\n')
+    if verify_https:
+        verify_transport(spec['releases'])
     output.mkdir()
     (output / 'snapshot.sources').write_text('\n'.join(sources), encoding='ascii')
     (output / 'inrelease.sha256').write_text(''.join(hashes), encoding='ascii')
@@ -254,8 +273,9 @@ if __name__ == '__main__':
     frozen.add_argument('lock', type=Path)
     frozen.add_argument('arch', choices=ARCHES)
     frozen.add_argument('output', type=Path)
+    frozen.add_argument('--verify-https', action='store_true')
     args = parser.parse_args()
     if args.operation == 'resolve':
         resolve(args.cutoff, args.output)
     else:
-        materialize(args.lock, args.arch, args.output)
+        materialize(args.lock, args.arch, args.output, verify_https=args.verify_https)

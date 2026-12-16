@@ -16,7 +16,7 @@ cleanup() { if [[ $created == 1 ]]; then docker buildx rm "$name" >/dev/null || 
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-python3 -B tools/debian-inputs.py materialize tools/debian-inputs.json "$arch" "$work/context"
+python3 -B tools/debian-inputs.py materialize tools/debian-inputs.json "$arch" "$work/context" --verify-https
 cp tools/debian-provision.sh "$work/context/"
 # Same native pinned BuildKit as the candidate build. The output contains
 # only package metadata; there is no decoder, OCI or registry transfer.
@@ -28,21 +28,19 @@ for role in native go; do
     base=$native
     [[ $role != go ]] || base=$go
     env -i PATH="$PATH" HOME="$HOME" docker buildx build --builder "$name" --platform "linux/$arch" \
-        --no-cache --provenance=false --progress=plain --build-arg "DEBIAN_BASE=$native" --build-arg "GO_BASE=$go" \
+        --no-cache --provenance=false --progress=plain --build-arg "DEBIAN_BASE=$native" \
+        --secret id=snapshot-ca,src=/etc/ssl/certs/ca-certificates.crt \
         --build-arg "BUILDER_BASE=$base" --build-arg "ROLE=$role" --output "type=local,dest=$work/$role" \
         -f - "$work/context" <<'DOCKER'
 ARG DEBIAN_BASE
-ARG GO_BASE
 ARG BUILDER_BASE
 FROM ${DEBIAN_BASE} AS trust
-FROM ${GO_BASE} AS ca
 FROM ${BUILDER_BASE} AS builder
 ARG ROLE
 COPY --from=trust /usr/share/keyrings/debian-archive-keyring.gpg /usr/share/keyrings/podcairn-debian-archive-keyring.gpg
-COPY --from=ca /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY snapshot.sources inrelease.sha256 keyring.sha256 /inputs/
 COPY debian-provision.sh /debian-provision.sh
-RUN bash /debian-provision.sh fetch "$ROLE" /inputs /provision
+RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch "$ROLE" /inputs /provision
 RUN --network=none bash /debian-provision.sh install "$ROLE" /inputs /provision
 FROM scratch
 COPY --from=builder /provision/evidence/ /

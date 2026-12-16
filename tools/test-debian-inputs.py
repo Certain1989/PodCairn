@@ -3,6 +3,9 @@
 """Local boundary tests for candidate Debian input resolution."""
 import importlib.util
 import json
+import os
+import platform
+import shutil
 from pathlib import Path
 import unittest
 import subprocess
@@ -65,6 +68,111 @@ class Inputs(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     m.materialize(bad, 'amd64', root/'refused')
                 self.assertFalse((root/'refused').exists())
+
+    def test_transport_checks_every_frozen_release_before_context_creation(self):
+        lock = Path(__file__).with_name('debian-inputs.json')
+        data = json.loads(lock.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ca = root / 'ca.pem'; ca.write_text('synthetic CA input')
+            spec = root / 'lock.json'
+            payloads = {row['url']: suite.encode() for suite, row in data['releases'].items()}
+            for row in data['releases'].values():
+                row['sha256'] = m.sha(payloads[row['url']])
+            spec.write_text(json.dumps(data))
+            def fetch(url, dest, limit, *, ca):
+                self.assertEqual(ca, root / 'ca.pem')
+                self.assertEqual(limit, 2 * 1024 * 1024)
+                return payloads[url]
+            with patch.object(m, 'TRANSPORT_CA', ca), patch.object(m, 'fetch', side_effect=fetch) as get:
+                output = root / 'good'
+                m.materialize(spec, 'amd64', output, verify_https=True)
+                self.assertEqual({c.args[0] for c in get.call_args_list}, set(payloads))
+                self.assertEqual(get.call_count, 3)
+                self.assertEqual({p.name for p in output.iterdir()}, {'snapshot.sources', 'inrelease.sha256',
+                                 'keyring.sha256', 'native-base', 'go-base'})
+            for bad in (b'changed signed bytes', subprocess.CalledProcessError(60, ['curl'])):
+                with patch.object(m, 'TRANSPORT_CA', ca), patch.object(m, 'fetch', side_effect=[bad]):
+                    # A TLS rejection or changed signed bytes must not produce a usable context.
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                        m.materialize(spec, 'amd64', root / 'bad', verify_https=True)
+                self.assertFalse((root / 'bad').exists())
+            with patch.object(m, 'TRANSPORT_CA', root / 'missing'), patch.object(m, 'fetch') as get:
+                with self.assertRaises(ValueError):
+                    m.materialize(spec, 'amd64', root / 'bad', verify_https=True)
+                get.assert_not_called()
+
+    def test_explicit_curl_ca_does_not_change_https_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'body'; dest.write_bytes(b'fixture')
+            ca = root / 'ca.pem'
+            with patch.object(m.subprocess, 'run') as run:
+                self.assertEqual(m.fetch(m.SNAPSHOT + 'fixture', dest, 1024, ca=ca), b'fixture')
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index('--cacert')+1], str(ca))
+                self.assertEqual(args[args.index('--proto')+1], '=https')
+                self.assertEqual(args[args.index('--proto-redir')+1], '=https')
+                self.assertNotIn('--insecure', args)
+                self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_probe_mount_is_acquisition_only_and_refuses_transport_failure(self):
+        # Execute the real probe entrypoint, with only external Docker and HTTPS
+        # operations replaced. A synthetic TLS failure must precede any build.
+        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[platform.machine()]
+        here = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); tools = root / 'tools'; tools.mkdir()
+            for name in ('debian-inputs.py', 'debian-probe.sh', 'debian-provision.sh'):
+                shutil.copyfile(here / name, tools / name)
+            lock = json.loads((here / 'debian-inputs.json').read_text())
+            for suite, release in lock['releases'].items():
+                release['sha256'] = m.sha(suite.encode())
+            (tools / 'debian-inputs.json').write_text(json.dumps(lock))
+            bin_dir = root / 'bin'; bin_dir.mkdir()
+            curl = bin_dir / 'curl'
+            curl.write_text('''#!/usr/bin/env python3
+import pathlib, sys
+args = sys.argv[1:]
+assert args[args.index('--cacert')+1] == '/etc/ssl/certs/ca-certificates.crt'
+assert '--insecure' not in args
+assert args[args.index('--proto-redir')+1] == '=https'
+if pathlib.Path(__file__).with_name('tls-failure').exists(): sys.exit(60)
+pathlib.Path(args[args.index('--output')+1]).write_text(args[-1].split('/')[-2])
+''')
+            docker = bin_dir / 'docker'
+            docker.write_text(r'''#!/usr/bin/env python3
+import pathlib, sys
+args = sys.argv[1:]
+with pathlib.Path(__file__).with_name('calls').open('a') as out:
+    out.write(args[1] + '\n')
+assert args[0] == 'buildx'
+if args[1] == 'build':
+    assert args[args.index('--secret')+1] == 'id=snapshot-ca,src=/etc/ssl/certs/ca-certificates.crt'
+    assert set(p.name for p in pathlib.Path(args[-1]).iterdir()) == {
+        'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'native-base', 'go-base', 'debian-provision.sh'}
+    recipe = sys.stdin.read()
+    assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch' in recipe
+    assert 'RUN --network=none bash /debian-provision.sh install' in recipe
+    assert 'COPY --from=ca' not in recipe and 'ca-certificates.crt' not in recipe
+    assert 'COPY --from=builder /provision/evidence/ /' in recipe
+    sys.exit(73) # refuse to fabricate any package or build evidence
+assert args[1] in ('create', 'rm')
+''')
+            for tool in (curl, docker):
+                tool.chmod(0o700)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'], RUNNER_TEMP=str(root))
+            def probe():
+                return subprocess.run(['bash', str(tools/'debian-probe.sh'), arch],
+                                      env=env, capture_output=True, timeout=15)
+            (bin_dir/'tls-failure').touch()
+            self.assertNotEqual(probe().returncode, 0)
+            self.assertFalse((bin_dir/'calls').exists())
+            (bin_dir/'tls-failure').unlink()
+            result = probe()
+            self.assertEqual(result.returncode, 73, result.stderr.decode())
+            self.assertEqual((bin_dir/'calls').read_text().splitlines(), ['create', 'build', 'rm'])
+            self.assertFalse(list(root.glob('podcairn-debian.*')))
 
     def test_exact_native_platforms(self):
         index = self.index()
