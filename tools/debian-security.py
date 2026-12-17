@@ -22,6 +22,8 @@ import subprocess
 import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import security_policy
+
 URL = 'https://security-tracker.debian.org/tracker/data/json'
 SUITE = 'trixie'
 LIMIT = 256 * 1024 * 1024
@@ -29,6 +31,8 @@ CLOSURE_LIMIT = 4 * 1024 * 1024
 VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
 GLIBC_DISPUTE_REVIEW = Path(__file__).with_name('debian-glibc-review.json')
+# Exact separately reviewed source record; changes require a new review.
+GLIBC_DISPUTE_REVIEW_SHA256 = '6d19245d7425cd2b78b5642155dc54bd3ccb8dcc1462bb4af15f12e01f1bded6'
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -107,8 +111,9 @@ def load_tracker(directory, now=None):
     require(type(record['retrieved']) is str and re.fullmatch(
         r'20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z', record['retrieved']),
             'invalid retrieval timestamp')
-    age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(record['retrieved'])
-    require(dt.timedelta(0) <= age <= dt.timedelta(days=7), 'stale or future Debian tracker evidence')
+    security_policy.current_sources({'debian-tracker': {
+        'raw_sha256': record['sha256'], 'content_sha256': record['sha256'],
+        'retrieved_at': record['retrieved']}}, {'debian-tracker'}, now or dt.datetime.now(dt.timezone.utc))
     tracker = decode(raw)
     validate_tracker(tracker)
     return tracker, record
@@ -677,11 +682,17 @@ def linked_dispute_identity(evidence, runtime, root):
             'recipe_sha256': sha(read(root / 'Dockerfile', 1024 * 1024))}
 
 
-def review_glibc_disputes(review, actual, groups, tracker, arch, scope):
+def load_glibc_review():
+    raw = read(GLIBC_DISPUTE_REVIEW, 64 * 1024)
+    require(sha(raw) == GLIBC_DISPUTE_REVIEW_SHA256, 'unreviewed glibc disposition record')
+    return decode(raw)
+
+
+def review_glibc_disputes(review, actual, groups, tracker, arch, scope, now=None):
     """Apply reviewed, individual non-fix dispositions only to exact evidence."""
     is_digest = lambda x: type(x) is str and re.fullmatch(r'[a-f0-9]{64}', x)
-    require(type(review) is dict and set(review) == {'format', 'source', 'version', 'advisories', 'architectures'} and
-            type(review['format']) is int and review['format'] == 1 and review['source'] == 'glibc' and
+    require(type(review) is dict and set(review) == {'format', 'source', 'version', 'advisories', 'architectures', 'reviewed_at'} and
+            type(review['format']) is int and review['format'] == 2 and review['source'] == 'glibc' and
             review['version'] == GLIBC_DISPUTE_VERSION and set(review['advisories']) == set(GLIBC_DISPUTES) and
             set(review['architectures']) == {'amd64', 'arm64'}, 'invalid glibc disposition schema')
     for ident, item in review['advisories'].items():
@@ -697,6 +708,8 @@ def review_glibc_disputes(review, actual, groups, tracker, arch, scope):
                     all(is_digest(v) for v in value['identity'].values()) and
                     type(value['groups']) is dict and set(value['groups']) == dispute_ids(role) and
                     all(is_digest(v) for v in value['groups'].values()), 'invalid glibc disposition evidence')
+    now = now or dt.datetime.now(dt.timezone.utc)
+    security_policy.timestamp(review['reviewed_at'])
     require(arch in review['architectures'], 'invalid glibc disposition architecture')
     selected = review['architectures'][arch][scope]
     if actual != selected['identity']:
@@ -713,12 +726,29 @@ def review_glibc_disputes(review, actual, groups, tracker, arch, scope):
         advisory = review['advisories'][ident]
         current = tracker.get('glibc', {}).get(ident, {})
         if (group['vendor'] is not None and group['vendor'].get('status') == 'unresolved' and
-                current.get('releases', {}).get(SUITE, {}).get('status') == 'open' and
-                canonical_digest(current) == advisory['record_sha256'] and
-                dispute_group_digest(group) == selected['groups'][ident]):
-            result.append({'source': key[0], 'version': key[1], 'id': ident,
-                           'status': GLIBC_DISPUTES[ident], 'reason': advisory['reason'],
-                           'record_sha256': advisory['record_sha256'], 'evidence': actual})
+                current.get('releases', {}).get(SUITE, {}).get('status') == 'open'):
+            # Adapt the existing independently reviewed record, without adding
+            # a second persistent decision inventory. The caller authenticates
+            # its exact bytes before production use. Actual evidence is built
+            # separately from the verified current closure/runtime and reports.
+            observed = {'source': key[0], 'version': key[1], 'advisory': ident, 'aliases': [],
+                        'architecture': arch, 'role': scope, 'identity': actual,
+                        'record_sha256': canonical_digest(current),
+                        'observation_sha256': dispute_group_digest(group)}
+            expected = dict(observed, identity=selected['identity'],
+                            record_sha256=advisory['record_sha256'],
+                            observation_sha256=selected['groups'][ident])
+            kind = GLIBC_DISPUTES[ident]
+            decision = {'scope': expected, 'classification': ('not-affected' if kind == 'constrained-loader-input'
+                        else 'nonsecurity-hardening'), 'reviewed_at': review['reviewed_at'],
+                        'rationale': advisory['reason'], 'proof_sha256': canonical_digest(advisory),
+                        'impact': 'limited', 'residual': None}
+            if security_policy.decision_current(decision, observed, selected['identity'], now,
+                    reviewed={security_policy.fingerprint(decision)}):
+                result.append({'source': key[0], 'version': key[1], 'id': ident,
+                               'status': kind, 'reason': advisory['reason'],
+                               'record_sha256': advisory['record_sha256'], 'evidence': actual,
+                               'reviewed_at': review['reviewed_at']})
     return result
 
 
@@ -848,7 +878,7 @@ def actual_linked_review(export, closure, linked, linked_report, tracker, runtim
         groups = [{'source': component['source'], 'version': component['version'], 'id': issue['id'],
                    'vendor': issue, 'findings': []} for component in linked_report['components']
                   for issue in component['issues'] if issue['status'] == 'unresolved']
-        reviewed = review_glibc_disputes(decode(read(GLIBC_DISPUTE_REVIEW, 64 * 1024)),
+        reviewed = review_glibc_disputes(load_glibc_review(),
                   linked_dispute_identity(evidence, runtime_inventory_result, root.parent),
                   groups, tracker, arch, 'linked')
         matches = {(row['source'], row['version'], row['id']): row for row in reviewed}
@@ -923,7 +953,7 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
         if GLIBC_DISPUTE_REVIEW.exists() and (directory / f'{role}-files.json').exists():
             files = decode(read(directory / f'{role}-files.json', 16 * 1024 * 1024))
             actual = builder_dispute_identity(files, closure, arch, role, scan['image_id'], Path(__file__).resolve().parent.parent)
-            disputes = review_glibc_disputes(decode(read(GLIBC_DISPUTE_REVIEW, 64 * 1024)),
+            disputes = review_glibc_disputes(load_glibc_review(),
                        actual, grouped, tracker, arch, role)
             with (directory / f'{role}-glibc-review.json').open('x') as out:
                 json.dump({'architecture': arch, 'role': role, 'tracker': record,

@@ -246,6 +246,8 @@ jobs:
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-debian-security.py
+          python3 -B tools/test-security-policy.py
+          python3 -B tools/test-outer-boundary-preflight.py
           python3 -B tools/test-debian-kernel-evidence.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
@@ -1144,44 +1146,26 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      # These bounded input diagnostics cannot admit an application build.
-      - name: Inspect authenticated native executor components without execution
-        id: buildkit-release-experiment
+      # Capability inspection is separate from both containment verification
+      # and application qualification. No candidate executable runs here.
+      - name: Inspect native guest capability without candidate execution
+        id: outer-boundary-preflight
         if: github.event_name == 'pull_request'
-        timeout-minutes: 30
+        timeout-minutes: 2
         env:
           ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          export GOBIN="$RUNNER_TEMP/executor-scanner"
-          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOPROXY=off python3 -B tools/check-go-scanner.py "$GOBIN/govulncheck"
-          python3 -B tools/buildkit-release-probe.py --self-test
-          python3 -B tools/buildkit-release-probe.py "$ARCH" "$RUNNER_TEMP/buildkit-release-$ARCH" "$(command -v go)" "$GOBIN/govulncheck"
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          python3 -B tools/outer-boundary-preflight.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-boundary-availability.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.buildkit-release-experiment.outcome != 'skipped' && steps.buildkit-release-experiment.outcome != '' }}
+        if: ${{ !cancelled() && steps.outer-boundary-preflight.outcome == 'success' }}
         with:
-          name: buildkit-release-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/buildkit-release-${{ matrix.arch }}/
+          name: outer-boundary-availability-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outer-boundary-availability.json
+          if-no-files-found: error
           retention-days: 7
-          if-no-files-found: warn
-      - name: Inspect exact vendor glibc and binutils evidence
-        id: fedora-source-review
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        timeout-minutes: 30
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          python3 -B tools/fedora-probe.py --self-test
-          python3 -B tools/fedora-probe.py --review-source "$ARCH" "$RUNNER_TEMP/fedora-source-review-$ARCH"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.fedora-source-review.outcome != 'skipped' && steps.fedora-source-review.outcome != '' }}
-        with:
-          name: fedora-source-review-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/fedora-source-review-${{ matrix.arch }}/
-          retention-days: 7
-          if-no-files-found: warn
       - name: Refuse experimental application admission
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |

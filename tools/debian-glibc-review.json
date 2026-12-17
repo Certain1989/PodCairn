@@ -103,7 +103,8 @@
       }
     }
   },
-  "format": 1,
+  "format": 2,
+  "reviewed_at": "2026-12-16T00:00:00Z",
   "source": "glibc",
   "version": "2.41-12+deb13u6"
 }

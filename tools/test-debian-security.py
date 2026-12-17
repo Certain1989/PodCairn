@@ -366,7 +366,8 @@ class GlibcDisputes(unittest.TestCase):
                   for ident in ids]
         identity = dict.fromkeys(('closure_sha256', 'files_sha256', 'construction_sha256', 'inputs_sha256'), 'a'*64)
         link = dict.fromkeys(('link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'), 'b'*64)
-        review = {'format': 1, 'source': 'glibc', 'version': version,
+        review = {'format': 2, 'source': 'glibc', 'version': version,
+                  'reviewed_at': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
                   'advisories': {ident: {'record_sha256': security['canonical_digest'](record), 'reason': 'synthetic'}
                                  for ident, record in tracker['glibc'].items()}, 'architectures': {}}
         for arch in ('amd64', 'arm64'):
