@@ -144,7 +144,7 @@ def inspect_files(path, targets):
         return archive_file_matches(raw, targets)
 
 
-def match_installed(records, arch, work, env, evidence, *, archive='current', names=None):
+def match_installed(records, arch, work, env, evidence, *, archive='current', names=None, metadata_only=()):
     selected = {}
     for name, row in records.items():
         if row['status'] != 'unavailable' or (names is not None and name not in names):
@@ -159,7 +159,7 @@ def match_installed(records, arch, work, env, evidence, *, archive='current', na
             row['signed_metadata'] = candidate
             row['archive_scope'] = archive
             row['status'] = 'signed-metadata'
-            if row['files']:
+            if row['files'] and name not in metadata_only:
                 selected[name] = installed['version']
         except (ValueError, OSError, subprocess.SubprocessError):
             continue
@@ -180,6 +180,72 @@ def match_installed(records, arch, work, env, evidence, *, archive='current', na
                     record['status'] = 'authenticated-file-inspection-incomplete'
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
         evidence['installed_acquisition_error'] = type(exc).__name__
+
+
+def platform_partition(report, records, arch):
+    """Identify the narrow platform assumption without admitting any role.
+
+    The running kernel and PID 1 are infrastructure observations. A package
+    with *any* other observed file remains in exact-role qualification. In
+    particular a shared systemd package/library cannot be exempted by its
+    PID 1 association. Unclassified files stay in the strict scope. This
+    classification is not evidence that an unobserved dependency is absent.
+    """
+    direct, platform = set(), set()
+    for role, rows in report['roles'].items():
+        for name, row in rows.items():
+            if row.get('status') != 'observed':
+                continue
+            path = fixed_path(row['path'], arch)
+            if (role, name, path) == ('isolation', 'systemd', '/usr/lib/systemd/systemd'):
+                platform.add(path)
+            else:
+                direct.add(path)
+    # Conservative: all static library candidates remain direct-role evidence,
+    # including shared libraries that may also be used by PID 1. Do not infer
+    # an invocation exclusion from a missing/incomplete dependency graph.
+    for row in report['static_dependencies']['libraries'].values():
+        direct.update(fixed_path(c['path'], arch) for c in row.get('candidates', []))
+    parent = report.get('parent_observations', {})
+    direct.update(fixed_path(c['path'], arch) for c in parent.get('inspection_process', {}).get('files', []))
+    platform.update(fixed_path(c['path'], arch) for c in parent.get('pid1_process', {}).get('files', []))
+    profile = report['provisioning_observations'].get('vendor_profile', {})
+    if profile.get('status') == 'observed':
+        direct.add(fixed_path(profile['path'], arch))
+    kernel = report.get('host_kernel', {})
+    image = kernel.get('image', {})
+    if image.get('status') == 'observed':
+        platform.add(fixed_path(image['path'], arch))
+    kernel_names = set(kernel.get('packages', {}))
+    # An empty file inventory is normally unresolved. Only the specifically
+    # observed running kernel metadata has a platform-only purpose here.
+    platform_only = sorted(name for name, row in records.items()
+        if (row['files'] or name in kernel_names) and
+        set(row['files']) <= platform and not set(row['files']) & direct)
+    return {'platform_only': platform_only, 'exact_role_scope': sorted(set(records)-set(platform_only))}
+
+
+def managed_platform_observation(report, records, arch):
+    observed = report.get('hosted_platform', {})
+    eligible = (observed.get('status') == 'observed-not-reviewed' and
+                observed.get('provider') == 'github-actions' and
+                observed.get('environment') == 'github-hosted' and
+                observed.get('runner_label') == R['HOSTED_LABELS'][arch] and
+                observed.get('architecture') == arch and
+                observed.get('operating_system') == 'ubuntu-24.04' and
+                type(observed.get('image')) is str and observed['image'] == report.get('runner_image') and
+                re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', observed['image']))
+    partition = platform_partition(report, records, arch)
+    # Unknown or contradictory provider observations never relax the previous
+    # acquisition scope. In all cases actual admission is a separate decision.
+    if not eligible:
+        partition = {'platform_only': [], 'exact_role_scope': sorted(records)}
+    return {'status': 'requires-independent-review' if eligible else 'unverified',
+            'admission': 'not-qualified', 'scope': partition,
+            'running_kernel_byte_attestation': 'not-established',
+            'pid1_byte_attestation': 'not-established',
+            'support_and_material_security': 'unreviewed',
+            'inner_containment': 'not-established'}
 
 
 def historical_role_packages(report, records):
@@ -226,18 +292,21 @@ def historical_role_packages(report, records):
 
 def collect_history(report, records, arch, work, env, retained, evidence):
     names=historical_role_packages(report,records)
+    platform_only=set(evidence.get('managed_platform',{}).get('scope',{}).get('platform_only',[]))
+    names=sorted(set(names)-platform_only)
     missing=sorted(name for name,row in records.items() if row['status']=='unavailable')
     if not missing:
         evidence['historical_archive']={'status':'not-needed'}
         return
     history=U['historical_plan'](records,names,arch,work,env,P['run'],dt.datetime.now(dt.timezone.utc))
     evidence['historical_archive']=history
-    history['target_scope']='parent-bootstrap-inspection-static-observations'
-    history['deferred_other_roles']=sorted(set(missing)-set(names))
+    history['target_scope']='bootstrap-control-inspection-static-observations'
+    history['platform_only_observations']=sorted(set(missing)&platform_only)
+    history['deferred_other_roles']=sorted(set(missing)-set(names)-platform_only)
     history['attempts']=[]
     for selection in history['plan']:
         stamp=selection['snapshot']
-        attempt={'snapshot':stamp,'packages':selection['packages'],'status':'unavailable'}
+        attempt={'snapshot':stamp,'requested_packages':selection['packages'],'status':'unavailable'}
         history['attempts'].append(attempt)
         try:
             historical=work/('historical-'+stamp)
@@ -270,15 +339,124 @@ def collect_history(report, records, arch, work, env, retained, evidence):
     history['status']='observed-not-admitted' if any(a['status']=='observed-not-admitted' for a in history['attempts']) else 'unavailable'
 
 
-def collect(report, arch, work, evidence, *, retained=None):
+def current_kernel_metadata(report, arch, work, env):
+    """Current signed provider kernel metadata, not a running-byte attestation.
+
+    Compare against the normal supported cloud metapackage rather than
+    requiring a historical copy of the running kernel. A matching version is
+    not a complete security assessment. Unknown flavours remain unresolved.
+    """
+    result={'status':'unavailable', 'running_image_binding':'unverified', 'security':'unreviewed'}
+    kernel=report.get('host_kernel',{})
+    release=kernel.get('release','')
+    match=re.fullmatch(r'[0-9][0-9.]*-[0-9]+-(azure|aws)',release)
+    if match is None:
+        return result
+    flavour=match[1]; name='linux-image-'+flavour
+    try:
+        version=P['exact_candidate'](name,work,env)
+        raw=P['run'](['/usr/bin/apt-cache','show',name+'='+version],work,env)
+        meta=P['package_metadata'](raw,name,version,arch,emulator_only=False,components=COMPONENTS)
+        images=set()
+        for paragraph in raw.split('\n\n'):
+            if (f'Package: {name}' not in paragraph.splitlines() or
+                    f'Version: {version}' not in paragraph.splitlines() or
+                    not any(x.startswith('Filename: ') for x in paragraph.splitlines())):
+                continue
+            lines=[x[9:] for x in paragraph.splitlines() if x.startswith('Depends: ')]
+            require(len(lines)==1,'missing cloud kernel dependency')
+            deps=re.findall(r'(?:^|, )(linux-image-[0-9][0-9.]*-[0-9]+-'+flavour+
+                            r')(?: \(= ([0-9][A-Za-z0-9.+:~\-]{0,127})\))?(?=,|$)',lines[0])
+            require(len(deps)==1,'ambiguous cloud kernel dependency')
+            images.add(deps[0])
+        require(len(images)==1,'missing exact cloud kernel dependency')
+        image,required_version=images.pop()
+        selected=P['exact_candidate'](image,work,env)
+        require(not required_version or selected==required_version,'cloud kernel dependency changed')
+        raw=P['run'](['/usr/bin/apt-cache','show',image+'='+selected],work,env)
+        image_meta=P['package_metadata'](raw,image,selected,arch,emulator_only=False,components=COMPONENTS)
+        require(image_meta['architecture']==arch,'cloud kernel architecture differs')
+        installed=kernel.get('packages',{}).get('linux-image-'+release,{})
+        comparison=('matches-current-signed-metadata' if image=='linux-image-'+release and
+                    installed.get('version')==selected and installed.get('architecture')==arch and
+                    (installed.get('source'),installed.get('source_version'))==source_identity(image_meta)
+                    else 'differs-from-current-signed-metadata')
+        result.update(status='observed-not-reviewed', metapackage=meta, image=image_meta,
+                      comparison=comparison)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        result['error']=type(exc).__name__
+    return result
+
+
+def current_role_replacements(report, records, arch, work, env, evidence, retained):
+    """Acquire current vendor alternatives for the unresolved direct-role set.
+
+    This is not a host upgrade plan or permission to install/execute. Reuse
+    identical package bytes already authenticated in the bootstrap closure;
+    preserve missing/ambiguous alternatives and never infer security by age.
+    """
+    platform_only=set(evidence['managed_platform']['scope']['platform_only'])
+    names=[n for n in historical_role_packages(report,records) if n not in platform_only and
+           records[n]['status']!='authenticated-file-match' and records[n]['status']!='vendor-separate']
+    result={'status':'observed-not-admitted','installation':'not-run','packages':{},'source_archives':{}}
+    evidence['current_role_replacements']=result
+    existing={row['package']:row for row in evidence['bootstrap']['packages']}
+    requested={}
+    for name in names:
+        row={'installed':records[name]['installed'],'status':'unavailable'}
+        result['packages'][name]=row
+        try:
+            version=P['exact_candidate'](name,work,env)
+            raw=P['run'](['/usr/bin/apt-cache','show',name+'='+version],work,env)
+            metadata=P['package_metadata'](raw,name,version,arch,emulator_only=False,components=COMPONENTS)
+            row.update(status='signed-metadata-not-installed',candidate=metadata)
+            if existing.get(name)==metadata:
+                row['status']='authenticated-candidate-not-installed'
+            else:
+                requested[name]=version
+        except (ValueError,OSError,subprocess.SubprocessError) as exc:
+            row['error']=type(exc).__name__
+    if requested:
+        try:
+            acquired=P['authenticate_packages'](requested,arch,work,env,components=COMPONENTS,
+                                                  location=work/'replacement-packages')
+            require({row['package'] for row in acquired}==set(requested),'incomplete role candidate acquisition')
+            for row in acquired:
+                target=result['packages'][row['package']]
+                require(target['candidate']==row,'role candidate metadata changed')
+                target['status']='authenticated-candidate-not-installed'
+        except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError) as exc:
+            result['acquisition_error']=type(exc).__name__
+    # The affected sudo and dpkg paths already have material review findings.
+    # Retain exact current candidate source for those two paths; shadow and
+    # AppArmor/mmdebstrap are separately present in bootstrap source evidence.
+    source_root=retained/'replacement-source';source_root.mkdir(mode=0o700)
+    identities={source_identity(row['candidate']) for row in result['packages'].values()
+                if row['status']=='authenticated-candidate-not-installed'}
+    for name,version in sorted(identities):
+        if name not in ('sudo','dpkg'):
+            continue
+        key=name+'='+version
+        try:
+            result['source_archives'][key]={'version':version,**U['retain_source'](
+                name,version,work,env,source_root/name,P['run'])}
+        except (ValueError,OSError,subprocess.SubprocessError) as exc:
+            result['source_archives'][key]={'version':version,'status':'unavailable','error':type(exc).__name__}
+
+
+def collect(report, arch, work, evidence, *, retained=None, recover_history=True):
     records, unresolved = observed_packages(report, arch)
     evidence.update(installed=records, unowned_paths=unresolved, bootstrap={'status': 'not-run'},
                     package_authentication='incomplete', loader_binding='unverified')
+    evidence['managed_platform']=managed_platform_observation(report,records,arch)
     for name, row in records.items():
         row['status'] = 'vendor-separate' if name in VENDOR else 'unavailable'
     options = {} if retained is None else {'sources': True, 'retain': retained/'current'}
     uri, env = P['prepare_archive'](arch, work, evidence, components=COMPONENTS, **options)
-    match_installed(records, arch, work, env, evidence)
+    match_installed(records, arch, work, env, evidence,
+                    metadata_only=evidence['managed_platform']['scope']['platform_only'])
+    if evidence['managed_platform']['status']=='requires-independent-review':
+        evidence['managed_platform']['current_kernel_metadata']=current_kernel_metadata(report,arch,work,env)
     # This is the explicitly selected bootstrap candidate, not an installed
     # or executable root. Keep its independent empty-state solver closure.
     boot = evidence['bootstrap']
@@ -309,7 +487,12 @@ def collect(report, arch, work, evidence, *, retained=None):
                 boot['source_archives'][name] = {'version':version, 'status':'unavailable', 'error':type(exc).__name__}
         # Historical package provenance is independent of current advisory
         # freshness. Select exact publishing intervals; never weaken expiry.
-        collect_history(report,records,arch,work,env,retained,evidence)
+        if recover_history:
+            collect_history(report,records,arch,work,env,retained,evidence)
+        else:
+            evidence['historical_archive']={'status':'not-requested',
+                'remaining_unavailable':sorted(n for n,r in records.items() if r['status']=='unavailable')}
+        current_role_replacements(report,records,arch,work,env,evidence,retained)
         try:
             evidence['ubuntu_cve_feed'] = U['retain_oval'](retained/'noble-cve.oval.xml.bz2',P['run'],work,env)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -318,6 +501,10 @@ def collect(report, arch, work, evidence, *, retained=None):
     evidence['package_authentication'] = 'observed-not-admitted'
     evidence['installed_coverage'] = ('complete-observed-ubuntu-files' if not unresolved and
         all(row['status'] in ('authenticated-file-match','vendor-separate') for row in records.values())
+        else 'incomplete')
+    scope=evidence['managed_platform']['scope']['exact_role_scope']
+    evidence['exact_role_file_coverage']=('complete-observed-ubuntu-files' if not unresolved and
+        all(records[name]['status'] in ('authenticated-file-match','vendor-separate') for name in scope)
         else 'incomplete')
 
 
@@ -340,6 +527,7 @@ def main():
     p.add_argument('run'); p.add_argument('attempt'); p.add_argument('role_report', type=Path)
     p.add_argument('output', type=Path)
     p.add_argument('--evidence-dir', type=Path)
+    p.add_argument('--skip-history', action='store_true', help='Do not repeat historical acquisition in a read-only diagnostic')
     a = p.parse_args()
     require(a.role_report.is_file() and not a.role_report.is_symlink() and a.role_report.stat().st_size <= 4*1024*1024,
             'invalid role report')
@@ -358,7 +546,8 @@ def main():
         a.evidence_dir.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='podcairn-host-inputs-') as tmp:
         try:
-            collect(report, a.arch, Path(tmp), evidence['evidence'], retained=a.evidence_dir)
+            collect(report, a.arch, Path(tmp), evidence['evidence'], retained=a.evidence_dir,
+                    recover_history=not a.skip_history)
             evidence['status'] = 'observed-not-admitted'
         except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
             evidence['failure'] = type(exc).__name__

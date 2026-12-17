@@ -1313,9 +1313,15 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
           echo 'requested=true' >> "$GITHUB_OUTPUT"
+          history=()
+          # Historical recovery is a separate read-only diagnostic, not an
+          # admission predicate. Do not repeat it for observation-only changes.
+          if git diff --quiet HEAD^ HEAD -- tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py; then
+            history=(--skip-history)
+          fi
           python3 -B tools/runtime-host-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" \
-            "$RUNNER_TEMP/runtime-host-inputs.json" --evidence-dir "$RUNNER_TEMP/runtime-host-material"
+            "$RUNNER_TEMP/runtime-host-inputs.json" --evidence-dir "$RUNNER_TEMP/runtime-host-material" "${history[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.runtime-host-inputs.outputs.requested == 'true' }}
         with:

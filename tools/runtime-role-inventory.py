@@ -24,6 +24,8 @@ import subprocess
 PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
 ENV = {'LC_ALL': 'C', 'PATH': PATH, 'GOTOOLCHAIN': 'local', 'GOPROXY': 'off', 'GOWORK': 'off'}
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
+HOSTED_LABELS = {'amd64': 'ubuntu-24.04', 'arm64': 'ubuntu-24.04-arm'}
+HOSTED_ARCHES = {'amd64': 'X64', 'arm64': 'ARM64'}
 ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'apt-cache', 'dpkg', 'dpkg-deb',
                        'dpkg-query', 'gpgv', 'apt-helper', 'newuidmap', 'newgidmap', 'getsubids'),
          'isolation': ('bwrap', 'unshare', 'setpriv', 'systemd-run', 'chroot', 'systemctl', 'systemd', 'sudo'),
@@ -716,6 +718,29 @@ def service_identity(service, binary):
         return 'unverified'
 
 
+def hosted_platform(arch, env, os_release):
+    """Fixed provider observations, not authentication or support clearance.
+
+    The controller must corroborate these with the actual job origin and
+    current support/security assessment. Do not copy arbitrary environment
+    or operating-system text into a public diagnostic.
+    """
+    image = env.get('ImageVersion', '')
+    result = {'status': 'unverified', 'runner_label': HOSTED_LABELS[arch],
+              'provider_identity': 'unverified', 'support': 'unreviewed',
+              'security': 'unreviewed'}
+    if (env.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
+            env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_OS') == 'Linux' and
+            env.get('RUNNER_ARCH') == HOSTED_ARCHES[arch] and
+            os_release.get('ID') == 'ubuntu' and os_release.get('VERSION_ID') == '24.04' and
+            os_release.get('VERSION_CODENAME') == 'noble' and
+            re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', image)):
+        result.update(status='observed-not-reviewed', provider='github-actions',
+                      environment='github-hosted', operating_system='ubuntu-24.04',
+                      architecture=arch, image=image)
+    return result
+
+
 def collect(arch, revision, tree, run, attempt, go):
     require(platform.machine() == ARCHES[arch] and all(re.fullmatch(r'[a-f0-9]{40}', x) for x in (revision, tree))
             and all(re.fullmatch(r'[1-9][0-9]{0,19}', x) for x in (run, attempt)), 'invalid role inventory context')
@@ -750,6 +775,11 @@ def collect(arch, revision, tree, run, attempt, go):
     result['parent_observations']['pid1_process']=process_maps(arch,'1')
     image = os.environ.get('ImageVersion','')
     result['runner_image'] = image if re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', image) else None
+    try:
+        os_release = platform.freedesktop_os_release()
+    except (OSError, ValueError):
+        os_release = {}
+    result['hosted_platform'] = hosted_platform(arch, os.environ, os_release)
     result['go_tool'] = {'status':'unavailable'}
     if go is not None:
         try:

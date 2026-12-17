@@ -15,6 +15,23 @@ G = R['collect'].__globals__
 
 
 class RoleInventory(unittest.TestCase):
+    def test_managed_platform_observations_are_not_provider_attestation(self):
+        os_release={'ID':'ubuntu','VERSION_ID':'24.04','VERSION_CODENAME':'noble'}
+        for arch,machine in R['HOSTED_ARCHES'].items():
+            env={'RUNNER_ENVIRONMENT':'github-hosted','GITHUB_ACTIONS':'true','RUNNER_OS':'Linux',
+                 'RUNNER_ARCH':machine,'ImageVersion':'20261201.1.1','PRIVATE':'synthetic'}
+            row=R['hosted_platform'](arch,env,os_release)
+            self.assertEqual(row['status'],'observed-not-reviewed')
+            self.assertEqual(row['provider_identity'],'unverified')
+            self.assertEqual(row['support'],'unreviewed')
+            self.assertNotIn('synthetic',str(row))
+            for k,v in [('RUNNER_ENVIRONMENT','self-hosted'),('GITHUB_ACTIONS','false'),
+                        ('RUNNER_OS','Windows'),('RUNNER_ARCH','unknown'),('ImageVersion','arbitrary synthetic')]:
+                row=R['hosted_platform'](arch,dict(env,**{k:v}),os_release)
+                self.assertEqual(row['status'],'unverified');self.assertNotIn('synthetic',str(row))
+            for k,v in [('ID','debian'),('VERSION_ID','26.04'),('VERSION_CODENAME','unknown')]:
+                self.assertEqual(R['hosted_platform'](arch,env,dict(os_release,**{k:v}))['status'],'unverified')
+
     def test_stock_profile_state_and_fixed_search_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile=Path(tmp)/'profiles'
