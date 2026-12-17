@@ -230,18 +230,35 @@ def binary_module_scope(binary):
     return validate_module_scope(scope)
 
 
-def relevant_projection(root, scope):
-    """Compare complete canonical records for every exact build-info module.
+def relevant_records(root, scope):
+    """Return the complete authoritative records for an exact module scope.
 
     Call only after verify() of the complete authoritative index and reports.
-    Unrelated module additions do not change this projection.
+    Include records even when the binary scanner has no finding for them.
     """
     validate_module_scope(scope)
     index = decode((root / 'db/index/modules.json').read_bytes())
     ids = {vuln['id'] for row in index if row['path'] in scope for vuln in row['vulns']}
-    records = {ident: security_policy.fingerprint(decode((root / 'db/ID' / (ident + '.json')).read_bytes()))
-               for ident in sorted(ids)}
-    return security_policy.fingerprint({'modules': scope, 'records': records})
+    require(all(REPORT.fullmatch('ID/' + ident + '.json') for ident in ids),
+            'invalid relevant Go advisory identity')
+    return {ident: decode((root / 'db/ID' / (ident + '.json')).read_bytes()) for ident in sorted(ids)}
+
+
+def record_projection(scope, records):
+    """Fingerprint already collected complete records, not scanner findings."""
+    validate_module_scope(scope)
+    require(type(records) is dict and all(
+        type(ident) is str and REPORT.fullmatch('ID/' + ident + '.json') and
+        type(record) is dict and record.get('id') == ident and
+        any(row['package']['name'] in scope for row in record['affected'])
+        for ident, record in records.items()), 'invalid relevant Go advisory record')
+    return security_policy.fingerprint({'modules': scope, 'records': {
+        ident: security_policy.fingerprint(record) for ident, record in records.items()}})
+
+
+def relevant_projection(root, scope):
+    """Compare complete canonical records for every exact build-info module."""
+    return record_projection(scope, relevant_records(root, scope))
 
 
 def scan(root, scanner, args):

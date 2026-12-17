@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
 import runpy
 import struct
@@ -350,7 +351,51 @@ def reviewed_executor_findings(report, receipt, now):
     return result
 
 
-def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
+def executor_module_scope(entry, db):
+    """Bind every declared module and the Go standard library/toolchain."""
+    require(not entry['replacements'], 'executor module replacement requires separate verification')
+    scope = {'stdlib': entry['go_version'], 'toolchain': entry['go_version']}
+    for module, version in entry['modules']:
+        require(module not in scope, 'duplicate executor Go module identity')
+        scope[module] = version
+    return db['validate_module_scope'](scope)
+
+
+def executor_advisory_evidence(entry, messages, db, root):
+    """Retain full current source scope and original scanner observations.
+
+    A missing finding is not an independent applicability disposition. The
+    authoritative module projection also covers records the scanner did not
+    emit. This is diagnostic evidence, never executor admission.
+    """
+    require(messages and 'config' in messages[0] and
+            sum('config' in m for m in messages) == 1 and
+            all(type(m) is dict and len(m) == 1 and
+                set(m) <= {'config', 'progress', 'SBOM', 'sbom', 'osv', 'finding'} for m in messages),
+            'unexpected scanner report message')
+    scope = executor_module_scope(entry, db)
+    records = db['relevant_records'](root, scope)
+    emitted = sorted({m['osv']['id'] for m in messages if 'osv' in m})
+    findings = [m['finding'] for m in messages if 'finding' in m]
+    require(set(emitted) <= set(records), 'scanner advisory outside authenticated Go scope')
+    for finding in findings:
+        ident = finding['osv']
+        require(ident in emitted and type(finding['trace']) is list and len(finding['trace']) == 1,
+                'unbound binary advisory finding')
+        frame = finding['trace'][0]
+        module, version = frame['module'], frame['version']
+        # OSV uses the semver representation of the Go toolchain version.
+        expected = scope.get(module)
+        require(expected is not None and (version == expected or
+                (module in {'stdlib', 'toolchain'} and version == 'v' + expected.removeprefix('go'))) and
+                any(row['package']['name'] == module for row in records[ident]['affected']),
+                'binary advisory finding module identity mismatch')
+    require(len(json.dumps(records)) <= 32 * 2**20, 'oversize executor advisory evidence')
+    return {'go_module_scope': scope, 'go_relevant_sha256': db['record_projection'](scope, records),
+            'go_findings': findings, 'go_advisories': emitted, 'go_advisory_records': records}
+
+
+def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner, context):
     selected = stage_executor(archive, members, work / 'runtime', work, arch)
     db = runpy.run_path(str(Path(__file__).with_name('go-vulndb.py')))
     # The scanner is built using the existing authenticated Go module route.
@@ -362,7 +407,9 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
     db_root = work / 'go-db'
     db['fetch'](db_root)
     db_receipt = db['verify'](db_root)
-    report = {'architecture': arch, 'go_db': db_receipt, 'scanner': db['SCANNER'],
+    report = {**context, 'architecture': arch, 'go_db': db_receipt, 'scanner': db['SCANNER'],
+              'acquisition_sha256': digest(out / 'receipt.json'),
+              'runtime_acquisition_sha256': digest(out / 'runtime-acquisition.json'),
               'scanner_sha256': digest(scanner), 'execution': 'not_run', 'admission': 'not_qualified',
               'excluded_archive_members': sorted(set(members) - EXECUTOR_MEMBERS), 'binaries': {}}
     spdx = sbom['predicate']
@@ -374,11 +421,13 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
             info = decode(command([str(go), 'version', '-m', '-json', str(binary)], 'binary Go metadata', env))
             settings = {row['Key']: row['Value'] for row in info.get('Settings', [])}
             require(settings.get('GOARCH') == arch and settings.get('GOOS') == 'linux', 'unexpected Go build target')
-            modules = sorted({(x['Path'], x['Version']) for x in [info['Main'], *info.get('Deps', [])]
-                              if x.get('Path') and x.get('Version')})
+            declared = [info['Main'], *info.get('Deps', [])]
+            require(all(x.get('Path') and x.get('Version') for x in declared),
+                    'incomplete executor Go module identity')
+            modules = sorted((x['Path'], x['Version']) for x in declared)
             # Keep replacement identities, not arbitrary build flags or paths.
             replacements = [{'module': x['Path'], 'version': x['Version'],
-                             'replacement': x['Replace']} for x in info.get('Deps', []) if x.get('Replace')]
+                             'replacement': x['Replace']} for x in declared if x.get('Replace')]
             require(not any(not x['replacement'].get('Version') for x in replacements), 'unversioned module replacement')
             headers = command(['readelf', '-W', '-l', '-d', '-S', str(binary)], 'ELF inspection', env).decode('utf-8')
             elf_summary = [line.strip() for line in headers.splitlines() if any(token in line for token in
@@ -409,20 +458,9 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
                     break
                 message, offset = decoder.raw_decode(stream, offset)
                 messages.append(message)
-            require(messages and 'config' in messages[0], 'missing scanner configuration')
-            require(all(set(m) <= {'config', 'progress', 'SBOM', 'sbom', 'osv', 'finding'} for m in messages),
-                    'unexpected scanner report message')
-            entry['go_findings'] = [m['finding'] for m in messages if 'finding' in m]
-            entry['go_advisories'] = sorted({m['osv']['id'] for m in messages if 'osv' in m})
-            found_ids = sorted({x['osv'] for x in entry['go_findings']})
-            records = {}
-            for ident in found_ids:
-                require(db['REPORT'].fullmatch('ID/' + ident + '.json') is not None, 'invalid finding advisory identity')
-                records[ident] = db['decode']((db_root / 'db' / 'ID' / (ident + '.json')).read_bytes())
-            require(len(json.dumps(records)) <= 8 * 2**20, 'oversize executor advisory evidence')
-            entry['go_advisory_records'] = records
+            entry.update(executor_advisory_evidence(entry, messages, db, db_root))
             checked(binary, expected, 256 * 2**20)
-        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
             failures.append({'binary': name, 'error': type(exc).__name__})
         finally:
             (out / 'executor-inspection.json').write_text(json.dumps({**report, 'failures': failures}, indent=2) + '\n')
@@ -435,8 +473,17 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
     (out/'executor-inspection.json').write_text(json.dumps(report,indent=2)+'\n')
 
 
-def probe(arch, out, go=None, scanner=None):
+def inspection_context(revision, tree, run, attempt):
+    require(all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (revision, tree)) and
+            all(re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in (run, attempt)),
+            'invalid executor inspection context')
+    return {'revision': revision, 'tree': tree, 'run_id': run, 'run_attempt': attempt}
+
+
+def probe(arch, out, go=None, scanner=None, context=None):
     require(platform.machine() == {'amd64': 'x86_64', 'arm64': 'aarch64'}[arch], 'non-native runner')
+    require((go is None and scanner is None and context is None) or
+            (go is not None and scanner is not None and context is not None), 'missing executor inspection context')
     out.mkdir()
     pins = PINS[arch]
     with tempfile.TemporaryDirectory(prefix='buildkit-release-') as name:
@@ -533,10 +580,71 @@ def probe(arch, out, go=None, scanner=None):
         if runtime_error is not None:
             raise runtime_error
         if go is not None:
-            inspect_executor(archive, members, decode(sbom_bytes), work, out, env, arch, go, scanner)
+            inspect_executor(archive, members, decode(sbom_bytes), work, out, env, arch, go, scanner, context)
 
 
 class Tests(unittest.TestCase):
+    def test_exact_inspection_context(self):
+        expected = inspection_context('a'*40, 'b'*40, '123', '1')
+        self.assertEqual(expected, {'revision': 'a'*40, 'tree': 'b'*40, 'run_id': '123', 'run_attempt': '1'})
+        for args in (('main', 'b'*40, '123', '1'), ('a'*40, 'x'*40, '123', '1'),
+                     ('a'*40, 'b'*40, '0', '1'), ('a'*40, 'b'*40, '123', '01')):
+            with self.assertRaises(ValueError):
+                inspection_context(*args)
+
+    def test_complete_executor_advisory_projection(self):
+        from copy import deepcopy
+        db = runpy.run_path(str(Path(__file__).with_name('go-vulndb.py')))
+        module = 'example.invalid/fixture'
+        entry = {'go_version': 'go1.27.5', 'modules': [(module, 'v1.0.0')], 'replacements': []}
+        ids = ('GO-2000-0001', 'GO-2000-0002', 'GO-2000-0003')
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root/'db/ID').mkdir(parents=True)
+            (root/'db/index').mkdir()
+            rows = {ident: {'id': ident, 'aliases': [], 'modified': '2020-01-01T00:00:00Z',
+                           'affected': [{'package': {'ecosystem': 'Go', 'name': path}}]}
+                    for ident, path in zip(ids, (module, 'stdlib', module), strict=True)}
+            for ident, row in rows.items():
+                (root/'db/ID'/f'{ident}.json').write_text(json.dumps(row))
+            (root/'db/index/modules.json').write_text(json.dumps([
+                {'path': module, 'vulns': [{'id': ids[0]}, {'id': ids[2]}]},
+                {'path': 'stdlib', 'vulns': [{'id': ids[1]}]}]))
+            messages = [{'config': {}}, {'osv': rows[ids[0]]}, {'osv': rows[ids[1]]},
+                        {'finding': {'osv': ids[0], 'trace': [{'module': module, 'version': 'v1.0.0'}]}},
+                        {'finding': {'osv': ids[1], 'trace': [{'module': 'stdlib', 'version': 'v1.27.5'}]}}]
+            evidence = executor_advisory_evidence(entry, messages, db, root)
+            self.assertEqual(evidence['go_advisory_records'], rows)
+            self.assertEqual(evidence['go_advisories'], list(ids[:2]))
+            self.assertEqual(evidence['go_findings'], [m['finding'] for m in messages if 'finding' in m])
+            self.assertEqual(evidence['go_relevant_sha256'], db['relevant_projection'](root, evidence['go_module_scope']))
+            # Even an advisory with no reported finding or emitted OSV record
+            # changes the qualified projection when its raw content changes.
+            changed = deepcopy(rows[ids[2]]); changed['summary'] = 'Synthetic changed advisory'
+            (root/'db/ID'/f'{ids[2]}.json').write_text(json.dumps(changed))
+            self.assertNotEqual(executor_advisory_evidence(entry, messages, db, root)['go_relevant_sha256'],
+                                evidence['go_relevant_sha256'])
+            self.assertEqual(executor_advisory_evidence(entry, messages[:1], db, root)['go_advisory_records'][ids[2]], changed)
+            for bad in (messages[1:], messages+[{'config': {}}],
+                        messages+[{'osv': {'id': 'GO-2000-0009'}}],
+                        messages+[{'finding': {'osv': ids[2], 'trace': [{'module': module, 'version': 'v1.0.0'}]}}]):
+                with self.assertRaises(ValueError):
+                    executor_advisory_evidence(entry, bad, db, root)
+            for field, value in (('module', 'example.invalid/other'), ('version', 'v1.0.1')):
+                bad = deepcopy(messages); bad[3]['finding']['trace'][0][field] = value
+                with self.assertRaises(ValueError):
+                    executor_advisory_evidence(entry, bad, db, root)
+            bad = deepcopy(messages); bad[3]['finding']['trace'][0].update(module='stdlib', version='v1.27.5')
+            with self.assertRaises(ValueError):
+                executor_advisory_evidence(entry, bad, db, root)
+            for bad in (dict(entry, replacements=[{'module': module}]),
+                        dict(entry, modules=entry['modules']*2),
+                        dict(entry, modules=[(module, '')])):
+                with self.assertRaises(ValueError): executor_module_scope(bad, db)
+            (root/'db/ID'/f'{ids[2]}.json').unlink()
+            with self.assertRaises(FileNotFoundError):
+                executor_advisory_evidence(entry, messages, db, root)
+
     def test_reviewed_openpgp_exact_scope(self):
         from copy import deepcopy
         now=dt.datetime(2026,12,17,12,tzinfo=dt.timezone.utc)
@@ -680,9 +788,13 @@ if __name__ == '__main__':
         unittest.main(argv=[sys.argv[0]])
     else:
         try:
-            require(len(sys.argv) in (3, 5) and sys.argv[1] in PINS,
-                    'usage: buildkit-release-probe.py ARCH EVIDENCE [GO SCANNER]')
-            probe(sys.argv[1], Path(sys.argv[2]), *[Path(x).resolve(strict=True) for x in sys.argv[3:]])
-        except (ValueError, KeyError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            require(len(sys.argv) in (3, 9) and sys.argv[1] in PINS,
+                    'usage: buildkit-release-probe.py ARCH EVIDENCE [GO SCANNER REVISION TREE RUN ATTEMPT]')
+            if len(sys.argv) == 9:
+                probe(sys.argv[1], Path(sys.argv[2]), *[Path(x).resolve(strict=True) for x in sys.argv[3:5]],
+                      context=inspection_context(*sys.argv[5:]))
+            else:
+                probe(sys.argv[1], Path(sys.argv[2]))
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
             print('Release acquisition failed:', str(exc) if type(exc) is ValueError and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__, file=sys.stderr)
             sys.exit(1)
