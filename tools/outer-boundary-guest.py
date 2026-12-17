@@ -211,17 +211,107 @@ def launch_preflight(root, arch, result):
         raise ValueError('staged emulator executable or interpreter access denied') from None
 
 
-def stage(work,evidence,arch):
-    require(closure_id(evidence)==CLOSURES[arch],'authenticated guest package scope changed')
-    root=work/'root';root.mkdir()
-    # The exact authenticated vendor archives are unpacked only, as an ordinary
-    # runner user. No maintainer scripts, installed-state changes or host tool use.
+# dpkg-deb extraction may replace an existing directory symlink when a
+# package uses the legacy layout. Assemble the two layouts before installing
+# the merged-/usr aliases; do not let an archive traverse another one's links.
+USR_ALIASES=('bin','sbin','lib','lib64')
+
+
+def merge_package_path(source,destination):
+    mode=source.lstat().st_mode
+    try: current=destination.lstat().st_mode
+    except FileNotFoundError: current=None
+    if stat.S_ISDIR(mode):
+        require(current is None or stat.S_ISDIR(current),'conflicting staged package directory')
+        if current is None: destination.mkdir(mode=0o700)
+        for entry in sorted(source.iterdir()):
+            merge_package_path(entry,destination/entry.name)
+        if current is None: destination.chmod(stat.S_IMODE(mode))
+        return
+    require(stat.S_ISREG(mode) or stat.S_ISLNK(mode),'unexpected staged package entry type')
+    require(current is None,'conflicting staged package entry')
+    source.rename(destination)
+
+
+def fixed_loader_members(package,arch):
+    # Inspect only the expected interpreter and loader locations, without
+    # traversing package symlinks or reporting arbitrary archive paths.
+    alias,loader={'amd64':('lib64/ld-linux-x86-64.so.2','lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'),
+                  'arm64':('lib/ld-linux-aarch64.so.1','lib/aarch64-linux-gnu/ld-linux-aarch64.so.1')}[arch]
+    result=[]
+    for relative in (alias,'usr/'+alias,loader,'usr/'+loader):
+        parts=PurePosixPath(relative).parts
+        parent=package
+        try:
+            for part in parts[:-1]:
+                parent=parent/part
+                if not stat.S_ISDIR(parent.lstat().st_mode): break
+            else:
+                item=parent/parts[-1]; mode=item.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    target=os.readlink(item)
+                    allowed={loader,'/'+loader,'/usr/'+loader,loader.split('/',1)[1]}
+                    result.append({'path':relative,'kind':'symlink','target':target if target in allowed else 'other'})
+                else:
+                    result.append({'path':relative,'kind':'regular' if stat.S_ISREG(mode) else 'other'})
+        except FileNotFoundError:
+            pass
+    return result
+
+
+def unpack_packages(work,root,evidence,arch,layout):
+    rows=evidence['packages']+evidence['guest_kernel_packages']
+    by_hash={row['sha256']:row for row in rows}
+    require(len(by_hash)==len(rows),'duplicate authenticated package identity')
+    seen=set()
+    layout['alias_sources']={name:[] for name in USR_ALIASES}
+    layout['interpreter_sources']=[]
+    layout['staged_package_count']=0
     for folder in ('usr/bin','usr/sbin','usr/lib','usr/lib64','dev','proc','sys','tmp','run'):
         (root/folder).mkdir(parents=True,exist_ok=True)
-    for name in ('bin','sbin','lib','lib64'):
-        (root/name).symlink_to('usr/'+name)
     for path in sorted((work/'packages').glob('*.deb')):
-        subprocess.run(['/usr/bin/dpkg-deb','-x',str(path),str(root)],check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        require(stat.S_ISREG(path.lstat().st_mode),'unexpected staged package archive')
+        digest=acquire['sha'](path); row=by_hash.get(digest)
+        require(row is not None and digest not in seen and path.stat().st_size==row['size'],
+                'staged package differs from authenticated identity')
+        seen.add(digest)
+        layout['current_package']=row['package']
+        with tempfile.TemporaryDirectory(prefix='package-',dir=work) as directory:
+            package=Path(directory)
+            subprocess.run(['/usr/bin/dpkg-deb','-x',str(path),str(package)],check=True,timeout=30,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            # Report only fixed paths and authenticated package names.
+            for member in fixed_loader_members(package,arch):
+                layout['interpreter_sources'].append({'package':row['package'],**member})
+            for entry in sorted(package.iterdir()):
+                name=entry.name; mode=entry.lstat().st_mode
+                if name in USR_ALIASES:
+                    if stat.S_ISLNK(mode):
+                        require(os.readlink(entry) in ('usr/'+name,'/usr/'+name),'unexpected package usr alias')
+                        layout['alias_sources'][name].append({'package':row['package'],'kind':'alias'})
+                        continue
+                    require(stat.S_ISDIR(mode),'invalid package usr alias directory')
+                    layout['alias_sources'][name].append({'package':row['package'],'kind':'directory'})
+                    destination=root/'usr'/name
+                else:
+                    destination=root/name
+                merge_package_path(entry,destination)
+        layout['staged_package_count']+=1
+        del layout['current_package']
+    require(seen==set(by_hash),'missing authenticated staged package')
+    for name in USR_ALIASES:
+        require((root/'usr'/name).is_dir() and not (root/'usr'/name).is_symlink(),
+                'invalid canonical usr directory')
+        (root/name).symlink_to('usr/'+name)
+    layout['aliases_normalized']=True
+
+
+def stage(work,evidence,arch,layout):
+    require(closure_id(evidence)==CLOSURES[arch],'authenticated guest package scope changed')
+    root=work/'root';root.mkdir()
+    # Authenticated vendor archives are unpacked only as an ordinary runner
+    # user, with no maintainer scripts or host package installation.
+    unpack_packages(work,root,evidence,arch,layout)
     kernel=root/'boot'/('vmlinuz-'+evidence['guest_kernel_selection']['image'].removeprefix('linux-image-'))
     executable=root/EXE[arch].lstrip('/')
     require(all(p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root.resolve())
@@ -389,7 +479,8 @@ def main(args):
     try:
         try:
             acquire['collect'](arch,work,receipt['acquisition']);receipt['stage']='stage'
-            root,inputs=stage(work,receipt['acquisition'],arch);receipt['inputs']=inputs
+            receipt['package_layout']={}
+            root,inputs=stage(work,receipt['acquisition'],arch,receipt['package_layout']);receipt['inputs']=inputs
             receipt['stage']='launch-preflight';receipt['launch_preflight']={}
             launch_preflight(root,arch,receipt['launch_preflight'])
             receipt['stage']='benign-execution';receipt['guest_execution']='attempted'
