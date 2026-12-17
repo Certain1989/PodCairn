@@ -117,6 +117,40 @@ class VendorInputs(unittest.TestCase):
                 for invalid in ('../gpg', 'dists/noble/%2e%2e', 'https://example.invalid/gpg'):
                     with self.assertRaises(ValueError):R['fetch'](invalid,target,1024)
 
+    def test_metadata_failure_preserves_digest_without_qualifying_scope(self):
+        import hashlib
+        arch = next(a for a, machine in R['R']['ARCHES'].items() if machine == R['platform'].machine())
+        name = 'docker-ce-cli'; version = R['VERSIONS'][name]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); package_root = root/'package'; control = package_root/'DEBIAN'
+            control.mkdir(parents=True)
+            (control/'control').write_text(f'Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Synthetic <fixture@example.invalid>\nDescription: synthetic\n')
+            binary = package_root/'usr/bin/docker'; binary.parent.mkdir(parents=True)
+            shutil.copyfile('/usr/bin/true', binary); binary.chmod(0o755)
+            archive = root/'fixture.deb'
+            subprocess.run(['/usr/bin/dpkg-deb','--build','--root-owner-group','-Zgzip',str(package_root),str(archive)],
+                           check=True,stdout=subprocess.DEVNULL,timeout=30)
+            row = {'package':name,'version':version,'architecture':arch,'bytes':archive.stat().st_size,'sha256':R['digest'](archive)}
+            go = Path('/synthetic/go'); real_command = R['command']
+            raw = json.dumps({'GoVersion':'go1.27.5','Main':{},'Settings':[{'Key':'GOARCH','Value':arch},
+                              {'Key':'GOOS','Value':'linux'},{'Key':'CGO_CFLAGS','Value':'/private/synthetic'}]}).encode()
+            def command(args, stage, **kw):
+                if args[0] == str(go):
+                    self.assertEqual(args[1:4],['version','-m','-json'])
+                    self.assertEqual(Path(args[-1]).stat().st_mode & 0o777,0o400)
+                    return raw
+                return real_command(args,stage,**kw)
+            work = root/'work'; work.mkdir(mode=0o700)
+            with patch.dict(G,{'command':command}):
+                result = R['inspect_package'](archive,row,work,arch,go)['binaries']['docker']
+            self.assertIsNone(result['go'])
+            self.assertEqual(result['go_metadata'],{'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),
+                                                   'reason':'missing-main-module'})
+            self.assertEqual(result['go_error'],'GoMetadataError')
+            self.assertEqual(result['go_source_observations']['valid_module_rows'],0)
+            self.assertEqual(result['go_source_observations']['module_rows'],1)
+            self.assertNotIn('/private/synthetic',json.dumps(result))
+
     def test_scanner_stream_controls(self):
         import re
         ident='GO-2000-999999'
@@ -243,6 +277,13 @@ class SignedRepositoryReplay(unittest.TestCase):
                 self.assertIsNone(r['release']['codename'])
                 self.assertEqual(r['packages']['docker-ce']['binaries']['docker-init']['archive_path'],'usr/libexec/docker/docker-init')
                 self.assertEqual(sum(len(x['binaries']) for x in r['packages'].values()),8)
+                self.assertEqual(len(r['static_dependencies']['programs']),8)
+                self.assertEqual(r['static_dependencies']['loader_binding'],'unverified')
+                self.assertEqual(r['static_dependencies']['package_authentication'],'unverified')
+                for package in r['packages'].values():
+                    for name,info in package['binaries'].items():
+                        if name != 'docker-init':
+                            self.assertEqual(info['go_scan']['module_projection']['scope'],info['go_scan']['complete_module_scope'])
                 self.assertEqual(r['packages']['docker-ce']['control']['Depends'],'libc6 (>= 2.34), libseccomp2 (>= 2.5.0)')
                 self.assertEqual(set(p.name for p in out.iterdir()),{'receipt.json','vendor-key.asc','InRelease','Packages.gz'})
 
@@ -267,6 +308,8 @@ class SignedRepositoryReplay(unittest.TestCase):
         bad=r['packages']['docker-ce']['binaries']['dockerd']
         self.assertIn('go_scan_error',bad)
         self.assertEqual(bad['go_scan']['complete_module_scope'],'unverified')
+        self.assertEqual(bad['go_scan_error']['stage'],'scanner-scope-consistency')
+        self.assertIn('module_projection',bad['go_scan'])
         self.assertEqual(len(bad['go_scan']['findings']),1)
 
 

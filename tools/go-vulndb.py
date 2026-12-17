@@ -25,6 +25,9 @@ MAX_ZIP = 128 * 1024 * 1024
 MAX_ENTRY = 32 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 MAX_ENTRIES = 50000
+# Match the bounded runtime Go metadata inventory (1024 module rows),
+# with two additional identities for the standard library and toolchain.
+MAX_SCOPE = 1026
 
 
 def require(ok, message):
@@ -190,7 +193,7 @@ def validate_module_scope(scope):
     versions for each named module. A changed record for another version of
     the same module requires requalification, rather than a new semver solver.
     """
-    require(type(scope) is dict and 2 <= len(scope) <= 256 and
+    require(type(scope) is dict and 2 <= len(scope) <= MAX_SCOPE and
             {'stdlib', 'toolchain'} <= set(scope) and scope['stdlib'] == scope['toolchain'] and
             re.fullmatch(r'go1\.\d+\.\d+', scope['stdlib']), 'invalid Go module scope')
     for path, version in scope.items():

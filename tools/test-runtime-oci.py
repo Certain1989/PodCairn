@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic exact-byte native OCI envelope controls; no candidate execution."""
 import copy
+import gzip
 import hashlib
 import io
 import json
@@ -121,6 +122,53 @@ class RuntimeOCI(unittest.TestCase):
             self.assertEqual(stmt['predicate']['layer'], self.layers[arch])
             self.assertNotIn(receipt['index'], json.dumps(stmt))
             self.assertNotIn('slsa', stmt['predicateType'])
+
+    def test_consumer_exact_layout_and_load_wrapper(self):
+        receipt = self.assemble()
+        raw = self.output.read_bytes()
+        for arch in self.producers:
+            target = self.root / ('consumer-' + arch)
+            with self.subTest(arch=arch):
+                result = R['materialize_consumer'](io.BytesIO(raw), self.assembly,
+                            self.producers, self.layers, receipt['index'], receipt['archive'],
+                            target, arch, 'podcairn:qualification-1234abcd')
+                with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+                    entries = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+                actual = {str(p.relative_to(target / 'layout')): p.read_bytes()
+                          for p in (target / 'layout').rglob('*') if p.is_file()}
+                self.assertEqual(actual, entries)
+                self.assertEqual(result['index'], receipt['index'])
+                self.assertEqual(result['architecture'], arch)
+                cfg = result['config'][7:] + '.json'
+                with tarfile.open(target / 'load.tar') as tar:
+                    self.assertEqual(tar.getnames(), [cfg, 'layer-0.tar', 'manifest.json'])
+                    self.assertEqual(tar.extractfile(cfg).read(), entries[R['blob_path'](result['config'])])
+                    layer = tar.extractfile('layer-0.tar').read()
+                    self.assertEqual(layer, gzip.decompress(entries[R['blob_path'](self.layers[arch]['digest'])]))
+                    self.assertEqual(digest(layer), self.layers[arch]['diff_id'])
+                    self.assertEqual(json.load(tar.extractfile('manifest.json')), [{
+                        'Config': cfg, 'RepoTags': ['podcairn:qualification-1234abcd'], 'Layers': ['layer-0.tar']}])
+                with self.assertRaises(FileExistsError):
+                    R['materialize_consumer'](io.BytesIO(raw), self.assembly, self.producers,
+                        self.layers, receipt['index'], receipt['archive'], target, arch,
+                        'podcairn:qualification-1234abcd')
+                self.assertEqual({p.name for p in target.iterdir()}, {'layout', 'load.tar'})
+
+    def test_consumer_refuses_untrusted_inputs_without_output(self):
+        receipt = self.assemble()
+        raw = self.output.read_bytes()
+        target = self.root / 'consumer'
+        for content, index, archive, arch, tag in (
+                (raw[:-1], receipt['index'], receipt['archive'], 'amd64', 'podcairn:qualification-1234abcd'),
+                (raw + b'x', receipt['index'], receipt['archive'], 'amd64', 'podcairn:qualification-1234abcd'),
+                (raw, digest(b'wrong'), receipt['archive'], 'amd64', 'podcairn:qualification-1234abcd'),
+                (raw, receipt['index'], digest(b'wrong'), 'amd64', 'podcairn:qualification-1234abcd'),
+                (raw, receipt['index'], receipt['archive'], 'other', 'podcairn:qualification-1234abcd'),
+                (raw, receipt['index'], receipt['archive'], 'arm64', 'podcairn:latest')):
+            with self.subTest(arch=arch, tag=tag, extent=len(content)), self.assertRaises(ValueError):
+                R['materialize_consumer'](io.BytesIO(content), self.assembly, self.producers,
+                    self.layers, index, archive, target, arch, tag)
+            self.assertFalse(target.exists())
 
     def test_single_platform(self):
         for inventory in (self.producers, self.layers, self.streams):

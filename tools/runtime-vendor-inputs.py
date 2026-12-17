@@ -228,10 +228,14 @@ def inspect_package(path, row, work, arch, go):
         binary = work / name
         headers = command(['/usr/bin/readelf', '-W', '-l', '-d', str(binary)], 'vendor ELF inspection').decode()
         info['elf'] = R['elf_metadata'](headers)
+        info['interpreter'] = R['elf_interpreter'](headers, arch)
         if name != 'docker-init':
             try:
                 raw = command([str(go), 'version', '-m', '-json', str(binary)], 'vendor Go metadata')
-                info['go'] = R['go_metadata'](raw.decode(), arch)
+                info['go'], info['go_metadata'] = R['observe_go_metadata'](raw, arch)
+                info['go_source_observations'] = R['go_source_observations'](raw)
+                if info['go'] is None:
+                    info['go_error'] = 'GoMetadataError'
             except (ValueError, KeyError, TypeError, AttributeError, OSError, EOFError, tarfile.TarError, subprocess.SubprocessError) as exc:
                 info['go'] = None
                 info['go_error'] = type(exc).__name__
@@ -288,6 +292,7 @@ def scan_runtime(report, work, go, scanner, checkpoint):
                 info['go_scan'] = 'not-scanned-native-program-scope-unverified'
                 checkpoint()
                 continue
+            phase = 'binary-advisory'
             try:
                 path = work / name / binary
                 raw = command([str(scanner), '-json', '-mode=binary', '-db', (root/'db').as_uri(), str(path)],
@@ -301,12 +306,18 @@ def scan_runtime(report, work, go, scanner, checkpoint):
                     records[ident] = db['decode']((root/'db/ID'/(ident+'.json')).read_bytes())
                 metadata = info.get('go')
                 if metadata is not None and not any('replacement' in m for m in metadata['modules']):
+                    phase = 'module-scope'
                     scope = {'stdlib':metadata['go_version'], 'toolchain':metadata['go_version']}
                     for m in metadata['modules']:
                         require(m['module'] not in scope, 'duplicate runtime Go module identity')
                         scope[m['module']] = m['version']
+                    phase = 'authoritative-projection'
                     relevant = db['relevant_records'](root, scope)
                     records.update(relevant)
+                    projection = db['record_projection'](scope,relevant)
+                    info['go_scan']['module_projection'] = {'scope': scope, 'relevant_ids': sorted(relevant),
+                                                            'relevant_sha256': projection}
+                    phase = 'scanner-scope-consistency'
                     require(ids <= relevant.keys(), 'scanner observation outside module scope')
                     for finding in findings:
                         trace = finding.get('trace')
@@ -319,10 +330,11 @@ def scan_runtime(report, work, go, scanner, checkpoint):
                                 any(row['package']['name'] == module for row in relevant[finding['osv']]['affected']),
                                 'binary finding module identity mismatch')
                     info['go_scan'].update(complete_module_scope=scope, relevant_ids=sorted(relevant),
-                                           relevant_sha256=db['record_projection'](scope,relevant))
+                                           relevant_sha256=projection)
+                phase = 'binary-recheck'
                 require(digest(path) == info['sha256'], 'runtime binary changed during scan')
             except (ValueError, KeyError, TypeError, AttributeError, OSError, EOFError, tarfile.TarError, subprocess.SubprocessError) as exc:
-                info['go_scan_error'] = failure_record('binary-advisory', exc)
+                info['go_scan_error'] = failure_record(phase, exc)
             checkpoint()
     require(db['verify'](root) == report['go_db'] and digest(scanner) == report['scanner']['sha256'],
             'runtime inspection database or scanner changed')
@@ -408,6 +420,14 @@ def collect(arch, context, output, go, scanner):
                 report['package_observation'] = 'complete'
             else:
                 report['package_observation'] = 'incomplete'
+            preserve_report(report, output)
+            # Inspect fixed system-library candidates for the actual vendor
+            # ELF references without installing packages or invoking a loader.
+            # This does not authenticate the host package archive or establish
+            # the runtime loader's binding, environment or dlopen closure.
+            programs = {name: info for package in report['packages'].values()
+                        for name, info in package.get('binaries', {}).items()}
+            report['static_dependencies'] = R['static_dependencies'](programs, arch)
             preserve_report(report, output)
             stage = 'advisory-observations'
             if scanner is None:

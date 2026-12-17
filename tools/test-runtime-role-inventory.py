@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Synthetic parser controls for read-only native role observations."""
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -49,6 +50,35 @@ class RoleInventory(unittest.TestCase):
         with self.assertRaises(ValueError):
             R['go_metadata'](json.dumps({**info,'Settings':[{'Key':'GOARCH'},{'Key':'GOOS','Value':'linux'}]}), 'amd64')
 
+    def test_go_metadata_failure_identity_without_raw_fields(self):
+        info = {'GoVersion':'go1.27.5', 'Settings':[{'Key':'GOARCH','Value':'amd64'},
+                {'Key':'GOOS','Value':'linux'}, {'Key':'CGO_CFLAGS','Value':'/private/synthetic'}],
+                'Main':{'Path':'example.invalid/runtime','Version':'v1.2.3'}}
+        for value, reason in (({**info, 'Main':{}}, 'missing-main-module'),
+                              ({**info, 'Deps':None}, 'invalid-dependency-inventory'),
+                              ({**info, 'Deps':[None]}, 'invalid-module-row'),
+                              ({**info, 'Main':{'Path':'/private/synthetic','Version':'v1.0.0'}}, 'invalid-module-path'),
+                              ({**info, 'Main':{'Path':'example.invalid/runtime'}}, 'invalid-module-version')):
+            with self.subTest(reason=reason):
+                raw = json.dumps(value).encode()
+                parsed, evidence = R['observe_go_metadata'](raw, 'amd64')
+                self.assertIsNone(parsed)
+                self.assertEqual(evidence, {'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'reason':reason})
+                self.assertNotIn('/private/synthetic',json.dumps(evidence))
+        raw = json.dumps(info).encode()
+        parsed, evidence = R['observe_go_metadata'](raw, 'amd64')
+        self.assertEqual(parsed, R['go_metadata'](raw, 'amd64'))
+        self.assertEqual(evidence, {'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)})
+        for raw,reason in ((b'not-json','invalid-json'), (b'{"Main":{},"Main":{}}','duplicate-json-key'),
+                           (b'[]','invalid-json-object'), (b'\xff','invalid-json'),
+                           (b'{"synthetic":'+b'1'*10000+b'}','invalid-json')):
+            with self.subTest(reason=reason):
+                parsed,evidence = R['observe_go_metadata'](raw,'amd64')
+                self.assertIsNone(parsed); self.assertEqual(evidence['reason'],reason)
+        for raw in (b'',b' '*((2*1024*1024)+1)):
+            with self.assertRaises(ValueError):
+                R['observe_go_metadata'](raw,'amd64')
+
     def test_library_observation_does_not_claim_linkage(self):
         target = Path('/usr/lib/x86_64-linux-gnu/libseccomp.so.2.5.5')
         observed = {'sha256':'a'*64,'size':42}
@@ -67,6 +97,80 @@ class RoleInventory(unittest.TestCase):
                          {'needed':['libc.so.6'],'has_interpreter':True,'has_search_path':True})
         with self.assertRaises(ValueError):
             R['elf_metadata']('(NEEDED) Shared library: [/arbitrary/path]')
+
+    def test_static_dependency_graph_preserves_missing_and_competing_candidates(self):
+        def row(needed, interpreter=None, search=False, package=True):
+            return {'sha256':'a'*64, 'package':{'package':'synthetic'} if package else None,
+                    'elf':{'needed':needed,'has_interpreter':interpreter is not None,'has_search_path':search},
+                    'interpreter':interpreter}
+        arch = 'amd64'; loader = R['INTERPRETERS'][arch]
+        entries = {'liba.so.1':[row(['libb.so.2'])], 'libb.so.2':[row(['liba.so.1'])],
+                   Path(loader).name:[row([])]}
+        program = {'synthetic':row(['liba.so.1'], loader)}
+        for mode in ('complete','missing','ambiguous','unknown-package','search-path','wrong-interpreter','no-elf','empty'):
+            with self.subTest(mode=mode):
+                values = dict(entries); roots = dict(program)
+                if mode == 'missing': values['libb.so.2'] = []
+                if mode == 'ambiguous': values['libb.so.2'] = [row([]),row([])]
+                if mode == 'unknown-package': values['libb.so.2'] = [row([],package=False)]
+                if mode == 'search-path': roots['synthetic'] = row(['liba.so.1'],loader,True)
+                if mode == 'wrong-interpreter': roots['synthetic'] = row(['liba.so.1'],'unexpected')
+                if mode == 'no-elf': roots['synthetic'] = {'sha256':'a'*64}
+                if mode == 'empty': roots = {}
+                with patch.dict(G,{'library_candidates':lambda name,arch:values[name]}):
+                    result = R['static_dependencies'](roots,arch)
+                self.assertEqual(result['status'],'default-directory-observations-complete' if mode=='complete' else 'incomplete')
+                self.assertEqual(result['loader_binding'],'unverified')
+                self.assertEqual(result['package_authentication'],'unverified')
+                if mode == 'complete':
+                    self.assertEqual(set(result['libraries']),set(entries))
+        with patch.dict(G,{'library_candidates':lambda name,arch:[row(['lib'+str(int(name[3:-3])+1)+'.so'])],
+                           'MAX_LIBRARIES':4}):
+            result = R['static_dependencies']({'synthetic':row(['lib0.so'])},arch)
+        self.assertEqual(result['status'],'incomplete');self.assertTrue(result['limit_reached'])
+        self.assertEqual(len(result['libraries']),4)
+
+    def test_interpreter_and_library_boundaries(self):
+        for arch,expected in R['INTERPRETERS'].items():
+            self.assertEqual(R['elf_interpreter'](' [Requesting program interpreter: '+expected+']',arch),expected)
+            self.assertEqual(R['elf_interpreter']('[Requesting program interpreter: /private/synthetic]',arch),'unexpected')
+            self.assertIsNone(R['elf_interpreter']('no interpreter',arch))
+            self.assertEqual(R['elf_interpreter']('Requesting program interpreter: '+expected+'\nRequesting program interpreter: '+expected,arch),'unexpected')
+        for name in ('..','/arbitrary/libc.so','foo/bar'):
+            with self.assertRaises(ValueError): R['library_candidates'](name,'amd64')
+        # A symlink outside the fixed distro directories must be rejected
+        # before any readelf or digest call. No private target is exported.
+        with patch.dict(G,{'library_directories':lambda arch:(Path('/usr/lib/x86_64-linux-gnu'),)}), patch.object(Path,'resolve',side_effect=lambda strict=True:Path('/private/synthetic')):
+            with self.assertRaises(ValueError): R['library_candidates']('libc.so.6','amd64')
+
+    def test_subordinate_ranges_no_offsets_or_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/'subuid'
+            for raw,expected in [('synthetic:100000:65536\nother:200000:65536\n123:300000:42\n',{'status':'observed','ranges':2,'ids':65578,'largest_range':65536}),
+                                 ('other:100000:65536\n',{'status':'observed','ranges':0,'ids':0,'largest_range':0}),
+                                 ('synthetic:100000:65536\n123:100001:42\n',{'status':'unresolved'}),
+                                 ('synthetic:bad:10\n',{'status':'unresolved'}),
+                                 ('synthetic:4294967294:4\n',{'status':'unresolved'})]:
+                f.write_text(raw);self.assertEqual(R['subordinate_ranges'](f,'synthetic',123),expected)
+            self.assertEqual(R['subordinate_ranges'](f.with_name('absent'),'synthetic',123),{'status':'unavailable'})
+
+    def test_source_correlation_is_bounded_and_not_provenance(self):
+        info={'Path':'example.invalid/synthetic/cli','GoVersion':'go1.27.5',
+              'Main':{'Path':'example.invalid/synthetic','Version':'v1.0.0'},
+              'Deps':[{'Path':'example.invalid/dependency','Version':'v2.0.0','Replace':{'Path':'/private/synthetic'}},None],
+              'Settings':[{'Key':'vcs.revision','Value':'a'*40},{'Key':'vcs.modified','Value':'false'},
+                          {'Key':'CGO_ENABLED','Value':'1'},{'Key':'CGO_CFLAGS','Value':'/private/synthetic'}]}
+        actual=R['go_source_observations'](json.dumps(info).encode())
+        self.assertEqual((actual['module_rows'],actual['valid_module_rows']),(3,1))
+        self.assertEqual(actual['vcs.revision'],'a'*40);self.assertEqual(actual['vcs.modified'],'false')
+        self.assertEqual(actual['main'],{'module':'example.invalid/synthetic','version':'v1.0.0'})
+        self.assertNotIn('/private/synthetic',json.dumps(actual));self.assertNotIn('CGO_CFLAGS',actual)
+        for raw in (b'{"Path":"example.invalid/a","Path":"example.invalid/b"}',b'[]',b'not-json'):
+            self.assertEqual(R['go_source_observations'](raw)['status'],'unverified')
+
+    def test_role_capture_bound(self):
+        self.assertEqual(R['command'](['/usr/bin/printf','%s','synthetic'],limit=64),'synthetic')
+        with self.assertRaises(ValueError): R['command'](['/usr/bin/printf','%s','x'*128],limit=64)
 
     def test_hash_rejects_link(self):
         with tempfile.TemporaryDirectory() as tmp:

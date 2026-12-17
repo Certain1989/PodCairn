@@ -12,6 +12,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
+import resource
+import struct
+import tempfile
 import re
 import shutil
 import stat
@@ -20,18 +24,25 @@ import subprocess
 PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
 ENV = {'LC_ALL': 'C', 'PATH': PATH, 'GOTOOLCHAIN': 'local', 'GOPROXY': 'off', 'GOWORK': 'off'}
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
-ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'dpkg', 'dpkg-deb', 'gpgv'),
+ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'apt-cache', 'dpkg', 'dpkg-deb',
+                       'dpkg-query', 'gpgv', 'newuidmap', 'newgidmap', 'getsubids'),
          'isolation': ('bwrap', 'unshare', 'setpriv', 'systemd-run', 'chroot'),
          'compiler': ('gcc', 'ld', 'make', 'nasm'),
          'inspection': ('python3', 'readelf', 'skopeo'),
          'runtime': ('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc',
-                     'docker-proxy', 'docker-init', 'iptables', 'ip6tables', 'nft')}
+                     'docker-proxy', 'docker-init', 'ctr', 'iptables', 'ip6tables', 'nft',
+                     'pigz', 'xz', 'modprobe', 'mount', 'umount')}
 RUNTIME_PACKAGES = ('libseccomp2', 'libc6', 'libcap2', 'libapparmor1', 'uidmap', 'fuse-overlayfs')
-GO_RUNTIME = frozenset(('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc', 'docker-proxy'))
+GO_RUNTIME = frozenset(('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc', 'docker-proxy', 'ctr'))
 VERSION = re.compile(r'[A-Za-z0-9.+:~_-]{1,128}\Z')
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9+.-]{0,127}(?::[a-z0-9-]{1,32})?\Z')
 MODULE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._~+/-]{0,255}\Z')
 MAX_BINARY = 256 * 1024 * 1024
+MAX_LIBRARIES = 128
+TRIPLETS = {'amd64': 'x86_64-linux-gnu', 'arm64': 'aarch64-linux-gnu'}
+INTERPRETERS = {'amd64': '/lib64/ld-linux-x86-64.so.2',
+                'arm64': '/lib/ld-linux-aarch64.so.1'}
+LIBRARY = re.compile(r'[A-Za-z0-9_+.-]{1,128}\Z')
 
 
 def require(ok, message):
@@ -40,9 +51,15 @@ def require(ok, message):
 
 
 def command(args, limit=2 * 1024 * 1024):
-    p = subprocess.run(args, env=ENV, capture_output=True, timeout=30, check=False)
-    require(len(p.stdout) <= limit and len(p.stderr) <= limit, 'oversize role observation')
-    return p.stdout.decode('utf-8') if p.returncode == 0 else None
+    def limits():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        p = subprocess.run(args, env=ENV, stdout=stdout, stderr=stderr, timeout=30,
+                           check=False, preexec_fn=limits)
+        require(max(stdout.tell(), stderr.tell()) < limit, 'oversize role observation')
+        stdout.seek(0)
+        return stdout.read(limit).decode('utf-8') if p.returncode == 0 else None
 
 
 def hash_regular(path):
@@ -90,16 +107,28 @@ def package_record(package):
     return dict(zip(('package', 'version', 'architecture', 'source', 'source_version'), fields[1:], strict=True))
 
 
+class GoMetadataError(ValueError):
+    """Fixed reason codes only; never include arbitrary build-info strings."""
+
+
+def metadata_require(ok, reason):
+    if not ok:
+        raise GoMetadataError(reason)
+
+
 def module_identity(row):
+    metadata_require(type(row) is dict, 'invalid-module-row')
     module, version = row.get('Path'), row.get('Version')
-    require(type(module) is str and MODULE.fullmatch(module) and all(part not in ('', '.', '..') for part in module.split('/'))
-            and type(version) is str and (VERSION.fullmatch(version) or version == '(devel)'), 'unexpected Go module identity')
+    metadata_require(type(module) is str and MODULE.fullmatch(module) and all(part not in ('', '.', '..') for part in module.split('/')),
+                     'invalid-module-path')
+    metadata_require(type(version) is str and (VERSION.fullmatch(version) or version == '(devel)'),
+                     'invalid-module-version')
     result = {'module': module, 'version': version}
     if row.get('Replace') is not None:
         # Do not emit local replacement paths; their provenance is unresolved.
         try:
             replacement = row['Replace']
-            require(replacement.get('Version'), 'unversioned replacement')
+            metadata_require(type(replacement) is dict and replacement.get('Version'), 'unversioned-replacement')
             result['replacement'] = module_identity({k: replacement[k] for k in ('Path', 'Version')})
         except (ValueError, KeyError, TypeError, AttributeError):
             result['replacement'] = 'unresolved'
@@ -109,26 +138,98 @@ def module_identity(row):
 def go_metadata(text, arch):
     def unique(pairs):
         value = dict(pairs)
-        require(len(value) == len(pairs), 'duplicate Go metadata key')
+        metadata_require(len(value) == len(pairs), 'duplicate-json-key')
         return value
-    info = json.loads(text, object_pairs_hook=unique)
+    try:
+        info = json.loads(text, object_pairs_hook=unique)
+    except GoMetadataError:
+        raise
+    except (ValueError, RecursionError):
+        raise GoMetadataError('invalid-json') from None
+    metadata_require(type(info) is dict, 'invalid-json-object')
     rows = info.get('Settings', [])
-    require(type(rows) is list and len(rows) <= 1024, 'invalid Go build settings')
+    metadata_require(type(rows) is list and len(rows) <= 1024, 'invalid-settings-inventory')
     settings = {}
     for row in rows:
         # runtime/debug.BuildSetting uses json omitempty. In particular,
         # an empty CGO flag is encoded without Value by modern Go versions.
-        require(type(row) is dict and set(row) <= {'Key', 'Value'}
-                and type(row.get('Key')) is str and bool(row['Key'])
-                and type(row.get('Value', '')) is str, 'invalid Go build setting')
-        require(row['Key'] not in settings, 'duplicate Go build setting')
+        metadata_require(type(row) is dict and set(row) <= {'Key', 'Value'}
+                         and type(row.get('Key')) is str and bool(row['Key'])
+                         and type(row.get('Value', '')) is str, 'invalid-build-setting')
+        metadata_require(row['Key'] not in settings, 'duplicate-build-setting')
         settings[row['Key']] = row.get('Value', '')
-    require(settings.get('GOARCH') == arch and settings.get('GOOS') == 'linux', 'unexpected Go target')
-    version = info['GoVersion']
-    require(type(version) is str and re.fullmatch(r'go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:rc[0-9]+)?', version), 'unexpected Go toolchain')
-    modules = [module_identity(x) for x in [info['Main'], *info.get('Deps', [])]]
-    require(0 < len(modules) <= 1024 and len({x['module'] for x in modules}) == len(modules), 'invalid Go module inventory')
+    metadata_require(settings.get('GOARCH') == arch and settings.get('GOOS') == 'linux', 'unexpected-target')
+    version = info.get('GoVersion')
+    metadata_require(type(version) is str and re.fullmatch(r'go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:rc[0-9]+)?', version),
+                     'invalid-toolchain-version')
+    main, deps = info.get('Main'), info.get('Deps', [])
+    metadata_require(type(main) is dict and bool(main), 'missing-main-module')
+    metadata_require(type(deps) is list and len(deps) < 1024, 'invalid-dependency-inventory')
+    modules = [module_identity(x) for x in [main, *deps]]
+    metadata_require(len({x['module'] for x in modules}) == len(modules), 'duplicate-module-identity')
     return {'go_version': version, 'modules': sorted(modules, key=lambda x: x['module'])}
+
+
+def observe_go_metadata(raw, arch):
+    """Retain exact input identity and bounded reason, not raw build settings."""
+    metadata_require(type(raw) is bytes and 0 < len(raw) <= 2 * 1024 * 1024, 'invalid-metadata-size')
+    evidence = {'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw)}
+    try:
+        return go_metadata(raw, arch), evidence
+    except GoMetadataError as exc:
+        return None, {**evidence, 'reason': str(exc)}
+
+
+def go_source_observations(raw):
+    """Sanitized source correlation fields, never a proof of source provenance."""
+    result = {'status': 'unverified', 'module_rows': 0, 'valid_module_rows': 0}
+    try:
+        def unique(pairs):
+            value = dict(pairs)
+            if len(value) != len(pairs):
+                raise ValueError('duplicate metadata')
+            return value
+        info = json.loads(raw, object_pairs_hook=unique)
+        require(type(info) is dict, 'invalid metadata object')
+        rows = info.get('Settings', [])
+        require(type(rows) is list and len(rows) <= 1024, 'invalid settings')
+        settings = {}
+        for row in rows:
+            require(type(row) is dict and type(row.get('Key')) is str and
+                    row['Key'] not in settings, 'invalid setting identity')
+            settings[row['Key']] = row.get('Value', '')
+        for field, regex in (('vcs.revision', r'[0-9a-f]{40}|[0-9a-f]{64}'),
+                             ('vcs.modified', r'true|false'), ('CGO_ENABLED', r'0|1'),
+                             ('GOOS', r'linux'), ('GOARCH', r'amd64|arm64')):
+            value = settings.get(field)
+            if type(value) is str and re.fullmatch(regex, value):
+                result[field] = value
+        path = info.get('Path')
+        if type(path) is str and MODULE.fullmatch(path) and '.' in path.split('/')[0] and all(
+                part not in ('', '.', '..') for part in path.split('/')):
+            result['package_path'] = path
+        version = info.get('GoVersion')
+        if type(version) is str and re.fullmatch(r'go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:rc[0-9]+)?', version):
+            result['go_version'] = version
+        deps = info.get('Deps', [])
+        require(type(deps) is list and len(deps) < 1024, 'invalid dependency inventory')
+        modules = [info.get('Main'), *deps]
+        result['module_rows'] = len(modules)
+        # Do not publish unvalidated metadata or any replacement path. Counts
+        # distinguish a missing main row from malformed dependency records.
+        for i, row in enumerate(modules):
+            try:
+                ident = module_identity(row)
+                require('replacement' not in ident and '.' in ident['module'].split('/')[0], 'unverified module')
+                result['valid_module_rows'] += 1
+                if i == 0:
+                    result['main'] = ident
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+        result['status'] = 'observed'
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    return result
 
 
 def elf_metadata(text):
@@ -138,6 +239,186 @@ def elf_metadata(text):
             'has_search_path': bool(re.search(r'\((?:RPATH|RUNPATH)\)', text))}
 
 
+def elf_interpreter(text, arch):
+    # Never export arbitrary interpreter strings from an inspected binary.
+    values = re.findall(r'Requesting program interpreter: ([^\]\n]+)', text)
+    if not values:
+        return None
+    if values != [INTERPRETERS[arch]]:
+        return 'unexpected'
+    return values[0]
+
+
+def system_package(path):
+    result = owner(path)
+    if result is None and path.parts[:2] == ('/', 'usr'):
+        result = owner(Path('/').joinpath(*path.parts[2:]))
+    return result
+
+
+def library_directories(arch):
+    triplet = TRIPLETS[arch]
+    return tuple(Path(p) for p in (f'/usr/lib/{triplet}', f'/lib/{triplet}',
+                                   '/usr/lib64', '/lib64', '/usr/lib', '/lib'))
+
+
+def library_candidates(name, arch):
+    """Observe only fixed default-directory candidates, never run the loader.
+
+    This is not a loader resolution algorithm: cache, hwcaps, environment,
+    dlopen, alternate roots and actual service configuration require separate
+    evidence. Preserve missing or competing candidates rather than guessing.
+    """
+    require(LIBRARY.fullmatch(name) and name not in ('.', '..'), 'invalid library name')
+    dirs = library_directories(arch)
+    allowed = set(dirs)
+    for directory in dirs:
+        if directory.is_dir():
+            require(directory.resolve(strict=True) in allowed, 'unexpected system library directory')
+    found = {}
+    for directory in dirs:
+        candidate = directory / name
+        try:
+            target = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        require(target.parent in allowed and LIBRARY.fullmatch(target.name), 'unexpected library location')
+        if target in found:
+            continue
+        identity = hash_regular(target)
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            header = stream.read(64)
+        require(len(header) == 64 and header[:6] == b'\x7fELF\x02\x01' and
+                struct.unpack_from('<H', header, 18)[0] == {'amd64': 62, 'arm64': 183}[arch],
+                'unexpected library architecture')
+        text = command(['/usr/bin/readelf', '-W', '-l', '-d', str(target)])
+        require(text is not None, 'library ELF inspection failed')
+        found[target] = {**identity, 'path': str(target), 'package': system_package(target),
+                         'elf': elf_metadata(text), 'interpreter': elf_interpreter(text, arch)}
+        require(hash_regular(target) == identity and candidate.resolve(strict=True) == target,
+                'library changed during inspection')
+    return [found[p] for p in sorted(found)]
+
+
+def static_dependencies(programs, arch):
+    """Bounded transitive DT_NEEDED observations, without executing candidates."""
+    result = {'status': 'incomplete', 'loader_binding': 'unverified',
+              'package_authentication': 'unverified', 'programs': {}, 'libraries': {}}
+    pending = set()
+    incomplete = not programs
+
+    def references(row):
+        nonlocal incomplete
+        elf, interpreter = row.get('elf'), row.get('interpreter')
+        if type(elf) is not dict:
+            incomplete = True
+            return []
+        needed = set(elf['needed'])
+        if elf['has_search_path'] or (elf['has_interpreter'] and interpreter != INTERPRETERS[arch]):
+            incomplete = True
+        if interpreter == INTERPRETERS[arch]:
+            needed.add(Path(interpreter).name)
+        return sorted(needed)
+
+    for name, row in sorted(programs.items()):
+        refs = references(row)
+        result['programs'][name] = {'needed': refs, 'sha256': row.get('sha256'),
+                                    'elf_observed': type(row.get('elf')) is dict}
+        pending.update(refs)
+    libraries = result['libraries']
+    while pending:
+        if len(libraries) >= MAX_LIBRARIES:
+            result['limit_reached'] = True
+            incomplete = True
+            break
+        name = min(pending)
+        pending.remove(name)
+        if name in libraries:
+            continue
+        try:
+            candidates = library_candidates(name, arch)
+            libraries[name] = {'candidates': candidates}
+            if len(candidates) != 1 or any(c['package'] is None for c in candidates):
+                incomplete = True
+            for row in candidates:
+                pending.update(set(references(row)) - libraries.keys())
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+            libraries[name] = {'error': type(exc).__name__}
+            incomplete = True
+    if not incomplete:
+        result['status'] = 'default-directory-observations-complete'
+    return result
+
+
+def subordinate_ranges(path, account, uid):
+    # Never retain host account names or numeric subordinate-ID offsets.
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(1024 * 1024 + 1)
+    except OSError:
+        return {'status': 'unavailable'}
+    try:
+        require(len(raw) <= 1024 * 1024, 'oversize subordinate ID file')
+        ranges = []
+        for line in raw.decode('utf-8').splitlines():
+            if not line or line.startswith('#'):
+                continue
+            fields = line.split(':')
+            require(len(fields) == 3, 'invalid subordinate ID record')
+            if fields[0] != str(uid) and (not account or fields[0] != account):
+                continue
+            require(all(re.fullmatch(r'[0-9]{1,10}', field) for field in fields[1:]), 'invalid subordinate ID range')
+            start, count = map(int, fields[1:])
+            require(start > 0 and count > 0 and start + count <= 2**32-1, 'invalid subordinate ID extent')
+            ranges.append((start, start + count))
+        ranges.sort()
+        require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), 'overlapping subordinate ID ranges')
+        return {'status': 'observed', 'ranges': len(ranges), 'ids': sum(b-a for a,b in ranges),
+                'largest_range': max((b-a for a,b in ranges), default=0)}
+    except (ValueError, UnicodeError):
+        return {'status': 'unresolved'}
+
+
+def provisioning_observations():
+    uid = os.geteuid()
+    result = {'nonroot': uid != 0, 'admission': 'not-qualified', 'multi_id_mapping': 'not-run',
+              'single_id_namespace': 'not-run', 'namespace_limits': {}, 'subordinate_ids': {}}
+    try:
+        account = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        account = ''
+    for name in ('subuid', 'subgid'):
+        result['subordinate_ids'][name] = subordinate_ranges(Path('/etc') / name, account, uid)
+    for name in ('user/max_user_namespaces', 'kernel/unprivileged_userns_clone',
+                 'kernel/apparmor_restrict_unprivileged_userns'):
+        try:
+            with (Path('/proc/sys') / name).open('rb') as stream:
+                value = stream.read(64).strip()
+            result['namespace_limits'][name] = int(value) if re.fullmatch(rb'[0-9]{1,10}', value) else None
+        except OSError:
+            result['namespace_limits'][name] = None
+    try:
+        with Path('/proc/self/status').open('rb') as stream:
+            raw = stream.read(65536)
+        for field in ('NoNewPrivs', 'Seccomp'):
+            match = re.search(rb'^' + field.encode() + rb':\s*([012])$', raw, re.MULTILINE)
+            result[field] = int(match[1]) if match else None
+    except OSError:
+        result.update(NoNewPrivs=None, Seccomp=None)
+    # A benign, single-ID self mapping canary using the installed host tool;
+    # no helper privilege, actual compiler root, scriptlet or candidate runs.
+    # Never try a privileged fallback on denial. This does not establish a
+    # multi-ID namespace, containment or mmdebstrap compatibility.
+    if uid != 0:
+        try:
+            value = command(['/usr/bin/unshare', '--user', '--map-root-user', '--', '/usr/bin/true'])
+            result['single_id_namespace'] = 'observed' if value == '' else 'unavailable'
+        except (ValueError, OSError, subprocess.SubprocessError):
+            result['single_id_namespace'] = 'unavailable'
+    return result
+
+
 def observe(name, arch, go):
     path = shutil.which(name, path=PATH)
     if path is None:
@@ -145,15 +426,16 @@ def observe(name, arch, go):
     target = Path(path).resolve(strict=True)
     require(target.parent in (Path('/usr/bin'), Path('/usr/sbin'), Path('/bin'), Path('/sbin')),
             'unexpected role executable location')
-    result = {'status': 'observed', **hash_regular(target), 'package': owner(target)}
-    # The package database may record an alias in a merged-/usr system.
-    if result['package'] is None and target.parts[:2] == ('/', 'usr'):
-        result['package'] = owner(Path('/').joinpath(*target.parts[2:]))
+    info = target.stat()
+    result = {'status': 'observed', **hash_regular(target), 'package': system_package(target),
+              'root_owned': info.st_uid == 0, 'setuid': bool(info.st_mode & stat.S_ISUID),
+              'setgid': bool(info.st_mode & stat.S_ISGID)}
     result['elf'] = None
     try:
         headers = command(['/usr/bin/readelf', '-W', '-l', '-d', str(target)])
         if headers is not None:
             result['elf'] = elf_metadata(headers)
+            result['interpreter'] = elf_interpreter(headers, arch)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result['elf_error'] = type(exc).__name__
     if name in GO_RUNTIME:
@@ -162,10 +444,15 @@ def observe(name, arch, go):
             try:
                 text = command([str(go), 'version', '-m', '-json', str(target)])
                 if text is not None:
-                    result['go'] = go_metadata(text, arch)
+                    result['go'], result['go_metadata'] = observe_go_metadata(text.encode('utf-8'), arch)
+                    result['go_source_observations'] = go_source_observations(text.encode('utf-8'))
+                    if result['go'] is None:
+                        result['go_error'] = 'GoMetadataError'
             except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.SubprocessError) as exc:
                 result['go_error'] = type(exc).__name__
-    require(hash_regular(target) == {k: result[k] for k in ('sha256', 'size')}, 'role bytes changed during inspection')
+    require(hash_regular(target) == {k: result[k] for k in ('sha256', 'size')} and
+            target.stat().st_mode == info.st_mode and target.stat().st_uid == info.st_uid,
+            'role bytes or permissions changed during inspection')
     return result
 
 
@@ -233,6 +520,10 @@ def collect(arch, revision, tree, run, attempt, go):
         result['runtime_library_observations']['libseccomp.so.2'] = seccomp_library(arch)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result['runtime_library_observations']['libseccomp.so.2'] = {'status': 'unresolved', 'error': type(exc).__name__}
+    programs = {role + '/' + name: row for role, rows in result['roles'].items()
+                for name, row in rows.items() if row['status'] == 'observed'}
+    result['static_dependencies'] = static_dependencies(programs, arch)
+    result['provisioning_observations'] = provisioning_observations()
     for service, binary in (('docker.service', 'dockerd'), ('containerd.service', 'containerd')):
         result['runtime_service_observations'][service] = service_identity(service, binary)
     return result

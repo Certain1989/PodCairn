@@ -8,6 +8,7 @@ immutable layer streams. Neither a receipt's syntax nor successful assembly
 confers compiler, runtime, security, source or release admission. The final
 index/archive identities are external to the subject-bound build statement.
 """
+import gzip
 import hashlib
 import io
 import json
@@ -16,8 +17,10 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import shutil
 import stat
 import tarfile
+import tempfile
 
 LAYER = runpy.run_path(str(Path(__file__).with_name('runtime-layer.py')))
 OCI = LAYER['OCI']
@@ -253,3 +256,74 @@ def assemble(output_fd, assembly, producers, layers, streams):
         os.unlink(tmp, dir_fd=output_fd)
     os.fsync(output_fd)
     return result
+
+
+def materialize_consumer(stream, assembly, producers, layers, expected_index,
+                         expected_archive, target, arch, load_tag):
+    """Prepare exact transfer blobs and a platform-specific Docker load tar.
+
+    Use a new directory in a caller-owned private workspace. Verify a bounded
+    private snapshot before writing anything, never extract archive paths,
+    and keep the original OCI index and every content-addressed blob intact.
+    This prepares inputs only; no runtime, transfer or admission is asserted.
+    """
+    metadata, paths, index = plan(assembly, producers, layers)
+    _, extent = inventory(metadata, paths, layers)
+    require(arch in producers and matches(load_tag, r'podcairn:qualification-[a-z0-9]{8}'),
+            'invalid native consumer platform or tag')
+    target = Path(target)
+    parent = target.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid()
+            and stat.S_IMODE(parent.st_mode) == 0o700, 'consumer requires private workspace')
+    # The source may change after verification; all subsequent reads use the
+    # same private snapshot, bounded by the externally determined extent.
+    with tempfile.TemporaryFile() as snapshot:
+        stream.seek(0)
+        remaining = extent
+        while remaining:
+            block = stream.read(min(1024 * 1024, remaining))
+            require(block and len(block) <= remaining, 'truncated native consumer input')
+            snapshot.write(block)
+            remaining -= len(block)
+        require(not stream.read(1), 'oversize native consumer input')
+        receipt = verify(snapshot, assembly, producers, layers, expected_index, expected_archive)
+        config = canonical(image_config(assembly, arch, layers[arch]))
+        config_id = OCI['digest'](config)
+        config_name = config_id[7:] + '.json'
+        target.mkdir(mode=0o700)
+        try:
+            layout = target / 'layout'
+            layout.mkdir(mode=0o700)
+            (layout / 'blobs').mkdir(mode=0o700)
+            (layout / 'blobs/sha256').mkdir(mode=0o700)
+            with tarfile.open(fileobj=snapshot, mode='r:') as tar:
+                for name, payload in metadata.items():
+                    with (layout / name).open('xb') as out:
+                        out.write(payload)
+                for name in paths:
+                    with tar.extractfile(name) as source, (layout / name).open('xb') as out:
+                        shutil.copyfileobj(source, out, length=1024 * 1024)
+                # Docker's legacy load wrapper contains the verified config
+                # bytes and the original uncompressed layer. Do not repack
+                # the root filesystem or use the Docker wrapper for transfer.
+                path = blob_path(layers[arch]['digest'])
+                with tar.extractfile(path) as source, gzip.GzipFile(fileobj=source) as gz, tempfile.TemporaryFile() as raw:
+                    digest = hashlib.sha256()
+                    while block := gz.read(1024 * 1024):
+                        require(raw.tell() + len(block) <= LAYER['LIMIT'], 'oversize native load layer')
+                        digest.update(block)
+                        raw.write(block)
+                    require('sha256:' + digest.hexdigest() == layers[arch]['diff_id'], 'native load layer differs')
+                    size = raw.tell()
+                    raw.seek(0)
+                    with tarfile.open(target / 'load.tar', 'x:', format=tarfile.USTAR_FORMAT) as load:
+                        OCI['put'](load, config_name, config)
+                        entry = tarfile.TarInfo('layer-0.tar')
+                        entry.size = size
+                        load.addfile(entry, raw)
+                        OCI['put'](load, 'manifest.json', canonical([{
+                            'Config': config_name, 'RepoTags': [load_tag], 'Layers': ['layer-0.tar']}]))
+        except BaseException:
+            shutil.rmtree(target)
+            raise
+    return {**receipt, 'architecture': arch, 'config': config_id}

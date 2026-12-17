@@ -41,6 +41,27 @@ def make_zip(path, values):
 
 
 class GoDatabase(unittest.TestCase):
+    def test_large_exact_runtime_module_scope(self):
+        scope = {'stdlib': 'go1.27.5', 'toolchain': 'go1.27.5',
+                 **{f'example.invalid/mod{i}': 'v1.0.0' for i in range(279)}}
+        self.assertEqual(len(scope), 281)
+        self.assertEqual(db.validate_module_scope(scope), scope)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'db/index').mkdir(parents=True)
+            (root / 'db/ID').mkdir()
+            row = {'id': ID, 'affected': [{'package': {'name': 'example.invalid/mod278'}}]}
+            (root / 'db/ID' / (ID + '.json')).write_text(json.dumps(row))
+            (root / 'db/index/modules.json').write_text(json.dumps([
+                {'path': 'example.invalid/mod278', 'vulns': [{'id': ID}]}]))
+            records = db.relevant_records(root, scope)
+            self.assertEqual(records, {ID: row})
+            self.assertEqual(db.record_projection(scope, records), db.relevant_projection(root, scope))
+        excessive = {'stdlib': 'go1.27.5', 'toolchain': 'go1.27.5',
+                     **{f'example.invalid/mod{i}': 'v1.0.0' for i in range(1025)}}
+        with self.assertRaises(ValueError):
+            db.validate_module_scope(excessive)
+
     def test_complete_old_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
