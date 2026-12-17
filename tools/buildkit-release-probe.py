@@ -15,6 +15,19 @@ import unittest
 
 VERSION = 'v0.35.2'
 COMMIT = '44bd8481ac316b532d5514834d7796cfcd1f4ec6'
+# The signed annotated tag resolves to COMMIT. Provenance records the tag
+# object, while the verified signing workflow certificate records COMMIT.
+TAG_OBJECT = '17bd46fa9e1d34503234c13c66c5e1aa0aa3c5eb'
+RUNC_VERSION = 'v1.6.0'
+RUNC_COMMIT = '8445dfbfd07c1253fbe1264277655037e62bb1d6'
+RUNC_KEY = 'C2428CD75720FACDCF76B6EA17DE5ECB75A1100E'
+RUNC_KEYRING_SHA = '9bd9742cb79b215cf5f7f71ea71a51a2a95ab573412d54c2905be072d8fcab7c'
+RUNC_PINS = {
+    'amd64': ('84da88622bbfa6dcccf52262ef52e81847ff5831190be71fdc7db1358bd199a4',
+              'a4ee904f26402b970bbb31eec3774137aa62ef4cf136044ae845a2cbeeb334ad'),
+    'arm64': ('604f08e0fabd63a58853210cee48f1edd16aa79bbef15a1a7d8f07f9f4fe2f72',
+              'ec79c8a5d7c990be892e2e956d0bc11fe2d8c14c65ff3eb88c03e8df3ad32a62'),
+}
 ISSUER = 'https://token.actions.githubusercontent.com'
 SIGNER = 'https://github.com/docker/github-builder/.github/workflows/bake.yml@cbc9d42f8c89a55623392aadd03600965b80e963'
 COSIGN = 'v3.1.6'
@@ -89,6 +102,7 @@ def command(args, stage, env=None, negative=False, timeout=180):
                       (b'could not resolve', 'DNS'), (b'404', 'not found'), (b'429', 'rate limit'))
         category = next((label for marker, label in categories if marker in message), 'unclassified')
         raise ValueError(f'{stage} failed ({category})')
+    return result.stdout
 
 
 def fetch(url, path, expected, limit, env):
@@ -145,10 +159,69 @@ def provenance(bundle, separate, archive_name, archive_digest, evidence=None):
         require(len(serialized) <= 16384, 'oversize source evidence')
         evidence.write_text(serialized)
     uri = 'https://github.com/moby/buildkit.git#refs/tags/' + VERSION
-    require(source['uri'] == uri and source['digest'] == {'sha1': COMMIT} and source['path'] == 'Dockerfile',
+    require(source['uri'] == uri and source['digest'] == {'sha1': TAG_OBJECT} and source['path'] == 'Dockerfile',
             'unexpected provenance source')
-    require(any(x.get('uri') == uri and x.get('digest') == {'sha1': COMMIT}
+    require(any(x.get('uri') == uri and x.get('digest') == {'sha1': TAG_OBJECT}
                 for x in build['resolvedDependencies']), 'source missing from resolved dependencies')
+
+
+def sbom_inventory(document, archive_name, archive_digest):
+    # The upstream release workflow renames the local-export SPDX attestation.
+    require(document.get('_type') in ('https://in-toto.io/Statement/v1', 'https://in-toto.io/Statement/v0.1')
+            and document.get('predicateType') == 'https://spdx.dev/Document', 'unexpected SBOM statement type')
+    require(document.get('subject') == [{'name': archive_name, 'digest': {'sha256': archive_digest}}],
+            'unexpected SBOM subject')
+    sbom = document['predicate']
+    require(sbom.get('spdxVersion', '').startswith('SPDX-2.') and isinstance(sbom.get('packages'), list)
+            and sbom['packages'], 'missing SPDX package inventory')
+    return len(sbom['packages'])
+
+
+def valid_pgp_signature(status, key):
+    lines = status.decode('ascii').splitlines()
+    rejected = {'BADSIG', 'ERRSIG', 'EXPSIG', 'EXPKEYSIG', 'REVKEYSIG', 'KEYEXPIRED', 'SIGEXPIRED', 'KEYREVOKED'}
+    require(not any(line.split()[1] in rejected for line in lines if line.startswith('[GNUPG:] ') and len(line.split()) >= 2),
+            'unacceptable runtime signature status')
+    records = [line.split() for line in lines if line.startswith('[GNUPG:] VALIDSIG ')]
+    require(len(records) == 1 and len(records[0]) == 12 and records[0][-1] == key,
+            'unexpected runtime signature identity')
+
+
+def runtime_probe(arch, work, out, env):
+    # The native release bundles an older OCI runtime. Qualify acquisition of
+    # the supported upstream alternative independently; do not execute either.
+    binary = work / 'runtime'
+    signature = work / 'runtime.asc'
+    keys = work / 'runc.keyring'
+    ring = work / 'runc.gpg'
+    home = work / 'gnupg'
+    home.mkdir(mode=0o700)
+    expected, signature_digest = RUNC_PINS[arch]
+    url = f'https://github.com/opencontainers/runc/releases/download/{RUNC_VERSION}/runc.{arch}'
+    fetch(url, binary, expected, 32 * 2**20, env)
+    fetch(url + '.asc', signature, signature_digest, 4096, env)
+    fetch(f'https://raw.githubusercontent.com/opencontainers/runc/{RUNC_COMMIT}/runc.keyring',
+          keys, RUNC_KEYRING_SHA, 65536, env)
+    gpg = ['gpg', '--no-options', '--batch', '--no-auto-key-retrieve', '--homedir', str(home)]
+    command(gpg + ['--import', str(keys)], 'runtime key import', env)
+    command(gpg + ['--output', str(ring), '--export', RUNC_KEY], 'runtime key export', env)
+    require(ring.is_file() and ring.stat().st_size > 0, 'missing pinned runtime key')
+    verify = ['gpgv', '--homedir', str(home), '--keyring', str(ring), '--status-fd', '1', str(signature)]
+    status = command(verify + [str(binary)], 'runtime release signature', env)
+    valid_pgp_signature(status, RUNC_KEY)
+    with binary.open('rb') as stream:
+        elf(stream.read(64), arch)
+    bad = work / 'runtime-bad'
+    data = bytearray(binary.read_bytes())
+    data[-1] ^= 1
+    bad.write_bytes(data)
+    command(verify + [str(bad)], 'runtime negative signature control', env, negative=True)
+    fetch(url, work / 'runtime-refetch', expected, 32 * 2**20, env)
+    fetch(url + '.asc', work / 'runtime-refetch.asc', signature_digest, 4096, env)
+    (out / 'runtime-acquisition.json').write_text(json.dumps({'version': RUNC_VERSION, 'commit': RUNC_COMMIT,
+        'arch': arch, 'binary_sha256': expected, 'signature_sha256': signature_digest, 'key': RUNC_KEY,
+        'keyring_sha256': RUNC_KEYRING_SHA, 'signature_controls': 'passed', 'refetch': True,
+        'execution': 'not_run', 'admission': 'not_qualified'}, indent=2) + '\n')
 
 
 def inventory(archive, arch):
@@ -185,6 +258,12 @@ def probe(arch, out):
         home = work / 'home'
         home.mkdir(mode=0o700)
         env = {'PATH': '/usr/bin:/bin:/usr/local/bin', 'HOME': str(home), 'LC_ALL': 'C'}
+        runtime_error = None
+        try:
+            runtime_probe(arch, work, out, env)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            runtime_error = exc
+            (out / 'runtime-failure.txt').write_text('Runtime acquisition failed; no admission\n')
         cosign = work / 'cosign'
         kms, keyless, key = (work / f for f in ('kms.json', 'keyless.json', 'release.pub'))
         prefix = f'https://github.com/sigstore/cosign/releases/download/{COSIGN}/cosign-linux-{arch}'
@@ -246,9 +325,11 @@ def probe(arch, out):
             provenance_error = exc
         members = inventory(archive, arch)
         (out / 'members.json').write_text(json.dumps(members, indent=2) + '\n')
-        sbom = decode(assets['sbom.json'].read_bytes())
-        require(sbom['spdxVersion'].startswith('SPDX-2.') and isinstance(sbom['packages'], list)
-                and sbom['packages'], 'missing SPDX package inventory')
+        # Retain exact, size-bounded official public release metadata, not
+        # local runner inputs; its pinned digest is not a separate signature.
+        sbom_bytes = assets['sbom.json'].read_bytes()
+        (out / 'release-sbom.json').write_bytes(sbom_bytes)
+        sbom_packages = sbom_inventory(decode(sbom_bytes), archive.name, pins['tar.gz'])
         for ext in assets:
             fetch(prefix + ext, work / ('refetch.' + ext), pins[ext],
                   256 * 2**20 if ext == 'tar.gz' else 4 * 2**20, env)
@@ -261,8 +342,10 @@ def probe(arch, out):
         # separate mandatory qualification steps.
         (out / 'receipt.json').write_text(json.dumps({'version': VERSION, 'commit': COMMIT, 'arch': arch,
             'assets': pins, 'key_sha256': KEY_SHA, 'verifier': COSIGN, 'signature_controls': 'passed',
-            'archive_refetch': True, 'members': members, 'sbom_packages': len(sbom['packages']),
+            'archive_refetch': True, 'members': members, 'sbom_packages': sbom_packages, 'tag_object': TAG_OBJECT,
             'execution': 'not_run', 'admission': 'not_qualified'}, indent=2) + '\n')
+        if runtime_error is not None:
+            raise runtime_error
 
 
 class Tests(unittest.TestCase):
@@ -305,7 +388,7 @@ class Tests(unittest.TestCase):
             uri = 'https://github.com/moby/buildkit.git#refs/tags/' + VERSION
             subject = 'buildkit-' + VERSION + '.linux-amd64.tar.gz'
             h = 'a' * 64
-            source = {'uri': uri, 'digest': {'sha1': COMMIT}}
+            source = {'uri': uri, 'digest': {'sha1': TAG_OBJECT}}
             doc = {'_type': 'https://in-toto.io/Statement/v1', 'predicateType': 'https://slsa.dev/provenance/v1',
                    'subject': [{'name': subject, 'digest': {'sha256': h}}],
                    'predicate': {'buildDefinition': {'buildType': 'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
@@ -327,6 +410,23 @@ class Tests(unittest.TestCase):
             separate.write_text('{}')
             with self.assertRaisesRegex(ValueError, 'differs'):
                 provenance(bundle, separate, subject, h)
+
+    def test_sbom_subject_and_runtime_signature(self):
+        subject = 'release.tar.gz'
+        h = 'a' * 64
+        document = {'_type': 'https://in-toto.io/Statement/v1', 'predicateType': 'https://spdx.dev/Document',
+                    'subject': [{'name': subject, 'digest': {'sha256': h}}],
+                    'predicate': {'spdxVersion': 'SPDX-2.3', 'packages': [{'name': 'synthetic'}]}}
+        self.assertEqual(sbom_inventory(document, subject, h), 1)
+        with self.assertRaisesRegex(ValueError, 'SBOM subject'):
+            sbom_inventory(document, subject, 'b' * 64)
+        status = ('[GNUPG:] VALIDSIG ' + RUNC_KEY + ' 2026-01-01 1 0 4 0 1 10 00 ' + RUNC_KEY).encode()
+        valid_pgp_signature(status, RUNC_KEY)
+        with self.assertRaisesRegex(ValueError, 'unacceptable runtime signature status'):
+            valid_pgp_signature(status + b'\n[GNUPG:] EXPKEYSIG synthetic', RUNC_KEY)
+        for bad in (b'', status.replace(RUNC_KEY.encode(), b'A' * 40), status + b'\n' + status):
+            with self.assertRaisesRegex(ValueError, 'runtime signature identity'):
+                valid_pgp_signature(bad, RUNC_KEY)
 
     def test_archive_members_and_arch(self):
         import io
