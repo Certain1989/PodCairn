@@ -15,6 +15,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from urllib.parse import unquote
 
 KEYRING = '/usr/share/keyrings/ubuntu-archive-keyring.gpg'
 # Ubuntu's published archive signing keys, not image-signing keys.
@@ -68,7 +69,7 @@ def package_metadata(data, package, version, arch, *, emulator_only=True):
                 'invalid authenticated package metadata')
         records.append({'package':package,'version':version,'architecture':fields['Architecture'],
                         'sha256':fields['SHA256'],'size':int(fields['Size']),
-                        'source':fields.get('Source',package)})
+                        'source':fields.get('Source',package),'filename':fields['Filename']})
     require(bool(records) and all(row==records[0] for row in records),'missing or ambiguous exact package')
     require(re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?: \([A-Za-z0-9.+:~\-]+\))?',records[0]['source']) and
             (not emulator_only or re.fullmatch(r'qemu(?: \([A-Za-z0-9.+:~\-]+\))?',records[0]['source'])),
@@ -84,21 +85,33 @@ def exact_candidate(package,work,env):
     return versions[0]
 
 
-def simulated_closure(plan,arch,requested):
-    """Empty installed-state solver result; never infer a library closure from ldd."""
-    result={}
+def download_plan(plan, arch, requested, uri):
+    """APT --print-uris emits a download record for every selected archive.
+
+    Use the destination filename (which retains epochs), not the mirror's
+    filename, to identify the solver's selected version. The printed hash is
+    not the trust anchor: each record is checked against signed index metadata
+    and every downloaded archive is independently verified by SHA256.
+    """
+    result = {}
+    require(len(plan) <= 1024*1024, 'dependency plan exceeds bound')
     for line in plan.splitlines():
-        if line.startswith(('Remv ','Purg ')):
-            raise ValueError('unexpected removal in empty-state closure')
-        if not line.startswith('Inst '):
+        if not line.strip():
             continue
-        m=re.fullmatch(r'Inst ([a-z0-9][a-z0-9+.-]{0,127})(?::([a-z0-9]+))? \(([0-9][A-Za-z0-9.+:~\-]{0,127}) [^()\n]+ \[([a-z0-9]+)\]\)',line)
-        require(m is not None,'unrecognized dependency solver result')
-        name,qualifier,version,actual_arch=m.groups()
-        require(qualifier in (None,arch) and actual_arch in (arch,'all') and name not in result,
-                'foreign or duplicate closure package')
-        result[name]=version
-    require(0<len(result)<=512 and all(result.get(name)==version for name,version in requested.items()),
+        m = re.fullmatch(r"'([^'\s]+)' ([^\s]+) ([1-9][0-9]{0,9}) (?:[A-Za-z0-9-]+:[a-fA-F0-9]+)", line)
+        require(m is not None, 'unrecognized package download plan record')
+        remote, dest, size = m.groups()
+        require(remote.startswith(uri+'/pool/main/'), 'unexpected package download origin')
+        filename = unquote(dest, errors='strict')
+        parts = re.fullmatch(r'([a-z0-9][a-z0-9+.-]{0,127})_([0-9][A-Za-z0-9.+:~\-]{0,127})_([a-z0-9]+)\.deb',filename)
+        require(parts is not None, 'invalid selected package filename')
+        name,version,actual_arch = parts.groups()
+        require(actual_arch in (arch,'all') and name not in result, 'foreign or duplicate closure package')
+        relative = unquote(remote[len(uri)+1:], errors='strict')
+        require(re.fullmatch(r'pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',relative),
+                'invalid package download path')
+        result[name] = {'version':version,'architecture':actual_arch,'size':int(size),'filename':relative}
+    require(0<len(result)<=512 and all(result.get(name,{}).get('version')==version for name,version in requested.items()),
             'incomplete exact dependency closure')
     return result
 
@@ -120,9 +133,12 @@ def guest_kernel_name(data,version):
     return names.pop()
 
 
-def authenticate_packages(selected,arch,work,env,*,maximum=512*1024*1024):
+def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*1024):
     rows={name:package_metadata(run(['/usr/bin/apt-cache','show',name+'='+version],work,env),
               name,version,arch,emulator_only=False) for name,version in sorted(selected.items())}
+    if plan is not None:
+        require(set(plan)<=set(rows) and all(all(rows[name][key]==value for key,value in selected_row.items())
+                for name,selected_row in plan.items()), 'download plan differs from authenticated package metadata')
     require(sum(row['size'] for row in rows.values())<=maximum,'dependency closure exceeds acquisition bound')
     location=work/'packages';location.mkdir()
     run(['/usr/bin/apt-get','download',*(name+'='+version for name,version in sorted(selected.items()))],
@@ -188,10 +204,12 @@ Acquire::Languages "none";
         releases[suite]={'sha256':sha(path),'signers':signers(status)}
     require(set(releases)=={'noble','noble-updates','noble-security'},'incomplete authenticated Ubuntu pockets')
     requested={name:exact_candidate(name,work,env) for name in (emulator,'qemu-system-common','qemu-system-data')}
-    plan=run(['/usr/bin/apt-get','--simulate','--no-install-recommends','install',
+    plan=run(['/usr/bin/apt-get','-qq','--yes','--download-only','--print-uris','--no-install-recommends','install',
               *(name+'='+version for name,version in requested.items())],work,env,timeout=60)
-    closure=simulated_closure(plan,arch,requested)
     evidence['solver_plan_sha256']=hashlib.sha256(plan.encode()).hexdigest()
+    plan_rows=download_plan(plan,arch,requested,uri)
+    closure={name:row['version'] for name,row in plan_rows.items()}
+    evidence['solver_plan']=plan_rows
     evidence['solver_empty_installed_state']=True
     evidence['requested']=requested
     evidence['dependency_count']=len(closure)
@@ -203,7 +221,7 @@ Acquire::Languages "none";
     require(kernel not in closure and 'linux-image-generic' not in closure,'unexpected kernel in emulator closure')
     evidence['guest_kernel_selection']={'meta':'linux-image-generic','meta_version':meta,
                                         'image':kernel,'image_version':kernel_version}
-    rows=authenticate_packages({**closure,'linux-image-generic':meta,kernel:kernel_version},arch,work,env)
+    rows=authenticate_packages({**closure,'linux-image-generic':meta,kernel:kernel_version},arch,work,env,plan=plan_rows)
     evidence['packages']=[row for row in rows if row['package'] in closure]
     evidence['guest_kernel_packages']=[row for row in rows if row['package'] not in closure]
     require(len(evidence['packages'])==len(closure) and len(evidence['guest_kernel_packages'])==2,

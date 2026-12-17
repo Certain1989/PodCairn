@@ -1148,9 +1148,9 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      # These bounded diagnostics exercise only authenticated package reads
-      # and a benign synthetic host process. Neither creates a guest or runs
-      # a candidate executor, and neither can satisfy application admission.
+      # This bounded diagnostic authenticates package inputs only. The
+      # benign host-process harness is tested separately; neither diagnostic
+      # authorizes guest execution or satisfies application admission.
       - name: Authenticate supported emulator dependency and guest kernel packages
         id: emulator-packages
         if: github.event_name == 'pull_request'
@@ -1163,25 +1163,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
           python3 -B tools/outer-boundary-packages.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-emulator-acquisition.json"
-      - name: Exercise benign independent host-process controls
-        id: benign-outer-canary
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        timeout-minutes: 4
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          python3 -B tools/outer-boundary-canary.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-process-canary.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         with:
-          name: outer-boundary-diagnostic-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/outer-emulator-acquisition.json
-            ${{ runner.temp }}/outer-process-canary.json
+          name: outer-emulator-acquisition-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outer-emulator-acquisition.json
           if-no-files-found: error
           retention-days: 7
       - name: Refuse experimental application admission

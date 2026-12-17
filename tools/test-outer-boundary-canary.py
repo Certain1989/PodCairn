@@ -21,14 +21,19 @@ class Boundary(unittest.TestCase):
             with self.assertRaises(ValueError): packages['package_metadata'](invalid,*args)
 
     def test_empty_state_solver_and_signed_kernel_selection(self):
-        plan=('Inst qemu-system-x86 (1:8.2.2-1 Ubuntu:24.04/noble-updates [amd64])\n'
-              'Inst libc6 (2.39-1 Ubuntu:24.04/noble [amd64])\n'
-              'Inst qemu-system-data (1:8.2.2-1 Ubuntu:24.04/noble [all])\n')
+        uri='https://archive.ubuntu.com/ubuntu'
+        plan=(f"'{uri}/pool/main/q/qemu/qemu-system-x86_8.2.2-1_amd64.deb' qemu-system-x86_1%3a8.2.2-1_amd64.deb 123 MD5Sum:{'a'*32}\n"
+              f"'{uri}/pool/main/g/glibc/libc6_2.39-1_amd64.deb' libc6_2.39-1_amd64.deb 456 SHA256:{'b'*64}\n"
+              f"'{uri}/pool/main/q/qemu/qemu-system-data_8.2.2-1_all.deb' qemu-system-data_1%3A8.2.2-1_all.deb 789 SHA256:{'c'*64}\n")
         requested={'qemu-system-x86':'1:8.2.2-1','qemu-system-data':'1:8.2.2-1'}
-        self.assertEqual(len(packages['simulated_closure'](plan,'amd64',requested)),3)
-        for invalid in (plan.replace('[amd64]','[arm64]'),plan+'Remv libc6 [2.39-1]\n',
-                        plan+plan,plan.splitlines()[1],plan.replace('Inst libc6','Inst libc6 [2.38]')):
-            with self.assertRaises(ValueError): packages['simulated_closure'](invalid,'amd64',requested)
+        rows=packages['download_plan'](plan,'amd64',requested,uri)
+        self.assertEqual(len(rows),3)
+        self.assertEqual(rows['qemu-system-data']['version'],'1:8.2.2-1')
+        for invalid in (plan.replace('_amd64.deb','_arm64.deb'),plan+plan,plan.splitlines()[1],
+                        plan.replace(uri,'https://example.invalid'),plan.replace('pool/main/','pool/universe/'),
+                        plan.replace('qemu-system-x86_1%3a','qemu-system-x86_'), plan+'unexpected\n',
+                        plan.replace('libc6_2.39-1_amd64.deb 456','libc6_2.39-1_amd64.deb 0')):
+            with self.assertRaises(ValueError): packages['download_plan'](invalid,'amd64',requested,uri)
         meta=('Package: linux-image-generic\nVersion: 6.8.0.100.100\nFilename: pool/main/l/linux-meta/linux-image-generic.deb\n'
               'Depends: linux-image-6.8.0-100-generic (= 6.8.0-100.100), linux-firmware\n')
         self.assertEqual(packages['guest_kernel_name'](meta,'6.8.0.100.100'),
