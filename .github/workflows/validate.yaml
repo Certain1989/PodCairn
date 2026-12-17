@@ -249,6 +249,7 @@ jobs:
           python3 -B tools/test-security-policy.py
           python3 -B tools/test-go-vulndb.py
           python3 -B tools/test-outer-boundary-preflight.py
+          python3 -B tools/test-outer-boundary-canary.py
           python3 -B tools/test-debian-kernel-evidence.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
@@ -1147,24 +1148,40 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      # Capability inspection is separate from both containment verification
-      # and application qualification. No candidate executable runs here.
-      - name: Inspect native guest capability without candidate execution
-        id: outer-boundary-preflight
+      # These bounded diagnostics exercise only authenticated package reads
+      # and a benign synthetic host process. Neither creates a guest or runs
+      # a candidate executor, and neither can satisfy application admission.
+      - name: Authenticate supported emulator package availability
+        id: emulator-packages
         if: github.event_name == 'pull_request'
-        timeout-minutes: 2
+        timeout-minutes: 8
+        continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          python3 -B tools/outer-boundary-preflight.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-boundary-availability.json"
+          python3 -B tools/outer-boundary-packages.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-emulator-acquisition.json"
+      - name: Exercise benign independent host-process controls
+        id: benign-outer-canary
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        timeout-minutes: 4
+        continue-on-error: true
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          python3 -B tools/outer-boundary-canary.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-process-canary.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.outer-boundary-preflight.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         with:
-          name: outer-boundary-availability-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/outer-boundary-availability.json
+          name: outer-boundary-diagnostic-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/outer-emulator-acquisition.json
+            ${{ runner.temp }}/outer-process-canary.json
           if-no-files-found: error
           retention-days: 7
       - name: Refuse experimental application admission
