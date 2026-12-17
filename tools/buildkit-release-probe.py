@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Experimental official release acquisition; no BuildKit execution or admission."""
 import base64
+import datetime as dt
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
+
+import security_policy
 
 VERSION = 'v0.35.2'
 COMMIT = '44bd8481ac316b532d5514834d7796cfcd1f4ec6'
@@ -275,6 +278,78 @@ def stage_executor(archive, members, runtime, work, arch):
     return selected
 
 
+# Positive exclusion of the legacy OpenPGP implementation in the exact
+# signed vendor-mode build. The published advisory snapshot and original
+# module-only observation are bound separately; this is not a module waiver.
+OPENPGP_SOURCE = {'commit': '44bd8481ac316b532d5514834d7796cfcd1f4ec6',
+                  'tag': '17bd46fa9e1d34503234c13c66c5e1aa0aa3c5eb',
+                  'recipe': '3af2da11a81f81401da1ccb3483f892c7fb6da8a',
+                  'modules': 'b6e918aaf54a536a390af4f0b611fd7a07a863cd',
+                  'advisory': 'e2e83a0a07bd73f17fea1dd445edd64e57a6aa03'}
+OPENPGP_DB = '2a891a181d0cb0ea969c1c53e0f463eff366aafff51e0fad5972f3f2abab6b53'
+OPENPGP_OBSERVATION = '661ccab7954f718b30cc50c173fd09e9fd1ce309bf7d266f1fca5a36ae31bff6'
+OPENPGP_BINARIES = {
+    'amd64': {'buildctl':'cec14d8e690e209fe6f3c7187b1e9e0a6baef67b77883a75815a44ea0c55c165',
+              'buildkitd':'797425a1756096baf3b443b7f20d955a81c32baa9dec6d044f1dd6ff41147732',
+              'scanner':'be197c48a1d73160743d8ab475a89b70f8c46cc89ace82f59b4577adc47a0bf0',
+              'archive':'4c4f173e211d644cc02b04f6af5701d570888edcc28509e2b2835fa1cff49b67',
+              'provenance':'c30f1bf7d1ee1b73ca4097800d89645f3767a1801be9de72b7e6a54e6fba7b01'},
+    'arm64': {'buildctl':'85baee0a6b7cb49815a565ff3eab5278c91506c395a44864112a9e8dde84e0c9',
+              'buildkitd':'06f6723f3bdb52888d35d50cff9bc5ca1a7306d25accad7d86d789efce2ae541',
+              'scanner':'f707c5e92db91fd3714601fde4006ad753e4a8c332cfcf0abcdb83a3d9bd682f',
+              'archive':'57def7822b3159b49843bcce41adde80f5622d0f28352acd5779a082b6ab9eb1',
+              'provenance':'e260236b746d0caacdf64dd68e5522e0087261011c5826cb6b6824f84f273046'}}
+
+
+def reviewed_executor_findings(report, receipt, now):
+    """Apply reviewed scope only after the caller authenticates actual inputs.
+
+    Historical scan receipt stores no raw individual OSV record, so require
+    the entire exact published database snapshot, not an inferred per-record
+    equivalence. Future changed snapshots remain unresolved until reconciled.
+    Raw findings remain intact, and no executor or application is admitted.
+    """
+    arch=report['architecture']; db=report['go_db']
+    if (arch not in OPENPGP_BINARIES or receipt['arch']!=arch or receipt['version']!='v0.35.2' or
+            receipt['commit']!=OPENPGP_SOURCE['commit'] or receipt['tag_object']!=OPENPGP_SOURCE['tag'] or
+            receipt['assets']!=PINS[arch] or receipt['signature_controls']!='passed' or
+            receipt['archive_refetch'] is not True or report.get('failures') or
+            report['scanner']!='v1.10.0' or db['source']!='https://vuln.go.dev/vulndb.zip' or
+            db['modified']!='2026-12-16T21:59:06Z' or
+            not security_policy.age_at_most(db['retrieved'],now,7)):
+        return []
+    result=[]
+    proof=security_policy.fingerprint(OPENPGP_SOURCE)
+    for name in sorted(EXECUTOR_MEMBERS):
+        entry=report['binaries'].get(name)
+        if not entry or entry['replacements'] or entry['go_version']!='go1.27.5' or \
+                ('golang.org/x/crypto','v0.58.0') not in {tuple(x) for x in entry['modules']}:
+            continue
+        actual_binary=entry['sha256']
+        if receipt['members'][name]['sha256']!=actual_binary:continue
+        observations=[x for x in entry['go_findings'] if x['osv']=='GO-2026-5932']
+        if not observations:continue
+        scope={'advisory':'GO-2026-5932','aliases':[], 'source':entry['package'], 'version':receipt['version'],
+               'role':'executor','architecture':arch,'record_sha256':db['sha256'],
+               'observation_sha256':security_policy.fingerprint(observations),
+               'identity':{'binary_sha256':actual_binary,'archive_sha256':receipt['assets']['tar.gz'],
+                           'provenance_sha256':receipt['assets']['provenance.json'],
+                           'scanner_sha256':report['scanner_sha256'],'source_proof_sha256':proof}}
+        expected=dict(scope,source='github.com/moby/buildkit/cmd/'+name,record_sha256=OPENPGP_DB,
+                      observation_sha256=OPENPGP_OBSERVATION,
+                      identity={**scope['identity'],'binary_sha256':OPENPGP_BINARIES[arch][name],
+                                'scanner_sha256':OPENPGP_BINARIES[arch]['scanner'],
+                                'archive_sha256':OPENPGP_BINARIES[arch]['archive'],
+                                'provenance_sha256':OPENPGP_BINARIES[arch]['provenance']})
+        decision={'scope':expected,'classification':'not-affected','reviewed_at':'2026-12-17T00:00:00Z',
+                  'rationale':'The signed vendor-mode build source excludes the affected legacy golang.org/x/crypto/openpgp packages.',
+                  'proof_sha256':proof,'impact':'none','residual':None}
+        if security_policy.decision_current(decision,scope,scope['identity'],now,
+                reviewed={security_policy.fingerprint(decision)}):
+            result.append(decision)
+    return result
+
+
 def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
     selected = stage_executor(archive, members, work / 'runtime', work, arch)
     db = runpy.run_path(str(Path(__file__).with_name('go-vulndb.py')))
@@ -339,6 +414,13 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
                     'unexpected scanner report message')
             entry['go_findings'] = [m['finding'] for m in messages if 'finding' in m]
             entry['go_advisories'] = sorted({m['osv']['id'] for m in messages if 'osv' in m})
+            found_ids = sorted({x['osv'] for x in entry['go_findings']})
+            records = {}
+            for ident in found_ids:
+                require(db['REPORT'].fullmatch('ID/' + ident + '.json') is not None, 'invalid finding advisory identity')
+                records[ident] = db['decode']((db_root / 'db' / 'ID' / (ident + '.json')).read_bytes())
+            require(len(json.dumps(records)) <= 8 * 2**20, 'oversize executor advisory evidence')
+            entry['go_advisory_records'] = records
             checked(binary, expected, 256 * 2**20)
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
             failures.append({'binary': name, 'error': type(exc).__name__})
@@ -347,6 +429,10 @@ def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
     require(db['verify'](db_root) == db_receipt and digest(scanner) == report['scanner_sha256'],
             'scanner or database changed')
     require(not failures, 'incomplete static executor inspection')
+    report['failures']=failures
+    report['reviewed_findings']=reviewed_executor_findings(report,decode((out/'receipt.json').read_bytes()),
+                                                           dt.datetime.now(dt.timezone.utc))
+    (out/'executor-inspection.json').write_text(json.dumps(report,indent=2)+'\n')
 
 
 def probe(arch, out, go=None, scanner=None):
@@ -451,6 +537,34 @@ def probe(arch, out, go=None, scanner=None):
 
 
 class Tests(unittest.TestCase):
+    def test_reviewed_openpgp_exact_scope(self):
+        from copy import deepcopy
+        now=dt.datetime(2026,12,17,12,tzinfo=dt.timezone.utc)
+        finding={'osv':'GO-2026-5932','fixed_version':'v0.58.1-0.20261009181718-2f1f834330b2',
+                 'trace':[{'module':'golang.org/x/crypto','version':'v0.58.0'}]}
+        for arch in PINS:
+            receipt={'arch':arch,'version':'v0.35.2','commit':COMMIT,'tag_object':TAG_OBJECT,
+                     'assets':PINS[arch].copy(),'signature_controls':'passed','archive_refetch':True,
+                     'members':{n:{'sha256':OPENPGP_BINARIES[arch][n]} for n in EXECUTOR_MEMBERS}}
+            report={'architecture':arch,'go_db':{'source':'https://vuln.go.dev/vulndb.zip','sha256':OPENPGP_DB,
+                     'modified':'2026-12-16T21:59:06Z','retrieved':'2026-12-17T01:00:00Z'},
+                     'scanner':'v1.10.0','scanner_sha256':OPENPGP_BINARIES[arch]['scanner'],'failures':[],
+                     'binaries':{n:{'sha256':OPENPGP_BINARIES[arch][n],'package':'github.com/moby/buildkit/cmd/'+n,
+                       'go_version':'go1.27.5','modules':[['golang.org/x/crypto','v0.58.0']], 'replacements':[],
+                       'go_findings':[deepcopy(finding),{'osv':'GO-2026-6253','trace':[]}]} for n in EXECUTOR_MEMBERS}}
+            raw=deepcopy(report);self.assertEqual(len(reviewed_executor_findings(report,receipt,now)),2);self.assertEqual(raw,report)
+            for k,v in (('scanner_sha256','a'*64),('architecture','wrong')):
+                other=deepcopy(report);other[k]=v;self.assertEqual(reviewed_executor_findings(other,receipt,now),[])
+            other=deepcopy(report);other['go_db']['sha256']='a'*64;self.assertEqual(reviewed_executor_findings(other,receipt,now),[])
+            other=deepcopy(report);other['go_db']['retrieved']='2026-12-18T00:00:00Z';self.assertEqual(reviewed_executor_findings(other,receipt,now),[])
+            other=deepcopy(report);other['binaries']['buildkitd']['go_findings'][0]['trace'][0]['package']='golang.org/x/crypto/openpgp'
+            self.assertEqual(len(reviewed_executor_findings(other,receipt,now)),1)
+            other=deepcopy(receipt);other['signature_controls']='failed';self.assertEqual(reviewed_executor_findings(report,other,now),[])
+            other=deepcopy(receipt);other['assets']['tar.gz']='a'*64;self.assertEqual(reviewed_executor_findings(report,other,now),[])
+            other=deepcopy(report);other['binaries']['buildctl']['sha256']='a'*64;self.assertEqual(len(reviewed_executor_findings(other,receipt,now)),1)
+            future=now+dt.timedelta(days=91);other=deepcopy(report);other['go_db']['retrieved']=future.isoformat().replace('+00:00','Z')
+            self.assertEqual(reviewed_executor_findings(other,receipt,future),[])
+
     def test_digest_and_duplicate_json(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'data'

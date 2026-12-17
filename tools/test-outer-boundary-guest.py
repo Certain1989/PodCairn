@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: MIT
 import runpy
 import stat
+import subprocess
+import sys
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,18 +47,54 @@ class Guest(unittest.TestCase):
     def test_launch_failure_sanitizes_runner_output(self):
         class Finished:
             def poll(self): return 127
-        with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
-            out.write(b'private fixture do not disclose')
-            err.write(b'error while loading shared libraries: libfixture.so.2: cannot open shared object file')
-            result=G['launch_failure'](Finished(),out,err)
-            self.assertEqual(result['categories'],['loader-library-missing'])
-            self.assertEqual(result['missing_library'],'libfixture.so.2')
-            self.assertNotIn('private fixture',str(result))
-        with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
-            err.write(b'unknown error: private fixture')
-            result=G['launch_failure'](Finished(),out,err)
-            self.assertEqual(result['categories'],['unclassified'])
-            self.assertNotIn('private fixture',str(result))
+        result=G['launch_failure'](Finished(),b'private fixture do not disclose',
+            b'error while loading shared libraries: libfixture.so.2: cannot open shared object file')
+        self.assertEqual(result['categories'],['loader-library-missing'])
+        self.assertEqual(result['missing_library'],'libfixture.so.2')
+        self.assertNotIn('private fixture',str(result))
+        result=G['launch_failure'](Finished(),b'',b'unknown error: private fixture')
+        self.assertEqual(result['categories'],['unclassified'])
+        self.assertNotIn('private fixture',str(result))
+
+    def test_root_relative_native_loader(self):
+        # The absolute link is resolved within the staged root, never the host.
+        def fixture(path,machine,interp=None):
+            head=bytearray(64);head[:6]=b'\x7fELF\x02\x01';struct.pack_into('<H',head,18,machine)
+            struct.pack_into('<Q',head,32,64);struct.pack_into('<HH',head,54,56,1)
+            ph=bytearray(56);raw=interp.encode()+b'\0' if interp else b''
+            if interp:struct.pack_into('<I',ph,0,3);struct.pack_into('<Q',ph,8,120);struct.pack_into('<Q',ph,32,len(raw))
+            path.write_bytes(head+ph+raw);path.chmod(0o755)
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)/'root';(root/'usr/lib/aarch64-linux-gnu').mkdir(parents=True);(root/'usr/bin').mkdir()
+            (root/'lib').symlink_to('usr/lib'); loader=root/'usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1'
+            fixture(loader,183);alias=root/'usr/lib/ld-linux-aarch64.so.1';alias.symlink_to('/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1')
+            exe=root/'usr/bin/qemu-system-aarch64';fixture(exe,183,'/lib/ld-linux-aarch64.so.1')
+            result={};G['launch_preflight'](root,'arm64',result);self.assertTrue(result['interpreter_searchable']);self.assertTrue(result['elf_machine_verified'])
+            self.assertEqual(G['root_executable'](root,'/lib/ld-linux-aarch64.so.1'),loader)
+            loader.chmod(0o644)
+            with self.assertRaisesRegex(ValueError,'not readable executable'):G['launch_preflight'](root,'arm64',{})
+            loader.chmod(0o755);alias.unlink()
+            with self.assertRaisesRegex(ValueError,'missing'):G['launch_preflight'](root,'arm64',{})
+            alias.symlink_to('../../../../etc/passwd')
+            with self.assertRaises(ValueError):G['launch_preflight'](root,'arm64',{})
+            alias.unlink();alias.symlink_to('ld-linux-aarch64.so.1')
+            with self.assertRaisesRegex(ValueError,'loop'):G['launch_preflight'](root,'arm64',{})
+            with self.assertRaisesRegex(ValueError,'architecture'):G['elf_interp'](exe,'amd64')
+
+    def test_live_output_limit(self):
+        # Actual pipe producers: a small two-stream result and a flooding
+        # forwarder. The controller never spools a temporary output file.
+        for code,limit,overflow in (("import os;os.write(1,b'a');os.write(2,b'b')",16,False),
+              ("import os;os.write(1,b'x'*8192)",128,True),
+              ("import os;os.write(2,b'x'*8192)",128,True)):
+            with subprocess.Popen([sys.executable,'-c',code],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+                capture=G['BoundedCapture'](p,limit)
+                if overflow:
+                    with self.assertRaisesRegex(ValueError,'output exceeds bound'):capture.result(5)
+                    if p.poll() is None:p.kill();p.wait(timeout=5)
+                    for thread in capture.threads:thread.join(timeout=2)
+                    self.assertLessEqual(sum(map(len,capture.snapshot())),limit)
+                else:self.assertEqual(capture.result(5),(b'a',b'b'))
 
     def test_scope_identity(self):
         e={'packages':[{'package':'a','sha256':'a'*64},{'package':'b','sha256':'b'*64}],

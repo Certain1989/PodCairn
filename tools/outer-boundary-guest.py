@@ -10,11 +10,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import runpy
 import stat
+import struct
+import threading
 import subprocess
 import tempfile
 import time
@@ -90,7 +92,7 @@ def service(root,unit,arch,paused=False):
     controls=[v for v in outer['PROPERTIES'] if not v.startswith(('MemoryMax=','TasksMax=','CPUQuota=','LimitNOFILE='))]
     controls+=['MemoryMax=1073741824','TasksMax=64','CPUQuota=100%','LimitNOFILE=128',
                'UnsetEnvironment=GITHUB_TOKEN GH_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL']
-    return ['/usr/bin/sudo','-n','/usr/bin/systemd-run','--wait','--pipe','--collect','--unit='+unit,
+    return ['/usr/bin/sudo','-n','/usr/bin/systemd-run','--wait','--pipe','--unit='+unit,
             '--property=RootDirectory='+str(root),'--property=RuntimeMaxSec='+('2s' if paused else '120s'),
             *('--property='+v for v in controls),*qemu_args(arch,paused)]
 
@@ -99,13 +101,14 @@ def identity(path):
     return outer['command'](['/usr/bin/sudo','-n','/usr/bin/stat','-L','-c','%d:%i',str(path)]).stdout.decode('ascii').strip()
 
 
-def observe(root,unit,arch,process,controls):
+def observe(root,unit,arch,process,controls,capture):
     group='/system.slice/'+unit
     expected_root=identity(root); expected_exe=identity(root/EXE[arch].lstrip('/'))
     require(expected_root!=identity('/') and outer['same_file_identity'](expected_root,expected_root), 'invalid guest root identity')
     host_net=os.readlink('/proc/self/ns/net')
     deadline=time.monotonic()+15
     while time.monotonic()<deadline and process.poll() is None:
+        capture.check()
         data=outer['command'](['/usr/bin/systemctl','show',unit,'-p','MainPID','-p','ControlGroup'],check=False)
         values=dict(x.split('=',1) for x in data.stdout.decode('ascii').splitlines() if '=' in x)
         pid=values.get('MainPID','')
@@ -141,6 +144,73 @@ def observe(root,unit,arch,process,controls):
     raise ValueError('actual benign guest host boundary not observed')
 
 
+def root_executable(root, path):
+    """Resolve symlinks as the staged root would, never against the host root."""
+    require(path.startswith('/') and len(path) <= 256, 'invalid staged executable path')
+    todo=list(PurePosixPath(path).parts[1:]); resolved=[]; links=0
+    require(root.is_dir() and not root.is_symlink() and root.stat().st_mode & 0o001,
+            'staged root not searchable')
+    while todo:
+        part=todo.pop(0)
+        if part=='..':
+            require(bool(resolved), 'staged executable link escapes root'); resolved.pop(); continue
+        candidate=root.joinpath(*resolved,part)
+        mode=candidate.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            links+=1;require(links<=40,'staged executable symlink loop')
+            target=PurePosixPath(os.readlink(candidate))
+            if target.is_absolute():
+                resolved=[];todo=list(target.parts[1:])+todo
+            else:
+                todo=list(target.parts)+todo
+            continue
+        resolved.append(part)
+        if todo:
+            require(stat.S_ISDIR(mode) and mode & 0o001,'staged executable path not searchable')
+        else:
+            require(stat.S_ISREG(mode) and mode & 0o005 == 0o005,'staged executable not readable executable')
+            return candidate
+    raise ValueError('invalid staged executable path')
+
+
+def elf_interp(path, arch):
+    """Inspect ELF64 little-endian headers; never load the executable."""
+    with path.open('rb') as f:
+        h=f.read(64)
+        require(len(h)==64 and h[:6]==b'\x7fELF\x02\x01' and
+                struct.unpack_from('<H',h,18)[0]=={'amd64':62,'arm64':183}[arch],
+                'wrong staged ELF architecture')
+        phoff=struct.unpack_from('<Q',h,32)[0]; entsize,count=struct.unpack_from('<HH',h,54)
+        require(entsize==56 and 0<count<=256 and phoff+entsize*count<=path.stat().st_size,
+                'invalid staged ELF program headers')
+        f.seek(phoff); headers=f.read(entsize*count); interpreters=[]
+        for offset in range(0,len(headers),entsize):
+            if struct.unpack_from('<I',headers,offset)[0]!=3: continue
+            start=struct.unpack_from('<Q',headers,offset+8)[0]; size=struct.unpack_from('<Q',headers,offset+32)[0]
+            require(2<=size<=256 and start+size<=path.stat().st_size,'invalid staged ELF interpreter')
+            f.seek(start); raw=f.read(size)
+            require(raw.endswith(b'\0') and re.fullmatch(rb'/[A-Za-z0-9_./+-]+',raw[:-1]),'invalid staged ELF interpreter')
+            interpreters.append(raw[:-1].decode('ascii'))
+    require(len(interpreters)<=1,'multiple staged ELF interpreters')
+    return interpreters[0] if interpreters else None
+
+
+def launch_preflight(root, arch, result):
+    try:
+        executable=root_executable(root,EXE[arch]); result['executable_searchable']=True
+        interpreter=elf_interp(executable,arch);result['elf_machine_verified']=True
+        expected={'amd64':'/lib64/ld-linux-x86-64.so.2','arm64':'/lib/ld-linux-aarch64.so.1'}[arch]
+        require(interpreter==expected,'unexpected staged emulator interpreter')
+        result['interpreter']=interpreter
+        loader=root_executable(root,interpreter);result['interpreter_searchable']=True
+        require(elf_interp(loader,arch) is None,'unexpected nested ELF interpreter')
+        result['interpreter_sha256']=acquire['sha'](loader)
+    except FileNotFoundError:
+        raise ValueError('staged emulator executable or interpreter missing') from None
+    except PermissionError:
+        raise ValueError('staged emulator executable or interpreter access denied') from None
+
+
 def stage(work,evidence,arch):
     require(closure_id(evidence)==CLOSURES[arch],'authenticated guest package scope changed')
     root=work/'root';root.mkdir()
@@ -168,23 +238,73 @@ def stage(work,evidence,arch):
                  'initramfs_sha256':acquire['sha'](root/'guest/initramfs'),'init_sha256':acquire['sha'](program)}
 
 
-def bounded_result(process, stdout, stderr, timeout):
-    process.wait(timeout=timeout)
-    limit=1024*1024
-    require(os.fstat(stdout.fileno()).st_size+os.fstat(stderr.fileno()).st_size<=limit,
-            'benign guest output exceeds bound')
-    stdout.seek(0);stderr.seek(0)
-    return stdout.read(limit),stderr.read(limit)
+class BoundedCapture:
+    """Bound forwarding-process output in the controller, not in the guest."""
+    LIMIT=1024*1024
+    def __init__(self, process, limit=LIMIT):
+        self.process=process; self.limit=limit;self.buffers=[bytearray(),bytearray()]
+        self.lock=threading.Lock();self.overflow=threading.Event();self.read_failed=threading.Event()
+        self.threads=[threading.Thread(target=self.drain,args=(pipe,i),daemon=True)
+                      for i,pipe in enumerate((process.stdout,process.stderr))]
+        for thread in self.threads: thread.start()
+
+    def drain(self, pipe, index):
+        try:
+            with pipe:
+                while True:
+                    data=os.read(pipe.fileno(),min(65536,self.limit+1))
+                    if not data:return
+                    with self.lock:
+                        remaining=self.limit-sum(map(len,self.buffers))
+                        self.buffers[index].extend(data[:remaining])
+                        if len(data)>remaining:
+                            self.overflow.set();return
+        except OSError:
+            self.read_failed.set()
+
+    def check(self):
+        require(not self.overflow.is_set(),'benign guest output exceeds bound')
+        require(not self.read_failed.is_set(),'benign guest output read failed')
+
+    def result(self,timeout):
+        deadline=time.monotonic()+timeout
+        while self.process.poll() is None:
+            self.check();require(time.monotonic()<deadline,'benign guest result timed out')
+            time.sleep(0.05)
+        for thread in self.threads:thread.join(timeout=max(0,deadline-time.monotonic()))
+        require(not any(t.is_alive() for t in self.threads),'benign guest output did not close')
+        self.check();return self.snapshot()
+
+    def snapshot(self):
+        with self.lock:return tuple(bytes(x) for x in self.buffers)
 
 
-def launch_failure(process, stdout, stderr):
+# A failed transient unit remains loaded until its sanitized exit status is
+# observed. Do not retain raw journal lines, host paths or environment values.
+def service_exit(unit):
+    result=outer['command'](['/usr/bin/systemctl','show',unit,'-p','ExecMainCode','-p','ExecMainStatus','-p','Result'],check=False)
+    rows=dict(line.split('=',1) for line in result.stdout.decode('ascii',errors='replace').splitlines() if '=' in line)
+    out={}
+    for key in ('ExecMainCode','ExecMainStatus'):
+        if re.fullmatch(r'[0-9]{1,3}',rows.get(key,'')):out[key]=int(rows[key])
+    if rows.get('Result') in {'success','exit-code','signal','core-dump','timeout','resources','protocol','start-limit-hit','oom-kill'}:
+        out['Result']=rows['Result']
+    if out.get('ExecMainStatus')==203:
+        journal=outer['command'](['/usr/bin/sudo','-n','/usr/bin/journalctl','--unit='+unit,'--lines=16','--output=cat','--no-pager'],check=False)
+        out['exec_errno']='unclassified'
+        for pattern,category in ((rb'No such file or directory','ENOENT'),(rb'Permission denied','EACCES'),
+                                 (rb'Exec format error','ENOEXEC'),(rb'Too many levels of symbolic links','ELOOP'),
+                                 (rb'Not a directory','ENOTDIR'),(rb'Operation not permitted','EPERM')):
+            if pattern in journal.stdout and len(journal.stdout)<=65536:
+                out['exec_errno']=category;break
+    return out
+
+
+def launch_failure(process, out, err):
     """Publish only bounded fixed diagnostic categories, never raw runner logs."""
-    result={'returncode':process.poll(),'stdout_bytes':os.fstat(stdout.fileno()).st_size,
-            'stderr_bytes':os.fstat(stderr.fileno()).st_size}
-    if result['stdout_bytes']+result['stderr_bytes']>1024*1024:
+    result={'returncode':process.poll(),'stdout_bytes':len(out),'stderr_bytes':len(err)}
+    if len(out)+len(err)>BoundedCapture.LIMIT:
         result['category']='output-bound';return result
-    stdout.seek(0);stderr.seek(0)
-    out,err=stdout.read(1024*1024),stderr.read(1024*1024)
     result['output_sha256']=hashlib.sha256(out+b'\0'+err).hexdigest()
     patterns=(('loader-library-missing',rb'error while loading shared libraries: ([A-Za-z0-9_.+-]{1,128}\.so(?:\.[0-9]+)*):'),
               ('firmware-missing',rb'(?:could not load|could not find|failed to find|failed to load) (?:ROM|BIOS|firmware|rom|bios)'),
@@ -206,9 +326,11 @@ def launch_failure(process, stdout, stderr):
 
 
 def stop(unit,process):
-    outer['command'](['/usr/bin/sudo','-n','/usr/bin/systemctl','stop',unit],check=False)
-    if process.poll() is None:
-        process.kill();process.wait(timeout=5)
+    try:
+        outer['command'](['/usr/bin/sudo','-n','/usr/bin/systemctl','stop',unit],check=False)
+    finally:
+        if process.poll() is None:
+            process.kill();process.wait(timeout=5)
     result=outer['command'](['/usr/bin/systemctl','show',unit,'-p','ActiveState','-p','MainPID','-p','LoadState'],check=False)
     fields=dict(line.split('=',1) for line in result.stdout.decode('ascii').splitlines() if '=' in line)
     group=Path('/sys/fs/cgroup/system.slice')/unit
@@ -216,6 +338,8 @@ def stop(unit,process):
              (fields.get('ActiveState') in ('inactive','failed') and fields.get('MainPID')=='0')) and
              (not group.exists() or 'populated 0' in (group/'cgroup.events').read_text().splitlines()),
             'benign guest service teardown unverified')
+    if fields.get('ActiveState')=='failed':
+        outer['command'](['/usr/bin/sudo','-n','/usr/bin/systemctl','reset-failed',unit],check=False)
 
 
 def exercise(work,root,arch,controls,units,diagnostic):
@@ -224,27 +348,31 @@ def exercise(work,root,arch,controls,units,diagnostic):
         unit='podcairn-guest-'+uuid.uuid4().hex+'.service'
         units.add(unit)
         start=time.monotonic()
-        with tempfile.TemporaryFile(dir=work) as out,tempfile.TemporaryFile(dir=work) as err:
-            with subprocess.Popen(service(root,unit,arch,paused),stdin=subprocess.DEVNULL,stdout=out,stderr=err) as p:
-                try:
-                    if not paused:
-                        observe(root,unit,arch,p,controls)
-                    stdout,stderr=bounded_result(p,out,err,12 if paused else 130)
-                    if paused:
-                        require(p.returncode!=0 and 2<=time.monotonic()-start<12 and b'timeout' in stderr.lower(),
-                                'guest runtime limit not independently demonstrated')
-                        controls['runtime_limit']=True
-                    else:
-                        require(p.returncode==0 and stdout.count(b'benign-guest-denial-pass')==1 and
-                                b'benign-guest-denial-failed' not in stdout,'benign guest boot or denial failed')
-                        controls['guest_denial_canary']=True
-                except (ValueError,OSError,subprocess.SubprocessError):
-                    diagnostic.update(launch_failure(p,out,err))
-                    diagnostic['paused']=paused
-                    raise
-                finally:
-                    stop(unit,p)
-                    units.remove(unit)
+        with subprocess.Popen(service(root,unit,arch,paused),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as p:
+            capture=BoundedCapture(p)
+            try:
+                if not paused:
+                    observe(root,unit,arch,p,controls,capture)
+                stdout,stderr=capture.result(12 if paused else 130)
+                if paused:
+                    require(p.returncode!=0 and 2<=time.monotonic()-start<12 and b'timeout' in stderr.lower(),
+                            'guest runtime limit not independently demonstrated')
+                    controls['runtime_limit']=True
+                else:
+                    require(p.returncode==0 and stdout.count(b'benign-guest-denial-pass')==1 and
+                            b'benign-guest-denial-failed' not in stdout,'benign guest boot or denial failed')
+                    controls['guest_denial_canary']=True
+            except (ValueError,OSError,subprocess.SubprocessError):
+                diagnostic.update(launch_failure(p,*capture.snapshot()))
+                diagnostic['output_limit_exceeded']=capture.overflow.is_set()
+                diagnostic['service_exit']=service_exit(unit)
+                diagnostic['paused']=paused
+                raise
+            finally:
+                stop(unit,p)
+                units.remove(unit)
+                for thread in capture.threads:thread.join(timeout=2)
+                require(not any(t.is_alive() for t in capture.threads),'benign capture teardown unverified')
         require(acquire['sha'](marker)==before and not (root/'host-denial-canary').exists(),'host marker changed')
     controls['unchanged_host_marker']=True
 
@@ -262,6 +390,8 @@ def main(args):
         try:
             acquire['collect'](arch,work,receipt['acquisition']);receipt['stage']='stage'
             root,inputs=stage(work,receipt['acquisition'],arch);receipt['inputs']=inputs
+            receipt['stage']='launch-preflight';receipt['launch_preflight']={}
+            launch_preflight(root,arch,receipt['launch_preflight'])
             receipt['stage']='benign-execution';receipt['guest_execution']='attempted'
             exercise(work,root,arch,receipt['controls'],units,receipt['diagnostic']);receipt['guest_execution']='benign-controls-observed';receipt['status']='benign-controls-observed'
         except (ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
