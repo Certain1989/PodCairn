@@ -113,8 +113,16 @@ def go_metadata(text, arch):
         return value
     info = json.loads(text, object_pairs_hook=unique)
     rows = info.get('Settings', [])
-    settings = {row['Key']: row['Value'] for row in rows}
-    require(len(settings) == len(rows), 'duplicate Go build setting')
+    require(type(rows) is list and len(rows) <= 1024, 'invalid Go build settings')
+    settings = {}
+    for row in rows:
+        # runtime/debug.BuildSetting uses json omitempty. In particular,
+        # an empty CGO flag is encoded without Value by modern Go versions.
+        require(type(row) is dict and set(row) <= {'Key', 'Value'}
+                and type(row.get('Key')) is str and bool(row['Key'])
+                and type(row.get('Value', '')) is str, 'invalid Go build setting')
+        require(row['Key'] not in settings, 'duplicate Go build setting')
+        settings[row['Key']] = row.get('Value', '')
     require(settings.get('GOARCH') == arch and settings.get('GOOS') == 'linux', 'unexpected Go target')
     version = info['GoVersion']
     require(type(version) is str and re.fullmatch(r'go[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:rc[0-9]+)?', version), 'unexpected Go toolchain')
@@ -161,6 +169,28 @@ def observe(name, arch, go):
     return result
 
 
+def seccomp_library(arch):
+    # This is the distribution's fixed multiarch library candidate, not a
+    # claim that an actual process resolved or loaded it. No ldd or runtime
+    # execution: the linker's search environment and ABI remain unverified.
+    triplet = {'amd64': 'x86_64-linux-gnu', 'arm64': 'aarch64-linux-gnu'}[arch]
+    directory = Path('/usr/lib') / triplet
+    candidate = directory / 'libseccomp.so.2'
+    try:
+        target = candidate.resolve(strict=True)
+    except FileNotFoundError:
+        return {'status': 'absent'}
+    require(target.parent == directory and re.fullmatch(r'libseccomp\.so\.2(?:\.[0-9]+){0,3}', target.name),
+            'unexpected seccomp library location')
+    identity = hash_regular(target)
+    package = owner(target)
+    if package is None:
+        package = owner(Path('/lib') / triplet / target.name)
+    require(hash_regular(target) == identity and candidate.resolve(strict=True) == target,
+            'seccomp library changed during inspection')
+    return {'status': 'observed', **identity, 'package': package, 'loader_binding': 'unverified'}
+
+
 def service_identity(service, binary):
     # Observe only the fixed service's executable identity. Never emit PID,
     # command line, environment, paths, or contact the runtime socket.
@@ -185,7 +215,8 @@ def collect(arch, revision, tree, run, attempt, go):
     result = {'format': 1, 'kind': 'installed-role-observations', 'architecture': arch,
               'revision': revision, 'tree': tree, 'run_id': run, 'run_attempt': attempt,
               'admission': 'not-qualified', 'candidate_execution': 'not-run', 'closure': 'unverified', 'roles': {},
-              'runtime_package_observations': {}, 'runtime_service_observations': {}}
+              'runtime_package_observations': {}, 'runtime_library_observations': {},
+              'runtime_service_observations': {}}
     for role, names in ROLES.items():
         result['roles'][role] = {}
         for name in names:
@@ -198,6 +229,10 @@ def collect(arch, revision, tree, run, attempt, go):
             result['runtime_package_observations'][package] = package_record(package)
         except (ValueError, OSError, subprocess.SubprocessError):
             result['runtime_package_observations'][package] = None
+    try:
+        result['runtime_library_observations']['libseccomp.so.2'] = seccomp_library(arch)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        result['runtime_library_observations']['libseccomp.so.2'] = {'status': 'unresolved', 'error': type(exc).__name__}
     for service, binary in (('docker.service', 'dockerd'), ('containerd.service', 'containerd')):
         result['runtime_service_observations'][service] = service_identity(service, binary)
     return result

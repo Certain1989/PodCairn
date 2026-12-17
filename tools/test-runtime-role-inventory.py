@@ -36,6 +36,32 @@ class RoleInventory(unittest.TestCase):
         with self.assertRaises(ValueError):
             R['go_metadata'](json.dumps(info), 'arm64')
 
+    def test_omitted_empty_go_setting_is_not_missing_target(self):
+        info = {'GoVersion':'go1.27.5', 'Settings':[{'Key':'GOARCH','Value':'amd64'},
+                {'Key':'GOOS','Value':'linux'}, {'Key':'CGO_CFLAGS'}],
+                'Main':{'Path':'example.invalid/runtime','Version':'v1.2.3'}}
+        self.assertEqual(R['go_metadata'](json.dumps(info), 'amd64'),
+                         {'go_version':'go1.27.5','modules':[{'module':'example.invalid/runtime','version':'v1.2.3'}]})
+        for invalid in ({'Key':'CGO_CFLAGS'}, {'Key':'GOARCH'}, {'Key':'new','Value':None}, {'Value':'synthetic'},
+                        {'Key':'new','Value':'ok','Extra':False}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                R['go_metadata'](json.dumps({**info,'Settings':info['Settings']+[invalid]}), 'amd64')
+        with self.assertRaises(ValueError):
+            R['go_metadata'](json.dumps({**info,'Settings':[{'Key':'GOARCH'},{'Key':'GOOS','Value':'linux'}]}), 'amd64')
+
+    def test_library_observation_does_not_claim_linkage(self):
+        target = Path('/usr/lib/x86_64-linux-gnu/libseccomp.so.2.5.5')
+        observed = {'sha256':'a'*64,'size':42}
+        with patch.object(Path,'resolve',return_value=target), patch.dict(G, {'hash_regular':lambda p:observed,
+                'owner':lambda p:{'package':'libseccomp2'}}):
+            self.assertEqual(R['seccomp_library']('amd64'), {'status':'observed',**observed,
+                             'package':{'package':'libseccomp2'},'loader_binding':'unverified'})
+        with patch.object(Path,'resolve',return_value=Path('/arbitrary/libseccomp.so.2')):
+            with self.assertRaises(ValueError):
+                R['seccomp_library']('amd64')
+        with patch.object(Path,'resolve',side_effect=FileNotFoundError):
+            self.assertEqual(R['seccomp_library']('amd64'), {'status':'absent'})
+
     def test_elf_summary(self):
         self.assertEqual(R['elf_metadata']('Requesting program interpreter: /lib/loader\n (NEEDED) Shared library: [libc.so.6]\n (RUNPATH) Library runpath: [/synthetic]'),
                          {'needed':['libc.so.6'],'has_interpreter':True,'has_search_path':True})
@@ -61,7 +87,7 @@ class RoleInventory(unittest.TestCase):
             if name == 'runc': raise ValueError('synthetic')
             return {'status':'absent'}
         arch = 'amd64'
-        with patch.dict(G, {'observe':observe, 'package_record':lambda name: None, 'service_identity':lambda service,binary: 'unverified'}), patch.object(G['platform'],'machine',return_value='x86_64'):
+        with patch.dict(G, {'observe':observe, 'package_record':lambda name: None, 'service_identity':lambda service,binary: 'unverified', 'seccomp_library':lambda arch: {'status':'absent'}}), patch.object(G['platform'],'machine',return_value='x86_64'):
             data = R['collect'](arch,'1'*40,'2'*40,'3','1',None)
         self.assertEqual(data['admission'],'not-qualified')
         self.assertEqual(data['candidate_execution'],'not-run')
