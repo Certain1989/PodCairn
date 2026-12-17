@@ -82,12 +82,18 @@ def mount_observations(text,capacity):
     def single(path):
         return rows[path][0] if len(rows.get(path,[]))==1 else (set(),'')
     work,typ=single('/work'); root,_=single('/')
-    input_flags,_=single('/input')
     parts=capacity.split(':')
-    return {'readonly_root':'ro' in root,'readonly_input':'ro' in input_flags,
+    return {'readonly_root':'ro' in root,
             'private_workspace':typ=='tmpfs' and {'rw','nosuid','nodev'}<=work,
             'workspace_capacity':len(parts)==4 and all(x.isdecimal() for x in parts[:3]) and
               int(parts[0])*int(parts[1])==SIZE and int(parts[2])==INODES and parts[3]=='tmpfs'}
+
+
+def input_observations(observed,expected,readonly):
+    # statvfs reports the effective mount of the actual file, including a
+    # read-only parent mount. An explicit ReadOnlyPaths entry may be redundant.
+    return {'exact_input':outer['same_file_identity'](observed,expected),
+            'readonly_input':readonly=='1'}
 
 
 def failure_observations(unit,process,capture):
@@ -105,7 +111,8 @@ def observe(root,unit,process,capture,controls,descendant=False):
     deadline=time.monotonic()+10
     expected_group='/system.slice/'+unit
     expected_root=guest['identity'](root); expected_exe=guest['identity'](root/'canary')
-    require(expected_root!=guest['identity']('/'),'invalid synthetic root')
+    expected_input=guest['identity'](root/'input')
+    require(expected_root!=guest['identity']('/') and outer['same_file_identity'](expected_input,expected_input),'invalid synthetic root or input')
     host_net=os.readlink('/proc/self/ns/net')
     while time.monotonic()<deadline and process.poll() is None:
         capture.check()
@@ -126,6 +133,11 @@ def observe(root,unit,process,capture,controls,descendant=False):
                    guest['identity'](proc/'exe'),expected_exe,host_net,child_net)
                 capacity=command(['/usr/bin/sudo','-n','/usr/bin/stat','-f','-c','%S:%b:%c:%T',str(proc/'root/work')]).stdout.decode().strip()
                 obs.update(mount_observations(read(proc/'mountinfo').decode(),capacity))
+                input_path=proc/'root/input'
+                readonly=command(['/usr/bin/sudo','-n','/usr/bin/python3','-I','-c',
+                    'import os,sys; print(int(bool(os.statvfs(sys.argv[1]).f_flag & os.ST_RDONLY)))',
+                    str(input_path)]).stdout.decode('ascii').strip()
+                obs.update(input_observations(guest['identity'](input_path),expected_input,readonly))
                 obs.update(nonroot_no_capabilities=len(uid)==4 and all(v.isdecimal() and int(v)>0 for v in uid) and status.get('CapEff')=='0000000000000000',
                     kernel_privilege_controls=status.get('NoNewPrivs')=='1' and status.get('Seccomp')=='2',
                     no_runner_tokens=not any(k.startswith((b'ACTIONS_',b'GITHUB_',b'GH_')) for k in env_names))

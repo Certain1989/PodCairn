@@ -16,11 +16,22 @@ class Workspace(unittest.TestCase):
         observe=W['mount_observations']
         capacity='4096:256:128:tmpfs'
         self.assertTrue(all(observe(MOUNT,capacity).values()))
-        for bad,field in ((MOUNT.replace('/ / ro','/ / rw'),'readonly_root'),(MOUNT.replace('/input ro','/input rw'),'readonly_input'),(MOUNT.replace('rw,nosuid,nodev','rw,nodev'),'private_workspace'),(MOUNT.replace('tmpfs tmpfs','ext4 tmpfs'),'private_workspace'),(MOUNT+MOUNT.splitlines()[2]+'\n','private_workspace')):
+        for bad,field in ((MOUNT.replace('/ / ro','/ / rw'),'readonly_root'),(MOUNT.replace('rw,nosuid,nodev','rw,nodev'),'private_workspace'),(MOUNT.replace('tmpfs tmpfs','ext4 tmpfs'),'private_workspace'),(MOUNT+MOUNT.splitlines()[2]+'\n','private_workspace')):
             self.assertFalse(observe(bad,capacity)[field])
         for bad in ('4096:257:128:tmpfs','4096:256:129:tmpfs','4096:256:128:ext4','bad'):
             self.assertFalse(observe(MOUNT,bad)['workspace_capacity'])
         with self.assertRaises(ValueError):observe('invalid',capacity)
+
+    def test_effective_input_mount_and_identity(self):
+        observe=W['input_observations']
+        self.assertEqual(observe('8:123','8:123','1'),{'exact_input':True,'readonly_input':True})
+        self.assertFalse(observe('8:123','8:123','0')['readonly_input'])
+        self.assertFalse(observe('8:123','8:124','1')['exact_input'])
+        self.assertFalse(observe('unknown','unknown','1')['exact_input'])
+        self.assertFalse(observe('8:123','8:123','unknown')['readonly_input'])
+        # No separate mount is necessary when the actual file resides on the
+        # read-only root. The independent kernel/path check is still required.
+        self.assertTrue(all(W['mount_observations'](MOUNT.replace(MOUNT.splitlines()[1]+'\n',''),'4096:256:128:tmpfs').values()))
 
     def test_fixed_service(self):
         root=Path('/var/tmp/fixture/root');unit='podcairn-workspace-'+'a'*32+'.service'
