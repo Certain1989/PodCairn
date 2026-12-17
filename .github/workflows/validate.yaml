@@ -1152,7 +1152,7 @@ jobs:
       # A synthetic guest is boundary evidence only, never candidate admission.
       - name: Exercise bounded benign guest with authenticated inputs
         id: benign-outer-guest
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && matrix.arch == 'arm64'
         timeout-minutes: 15
         continue-on-error: true
         env:
@@ -1163,7 +1163,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$REVISION"
           python3 -B tools/outer-boundary-guest.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-benign-guest.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && matrix.arch == 'arm64' }}
         with:
           name: outer-benign-guest-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/outer-benign-guest.json

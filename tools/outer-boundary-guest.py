@@ -177,6 +177,34 @@ def bounded_result(process, stdout, stderr, timeout):
     return stdout.read(limit),stderr.read(limit)
 
 
+def launch_failure(process, stdout, stderr):
+    """Publish only bounded fixed diagnostic categories, never raw runner logs."""
+    result={'returncode':process.poll(),'stdout_bytes':os.fstat(stdout.fileno()).st_size,
+            'stderr_bytes':os.fstat(stderr.fileno()).st_size}
+    if result['stdout_bytes']+result['stderr_bytes']>1024*1024:
+        result['category']='output-bound';return result
+    stdout.seek(0);stderr.seek(0)
+    out,err=stdout.read(1024*1024),stderr.read(1024*1024)
+    result['output_sha256']=hashlib.sha256(out+b'\0'+err).hexdigest()
+    patterns=(('loader-library-missing',rb'error while loading shared libraries: ([A-Za-z0-9_.+-]{1,128}\.so(?:\.[0-9]+)*):'),
+              ('firmware-missing',rb'(?:could not load|could not find|failed to find|failed to load) (?:ROM|BIOS|firmware|rom|bios)'),
+              ('kernel-load-failure',rb'(?:could not|failed to) load kernel'),
+              ('machine-unsupported',rb'(?:unsupported machine type|invalid machine|unsupported machine)'),
+              ('cpu-unsupported',rb'(?:unable to find CPU model|unable to find CPU|invalid CPU model|unsupported CPU)'),
+              ('host-mapping-denied',rb'(?:failed to mmap|mmap failed|cannot allocate memory|failed to allocate|could not allocate|Permission denied|Operation not permitted)'),
+              ('service-setup',rb'(?:Failed to start transient service|Failed to execute|Failed to set up|Failed at step|status=2[0-9][0-9]/)'),
+              ('guest-kernel-panic',rb'Kernel panic'),('guest-denial-failed',rb'benign-guest-denial-failed'))
+    categories=[]
+    for category,pattern in patterns:
+        match=re.search(pattern,out+b'\n'+err,re.I)
+        if match:
+            categories.append(category)
+            if category=='loader-library-missing':
+                result['missing_library']=match.group(1).decode('ascii')
+    result['categories']=categories or ['unclassified']
+    return result
+
+
 def stop(unit,process):
     outer['command'](['/usr/bin/sudo','-n','/usr/bin/systemctl','stop',unit],check=False)
     if process.poll() is None:
@@ -190,7 +218,7 @@ def stop(unit,process):
             'benign guest service teardown unverified')
 
 
-def exercise(work,root,arch,controls,units):
+def exercise(work,root,arch,controls,units,diagnostic):
     marker=work/'host-denial-canary';marker.write_bytes(b'synthetic host marker\n');before=acquire['sha'](marker)
     for paused in (False,True):
         unit='podcairn-guest-'+uuid.uuid4().hex+'.service'
@@ -210,6 +238,10 @@ def exercise(work,root,arch,controls,units):
                         require(p.returncode==0 and stdout.count(b'benign-guest-denial-pass')==1 and
                                 b'benign-guest-denial-failed' not in stdout,'benign guest boot or denial failed')
                         controls['guest_denial_canary']=True
+                except (ValueError,OSError,subprocess.SubprocessError):
+                    diagnostic.update(launch_failure(p,out,err))
+                    diagnostic['paused']=paused
+                    raise
                 finally:
                     stop(unit,p)
                     units.remove(unit)
@@ -223,7 +255,7 @@ def main(args):
             all(re.fullmatch(r'[1-9][0-9]{0,19}',x) for x in (run,attempt)),'invalid benign guest context')
     receipt={'format':1,'kind':'benign-outer-guest','architecture':arch,'revision':revision,'tree':tree,'run_id':run,'run_attempt':attempt,
              'admission':'not-qualified','containment':'unverified','candidate_execution':'not-run','status':'failed','guest_execution':'not-run',
-             'harness_sha256':acquire['sha'](Path(__file__)),'controls':{},'acquisition':{},'stage':'acquisition'}
+             'harness_sha256':acquire['sha'](Path(__file__)),'controls':{},'acquisition':{},'diagnostic':{},'stage':'acquisition'}
     work=Path(tempfile.mkdtemp(prefix='podcairn-guest-',dir='/var/tmp'))
     units=set()
     try:
@@ -231,7 +263,7 @@ def main(args):
             acquire['collect'](arch,work,receipt['acquisition']);receipt['stage']='stage'
             root,inputs=stage(work,receipt['acquisition'],arch);receipt['inputs']=inputs
             receipt['stage']='benign-execution';receipt['guest_execution']='attempted'
-            exercise(work,root,arch,receipt['controls'],units);receipt['guest_execution']='benign-controls-observed';receipt['status']='benign-controls-observed'
+            exercise(work,root,arch,receipt['controls'],units,receipt['diagnostic']);receipt['guest_execution']='benign-controls-observed';receipt['status']='benign-controls-observed'
         except (ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
             receipt['failure']=str(error) if type(error) is ValueError and re.fullmatch(r'[a-zA-Z0-9 ,_-]{1,120}',str(error)) else type(error).__name__
     finally:

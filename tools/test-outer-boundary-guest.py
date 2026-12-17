@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 import runpy
 import stat
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -39,6 +40,22 @@ class Guest(unittest.TestCase):
         self.assertEqual(rows['init'][1],b'fixture'); self.assertEqual(rows['init'][0][1],stat.S_IFREG|0o555)
         self.assertEqual(rows['dev/console'][0][9:11],[5,1]);self.assertEqual(rows['dev/null'][0][9:11],[1,3])
         with self.assertRaises(ValueError): G['initramfs'](b'')
+
+    def test_launch_failure_sanitizes_runner_output(self):
+        class Finished:
+            def poll(self): return 127
+        with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
+            out.write(b'private fixture do not disclose')
+            err.write(b'error while loading shared libraries: libfixture.so.2: cannot open shared object file')
+            result=G['launch_failure'](Finished(),out,err)
+            self.assertEqual(result['categories'],['loader-library-missing'])
+            self.assertEqual(result['missing_library'],'libfixture.so.2')
+            self.assertNotIn('private fixture',str(result))
+        with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
+            err.write(b'unknown error: private fixture')
+            result=G['launch_failure'](Finished(),out,err)
+            self.assertEqual(result['categories'],['unclassified'])
+            self.assertNotIn('private fixture',str(result))
 
     def test_scope_identity(self):
         e={'packages':[{'package':'a','sha256':'a'*64},{'package':'b','sha256':'b'*64}],
