@@ -123,7 +123,7 @@ def roots(base,arch,profile):
     return sorted(result)
 
 
-def prepare_apt(spec,verified,work,arch):
+def prepare_apt(spec,verified,work,arch,*,seed=True):
     for directory in ('lists','cache','cache/archives','empty'):
         (work/directory).mkdir()
     (work/'status').touch()
@@ -132,12 +132,13 @@ def prepare_apt(spec,verified,work,arch):
         base = f'{I["SNAPSHOT"]}{archive}/{spec["imports"][archive]}/'
         sources.append(f'Types: deb\nURIs: {base}\nSuites: {suite}\nComponents: main\n'
                        f'Architectures: {arch}\nSigned-By: {verified/"keyring.gpg"}\nCheck-Valid-Until: no\n')
-        prefix = f'snapshot.debian.org_archive_{archive}_{spec["imports"][archive]}_dists_{suite}_'
-        shutil.copyfile(verified/suite/'InRelease',work/'lists'/(prefix+'InRelease'))
-        path = next(x for x in spec['releases'][suite]['indexes'] if x.startswith(f'main/binary-{arch}/'))
-        dest = work/'lists'/(prefix+f'main_binary-{arch}_Packages')
-        decompress(verified/suite/path,dest)
-        binaries[suite] = dest
+        if seed:
+            prefix = f'snapshot.debian.org_archive_{archive}_{spec["imports"][archive]}_dists_{suite}_'
+            shutil.copyfile(verified/suite/'InRelease',work/'lists'/(prefix+'InRelease'))
+            path = next(x for x in spec['releases'][suite]['indexes'] if x.startswith(f'main/binary-{arch}/'))
+            dest = work/'lists'/(prefix+f'main_binary-{arch}_Packages')
+            decompress(verified/suite/path,dest)
+            binaries[suite] = dest
     (work/'snapshot.sources').write_text('\n'.join(sources))
     config = work/'apt.conf'
     # Read APT_CONFIG first, suppress system configuration, hooks, host dpkg
@@ -288,7 +289,7 @@ def plan(indexes,output,context, *, after_plan=None):
         with output.open('xb') as out:
             out.write(raw)
         if after_plan is not None:
-            after_plan(result, raw, configs)
+            after_plan(result, raw, configs, verified, spec)
     return result
 
 

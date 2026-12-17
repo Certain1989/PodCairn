@@ -133,6 +133,28 @@ class Acquisition(unittest.TestCase):
                     member=tarfile.TarInfo(name); member.type=kind; t.addfile(member)
             with self.subTest(names=names),self.assertRaises(ValueError): A['uapi_members'](archive)
 
+    def test_sparse_mirror_uses_original_signed_paths(self):
+        data=b'archive'; metadata=b'signed metadata'; index=b'index'
+        signed=self.root/'verified/trixie/InRelease'; signed.parent.mkdir(parents=True);signed.write_bytes(metadata)
+        idx=signed.parent/'main/binary-amd64/Packages.xz';idx.parent.mkdir(parents=True);idx.write_bytes(index)
+        identity=lambda b:{'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()}
+        spec={'imports':{'debian':'20261215T204305Z'},'releases':{'trixie':{**identity(metadata),
+              'indexes':{'main/binary-amd64/Packages.xz':identity(index)}}}}
+        archive=self.root/'archive.deb';archive.write_bytes(data)
+        r=row('compiler','amd64',data);filename='pool/main/c/compiler/compiler_1.0-1_amd64.deb'
+        r.update(archive_path='/archive/debian/20261215T204305Z/'+filename,filenames=[filename])
+        actual={r['sha256']:archive}; groups={'amd64':{'compiler':r}}
+        mirror=self.root/'mirror';files=A['local_mirror'](spec,self.root/'verified',groups,actual,mirror)
+        self.assertEqual(len(files),3)
+        self.assertEqual((mirror/r['archive_path'].lstrip('/')).read_bytes(),data)
+        self.assertEqual((mirror/'archive/debian/20261215T204305Z/dists/trixie/InRelease').read_bytes(),metadata)
+        with self.assertRaises(FileExistsError):A['local_mirror'](spec,self.root/'verified',groups,actual,mirror)
+        for path in ('/archive/debian/other/'+filename,'/archive/debian/20261215T204305Z/../escape.deb'):
+            bad={**r,'archive_path':path}
+            with self.assertRaises(ValueError):A['local_mirror'](spec,self.root/'verified',{'amd64':{'compiler':bad}},actual,self.root/('bad-'+str(len(path))))
+        archive.write_bytes(b'changed')
+        with self.assertRaises(ValueError):A['local_mirror'](spec,self.root/'verified',groups,actual,self.root/'corrupt')
+
     def test_download_command_never_installs(self):
         rows = self.plan['architectures']['amd64']['build']['packages']
         with patch.object(A['os'],'geteuid',return_value=65534),patch.object(A['subprocess'],'run',return_value=subprocess.CompletedProcess([],0,b'',b'')) as call:
