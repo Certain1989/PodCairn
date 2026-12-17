@@ -43,13 +43,21 @@ class Evidence(unittest.TestCase):
         ffmpeg['excluded_pending'] = sorted(e.security.FFMPEG_EXCLUSIONS)
         ffmpeg['upstream_fix_evidence'] = {k: v for k, v in e.security.FFMPEG_REVIEW.items() if k != 'advisories'}
         ffmpeg['reviewed_record_sha256'] = e.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
+        fixture = e.load('test-native-security')
+        self.scan['observations'], pins = fixture.fixture_observations(e.security, e.security.identities(),
+            {origin: row['upstream_matches'] for origin, row in self.scan['components'].items()})
+        ffmpeg['reviewed_record_sha256'] = pins
+        pin_patch = patch.object(e.security, 'FFMPEG_REVIEWED_RECORD_SHA256', pins)
+        pin_patch.start()
+        self.addCleanup(pin_patch.stop)
+        self.known = {(version, 'CVE-2099-1234') for origin, (version, _, _) in e.security.identities().items() if origin != 'ffmpeg'}
         self.rev = '1' * 40
 
     def test_exact_source_receipt_and_mismatch(self):
         e.write_json(self.root / 'native-advisories.json', self.scan)
         # Separate source-bundle tests exercise the real pinned inventory and
         # canonical tar validator. This fixture isolates record binding.
-        with patch.object(e.source, 'check_bundle', return_value='b' * 64), patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.source, 'check_bundle', return_value='b' * 64), patch.object(e.security, 'recipe_fixes', return_value=self.known):
             e.record_source(self.root, self.rev, '123', '1')
             receipt = e.check_source(self.root, self.rev, '123', '1')
             self.assertEqual(receipt['runtime_source_sha256'], 'b' * 64)
@@ -61,7 +69,7 @@ class Evidence(unittest.TestCase):
                 e.check_source(self.root, self.rev, '123', '1')
 
     def test_advisory_version_and_unknown_component(self):
-        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
             e.advisories(self.scan, self.bundle)
             item = copy.deepcopy(self.scan)
             item['components']['musl']['version'] = '0.0.0'
@@ -72,21 +80,21 @@ class Evidence(unittest.TestCase):
                 e.advisories(item, self.bundle)
 
     def test_unresolved_or_unaccounted_match(self):
-        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
             row = self.scan['components']['ffmpeg']
             row['upstream_matches'] = ['CVE-2099-1234']
-            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted'):
+            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted|matches differ from raw'):
                 e.advisories(self.scan, self.bundle)
             row['upstream_fixed_matches'] = row['upstream_matches']
-            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted'):
+            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted|matches differ from raw'):
                 e.advisories(self.scan, self.bundle)
 
     def test_source_stage_pending_is_explicit_and_unknown_matches_stay_unresolved(self):
         row = self.scan['components']['ffmpeg']
-        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
             e.advisories(self.scan, self.bundle)
             row['unresolved'] = ['CVE-2099-1234']
-            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted'):
+            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted|matches differ from raw'):
                 e.advisories(self.scan, self.bundle)
             row['unresolved'] = []
             self.scan['state'] = 'final'
@@ -96,17 +104,29 @@ class Evidence(unittest.TestCase):
     def test_historical_source_receipt_keeps_original_schema_but_needs_current_material_match(self):
         prior = copy.deepcopy(self.scan)
         del prior['components']['ffmpeg']['reviewed_record_sha256']
-        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
             e.advisories(prior, self.bundle, require_fresh=False)
             with self.assertRaisesRegex(ValueError, 'lacks reviewed material identity'):
                 e.advisories(prior, self.bundle, require_fresh=True)
         self.assertNotIn('reviewed_record_sha256', prior['components']['ffmpeg'])
 
+    def test_current_receipt_requires_complete_raw_observations(self):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
+            historical = copy.deepcopy(self.scan)
+            del historical['observations']
+            e.advisories(historical, self.bundle, require_fresh=False)
+            with self.assertRaisesRegex(ValueError, 'lacks raw observations'):
+                e.advisories(historical, self.bundle)
+            wrong = copy.deepcopy(self.scan)
+            wrong['observations']['nvd']['ffmpeg'].clear()
+            with self.assertRaisesRegex(ValueError, 'matches differ from raw'):
+                e.advisories(wrong, self.bundle)
+
     def test_aged_historical_receipt_remains_usable_but_current_admission_expires(self):
         now = dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)
         item = copy.deepcopy(self.scan)
         item['retrieved'] = (now - dt.timedelta(days=8)).isoformat().replace('+00:00', 'Z')
-        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
             e.advisories(item, self.bundle, require_fresh=False, now=now)
             with self.assertRaisesRegex(ValueError, 'stale or future'):
                 e.advisories(item, self.bundle, require_fresh=True, now=now)
@@ -115,7 +135,7 @@ class Evidence(unittest.TestCase):
         for stamp in ('2026-12-15T00:00:01Z', 'not-a-timestamp'):
             item = copy.deepcopy(self.scan)
             item['retrieved'] = stamp
-            with self.subTest(stamp=stamp), patch.object(e.security, 'recipe_fixes', return_value=set()), \
+            with self.subTest(stamp=stamp), patch.object(e.security, 'recipe_fixes', return_value=self.known), \
                  self.assertRaisesRegex(ValueError, 'future|invalid native advisory timestamp'):
                 e.advisories(item, self.bundle, require_fresh=False,
                              now=dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc))

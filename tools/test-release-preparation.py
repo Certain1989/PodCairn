@@ -192,6 +192,37 @@ class Preparation(unittest.TestCase):
                    excluded_pending=sorted(security.FFMPEG_EXCLUSIONS),
                    upstream_fix_evidence={k:v for k,v in security.FFMPEG_REVIEW.items() if k!='advisories'},
                    reviewed_record_sha256=security.FFMPEG_REVIEWED_RECORD_SHA256)
+        fixture = load(decoder / 'test-native-security.py')
+        advisory['observations'], pins = fixture.fixture_observations(security, security.identities(),
+            {origin: entry['upstream_matches'] for origin, entry in advisory['components'].items()})
+        for ident, old in security.FFMPEG_REVIEWED_RECORD_SHA256.items():
+            replace(decoder / 'native-security.py', old, pins[ident])
+        native = load(decoder / 'native-evidence.py')
+        row['reviewed_record_sha256'] = pins
+        # Replace only network retrieval in the disposable fixture checkout.
+        # Production NVD pagination, advisory identity and comparison still execute.
+        self.native_observations = advisory['observations']
+        self.write_native_fixture(self.native_observations)
+        maintenance = self.tools / 'maintenance-report.py'
+        start = maintenance.read_text().index('def fetch_bytes(url):')
+        end = maintenance.read_text().index('\n\ndef fetch(url):', start)
+        fixture_fetch = '''def fetch_bytes(url):
+    from pathlib import Path
+    import os
+    root = Path(os.environ['FIXTURE_REMOTE'])
+    if url == 'https://secdb.alpinelinux.org/v3.24/main.json':
+        return (root/'native-vendor.json').read_bytes()
+    if url.startswith('https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/'):
+        return (root/url.rsplit('/',1)[1]).read_bytes()
+    if url.startswith('https://services.nvd.nist.gov/rest/json/cves/2.0?'):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        assert query['startIndex'] == ['0']
+        product = query['cpeName'][0].split(':')[4]
+        return (root/('native-nvd-'+product+'.json')).read_bytes()
+    raise AssertionError('unexpected fixture URL')
+'''
+        original_text = maintenance.read_text()
+        maintenance.write_text(original_text[:start]+fixture_fetch+original_text[end:])
         native.write_json(runtime / 'native-advisories.json', advisory)
         native.record_source(runtime, REV, RUN, ATTEMPT)
         common = native.check_source(runtime, REV, RUN, ATTEMPT)
@@ -334,6 +365,15 @@ class Preparation(unittest.TestCase):
         return subprocess.run([sys.executable,'-B','tools/prepare-release.py',mode,TAG,REV,RUN,ATTEMPT,self.index,self.archive,str(target)],
                               cwd=self.checkout, env=self.env, capture_output=True, text=True, timeout=30)
 
+    def write_native_fixture(self, observations):
+        (self.remote/'native-vendor.json').write_text(json.dumps(observations['alpine']))
+        for origin, records in observations['nvd'].items():
+            (self.remote/('native-nvd-'+origin+'.json')).write_text(json.dumps({
+                'vulnerabilities': [{'cve': record} for record in records.values()],
+                'totalResults': len(records), 'startIndex': 0}))
+        for ident, record in observations['cna'].items():
+            (self.remote/(ident+'.json')).write_text(json.dumps(record))
+
     def test_prepare_and_refusals(self):
         target = self.root/'prepared'
         result = self.prepare(target)
@@ -347,6 +387,12 @@ class Preparation(unittest.TestCase):
         self.write_go_fixture(changed)
         self.assertNotEqual(self.prepare(target, 'recheck').returncode, 0)
         self.write_go_fixture(self.go_db_data)
+        import copy
+        native_changed = copy.deepcopy(self.native_observations)
+        next(iter(native_changed['nvd']['ffmpeg'].values()))['descriptions'][0]['value'] = 'changed native advisory'
+        self.write_native_fixture(native_changed)
+        self.assertNotEqual(self.prepare(target, 'recheck').returncode, 0)
+        self.write_native_fixture(self.native_observations)
         # Publication must read the staged source bytes anonymously and refuse
         # a missing, private or substituted public asset before registry writes.
         release = load(self.tools/'release-sources.py')

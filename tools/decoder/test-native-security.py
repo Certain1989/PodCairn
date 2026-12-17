@@ -17,6 +17,25 @@ security = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(security)
 
 
+# Synthetic raw records are local fixtures only. Production source acquisition
+# uses the real NVD/CNA/vendor clients and does not trust these identities.
+def fixture_observations(security, components, matches):
+    nvd = {origin: {ident: {'id': ident, 'vulnStatus': 'Analyzed',
+        'descriptions': [{'lang': 'en', 'value': 'Synthetic advisory'}],
+        'configurations': [], 'references': []} for ident in matches[origin]}
+        for origin in components}
+    cna = {ident: {'cveMetadata': {'cveId': ident, 'state': 'PUBLISHED', 'assignerShortName': 'fixture'},
+        'containers': {'cna': {'descriptions': [{'lang': 'en', 'value': 'Synthetic reviewed record'}],
+            'affected': [{'versions': [{'version': '0', 'status': 'affected'}]}],
+            'references': [{'url': 'https://example.invalid/advisory'}]}}}
+        for ident in security.FFMPEG_REVIEWED_RECORD_SHA256 if 'ffmpeg' in components}
+    vendor = {'distroversion': 'v3.24', 'reponame': 'main', 'packages': [
+        {'pkg': {'name': origin, 'secfixes': {components[origin][0]: ['CVE-2099-1234']}}}
+        for origin in sorted(set(components) - {'ffmpeg'})]}
+    pins = {ident: security.reviewed_record_identity(json.dumps(record), ident) for ident, record in cna.items()}
+    return {'nvd': nvd, 'alpine': vendor, 'cna': cna}, pins
+
+
 class NativeSecurity(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -36,6 +55,65 @@ class NativeSecurity(unittest.TestCase):
     def query(self, nvd=lambda cpe: ['CVE-2099-1234'] if 'musl' in cpe else []):
         with patch.object(security.source, 'COMPONENTS', {'musl': self.component}), contextlib.redirect_stdout(io.StringIO()):
             return security.query(self.root, nvd=nvd, fetch_bytes=lambda url: json.dumps(self.payload).encode(), components=self.components)
+
+    def test_raw_scope_and_refresh_comparison(self):
+        import copy
+        import datetime as dt
+        components = self.components
+        matches = {'musl': ['CVE-2099-1234'], 'ffmpeg': list(security.FFMPEG_REVIEWED_RECORD_SHA256)}
+        raw, pins = fixture_observations(security, components, matches)
+        now = dt.datetime.now(dt.timezone.utc)
+        previous = {'observations': raw, 'retrieved': (now - dt.timedelta(days=1)).isoformat().replace('+00:00', 'Z')}
+        current = {'observations': copy.deepcopy(raw), 'retrieved': now.isoformat().replace('+00:00', 'Z')}
+        with patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', pins):
+            security.compare_observations(previous, current, now, components)
+            # Irrelevant metadata does not change the scoped reviewed CNA identity.
+            next(iter(current['observations']['cna'].values()))['cveMetadata']['dateUpdated'] = '2099-01-01'
+            security.compare_observations(previous, current, now, components)
+            for mutate in (
+                lambda x: x['nvd']['musl']['CVE-2099-1234']['descriptions'][0].update(value='changed'),
+                lambda x: x['nvd'].pop('musl'),
+                lambda x: x['nvd']['musl'].clear(),
+                lambda x: x['alpine']['packages'][0]['pkg']['secfixes'][components['musl'][0]].append('CVE-2099-1235'),
+                lambda x: x['cna'].clear(),
+                lambda x: next(iter(x['cna'].values()))['containers']['cna']['descriptions'][0].update(value='changed'),
+            ):
+                changed = copy.deepcopy(current)
+                mutate(changed['observations'])
+                with self.assertRaises((ValueError, KeyError)):
+                    security.compare_observations(previous, changed, now, components)
+            for days in (2, 8):
+                changed = dict(current, retrieved=(now-dt.timedelta(days=days)).isoformat().replace('+00:00', 'Z'))
+                with self.assertRaises(ValueError):
+                    security.compare_observations(previous, changed, now, components)
+            with self.assertRaises((ValueError, KeyError)):
+                security.compare_observations({'retrieved': previous['retrieved']}, current, now, components)
+            payload = copy.deepcopy(raw['alpine'])
+            payload['packages'].append({'pkg': {'name': 'unrelated', 'secfixes': {'1': ['CVE-2099-1111']}}})
+            def fetch(url):
+                if url == security.SECDB:
+                    return json.dumps(payload).encode()
+                return json.dumps(raw['cna'][url.rsplit('/',1)[1][:-5]]).encode()
+            def records(cpe):
+                return list(raw['nvd']['musl' if 'musl' in cpe else 'ffmpeg'].values())
+            with patch.object(security, 'identities', return_value=components):
+                self.assertEqual(security.refresh(previous, records=records, fetch_bytes=fetch)['observations'], raw)
+
+    def test_production_shape_query_retains_original_observations(self):
+        components = self.components
+        ids = list(security.FFMPEG_REVIEWED_RECORD_SHA256)
+        raw, pins = fixture_observations(security, components, {'musl': ['CVE-2099-1234'], 'ffmpeg': ids})
+        def fetch(url):
+            return json.dumps(raw['alpine'] if url == security.SECDB else raw['cna'][url.rsplit('/',1)[1][:-5]]).encode()
+        def records(cpe):
+            return list(raw['nvd']['musl' if 'musl' in cpe else 'ffmpeg'].values())
+        with patch.object(security.source, 'COMPONENTS', {'musl': self.component}), \
+             patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', pins), contextlib.redirect_stdout(io.StringIO()):
+            report = security.query(self.root, fetch_bytes=fetch, records=records, components=components,
+                                    ffmpeg_review=lambda version, ids: set(security.FFMPEG_REVIEW['advisories']))
+        self.assertEqual(report['observations'], raw)
+        self.assertEqual(report['components']['musl']['vendor_fixed_matches'], ['CVE-2099-1234'])
+        self.assertEqual(report['components']['ffmpeg']['reviewed_record_sha256'], pins)
 
     def test_exact_native_component_pin_inventory(self):
         self.assertEqual(set(security.identities()), {'ffmpeg', 'musl', 'gcc'})

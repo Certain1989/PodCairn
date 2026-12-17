@@ -324,6 +324,9 @@ def verify_prepared(work, revision, run, attempt, index, archive):
                     revision, run, attempt, index, archive], check=True, timeout=120)
     # Refresh the actual Go advisory data at every protected prepare/recheck;
     # changed relevant records demand a new canonical validation attempt.
+    # Native source and final per-architecture dispositions were independently
+    # checked above. Compare fresh authoritative records before publication.
+    sbom["native"].security.refresh(sbom["native"].read_json(work / "sources/runtime/native-advisories.json"))
     subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "refresh-go", str(work / "scans"),
                     str(work / "inspection.txt"), revision, index, archive], check=True, timeout=360)
 

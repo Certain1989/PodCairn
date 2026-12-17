@@ -41,7 +41,7 @@ def require(ok, message):
 
 
 def read_json(path):
-    raw = handoff.file_bytes(path, JSON_LIMIT)
+    raw = handoff.file_bytes(path, security.ADVISORY_LIMIT if path.name == 'native-advisories.json' else JSON_LIMIT)
     return handoff.oci.decode(raw)
 
 
@@ -67,7 +67,8 @@ def recent(stamp, now=None):
 
 
 def advisories(item, bundle, require_fresh=True, now=None):
-    require(type(item) is dict and set(item) == {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
+    keys = {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
+    require(type(item) is dict and set(item) in (keys, keys | {'observations'})
             and item['state'] in {'pending', 'final'},
             'invalid native advisory receipt')
     advisory_time(item['retrieved'], now)
@@ -77,6 +78,11 @@ def advisories(item, bundle, require_fresh=True, now=None):
             'invalid native advisory database identity')
     identities = security.identities()
     require(set(item['components']) == set(identities), 'incomplete native advisory components')
+    observed = item.get('observations')
+    if observed is not None:
+        security.observation_projection(observed, identities)
+    else:
+        require(not require_fresh, 'current native advisory receipt lacks raw observations')
     with tarfile.open(bundle, 'r:') as tar:
         for origin, (version, product, upstream) in identities.items():
             row = item['components'][origin]
@@ -97,6 +103,10 @@ def advisories(item, bundle, require_fresh=True, now=None):
                         'invalid native advisory match list')
             matched, vendor, fixed, pending = (set(row[k]) for k in
                 ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches', 'excluded_pending'))
+            if observed is not None:
+                require(matched == {ident for ident, record in observed['nvd'][origin].items()
+                                    if record['vulnStatus'] != 'Rejected'},
+                        'native advisory matches differ from raw observations')
             require(not row['unresolved'] and not vendor & fixed and not (vendor | fixed) & pending
                     and matched == vendor | fixed | pending,
                     'unresolved or unaccounted native advisory match')
@@ -124,6 +134,10 @@ def advisories(item, bundle, require_fresh=True, now=None):
                 with tar.extractfile(origin + '/APKBUILD') as recipe:
                     known = security.recipe_fixes(recipe.read(source.RECIPE_LIMIT + 1), source.COMPONENTS[origin])
                 require(vendor <= {ident for _, ident in known}, 'vendor fix not in pinned source recipe')
+                if observed is not None:
+                    current = security.alpine_fixes(observed['alpine'], origin)
+                    require(not current - known and vendor == matched & {ident for _, ident in current & known},
+                            'native vendor fix differs from retained observations')
     has_pending = any(row['excluded_pending'] for row in item['components'].values())
     require(item['state'] == ('pending' if has_pending else 'final'),
             'native advisory state does not match pending dispositions')
@@ -137,7 +151,7 @@ def source_identity(directory, revision, run, attempt, require_fresh=True):
     advisories(scan, bundle, require_fresh=require_fresh)
     return {'revision': revision, 'run': run, 'attempt': attempt,
             'runtime_source_sha256': bundle_hash,
-            'advisories_sha256': handoff.hash_file(directory / 'native-advisories.json', JSON_LIMIT)}
+            'advisories_sha256': handoff.hash_file(directory / 'native-advisories.json', security.ADVISORY_LIMIT)}
 
 
 def record_source(directory, revision, run, attempt):

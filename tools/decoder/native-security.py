@@ -37,6 +37,9 @@ maintenance = load('maintenance_report', HERE.parent / 'maintenance-report.py')
 SECDB = 'https://secdb.alpinelinux.org/v3.24/main.json'
 CVE = r'CVE-\d{4}-\d{4,}'
 
+import security_policy
+ADVISORY_LIMIT = 8 * 1024 * 1024
+
 
 # CVE-2025-25468 and CVE-2025-25469 cite d5873b; FFmpeg n9.1 (74e4393)
 # contains that commit and the signed release archive contains the correction.
@@ -228,7 +231,7 @@ def reviewed_record_identity(raw, ident):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def reviewed_record_identities(fetch_bytes):
+def reviewed_record_identities(fetch_bytes, retained=None):
     """Require the authoritative reviewed records to match their approved material pins."""
     result = {}
     for ident, expected in FFMPEG_REVIEWED_RECORD_SHA256.items():
@@ -238,6 +241,8 @@ def reviewed_record_identities(fetch_bytes):
         actual = reviewed_record_identity(raw, ident)
         require(actual == expected, 'reviewed FFmpeg advisory material changed; independent reassessment required')
         result[ident] = actual
+        if retained is not None:
+            retained[ident] = json.loads(raw)
     return result
 
 
@@ -304,17 +309,98 @@ def identities():
             'gcc': (source.COMPONENTS['gcc']['version'], 'gnu:gcc', source.COMPONENTS['gcc']['version'].split('-r')[0])}
 
 
-def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None,
-          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None, ffmpeg_archive=None):
+def nvd_inventory(records):
+    """Retain the complete returned advisory objects, including rejected records."""
+    require(type(records) is list and len(records) <= 20000, 'invalid NVD record inventory')
+    result = {}
+    for record in records:
+        require(type(record) is dict and type(record.get('id')) is str and
+                re.fullmatch(CVE, record['id']) and record['id'] not in result and
+                type(record.get('vulnStatus')) is str and
+                all(type(record.get(key)) is list for key in ('descriptions', 'configurations', 'references')),
+                'invalid or duplicate NVD record')
+        result[record['id']] = record
+    return dict(sorted(result.items()))
+
+
+def vendor_scope(payload, origins):
+    """Keep every original vendor entry for each actual component, not other packages."""
+    for origin in origins:
+        alpine_fixes(payload, origin)
+    return {'distroversion': payload['distroversion'], 'reponame': payload['reponame'],
+            'packages': sorted((row for row in payload['packages'] if row['pkg']['name'] in origins),
+                               key=lambda row: row['pkg']['name'])}
+
+
+def observations(components, raw, *, records=maintenance.nvd_records, fetch_bytes=maintenance.fetch_bytes):
+    """Complete current scope from the existing authoritative sources."""
+    payload = json.loads(raw)
+    observed = {'alpine': vendor_scope(payload, set(components) - {'ffmpeg'}), 'nvd': {}, 'cna': {}}
+    for origin, (_, product, upstream) in components.items():
+        cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
+        observed['nvd'][origin] = nvd_inventory(records(cpe))
+    if 'ffmpeg' in components and components['ffmpeg'][0] == FFMPEG_REVIEW['version']:
+        reviewed_record_identities(fetch_bytes, retained=observed['cna'])
+    return observed
+
+
+def observation_projection(item, components):
+    """Validate complete retained scope, and compare material CNA fingerprints.
+
+    NVD records are compared conservatively in full; unrelated Alpine packages
+    and nonmaterial CNA metadata changes do not force a new candidate.
+    """
+    require(type(item) is dict and set(item) == {'alpine', 'nvd', 'cna'} and
+            type(item['nvd']) is dict and set(item['nvd']) == set(components) and
+            type(item['cna']) is dict, 'incomplete native raw advisory observations')
+    origins = set(components) - {'ffmpeg'}
+    require(item['alpine'] == vendor_scope(item['alpine'], origins), 'invalid vendor observation scope')
+    for rows in item['nvd'].values():
+        require(type(rows) is dict and rows == nvd_inventory(list(rows.values())), 'invalid NVD observation scope')
+    expected = FFMPEG_REVIEWED_RECORD_SHA256 if ('ffmpeg' in components and
+                components['ffmpeg'][0] == FFMPEG_REVIEW['version']) else {}
+    require(set(item['cna']) == set(expected), 'incomplete reviewed CNA observations')
+    cna = {ident: reviewed_record_identity(json.dumps(record), ident) for ident, record in item['cna'].items()}
+    require(cna == expected, 'reviewed CNA observation changed')
+    return {'alpine': item['alpine'], 'nvd': item['nvd'], 'cna': cna}
+
+
+def compare_observations(previous, current, now, components):
+    def source_receipt(item):
+        observed = item['observations']
+        return {'native': {'raw_sha256': security_policy.fingerprint(observed),
+                           'content_sha256': security_policy.fingerprint(observation_projection(observed, components)),
+                           'retrieved_at': item['retrieved']}}
+    security_policy.current_sources(source_receipt(current), {'native'}, now, release=True,
+                                    previous=source_receipt(previous))
+
+
+def refresh(previous, *, records=maintenance.nvd_records, fetch_bytes=maintenance.fetch_bytes, now=None):
+    """Fresh read-only comparison; the caller checks exact candidate and source first."""
+    components = identities()
+    raw = fetch_bytes(SECDB)
+    current = {'observations': observations(components, raw, records=records, fetch_bytes=fetch_bytes),
+               'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')}
+    compare_observations(previous, current, now or dt.datetime.now(dt.timezone.utc), components)
+    return current
+
+
+def query(directory, nvd=None, fetch_bytes=maintenance.fetch_bytes, components=None,
+          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None, ffmpeg_archive=None,
+          records=maintenance.nvd_records):
     components = identities() if components is None else components
     print('Retrieving pinned Alpine v3.24 security inventory', flush=True)
     raw = fetch_bytes(SECDB)
     payload = json.loads(raw)
+    # Production always retains raw scoped records; the ID-only injection is
+    # for offline tests and cannot produce a current admissible receipt.
+    observed = observations(components, raw, records=records, fetch_bytes=reviewed_record_fetch or fetch_bytes) if nvd is None else None
     results = {}
     for origin, (version, product, upstream) in components.items():
         print(f'Querying pinned {origin} {version} advisory inputs', flush=True)
         cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
-        ids = nvd(cpe)
+        ids = (sorted(ident for ident, record in observed['nvd'][origin].items()
+                      if record['vulnStatus'] != 'Rejected') if observed is not None else nvd(cpe))
         require(type(ids) is list and len(ids) == len(set(ids)) and all(re.fullmatch(CVE, ident) for ident in ids),
                 'invalid native upstream advisory inventory')
         fixed, vendor_only = set(), set()
@@ -340,8 +426,9 @@ def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_
                            'upstream_fixed_matches': sorted(upstream_fixed),
                            'excluded_pending': sorted(pending), 'unresolved': sorted(unresolved)}
         if origin == 'ffmpeg' and version == FFMPEG_REVIEW['version'] and (
-                nvd is maintenance.nvd_matches or reviewed_record_fetch is not None):
-            record_identities = reviewed_record_identities(reviewed_record_fetch or fetch_bytes)
+                observed is not None or reviewed_record_fetch is not None):
+            record_identities = (observation_projection(observed, components)['cna'] if observed is not None
+                                 else reviewed_record_identities(reviewed_record_fetch or fetch_bytes))
             require(set(record_identities) <= set(ids),
                     'reviewed FFmpeg advisory applicability changed; independent reassessment required')
             results[origin]['reviewed_record_sha256'] = record_identities
@@ -351,7 +438,8 @@ def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_
     pending = any(row['excluded_pending'] for row in results.values())
     return {'state': 'pending' if pending else 'final',
             'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
-            'alpine_source': SECDB, 'alpine_sha256': hashlib.sha256(raw).hexdigest(), 'components': results}
+            'alpine_source': SECDB, 'alpine_sha256': hashlib.sha256(raw).hexdigest(), 'components': results,
+            **({'observations': observed} if observed is not None else {})}
 
 
 if __name__ == '__main__':
@@ -363,9 +451,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         result = query(args.source, ffmpeg_archive=args.ffmpeg_source)
-        with args.receipt.open('x') as out:
-            json.dump(result, out, sort_keys=True, indent=2)
-            out.write('\n')
+        encoded = (json.dumps(result, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+        require(0 < len(encoded) <= ADVISORY_LIMIT, 'native advisory evidence exceeds limit')
+        with args.receipt.open('xb') as out:
+            out.write(encoded)
         require(not any(row['unresolved'] for row in result['components'].values()),
                 'unresolved native advisory matches require applicability review')
         print('Native version-specific advisory queries completed without unresolved matches; not a reachability finding')

@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 RUNTIME_LIMITS = {
     'native-runtime-source.tar': 321 * 1024 * 1024,
-    'native-advisories.json': 128 * 1024,
+    'native-advisories.json': runpy.run_path(str(HERE / 'native-security.py'))['ADVISORY_LIMIT'],
     'native-source-record.json': 128 * 1024,
 }
 

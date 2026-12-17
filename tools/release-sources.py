@@ -22,7 +22,7 @@ _spec.loader.exec_module(native)
 REPO = 'Certain1989/PodCairn'
 BINDING = 'native-source-binding.json'
 LIMITS = {'native-runtime-source.tar': native.source.TOTAL_LIMIT + 1024 * 1024,
-          'native-advisories.json': native.JSON_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
+          'native-advisories.json': native.security.ADVISORY_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
           **{f'ffmpeg-{arch}-source.tar.gz': native.handoff.MAX_SOURCE for arch in native.handoff.ARCHES}}
 
 
