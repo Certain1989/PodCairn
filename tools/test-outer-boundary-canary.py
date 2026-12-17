@@ -28,16 +28,17 @@ class Boundary(unittest.TestCase):
             with self.assertRaises(ValueError): packages['signers'](invalid)
 
     def test_limit_observations_are_individual_and_fail_closed(self):
-        root=Path('/var/tmp/fixture/root')
-        valid=['134217728','32',['50000','100000'],str(root), 'net:[1]', 'net:[2]']
-        observe=lambda a: canary['limit_observations'](*a[:4],root,*a[4:])
-        self.assertTrue(all(observe(valid).values()))
+        valid=['134217728','32',['50000','100000'],'17:123','17:123','17:124','17:124','net:[1]','net:[2]']
+        observe=canary['limit_observations']
+        self.assertTrue(all(observe(*valid).values()))
         for index,bad,field in ((0,'max','memory_limit'),(1,'max','process_limit'),
-                                (2,['max','100000'],'cpu_limit'),(3,'/','separate_root'),
-                                (5,'net:[1]','separate_network_namespace')):
+                                (2,['max','100000'],'cpu_limit'),(3,'17:125','separate_root'),
+                                (5,'17:125','exact_canary_executable'),(8,'net:[1]','separate_network_namespace')):
             args=valid.copy(); args[index]=bad
-            result=observe(args)
-            self.assertFalse(result[field]); self.assertEqual(sum(result.values()),4)
+            result=observe(*args)
+            self.assertFalse(result[field]); self.assertEqual(sum(result.values()),5)
+        for malformed in ('','0:0','/var/tmp/root','17:','17:123\n17:123'):
+            self.assertFalse(canary['same_file_identity'](malformed,malformed))
 
     def test_benign_service_arguments(self):
         root=Path('/var/tmp/fixture/root'); unit='podcairn-boundary-'+'a'*32+'.service'
