@@ -250,6 +250,7 @@ jobs:
           python3 -B tools/test-go-vulndb.py
           python3 -B tools/test-outer-boundary-preflight.py
           python3 -B tools/test-outer-boundary-canary.py
+          python3 -B tools/test-outer-boundary-guest.py
           python3 -B tools/test-debian-kernel-evidence.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
@@ -1148,13 +1149,11 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      # This bounded diagnostic authenticates package inputs only. The
-      # benign host-process harness is tested separately; neither diagnostic
-      # authorizes guest execution or satisfies application admission.
-      - name: Authenticate supported emulator dependency and guest kernel packages
-        id: emulator-packages
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 12
+      # A synthetic guest is boundary evidence only, never candidate admission.
+      - name: Exercise bounded benign guest with authenticated inputs
+        id: benign-outer-guest
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 15
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
@@ -1162,12 +1161,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          python3 -B tools/outer-boundary-packages.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-emulator-acquisition.json"
+          python3 -B tools/outer-boundary-guest.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/outer-benign-guest.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         with:
-          name: outer-emulator-acquisition-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/outer-emulator-acquisition.json
+          name: outer-benign-guest-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outer-benign-guest.json
           if-no-files-found: error
           retention-days: 7
       - name: Refuse experimental application admission
