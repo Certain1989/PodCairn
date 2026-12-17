@@ -245,6 +245,7 @@ jobs:
         run: |
           python3 -B tools/test-debian-inputs.py
           python3 -B tools/test-debian-native-indexes.py
+          python3 -B tools/test-debian-native-plan.py
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-runtime-layer.py
@@ -271,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
@@ -283,6 +284,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Resolve native package and corresponding source selections without installation
+        id: native-plan
+        if: ${{ !cancelled() && steps.native-indexes.outputs.requested == 'true' && steps.native-indexes.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          python3 -B tools/debian-native-plan.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
+            "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.native-plan.outcome == 'success' }}
+        with:
+          name: native-package-plan-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-plan.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
