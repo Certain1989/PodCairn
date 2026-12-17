@@ -211,6 +211,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -243,6 +244,7 @@ jobs:
         timeout-minutes: 2
         run: |
           python3 -B tools/test-debian-inputs.py
+          python3 -B tools/test-debian-native-indexes.py
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-runtime-layer.py
@@ -257,6 +259,30 @@ jobs:
           python3 -B tools/test-outer-boundary-canary.py
           python3 -B tools/test-outer-boundary-guest.py
           python3 -B tools/test-debian-kernel-evidence.py
+      # Read-only acquisition of pinned public index bytes, even though
+      # construction remains explicitly unadmitted. No package is executed.
+      - name: Authenticate native Debian index inputs
+        id: native-indexes
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 8
+        continue-on-error: true
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.native-indexes.outputs.requested == 'true' && steps.native-indexes.outcome == 'success' }}
+        with:
+          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-indexes/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |

@@ -207,9 +207,9 @@ def verify_transport(releases):
             require(sha(data) == release['sha256'], 'frozen InRelease digest mismatch: ' + suite)
 
 
-def materialize(lock, arch, output, *, verify_https=False):
-    """Render exact historical APT sources and immutable base references."""
-    require(arch in ARCHES and not output.exists(), 'invalid snapshot build context')
+def frozen_context(lock, arch):
+    """Validate the frozen specification without acquiring or executing a base."""
+    require(arch in ARCHES, 'invalid snapshot architecture')
     require(lock.stat().st_size <= 64 * 1024, 'oversize input specification')
     spec = json.loads(lock.read_bytes())
     require(set(spec) == {'kind', 'cutoff', 'imports', 'images', 'keyring', 'releases'} and
@@ -253,6 +253,14 @@ def materialize(lock, arch, output, *, verify_https=False):
                        f'Architectures: {arch}\nSigned-By: /usr/share/keyrings/podcairn-debian-archive-keyring.gpg\n'
                        'Check-Valid-Until: no\n')
         hashes.append(f'{release["sha256"]}  snapshot.debian.org_archive_{archive}_{spec["imports"][archive]}_dists_{suite}_InRelease\n')
+    return spec, bases, sources, hashes
+
+
+def materialize(lock, arch, output, *, verify_https=False):
+    """Render exact historical APT sources and immutable base references."""
+    require(not output.exists(), 'invalid snapshot build context')
+    spec, bases, sources, hashes = frozen_context(lock, arch)
+    keyring = spec['keyring']
     if verify_https:
         verify_transport(spec['releases'])
     output.mkdir()
