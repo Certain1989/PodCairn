@@ -14,6 +14,19 @@ G = R['collect'].__globals__
 
 
 class RoleInventory(unittest.TestCase):
+    def test_stock_profile_state_and_fixed_search_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile=Path(tmp)/'profiles'
+            for raw,expected in ((b'mmdebstrap (enforce)\nprivate-synthetic (complain)\n','enforce'),
+                                 (b'/usr/bin/mmdebstrap (complain)\n','complain'),
+                                 (b'private-synthetic (enforce)\n','not-listed'),
+                                 (b'mmdebstrap (enforce)\n/usr/bin/mmdebstrap (complain)\n','unverified')):
+                profile.write_bytes(raw); self.assertEqual(R['loaded_profile'](profile),expected)
+            self.assertEqual(R['loaded_profile'](profile.with_name('absent')),'unverified')
+        for path,status in (('/usr/lib/x86_64-linux-gnu/systemd','systemd-private-directory'),
+                            ('/usr/lib/systemd:/synthetic','unresolved'),('$ORIGIN','unresolved')):
+            self.assertEqual(R['search_path']('(RUNPATH) Library runpath: ['+path+']','amd64'),status)
+
     def test_exact_package_source(self):
         with patch.dict(G, {'command': lambda args: ('containerd.io: /usr/bin/runc\n' if '-S' in args else
                 'ii \tcontainerd.io\t1.2.3-1\tamd64\tcontainerd.io\t1.2.3-1')}):

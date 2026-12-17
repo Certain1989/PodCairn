@@ -251,9 +251,11 @@ jobs:
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-runtime-layer.py
           python3 -B tools/test-runtime-oci.py
+          python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-runtime-vendor-inputs.py
           python3 -B tools/test-runtime-host-inputs.py
+          python3 -B tools/test-ubuntu-role-evidence.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
           python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory Admission.test_native_experimental_refusal_is_event_independent
@@ -330,6 +332,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       - name: Scan production source on both target architectures with pinned Go scanner
+        id: source-go-scan
         timeout-minutes: 14
         run: |
           set -euo pipefail
@@ -345,6 +348,21 @@ jobs:
           # Exact static amd64/arm64 builds and binary scans are qualified by
           # the candidate and native image jobs; do not rebuild host copies.
           git diff --exit-code
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- tools/runtime-host-inputs.py tools/ubuntu-role-evidence.py tools/runtime-role-inventory.py; then
+            echo 'retain-advisory-input=true' >> "$GITHUB_OUTPUT"
+          fi
+      # Retain the already verified public advisory input for independent
+      # replay. This does not admit runtime binaries scanned in other runs.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.source-go-scan.outcome == 'success' && steps.source-go-scan.outputs.retain-advisory-input == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        with:
+          name: go-advisory-input-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/go-db/vulndb.zip
+            ${{ runner.temp }}/go-db/snapshot.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Verify pinned native runtime source availability
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         timeout-minutes: 10
@@ -1272,7 +1290,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
@@ -1286,7 +1304,7 @@ jobs:
       - name: Observe authenticated host and bootstrap package inputs
         id: runtime-host-inputs
         if: ${{ !cancelled() && steps.runtime-role-inventory.outputs.requested == 'true' && steps.runtime-role-inventory.outcome == 'success' }}
-        timeout-minutes: 18
+        timeout-minutes: 30
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
@@ -1297,12 +1315,14 @@ jobs:
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-host-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" \
-            "$RUNNER_TEMP/runtime-host-inputs.json"
+            "$RUNNER_TEMP/runtime-host-inputs.json" --evidence-dir "$RUNNER_TEMP/runtime-host-material"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.runtime-host-inputs.outputs.requested == 'true' }}
         with:
           name: runtime-host-inputs-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runtime-host-inputs.json
+          path: |
+            ${{ runner.temp }}/runtime-host-inputs.json
+            ${{ runner.temp }}/runtime-host-material/
           if-no-files-found: error
           retention-days: 7
       - name: Inspect signed vendor runtime package candidates

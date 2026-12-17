@@ -26,7 +26,8 @@ ENV = {'LC_ALL': 'C', 'PATH': PATH, 'GOTOOLCHAIN': 'local', 'GOPROXY': 'off', 'G
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
 ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'apt-cache', 'dpkg', 'dpkg-deb',
                        'dpkg-query', 'gpgv', 'newuidmap', 'newgidmap', 'getsubids'),
-         'isolation': ('bwrap', 'unshare', 'setpriv', 'systemd-run', 'chroot'),
+         'isolation': ('bwrap', 'unshare', 'setpriv', 'systemd-run', 'chroot', 'systemctl', 'systemd', 'sudo'),
+         'control': ('bash', 'sh', 'perl', 'curl', 'tar', 'gpg', 'mkdir', 'cp', 'chown', 'chmod', 'rm', 'true', 'ldconfig'),
          'compiler': ('gcc', 'ld', 'make', 'nasm'),
          'inspection': ('python3', 'readelf', 'skopeo'),
          'runtime': ('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc',
@@ -249,6 +250,67 @@ def elf_interpreter(text, arch):
     return values[0]
 
 
+def search_path(text, arch):
+    # No arbitrary build paths in public observations. Exact loader resolution
+    # still requires a trusted actual process and its admitted environment.
+    values = re.findall(r'\((?:RPATH|RUNPATH)\)\s+Library (?:rpath|runpath): \[([^\]]+)\]', text)
+    if not values:
+        return 'absent' if not re.search(r'\((?:RPATH|RUNPATH)\)', text) else 'unresolved'
+    fixed = {'/usr/lib/systemd', '/usr/lib/'+TRIPLETS[arch]+'/systemd'}
+    return 'systemd-private-directory' if len(values)==1 and set(values[0].split(':')) <= fixed else 'unresolved'
+
+
+def loaded_profile(path=Path('/sys/kernel/security/apparmor/profiles')):
+    # Read only the fixed stock profile's state; no arbitrary profile names.
+    try:
+        with path.open('rb') as raw:
+            data=raw.read(1024*1024+1)
+        require(len(data)<=1024*1024, 'oversize loaded profile inventory')
+        matches=[]
+        for line in data.splitlines():
+            value=re.fullmatch(rb'(?:mmdebstrap|/usr/bin/mmdebstrap) \((enforce|complain|unconfined|kill|prompt)\)',line)
+            if value: matches.append(value[1].decode('ascii'))
+        return matches[0] if len(matches)==1 else 'not-listed' if not matches else 'unverified'
+    except (OSError,ValueError):
+        return 'unverified'
+
+
+def kernel_observation():
+    version=platform.release()
+    result={'status':'unverified','running_image_binding':'unverified','packages':{}}
+    if not re.fullmatch(r'[0-9][A-Za-z0-9.+~_-]{0,100}',version):
+        return result
+    result['release']=version
+    for prefix in ('linux-image-', 'linux-image-unsigned-', 'linux-modules-','linux-modules-extra-'):
+        package=prefix+version
+        if not PACKAGE.fullmatch(package):
+            continue
+        try:
+            row=package_record(package)
+            if row is not None: result['packages'][package]=row
+        except (ValueError,OSError,subprocess.SubprocessError):
+            continue
+    path=Path('/boot')/('vmlinuz-'+version)
+    try:
+        result['image']={'status':'observed','path':str(path),**hash_regular(path),'package':system_package(path)}
+    except (ValueError,OSError,subprocess.SubprocessError):
+        result['image']={'status':'unavailable'}
+    result['status']='observed-not-bound'
+    return result
+
+
+def parent_identity(programs):
+    result={'systemd_pid1':'unverified'}
+    row=programs.get('isolation/systemd',{})
+    if row.get('status')=='observed':
+        try:
+            a,b=os.stat('/proc/1/exe'),os.stat(row['path'])
+            result['systemd_pid1']='matches-installed' if (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino) else 'different'
+        except OSError:
+            pass
+    return result
+
+
 def system_package(path):
     result = owner(path)
     if result is None and path.parts[:2] == ('/', 'usr'):
@@ -275,7 +337,7 @@ def library_candidates(name, arch):
     # candidate. Include only its explicitly named vendor location as an
     # observation; callers still must resolve RUNPATH and loader binding.
     if re.fullmatch(r'libsystemd-shared-[0-9]{2,4}\.so', name):
-        dirs = (*dirs, Path('/usr/lib/systemd'))
+        dirs = (*dirs, Path('/usr/lib/systemd'), Path('/usr/lib') / TRIPLETS[arch] / 'systemd')
     allowed = set(dirs)
     for directory in dirs:
         if directory.is_dir():
@@ -427,6 +489,8 @@ def provisioning_observations():
 
 def observe(name, arch, go):
     path = shutil.which(name, path=PATH)
+    if path is None and name == 'systemd' and Path('/usr/lib/systemd/systemd').is_file():
+        path = '/usr/lib/systemd/systemd'
     if path is None and name == 'docker-init' and Path('/usr/libexec/docker/docker-init').is_file():
         path = '/usr/libexec/docker/docker-init'
     if path is None:
@@ -435,6 +499,8 @@ def observe(name, arch, go):
     allowed = (Path('/usr/bin'), Path('/usr/sbin'), Path('/bin'), Path('/sbin'))
     if name == 'docker-init':
         allowed += (Path('/usr/libexec/docker'),)
+    if name == 'systemd':
+        allowed += (Path('/usr/lib/systemd'),)
     require(target.parent in allowed,
             'unexpected role executable location')
     info = target.stat()
@@ -447,6 +513,7 @@ def observe(name, arch, go):
         if headers is not None:
             result['elf'] = elf_metadata(headers)
             result['interpreter'] = elf_interpreter(headers, arch)
+            result['search_path'] = search_path(headers, arch)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result['elf_error'] = type(exc).__name__
     if name in GO_RUNTIME:
@@ -535,11 +602,22 @@ def collect(arch, revision, tree, run, attempt, go):
                 for name, row in rows.items() if row['status'] == 'observed'}
     result['static_dependencies'] = static_dependencies(programs, arch)
     result['provisioning_observations'] = provisioning_observations()
+    result['host_kernel'] = kernel_observation()
+    result['parent_observations'] = parent_identity(programs)
+    image = os.environ.get('ImageVersion','')
+    result['runner_image'] = image if re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', image) else None
+    result['go_tool'] = {'status':'unavailable'}
+    if go is not None:
+        try:
+            actual = go.resolve(strict=True)
+            result['go_tool'] = {'status':'observed', **hash_regular(actual)}
+        except (ValueError,OSError):
+            pass
     profile = Path('/etc/apparmor.d/mmdebstrap')
     try:
         result['provisioning_observations']['vendor_profile'] = {
             'status': 'observed', 'path': str(profile), **hash_regular(profile),
-            'package': system_package(profile), 'loaded': 'unverified'}
+            'package': system_package(profile), 'loaded': loaded_profile()}
     except (ValueError, OSError):
         result['provisioning_observations']['vendor_profile'] = {'status': 'unavailable'}
     for service, binary in (('docker.service', 'dockerd'), ('containerd.service', 'containerd')):

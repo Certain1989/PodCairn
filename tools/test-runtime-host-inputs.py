@@ -48,6 +48,20 @@ class HostInputs(unittest.TestCase):
             with self.assertRaises(ValueError): H['observed_packages'](report({**ROW,'path':path}),ARCH)
         with self.assertRaises(ValueError): H['observed_packages'](report({**ROW,'package':{**PACKAGE,'architecture':'arm64'}}),ARCH)
         self.assertEqual(H['source_identity']({'source':'synthetic-source (1.0-2)','version':'1.0-1'}),('synthetic-source','1.0-2'))
+        for arch, triplet in H['R']['TRIPLETS'].items():
+            path=f'/usr/lib/{triplet}/systemd/libsystemd-shared-255.so'
+            self.assertEqual(H['fixed_path'](path,arch),path)
+            other='arm64' if arch=='amd64' else 'amd64'
+            with self.assertRaises(ValueError): H['fixed_path'](path,other)
+
+    def test_kernel_metadata_does_not_bind_running_image(self):
+        data=report(); name='linux-image-6.8.0-1-generic'
+        data['host_kernel']={'packages':{name:{**PACKAGE,'package':name,'source':'linux'}},'image':{'status':'unavailable'}}
+        rows,unknown=H['observed_packages'](data,ARCH)
+        self.assertEqual(rows[name]['files'],{})
+        self.assertEqual(unknown,[])
+        self.assertEqual(H['fixed_path']('/boot/vmlinuz-6.8.0-1-generic',ARCH),'/boot/vmlinuz-6.8.0-1-generic')
+        with self.assertRaises(ValueError):H['fixed_path']('/boot/vmlinuz-../../synthetic',ARCH)
 
     def test_file_members_are_byte_bound_not_extracted(self):
         for mode,expected in (('match','matches'),('different','different'),('missing','missing'),('symlink','missing'),('alias','matches')):

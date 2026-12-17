@@ -13,6 +13,8 @@ from pathlib import Path
 import platform
 import re
 import resource
+import runpy
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -178,7 +180,7 @@ def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*10
     return list(rows.values())
 
 
-def prepare_archive(arch, work, evidence, *, components=('main',)):
+def prepare_archive(arch, work, evidence, *, components=('main',), sources=False, snapshot=None, retain=None):
     archive_components(components)
     machine,uri,_=ARCHES[arch]
     require(platform.machine()==machine,'not the requested native architecture')
@@ -186,14 +188,16 @@ def prepare_archive(arch, work, evidence, *, components=('main',)):
     require(Path(KEYRING).is_file() and not Path(KEYRING).is_symlink(),'archive keyring unavailable')
     lists=work/'lists'; lists.mkdir(); (lists/'partial').mkdir()
     cache=work/'cache'; cache.mkdir()
-    sources=work/'ubuntu.sources'
-    sources.write_text(f"Types: deb\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: {' '.join(components)}\n"
-                       f'Architectures: {arch}\nSigned-By: {KEYRING} '+ ' '.join(sorted(KEYS))+'\n')
+    source_file=work/'ubuntu.sources'
+    require(snapshot is None or re.fullmatch(r'20[0-9]{6}T[0-9]{6}Z',snapshot),'invalid snapshot identity')
+    source_file.write_text(f"Types: deb{' deb-src' if sources else ''}\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: {' '.join(components)}\n"
+                       f'Architectures: {arch}\nSigned-By: {KEYRING} '+ ' '.join(sorted(KEYS))+'\n'+
+                       (f'Snapshot: {snapshot}\n' if snapshot is not None else ''))
     status_file=work/'empty-status';status_file.touch()
     config=work/'apt.conf'
     config.write_text(f'''Dir::Etc::parts "-";
 Dir::Etc::main "/dev/null";
-Dir::Etc::sourcelist "{sources}";
+Dir::Etc::sourcelist "{source_file}";
 Dir::Etc::sourceparts "-";
 Dir::State::lists "{lists}";
 Dir::State::status "{status_file}";
@@ -214,15 +218,28 @@ Acquire::Retries "1";
 Acquire::Languages "none";
 ''')
     env={'APT_CONFIG':str(config),'HOME':str(work),'PATH':'/usr/bin:/bin','LC_ALL':'C'}
-    run(['/usr/bin/apt-get','update'],work,env,timeout=150)
+    run(['/usr/bin/apt-get','update'],work,env,timeout=300 if retain is not None else 150)
     releases={}
     evidence.update(archive=uri,releases=releases,keyring_sha256=sha(Path(KEYRING)),packages=[])
+    if snapshot is not None:
+        evidence['snapshot']=snapshot
+    if retain is not None:
+        retention=runpy.run_path(str(Path(__file__).with_name('ubuntu-role-evidence.py')))
+        retain.mkdir(mode=0o700)
+        shutil.copyfile(KEYRING,retain/'archive-keyring.gpg')
     for path in sorted(lists.glob('*_InRelease')):
         suite=path.name.rsplit('_',2)[-2]
         require(suite in {'noble','noble-updates','noble-security'} and suite not in releases and
                 path.is_file() and not path.is_symlink(),'unexpected signed release inventory')
-        status=run(['/usr/bin/gpgv','--status-fd=1','--keyring',KEYRING,str(path)],work,env)
+        cmd=['/usr/bin/gpgv','--status-fd=1','--keyring',KEYRING]
+        if retain is not None:
+            clear=work/(suite+'.Release')
+            cmd+=['--output',str(clear)]
+        status=run([*cmd,str(path)],work,env)
         releases[suite]={'sha256':sha(path),'signers':signers(status)}
+        if retain is not None:
+            require(0<clear.stat().st_size<=2*1024*1024,'invalid signed Ubuntu Release size')
+            releases[suite]['retained']=retention['retain_pocket'](path,clear.read_bytes(),suite,arch,components,sources,retain/suite)
     require(set(releases)=={'noble','noble-updates','noble-security'},'incomplete authenticated Ubuntu pockets')
     return uri,env
 

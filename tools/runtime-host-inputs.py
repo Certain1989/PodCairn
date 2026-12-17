@@ -6,6 +6,7 @@ No installation, profile change, candidate execution or loader binding is
 performed. A signed package match is not security or containment admission.
 """
 import argparse
+import datetime as dt
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +20,7 @@ import tempfile
 HERE = Path(__file__).parent
 P = runpy.run_path(str(HERE / 'outer-boundary-packages.py'))
 R = runpy.run_path(str(HERE / 'runtime-role-inventory.py'))
+U = runpy.run_path(str(HERE / 'ubuntu-role-evidence.py'))
 COMPONENTS = ('main', 'universe')
 MAX_TAR = 512 * 1024 * 1024
 VENDOR = {'docker-ce', 'docker-ce-cli', 'containerd.io'}
@@ -39,10 +41,12 @@ def fixed_path(path, arch):
     target = Path(path)
     require(str(target) == path and '..' not in target.parts and '.' not in target.parts,
             'invalid observed role path')
-    allowed = {*R['library_directories'](arch), Path('/usr/lib/systemd'), Path('/usr/bin'),
+    allowed = {*R['library_directories'](arch), Path('/usr/lib/systemd'),
+               Path('/usr/lib') / R['TRIPLETS'][arch] / 'systemd', Path('/usr/bin'),
                Path('/usr/sbin'), Path('/bin'), Path('/sbin'), Path('/usr/libexec/docker')}
     require((target.parent in allowed and R['LIBRARY'].fullmatch(target.name)) or
-            path == '/etc/apparmor.d/mmdebstrap', 'unexpected observed role path')
+            path == '/etc/apparmor.d/mmdebstrap' or re.fullmatch(r'/boot/vmlinuz-[0-9][A-Za-z0-9.+~_-]{0,100}',path),
+            'unexpected observed role path')
     return path
 
 
@@ -55,16 +59,13 @@ def observed_packages(report, arch):
     profile = report['provisioning_observations'].get('vendor_profile', {})
     if profile.get('status') == 'observed':
         roles.append(profile)
+    kernel=report.get('host_kernel',{})
+    image=kernel.get('image',{})
+    if image.get('status')=='observed':
+        roles.append(image)
     require(0 < len(roles) <= 256, 'invalid observed role count')
     result, unresolved = {}, []
-    for row in roles:
-        path = fixed_path(row['path'], arch)
-        package = row.get('package')
-        require(re.fullmatch(r'[0-9a-f]{64}', row['sha256']) and type(row['size']) is int
-                and 0 < row['size'] <= R['MAX_BINARY'], 'invalid observed role bytes')
-        if package is None:
-            unresolved.append(path)
-            continue
+    def package_group(package):
         require(set(package) == {'package', 'version', 'architecture', 'source', 'source_version'}
                 and R['PACKAGE'].fullmatch(package['package']) and R['PACKAGE'].fullmatch(package['source'])
                 and package['architecture'] in (arch, 'all') and all(R['VERSION'].fullmatch(package[k])
@@ -74,9 +75,24 @@ def observed_packages(report, arch):
         identity = {**package, 'package': name}
         record = result.setdefault(name, {'installed': identity, 'files': {}})
         require(record['installed'] == identity, 'conflicting installed package identities')
+        return record
+    for row in roles:
+        path = fixed_path(row['path'], arch)
+        package = row.get('package')
+        require(re.fullmatch(r'[0-9a-f]{64}', row['sha256']) and type(row['size']) is int
+                and 0 < row['size'] <= R['MAX_BINARY'], 'invalid observed role bytes')
+        if package is None:
+            unresolved.append(path)
+            continue
+        record = package_group(package)
         file = {k: row[k] for k in ('size', 'sha256')}
         require(path not in record['files'] or record['files'][path] == file, 'conflicting observed file bytes')
         record['files'][path] = file
+    # Running kernel package identity alone is not live kernel byte binding.
+    for name, package in kernel.get('packages',{}).items():
+        require(re.fullmatch(r'linux-(?:image(?:-unsigned)?|modules(?:-extra)?)-[0-9][a-zA-Z0-9.+~_-]{0,100}',name)
+                and package.get('package','').split(':')[0]==name, 'invalid running kernel package identity')
+        package_group(package)
     return result, sorted(set(unresolved))
 
 
@@ -125,16 +141,10 @@ def inspect_files(path, targets):
         return archive_file_matches(raw, targets)
 
 
-def collect(report, arch, work, evidence):
-    records, unresolved = observed_packages(report, arch)
-    evidence.update(installed=records, unowned_paths=unresolved, bootstrap={'status': 'not-run'},
-                    package_authentication='incomplete', loader_binding='unverified')
-    for name, row in records.items():
-        row['status'] = 'vendor-separate' if name in VENDOR else 'unavailable'
-    uri, env = P['prepare_archive'](arch, work, evidence, components=COMPONENTS)
+def match_installed(records, arch, work, env, evidence, *, archive='current'):
     selected = {}
     for name, row in records.items():
-        if name in VENDOR:
+        if row['status'] != 'unavailable':
             continue
         installed = row['installed']
         try:
@@ -144,8 +154,10 @@ def collect(report, arch, work, evidence):
             require(candidate['architecture'] == installed['architecture'] and source_identity(candidate) ==
                     (installed['source'], installed['source_version']), 'installed source identity differs')
             row['signed_metadata'] = candidate
+            row['archive_scope'] = archive
             row['status'] = 'signed-metadata'
-            selected[name] = installed['version']
+            if row['files']:
+                selected[name] = installed['version']
         except (ValueError, OSError, subprocess.SubprocessError):
             continue
     try:
@@ -159,12 +171,23 @@ def collect(report, arch, work, evidence):
                 record['archive'] = row
                 try:
                     record['file_matches'] = inspect_files(paths[name], record['files'])
-                    record['status'] = ('authenticated-file-match' if all(x['status'] == 'matches' for x in
-                                         record['file_matches'].values()) else 'authenticated-file-mismatch')
+                    record['status'] = ('authenticated-file-match' if record['files'] and all(x['status'] == 'matches' for x in
+                                         record['file_matches'].values()) else 'authenticated-package-identity' if not record['files'] else 'authenticated-file-mismatch')
                 except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
                     record['status'] = 'authenticated-file-inspection-incomplete'
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
         evidence['installed_acquisition_error'] = type(exc).__name__
+
+
+def collect(report, arch, work, evidence, *, retained=None):
+    records, unresolved = observed_packages(report, arch)
+    evidence.update(installed=records, unowned_paths=unresolved, bootstrap={'status': 'not-run'},
+                    package_authentication='incomplete', loader_binding='unverified')
+    for name, row in records.items():
+        row['status'] = 'vendor-separate' if name in VENDOR else 'unavailable'
+    options = {} if retained is None else {'sources': True, 'retain': retained/'current'}
+    uri, env = P['prepare_archive'](arch, work, evidence, components=COMPONENTS, **options)
+    match_installed(records, arch, work, env, evidence)
     # This is the explicitly selected bootstrap candidate, not an installed
     # or executable root. Keep its independent empty-state solver closure.
     boot = evidence['bootstrap']
@@ -177,6 +200,44 @@ def collect(report, arch, work, evidence):
     boot['packages'] = P['authenticate_packages']({name: row['version'] for name, row in rows.items()}, arch, work, env,
                                                plan=rows, components=COMPONENTS, location=work/'bootstrap-packages')
     boot['status'] = 'authenticated-candidate-package-bytes'
+    if retained is not None:
+        # Obtain public bootstrap source material without extracting or running
+        # maintainer scripts. Each archive is bound to the signed Sources index.
+        boot['source_archives'] = {}
+        source_root = retained/'bootstrap-source'
+        source_root.mkdir(mode=0o700)
+        for row in boot['packages']:
+            if row['package'] not in requested:
+                continue
+            name, version = source_identity(row)
+            require(name not in boot['source_archives'], 'duplicate bootstrap source selection')
+            try:
+                boot['source_archives'][name] = {'version':version, **U['retain_source'](
+                    name, version, work, env, source_root/name, P['run'])}
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                boot['source_archives'][name] = {'version':version, 'status':'unavailable', 'error':type(exc).__name__}
+        # Try the runner image's dated official snapshot only for missing
+        # installed versions. This is historical identity evidence, never
+        # a substitute for the current security indexes or freshness checks.
+        stamp = U['snapshot_stamp'](report.get('runner_image'), dt.datetime.now(dt.timezone.utc))
+        evidence['historical_archive'] = {'status':'not-needed'}
+        if any(row['status']=='unavailable' for row in records.values()):
+            history = evidence['historical_archive'] = {'status':'unavailable', 'snapshot':stamp}
+            if stamp is not None:
+                try:
+                    historical = work/'historical'
+                    historical.mkdir(mode=0o700)
+                    _, old_env = P['prepare_archive'](arch,historical,history,components=COMPONENTS,
+                                                      snapshot=stamp,retain=retained/'historical')
+                    match_installed(records,arch,historical,old_env,history,archive='historical')
+                    history['status']='observed-not-admitted'
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    history['error']=type(exc).__name__
+        try:
+            evidence['ubuntu_cve_feed'] = U['retain_oval'](retained/'noble-cve.oval.xml.bz2',P['run'],work,env)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            (retained/'noble-cve.oval.xml.bz2').unlink(missing_ok=True)
+            evidence['ubuntu_cve_feed'] = {'status':'unavailable','error':type(exc).__name__}
     evidence['package_authentication'] = 'observed-not-admitted'
     evidence['installed_coverage'] = ('complete-observed-ubuntu-files' if not unresolved and
         all(row['status'] in ('authenticated-file-match','vendor-separate') for row in records.values())
@@ -201,6 +262,7 @@ def main():
     p.add_argument('arch', choices=R['ARCHES']); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run'); p.add_argument('attempt'); p.add_argument('role_report', type=Path)
     p.add_argument('output', type=Path)
+    p.add_argument('--evidence-dir', type=Path)
     a = p.parse_args()
     require(a.role_report.is_file() and not a.role_report.is_symlink() and a.role_report.stat().st_size <= 4*1024*1024,
             'invalid role report')
@@ -215,9 +277,11 @@ def main():
     evidence = {'format':1, 'kind':'host-input-observations', **context, 'admission':'not-qualified',
                 'candidate_execution':'not-run', 'installation':'not-run', 'status':'incomplete',
                 'role_report_sha256':hashlib.sha256(raw).hexdigest(), 'evidence':{}}
+    if a.evidence_dir is not None:
+        a.evidence_dir.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='podcairn-host-inputs-') as tmp:
         try:
-            collect(report, a.arch, Path(tmp), evidence['evidence'])
+            collect(report, a.arch, Path(tmp), evidence['evidence'], retained=a.evidence_dir)
             evidence['status'] = 'observed-not-admitted'
         except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
             evidence['failure'] = type(exc).__name__
