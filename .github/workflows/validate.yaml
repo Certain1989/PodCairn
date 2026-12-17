@@ -1151,10 +1151,10 @@ jobs:
       # These bounded diagnostics exercise only authenticated package reads
       # and a benign synthetic host process. Neither creates a guest or runs
       # a candidate executor, and neither can satisfy application admission.
-      - name: Authenticate supported emulator package availability
+      - name: Authenticate supported emulator dependency and guest kernel packages
         id: emulator-packages
         if: github.event_name == 'pull_request'
-        timeout-minutes: 8
+        timeout-minutes: 12
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}

@@ -20,6 +20,30 @@ class Boundary(unittest.TestCase):
                         record.replace('Size: 123','Size: 9999999999')):
             with self.assertRaises(ValueError): packages['package_metadata'](invalid,*args)
 
+    def test_empty_state_solver_and_signed_kernel_selection(self):
+        plan=('Inst qemu-system-x86 (1:8.2.2-1 Ubuntu:24.04/noble-updates [amd64])\n'
+              'Inst libc6 (2.39-1 Ubuntu:24.04/noble [amd64])\n'
+              'Inst qemu-system-data (1:8.2.2-1 Ubuntu:24.04/noble [all])\n')
+        requested={'qemu-system-x86':'1:8.2.2-1','qemu-system-data':'1:8.2.2-1'}
+        self.assertEqual(len(packages['simulated_closure'](plan,'amd64',requested)),3)
+        for invalid in (plan.replace('[amd64]','[arm64]'),plan+'Remv libc6 [2.39-1]\n',
+                        plan+plan,plan.splitlines()[1],plan.replace('Inst libc6','Inst libc6 [2.38]')):
+            with self.assertRaises(ValueError): packages['simulated_closure'](invalid,'amd64',requested)
+        meta=('Package: linux-image-generic\nVersion: 6.8.0.100.100\nFilename: pool/main/l/linux-meta/linux-image-generic.deb\n'
+              'Depends: linux-image-6.8.0-100-generic (= 6.8.0-100.100), linux-firmware\n')
+        self.assertEqual(packages['guest_kernel_name'](meta,'6.8.0.100.100'),
+                         ('linux-image-6.8.0-100-generic','6.8.0-100.100'))
+        for invalid in (meta.replace('linux-image-6.8.0-100-generic','linux-image-unsigned-6.8.0-100-generic'),
+                        meta.replace(', linux-firmware', ' | linux-image-6.8.0-101-generic'),
+                        meta.replace('= 6.8.0-100.100','>= 6.8.0-100.100')):
+            with self.assertRaises(ValueError): packages['guest_kernel_name'](invalid,'6.8.0.100.100')
+        other=('Package: libc6\nVersion: 2.39-1\nArchitecture: amd64\nSource: glibc\n'
+               'Filename: pool/main/g/glibc/libc6.deb\nSize: 123\nSHA256: '+'b'*64+'\n')
+        self.assertEqual(packages['package_metadata'](other,'libc6','2.39-1','amd64',emulator_only=False)['source'],'glibc')
+        with self.assertRaises(ValueError): packages['package_metadata'](other,'libc6','2.39-1','amd64')
+        with self.assertRaises(ValueError): packages['package_metadata'](other.replace('pool/main/','pool/universe/'),
+                                                        'libc6','2.39-1','amd64',emulator_only=False)
+
     def test_archive_signers(self):
         key=sorted(packages['KEYS'])[0]
         status='[GNUPG:] VALIDSIG '+key+' 2026-12-17 1 0 4 0 1 10 01 '+key+'\n'

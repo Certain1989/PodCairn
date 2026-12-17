@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Authenticate the proposed system-emulator package bytes without installation.
+"""Authenticate the proposed emulator dependency and guest kernel packages.
 
-This is a limited availability receipt, not complete dependency closure,
-security clearance, or permission to run an untrusted guest. Only the supported
-Ubuntu host archive is queried; no repository configuration is changed.
+This is acquisition and dependency-resolution evidence, not security clearance
+or permission to run an untrusted guest. No package is installed or executed.
+Only the supported Ubuntu host archive is queried.
 """
 import argparse
 import hashlib
@@ -48,7 +48,7 @@ def signers(status):
     return sorted(result)
 
 
-def package_metadata(data, package, version, arch):
+def package_metadata(data, package, version, arch, *, emulator_only=True):
     records=[]
     for paragraph in data.split('\n\n'):
         fields={}
@@ -63,13 +63,83 @@ def package_metadata(data, package, version, arch):
                 re.fullmatch(r'[a-f0-9]{64}',fields.get('SHA256','')) and
                 re.fullmatch(r'[1-9][0-9]{0,9}',fields.get('Size','')) and
                 0<int(fields['Size'])<=100*1024*1024 and
-                fields['Filename'].startswith('pool/main/q/qemu/'), 'invalid emulator package metadata')
+                re.fullmatch(r'pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',fields['Filename']) and
+                (not emulator_only or fields['Filename'].startswith('pool/main/q/qemu/')),
+                'invalid authenticated package metadata')
         records.append({'package':package,'version':version,'architecture':fields['Architecture'],
                         'sha256':fields['SHA256'],'size':int(fields['Size']),
                         'source':fields.get('Source',package)})
     require(bool(records) and all(row==records[0] for row in records),'missing or ambiguous exact package')
-    require(re.fullmatch(r'qemu(?: \([A-Za-z0-9.+:~\-]+\))?',records[0]['source']), 'unexpected emulator source')
+    require(re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?: \([A-Za-z0-9.+:~\-]+\))?',records[0]['source']) and
+            (not emulator_only or re.fullmatch(r'qemu(?: \([A-Za-z0-9.+:~\-]+\))?',records[0]['source'])),
+            'unexpected package source')
     return records[0]
+
+
+def exact_candidate(package,work,env):
+    require(re.fullmatch(r'[a-z0-9][a-z0-9+.-]{0,127}',package),'invalid package name')
+    policy=run(['/usr/bin/apt-cache','policy',package],work,env)
+    versions=re.findall(r'^  Candidate: ([0-9][A-Za-z0-9.+:~\-]{0,127})$',policy,re.M)
+    require(len(versions)==1,'supported package unavailable')
+    return versions[0]
+
+
+def simulated_closure(plan,arch,requested):
+    """Empty installed-state solver result; never infer a library closure from ldd."""
+    result={}
+    for line in plan.splitlines():
+        if line.startswith(('Remv ','Purg ')):
+            raise ValueError('unexpected removal in empty-state closure')
+        if not line.startswith('Inst '):
+            continue
+        m=re.fullmatch(r'Inst ([a-z0-9][a-z0-9+.-]{0,127})(?::([a-z0-9]+))? \(([0-9][A-Za-z0-9.+:~\-]{0,127}) [^()\n]+ \[([a-z0-9]+)\]\)',line)
+        require(m is not None,'unrecognized dependency solver result')
+        name,qualifier,version,actual_arch=m.groups()
+        require(qualifier in (None,arch) and actual_arch in (arch,'all') and name not in result,
+                'foreign or duplicate closure package')
+        result[name]=version
+    require(0<len(result)<=512 and all(result.get(name)==version for name,version in requested.items()),
+            'incomplete exact dependency closure')
+    return result
+
+
+def guest_kernel_name(data,version):
+    """Select only the single signed generic image from the exact metapackage."""
+    names=set()
+    for paragraph in data.split('\n\n'):
+        fields={}
+        for line in paragraph.splitlines():
+            if line and not line.startswith((' ','\t')) and ': ' in line:
+                k,v=line.split(': ',1)
+                require(k not in fields,'duplicate guest kernel metadata field');fields[k]=v
+        if fields.get('Package')=='linux-image-generic' and fields.get('Version')==version and 'Filename' in fields:
+            matches=re.findall(r'(?:^|, )(linux-image-[0-9][0-9.]*-[0-9]+-generic)(?: \(= ([0-9][A-Za-z0-9.+:~\-]{0,127})\))?(?=,|$)',fields.get('Depends',''))
+            require(len(matches)==1,'ambiguous signed guest kernel dependency')
+            names.add(matches[0])
+    require(len(names)==1,'signed generic kernel unavailable')
+    return names.pop()
+
+
+def authenticate_packages(selected,arch,work,env,*,maximum=512*1024*1024):
+    rows={name:package_metadata(run(['/usr/bin/apt-cache','show',name+'='+version],work,env),
+              name,version,arch,emulator_only=False) for name,version in sorted(selected.items())}
+    require(sum(row['size'] for row in rows.values())<=maximum,'dependency closure exceeds acquisition bound')
+    location=work/'packages';location.mkdir()
+    run(['/usr/bin/apt-get','download',*(name+'='+version for name,version in sorted(selected.items()))],
+        location,env,timeout=240)
+    seen=set()
+    for path in sorted(location.iterdir()):
+        require(path.suffix=='.deb' and stat.S_ISREG(path.lstat().st_mode),'unexpected downloaded package entry')
+        fields={field:run(['/usr/bin/dpkg-deb','-f',str(path),field],location,env).strip()
+                for field in ('Package','Version','Architecture')}
+        name=fields['Package'];require(name in rows and name not in seen,'unexpected or duplicate downloaded package')
+        row=rows[name]
+        require(fields['Version']==row['version'] and fields['Architecture']==row['architecture'] and
+                path.stat().st_size==row['size'] and sha(path)==row['sha256'],
+                'downloaded package differs from authenticated metadata')
+        seen.add(name)
+    require(seen==set(rows),'missing dependency package bytes')
+    return list(rows.values())
 
 
 def collect(arch, work, evidence):
@@ -82,12 +152,15 @@ def collect(arch, work, evidence):
     sources=work/'ubuntu.sources'
     sources.write_text(f'Types: deb\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: main\n'
                        f'Architectures: {arch}\nSigned-By: {KEYRING} '+ ' '.join(sorted(KEYS))+'\n')
+    status_file=work/'empty-status';status_file.touch()
     config=work/'apt.conf'
     config.write_text(f'''Dir::Etc::parts "-";
 Dir::Etc::main "/dev/null";
 Dir::Etc::sourcelist "{sources}";
 Dir::Etc::sourceparts "-";
 Dir::State::lists "{lists}";
+Dir::State::status "{status_file}";
+Dir::State::extended_states "{work}/extended-states";
 Dir::Cache "{cache}";
 Dir::Cache::pkgcache "";
 Dir::Cache::srcpkgcache "";
@@ -114,23 +187,28 @@ Acquire::Languages "none";
         status=run(['/usr/bin/gpgv','--status-fd=1','--keyring',KEYRING,str(path)],work,env)
         releases[suite]={'sha256':sha(path),'signers':signers(status)}
     require(set(releases)=={'noble','noble-updates','noble-security'},'incomplete authenticated Ubuntu pockets')
-    packages=evidence['packages']
-    for package in (emulator,'qemu-system-common','qemu-system-data'):
-        policy=run(['/usr/bin/apt-cache','policy',package],work,env)
-        versions=re.findall(r'^  Candidate: ([0-9][A-Za-z0-9.+:~\-]{0,127})$',policy,re.M)
-        require(len(versions)==1,'supported emulator package unavailable')
-        version=versions[0]
-        row=package_metadata(run(['/usr/bin/apt-cache','show',package+'='+version],work,env),package,version,arch)
-        location=work/package; location.mkdir()
-        run(['/usr/bin/apt-get','download',package+'='+version],location,env,timeout=120)
-        files=list(location.iterdir())
-        require(len(files)==1 and files[0].suffix=='.deb' and stat.S_ISREG(files[0].lstat().st_mode)
-                and files[0].stat().st_size==row['size'] and sha(files[0])==row['sha256'],
-                'downloaded emulator package differs from authenticated metadata')
-        for field,key in (('Package','package'),('Version','version'),('Architecture','architecture')):
-            require(run(['/usr/bin/dpkg-deb','-f',str(files[0]),field],location,env).strip()==row[key],
-                    'downloaded emulator control identity mismatch')
-        packages.append(row)
+    requested={name:exact_candidate(name,work,env) for name in (emulator,'qemu-system-common','qemu-system-data')}
+    plan=run(['/usr/bin/apt-get','--simulate','--no-install-recommends','install',
+              *(name+'='+version for name,version in requested.items())],work,env,timeout=60)
+    closure=simulated_closure(plan,arch,requested)
+    evidence['solver_plan_sha256']=hashlib.sha256(plan.encode()).hexdigest()
+    evidence['solver_empty_installed_state']=True
+    evidence['requested']=requested
+    evidence['dependency_count']=len(closure)
+    meta=exact_candidate('linux-image-generic',work,env)
+    data=run(['/usr/bin/apt-cache','show','linux-image-generic='+meta],work,env)
+    kernel,required_kernel_version=guest_kernel_name(data,meta)
+    kernel_version=exact_candidate(kernel,work,env)
+    require(not required_kernel_version or kernel_version==required_kernel_version,'guest kernel candidate differs from exact dependency')
+    require(kernel not in closure and 'linux-image-generic' not in closure,'unexpected kernel in emulator closure')
+    evidence['guest_kernel_selection']={'meta':'linux-image-generic','meta_version':meta,
+                                        'image':kernel,'image_version':kernel_version}
+    rows=authenticate_packages({**closure,'linux-image-generic':meta,kernel:kernel_version},arch,work,env)
+    evidence['packages']=[row for row in rows if row['package'] in closure]
+    evidence['guest_kernel_packages']=[row for row in rows if row['package'] not in closure]
+    require(len(evidence['packages'])==len(closure) and len(evidence['guest_kernel_packages'])==2,
+            'incomplete authenticated package acquisition')
+
 
 
 def main(args):
@@ -143,12 +221,12 @@ def main(args):
             'status':'failed','harness_sha256':sha(Path(__file__)),'evidence':{}}
     with tempfile.TemporaryDirectory(prefix='podcairn-emulator-') as work:
         try:
-            collect(arch,Path(work),report['evidence']);report['status']='authenticated-package-bytes'
+            collect(arch,Path(work),report['evidence']);report['status']='authenticated-dependency-and-kernel-package-bytes'
         except (ValueError,OSError,subprocess.SubprocessError) as error:
             report['failure']=str(error) if type(error) is ValueError and re.fullmatch(r'[a-zA-Z0-9 ,_-]{1,120}',str(error)) else type(error).__name__
     with Path(output).open('x') as out:
         json.dump(report,out,sort_keys=True);out.write('\n')
-    return report['status']=='authenticated-package-bytes'
+    return report['status']=='authenticated-dependency-and-kernel-package-bytes'
 
 
 if __name__=='__main__':
