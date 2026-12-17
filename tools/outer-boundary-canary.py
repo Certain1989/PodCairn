@@ -43,7 +43,7 @@ func main(){
  fd,e:=syscall.Socket(syscall.AF_UNIX,syscall.SOCK_STREAM,0); deny(e==nil); syscall.Close(fd)
  var lim syscall.Rlimit; deny(syscall.Getrlimit(syscall.RLIMIT_NOFILE,&lim)==nil && lim.Max<=64)
  deny(syscall.Getrlimit(syscall.RLIMIT_FSIZE,&lim)==nil && lim.Max<=1048576)
- time.Sleep(3*time.Second)
+ time.Sleep(8*time.Second)
  fmt.Println("benign-boundary-canary-pass")
 }
 '''
@@ -77,13 +77,21 @@ def properties(root, unit, runtime, *arguments):
             *('--property='+value for value in PROPERTIES), '/canary', *arguments]
 
 
-def actual_limits(unit, root, deadline, process=None):
+def limit_observations(memory, tasks, cpu, root_seen, root, host_net, child_net):
+    return {'memory_limit': memory == '134217728', 'process_limit': tasks == '32',
+            'cpu_limit': len(cpu) == 2 and all(v.isdecimal() for v in cpu)
+                         and 0 < int(cpu[0])*2 <= int(cpu[1]),
+            'separate_root': root_seen == str(root),
+            'separate_network_namespace': bool(re.fullmatch(r'net:\[\d+\]', child_net)) and child_net != host_net}
+
+
+def actual_limits(unit, root, deadline, controls, process=None):
     # Only the process created by the fixed benign unit is inspected. No
     # arbitrary process, environment or credential data enters the receipt.
     expected_group = '/system.slice/'+unit
     while time.monotonic() < deadline:
         if process is not None and process.poll() is not None:
-            raise ValueError('benign service exited before boundary observation')
+            raise ValueError('benign service exited before all boundary controls were observed')
         data = command(['/usr/bin/systemctl', 'show', unit, '-p', 'MainPID', '-p', 'ControlGroup'], check=False)
         fields = dict(line.split('=', 1) for line in data.stdout.decode('ascii').splitlines() if '=' in line)
         pid = fields.get('MainPID', '')
@@ -96,12 +104,13 @@ def actual_limits(unit, root, deadline, process=None):
                 root_seen = command(['/usr/bin/sudo','-n','/usr/bin/readlink',f'/proc/{pid}/root']).stdout.decode().strip()
                 host_net = os.readlink('/proc/self/ns/net')
                 child_net = command(['/usr/bin/sudo','-n','/usr/bin/readlink',f'/proc/{pid}/ns/net']).stdout.decode().strip()
-                require(memory == '134217728' and tasks == '32' and len(cpu)==2 and
-                        all(v.isdecimal() for v in cpu) and 0 < int(cpu[0])*2 <= int(cpu[1]) and
-                        root_seen == str(root) and re.fullmatch(r'net:\[\d+\]',child_net) and child_net != host_net,
-                        'actual service root, network or cgroup limits mismatch')
-                return {'memory_limit': True, 'process_limit': True, 'cpu_limit': True,
-                        'separate_root': True, 'separate_network_namespace': True}
+                # MainPID becomes visible before systemd has completed setup.
+                # Require all controls simultaneously, not the union of observations
+                # made during startup. Preserve only boolean diagnostics on failure.
+                observed = limit_observations(memory,tasks,cpu,root_seen,root,host_net,child_net)
+                controls.update(observed)
+                if all(observed.values()):
+                    return
             except (FileNotFoundError, ProcessLookupError, subprocess.CalledProcessError):
                 pass
         time.sleep(0.1)
@@ -132,7 +141,7 @@ def exercise(work, controls):
         with subprocess.Popen(properties(root,unit,20,str(marker),str(os.getpid())),
                               stdout=subprocess.PIPE,stderr=subprocess.PIPE) as process:
             try:
-                controls.update(actual_limits(unit,root,time.monotonic()+10,process))
+                actual_limits(unit,root,time.monotonic()+10,controls,process)
                 stdout, _ = process.communicate(timeout=25)
                 require(process.returncode==0 and stdout==b'benign-boundary-canary-pass\n',
                         'benign denial canary failed')
