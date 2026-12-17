@@ -7,8 +7,10 @@ checked against the *uncompressed* signed SHA256 entries before retention.
 This is not a scanner, role admission, package installation or loader test.
 """
 import datetime as dt
+import email.utils
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +18,7 @@ import resource
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlencode
 
 POCKETS = ('noble', 'noble-updates', 'noble-security')
 INDEX_LIMIT = 256 * 1024 * 1024
@@ -109,17 +112,175 @@ def retain_pocket(release, clear, suite, arch, components, sources, target):
     return {'release_sha256':sha(target/'InRelease'), 'indexes':records}
 
 
-def snapshot_stamp(image, now):
-    """One bounded historical identity probe; never relax APT expiry checks."""
-    if type(image) is not str or not re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', image):
-        return None
-    try:
-        day = dt.datetime.strptime(image.split('.')[0], '%Y%m%d').replace(tzinfo=dt.timezone.utc)
-    except ValueError:
-        return None
-    if not dt.timedelta(0) <= now-day <= dt.timedelta(days=7):
-        return None
-    return day.strftime('%Y%m%dT000000Z')
+# Publishing history is a locator, not a trust anchor. Only APT and the
+# independently checked signed package indexes authenticate package bytes.
+PUBLICATION_API = 'https://api.launchpad.net/1.0/ubuntu/+archive/primary'
+PUBLICATION_LIMIT = 1024 * 1024
+HISTORY_REQUEST_LIMIT = 32
+HISTORY_SNAPSHOT_LIMIT = 2
+SNAPSHOT_START = dt.datetime(2023, 3, 1, tzinfo=dt.timezone.utc)
+
+
+def publication_time(value):
+    require(type(value) is str and len(value) <= 40 and re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)', value),
+        'invalid publication time')
+    return dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def publication_query(installed, arch):
+    name, version = installed['package'], installed['version']
+    require(arch in ('amd64', 'arm64') and installed['architecture'] in (arch, 'all') and
+            re.fullmatch(r'[a-z0-9][a-z0-9+.-]{0,127}', name) and
+            re.fullmatch(r'[0-9][A-Za-z0-9.+:~\-]{0,127}', version), 'invalid historical package identity')
+    return PUBLICATION_API+'?'+urlencode({'ws.op':'getPublishedBinaries',
+        'binary_name':name, 'version':version, 'exact_match':'true',
+        'distro_arch_series':f'https://api.launchpad.net/1.0/ubuntu/noble/{arch}', 'ws.size':32})
+
+
+def publication_windows(raw, installed, arch, now):
+    """Strictly bounded, exact primary-archive version/location candidates."""
+    publication_query(installed, arch)
+    require(type(raw) is str and 0 < len(raw.encode('utf-8')) <= PUBLICATION_LIMIT,
+            'invalid publishing history size')
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result)==len(pairs), 'duplicate publishing history field')
+        return result
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(type(data) is dict and type(data.get('entries')) is list and
+            type(data.get('total_size')) is int and data['total_size']==len(data['entries'])<=32 and
+            not data.get('next_collection_link'), 'incomplete or excessive publishing history')
+    windows = []
+    for row in data['entries']:
+        require(type(row) is dict and row.get('archive_link')==PUBLICATION_API and
+                row.get('distro_arch_series_link')==f'https://api.launchpad.net/1.0/ubuntu/noble/{arch}' and
+                row.get('binary_package_name')==installed['package'] and
+                row.get('binary_package_version')==installed['version'] and
+                row.get('source_package_name')==installed['source'] and
+                row.get('source_package_version')==installed['source_version'], 'foreign publishing history identity')
+        require(type(row.get('architecture_specific')) is bool and
+                row['architecture_specific']==(installed['architecture']!='all'), 'foreign publication architecture')
+        pocket = {'Release':'noble','Updates':'noble-updates','Security':'noble-security'}.get(row.get('pocket'))
+        if pocket is None or row.get('component_name') not in ('main','universe') or row.get('status') not in ('Published','Superseded','Deleted','Obsolete'):
+            continue
+        start = publication_time(row['date_published'])
+        ends = [publication_time(row[key]) for key in ('date_superseded','date_removed') if row.get(key) is not None]
+        if row['status']!='Published' and not ends:
+            continue
+        end = min([now,*ends])
+        start = max(start, SNAPSHOT_START)
+        # Never choose the publication or supersession second itself. APT
+        # must still locate the version in the signed snapshot's actual index.
+        start = start.replace(microsecond=0)+dt.timedelta(seconds=1)
+        end = end.replace(microsecond=0)-dt.timedelta(seconds=1)
+        if start<=end:
+            windows.append({'pocket':pocket,'component':row['component_name'],
+                'first':start.isoformat(),'last':end.isoformat()})
+    return sorted(windows,key=lambda x:(x['first'],x['last'],x['pocket'],x['component']))
+
+
+def snapshot_plan(histories):
+    """Choose at most two dates that cover the most remaining exact versions.
+
+    Use a point inside overlapping publication intervals, not a runner image
+    date. Uncovered versions remain explicit evidence gaps.
+    """
+    pending = {name:[(publication_time(r['first']), publication_time(r['last'])) for r in rows]
+               for name,rows in histories.items() if rows}
+    result=[]
+    for _ in range(HISTORY_SNAPSHOT_LIMIT):
+        points={last for rows in pending.values() for _,last in rows}
+        if not points:
+            break
+        def covered(point):
+            return {name for name,rows in pending.items() if any(a<=point<=b for a,b in rows)}
+        point=max(points,key=lambda x:(len(covered(x)),x))
+        names=sorted(covered(point))
+        # Prefer the latest common supported instant, already strictly
+        # inside each publication window. An unnecessarily old selection
+        # can fail signed index expiry even if a later one would qualify.
+        locations={name:next(r for r in histories[name] if publication_time(r['first'])<=point<=publication_time(r['last'])) for name in names}
+        pockets=sorted({r['pocket'] for r in locations.values()})
+        components=['main','universe'] if any(r['component']=='universe' for r in locations.values()) else ['main']
+        result.append({'snapshot':point.strftime('%Y%m%dT%H%M%SZ'),'packages':names,
+                       'pockets':pockets,'components':components})
+        for name in names:
+            pending.pop(name)
+    return result
+
+
+def historical_plan(records, names, arch, work, env, run, now):
+    requested=[name for name in sorted(set(names)) if records[name]['status']=='unavailable']
+    histories={}; observations={}
+    for index,name in enumerate(requested):
+        if index>=HISTORY_REQUEST_LIMIT:
+            observations[name]={'status':'request-limit'}
+            continue
+        try:
+            installed=records[name]['installed']
+            raw=run(['/usr/bin/curl','--disable','--fail','--silent','--show-error','--proto','=https',
+                '--connect-timeout','5','--max-time','10','--max-filesize',str(PUBLICATION_LIMIT),
+                publication_query(installed,arch)],work,env,timeout=12)
+            windows=publication_windows(raw,installed,arch,now)
+            histories[name]=windows
+            observations[name]={'status':'observed' if windows else 'no-supported-window',
+                'sha256':hashlib.sha256(raw.encode('utf-8')).hexdigest(),'windows':windows}
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+            # Never include raw network responses or subprocess command strings.
+            observations[name]={'status':'unavailable','error':type(exc).__name__,
+                'reason':getattr(exc,'reason','publication-query-or-identity-failed')}
+    return {'status':'planned-not-admitted','queried_at':now.isoformat(),
+            'publications':observations,'plan':snapshot_plan(histories)}
+
+
+class HistoricalEvidenceError(ValueError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason=reason
+
+
+def historical_release(clear, stamp, now):
+    """Verify historical signed dates separately; never waive Valid-Until."""
+    fields={}
+    for line in clear.decode('utf-8',errors='strict').splitlines():
+        if line.startswith((' ','\t')) or not line:
+            continue
+        key,sep,value=line.partition(':')
+        require(sep and key not in fields,'duplicate or invalid historical Release field')
+        fields[key]=value.strip()
+    require(re.fullmatch(r'20[0-9]{6}T[0-9]{6}Z',stamp),'invalid historical timestamp')
+    selected=dt.datetime.strptime(stamp,'%Y%m%dT%H%M%SZ').replace(tzinfo=dt.timezone.utc)
+    require('Date' in fields,'missing historical Release date')
+    date=email.utils.parsedate_to_datetime(fields['Date'])
+    if date.tzinfo is None or not date<=selected<=now:
+        raise HistoricalEvidenceError('historical-release-date-mismatch')
+    valid_until=None
+    if 'Valid-Until' in fields:
+        valid_until=email.utils.parsedate_to_datetime(fields['Valid-Until'])
+        if valid_until.tzinfo is None or not date<=valid_until or now>valid_until:
+            raise HistoricalEvidenceError('historical-release-expired')
+    return {'date':date.isoformat(),'valid_until':valid_until.isoformat() if valid_until is not None else None}
+
+
+def snapshot_index_origins(raw, stamp, arch, pockets):
+    """Reject native APT silently ignoring a snapshot request."""
+    require(arch in ('amd64','arm64') and re.fullmatch(r'20[0-9]{6}T[0-9]{6}Z',stamp),
+            'invalid snapshot selection')
+    base={'amd64':'https://snapshot.ubuntu.com/ubuntu/',
+          'arm64':'https://snapshot.ports.ubuntu.com/ubuntu-ports/'}[arch]+stamp+'/dists/'
+    rows=raw.splitlines()
+    require(0<len(rows)<=128,'invalid snapshot index target inventory')
+    observed=set()
+    for row in rows:
+        if not row.startswith(base):
+            raise HistoricalEvidenceError('snapshot-origin-unverified')
+        suite,sep,relative=row[len(base):].partition('/')
+        require(sep and suite in pockets and re.fullmatch(r'[A-Za-z0-9_.+/-]+',relative) and
+                all(x not in ('','.','..') for x in relative.split('/')),'unexpected snapshot index target')
+        observed.add(suite)
+    require(observed==set(pockets),'incomplete snapshot index targets')
+    return base.removesuffix('/dists/')
 
 
 def source_files(raw, name, version):

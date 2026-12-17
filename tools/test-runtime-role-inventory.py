@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,43 @@ class RoleInventory(unittest.TestCase):
         for path,status in (('/usr/lib/x86_64-linux-gnu/systemd','systemd-private-directory'),
                             ('/usr/lib/systemd:/synthetic','unresolved'),('$ORIGIN','unresolved')):
             self.assertEqual(R['search_path']('(RUNPATH) Library runpath: ['+path+']','amd64'),status)
+
+    def test_fixed_mapped_file_and_kernel_notes_observations(self):
+        data=(b'1000-2000 r-xp 00000000 08:02 42 /usr/bin/python3.12\n'
+              b'2000-3000 r--p 00000000 08:02 42 /usr/bin/python3.12\n'
+              b'3000-4000 r-xp 00000000 08:02 43 /usr/lib/python3.12/lib-dynload/_hashlib.so\n'
+              b'4000-5000 rw-p 00000000 00:00 0 [heap]\n'
+              b'5000-6000 r-xp 00000000 08:02 44 /synthetic/private\n')
+        records,unknown=R['mapped_file_records'](data,'amd64')
+        self.assertEqual(records,{Path('/usr/bin/python3.12'):((8,2),42),
+            Path('/usr/lib/python3.12/lib-dynload/_hashlib.so'):((8,2),43)})
+        self.assertEqual(unknown,1);self.assertNotIn('private',str(records))
+        with self.assertRaises(ValueError):R['mapped_file_records'](data+data.splitlines()[0].replace(b'42',b'99')+b'\n','amd64')
+        with self.assertRaises(ValueError):R['mapped_file_records'](b'bad row','amd64')
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'notes';buildid=b'\x11'*20
+            note=struct.pack('<III',4,len(buildid),3)+b'GNU\0'+buildid
+            path.write_bytes(note)
+            self.assertEqual(R['kernel_notes'](path),{'status':'observed','build_id':buildid.hex(),
+                'notes_sha256':hashlib.sha256(note).hexdigest()})
+            for raw in (note[:-1],note+note,b'',struct.pack('<III',999999,20,3)+note):
+                path.write_bytes(raw);self.assertEqual(R['kernel_notes'](path),{'status':'unverified'})
+        for path,status in (('/usr/libexec/sudo','sudo-private-directory'),('/usr/libexec/sudo:/synthetic','unresolved')):
+            self.assertEqual(R['search_path']('(RUNPATH) Library runpath: ['+path+']','amd64'),status)
+
+    def test_subordinate_local_collision_without_identity_disclosure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);alloc=root/'alloc';db=root/'identities'
+            alloc.write_text('fixture:100000:65536\nother:200000:65536\n')
+            db.write_text('fixture:x:1000:1000:synthetic:/synthetic:/bin/false\nother:x:2000:2000:synthetic:/synthetic:/bin/false\n')
+            clean=R['subordinate_collisions'](alloc,db,'fixture',1000)
+            self.assertEqual(clean,{'status':'observed-local-files-only','overlaps_other_allocations':False,'overlaps_local_ids':False})
+            alloc.write_text('fixture:100000:65536\nother:150000:65536\n')
+            db.write_text('other:x:100001:1000:synthetic:/synthetic:/bin/false\n')
+            overlap=R['subordinate_collisions'](alloc,db,'fixture',1000)
+            self.assertEqual(overlap,{'status':'observed-local-files-only','overlaps_other_allocations':True,'overlaps_local_ids':True})
+            self.assertNotIn('100001',str(overlap));self.assertNotIn('fixture',str(overlap))
+            alloc.write_text('fixture:0:65536\n');self.assertEqual(R['subordinate_collisions'](alloc,db,'fixture',1000),{'status':'unverified'})
 
     def test_exact_package_source(self):
         with patch.dict(G, {'command': lambda args: ('containerd.io: /usr/bin/runc\n' if '-S' in args else

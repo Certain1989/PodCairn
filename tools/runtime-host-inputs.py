@@ -43,8 +43,9 @@ def fixed_path(path, arch):
             'invalid observed role path')
     allowed = {*R['library_directories'](arch), Path('/usr/lib/systemd'),
                Path('/usr/lib') / R['TRIPLETS'][arch] / 'systemd', Path('/usr/bin'),
-               Path('/usr/sbin'), Path('/bin'), Path('/sbin'), Path('/usr/libexec/docker')}
-    require((target.parent in allowed and R['LIBRARY'].fullmatch(target.name)) or
+               Path('/usr/sbin'), Path('/bin'), Path('/sbin'), Path('/usr/libexec/docker'),
+               Path('/usr/libexec/sudo'), Path('/usr/lib/apt')}
+    require((target.parent in allowed and R['LIBRARY'].fullmatch(target.name)) or R['mapped_path_allowed'](target,arch) or
             path == '/etc/apparmor.d/mmdebstrap' or re.fullmatch(r'/boot/vmlinuz-[0-9][A-Za-z0-9.+~_-]{0,100}',path),
             'unexpected observed role path')
     return path
@@ -63,7 +64,9 @@ def observed_packages(report, arch):
     image=kernel.get('image',{})
     if image.get('status')=='observed':
         roles.append(image)
-    require(0 < len(roles) <= 256, 'invalid observed role count')
+    for kind in ('inspection_process','pid1_process'):
+        roles.extend(report.get('parent_observations',{}).get(kind,{}).get('files',[]))
+    require(0 < len(roles) <= 512, 'invalid observed role count')
     result, unresolved = {}, []
     def package_group(package):
         require(set(package) == {'package', 'version', 'architecture', 'source', 'source_version'}
@@ -141,10 +144,10 @@ def inspect_files(path, targets):
         return archive_file_matches(raw, targets)
 
 
-def match_installed(records, arch, work, env, evidence, *, archive='current'):
+def match_installed(records, arch, work, env, evidence, *, archive='current', names=None):
     selected = {}
     for name, row in records.items():
-        if row['status'] != 'unavailable':
+        if row['status'] != 'unavailable' or (names is not None and name not in names):
             continue
         installed = row['installed']
         try:
@@ -177,6 +180,94 @@ def match_installed(records, arch, work, env, evidence, *, archive='current'):
                     record['status'] = 'authenticated-file-inspection-incomplete'
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
         evidence['installed_acquisition_error'] = type(exc).__name__
+
+
+def historical_role_packages(report, records):
+    """Prioritize parent/bootstrap/inspection roles, not unused host tools.
+
+    This is a conservative static acquisition scope, never an invocation or
+    non-applicability decision. Other unresolved observations remain in the
+    full report and must be qualified before those roles are used.
+    """
+    roots={role+'/'+name for role,rows in report['roles'].items() for name,row in rows.items()
+           if row.get('status')=='observed' and (role in ('bootstrap','isolation','control') or
+              (role=='inspection' and name in ('python3','readelf')))}
+    names=set()
+    def include(row):
+        if row.get('package'):
+            name=row['package']['package'].split(':')[0]
+            if name in records:
+                names.add(name)
+    graph=report['static_dependencies']
+    pending=set()
+    for root in sorted(roots):
+        role,name=root.split('/',1)
+        include(report['roles'][role][name])
+        pending.update(graph['programs'].get(root,{}).get('needed',[]))
+    seen=set()
+    while pending:
+        name=min(pending);pending.remove(name);seen.add(name)
+        for row in graph['libraries'].get(name,{}).get('candidates',[]):
+            include(row)
+            pending.update(set(row.get('elf',{}).get('needed',[]))-seen)
+            interpreter=row.get('interpreter')
+            if interpreter in R['INTERPRETERS'].values() and Path(interpreter).name not in seen:
+                pending.add(Path(interpreter).name)
+    for name in report.get('host_kernel',{}).get('packages',{}):
+        if name in records:
+            names.add(name)
+    include(report['provisioning_observations'].get('vendor_profile',{}))
+    for row in report.get('parent_observations',{}).get('inspection_process',{}).get('files',[]):
+        include(row)
+    for row in report.get('parent_observations',{}).get('pid1_process',{}).get('files',[]):
+        include(row)
+    return sorted(names)
+
+
+def collect_history(report, records, arch, work, env, retained, evidence):
+    names=historical_role_packages(report,records)
+    missing=sorted(name for name,row in records.items() if row['status']=='unavailable')
+    if not missing:
+        evidence['historical_archive']={'status':'not-needed'}
+        return
+    history=U['historical_plan'](records,names,arch,work,env,P['run'],dt.datetime.now(dt.timezone.utc))
+    evidence['historical_archive']=history
+    history['target_scope']='parent-bootstrap-inspection-static-observations'
+    history['deferred_other_roles']=sorted(set(missing)-set(names))
+    history['attempts']=[]
+    for selection in history['plan']:
+        stamp=selection['snapshot']
+        attempt={'snapshot':stamp,'packages':selection['packages'],'status':'unavailable'}
+        history['attempts'].append(attempt)
+        try:
+            historical=work/('historical-'+stamp)
+            historical.mkdir(mode=0o700)
+            location=retained/('historical-'+stamp)
+            _,old_env=P['prepare_archive'](arch,historical,attempt,
+                sources=True,snapshot=stamp,retain=location,pockets=tuple(selection['pockets']),
+                components=tuple(selection['components']))
+            match_installed(records,arch,historical,old_env,attempt,archive='historical:'+stamp,names=selection['packages'])
+            attempt['status']='observed-not-admitted'
+            # Exact older source for the targeted helper/client/extractor
+            # paths. No source extraction or execution on the host.
+            source_root=location/'role-source'
+            source_root.mkdir(mode=0o700)
+            attempt['source_archives']={}
+            identities={(records[n]['installed']['source'],records[n]['installed']['source_version'])
+                        for n in selection['packages'] if records[n].get('archive_scope')=='historical:'+stamp}
+            for name,version in sorted(identities):
+                if name not in ('sudo','dpkg','shadow'):
+                    continue
+                key=name+'='+version
+                try:
+                    attempt['source_archives'][key]={'version':version,**U['retain_source'](
+                        name,version,historical,old_env,source_root/name,P['run'])}
+                except (ValueError,OSError,subprocess.SubprocessError) as exc:
+                    attempt['source_archives'][key]={'version':version,'status':'unavailable','error':type(exc).__name__}
+        except (ValueError,OSError,subprocess.SubprocessError) as exc:
+            attempt.update(error=type(exc).__name__,reason=getattr(exc,'reason','historical-acquisition-incomplete'))
+    history['remaining_unavailable']=sorted(name for name in missing if records[name]['status']=='unavailable')
+    history['status']='observed-not-admitted' if any(a['status']=='observed-not-admitted' for a in history['attempts']) else 'unavailable'
 
 
 def collect(report, arch, work, evidence, *, retained=None):
@@ -216,23 +307,9 @@ def collect(report, arch, work, evidence, *, retained=None):
                     name, version, work, env, source_root/name, P['run'])}
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 boot['source_archives'][name] = {'version':version, 'status':'unavailable', 'error':type(exc).__name__}
-        # Try the runner image's dated official snapshot only for missing
-        # installed versions. This is historical identity evidence, never
-        # a substitute for the current security indexes or freshness checks.
-        stamp = U['snapshot_stamp'](report.get('runner_image'), dt.datetime.now(dt.timezone.utc))
-        evidence['historical_archive'] = {'status':'not-needed'}
-        if any(row['status']=='unavailable' for row in records.values()):
-            history = evidence['historical_archive'] = {'status':'unavailable', 'snapshot':stamp}
-            if stamp is not None:
-                try:
-                    historical = work/'historical'
-                    historical.mkdir(mode=0o700)
-                    _, old_env = P['prepare_archive'](arch,historical,history,components=COMPONENTS,
-                                                      snapshot=stamp,retain=retained/'historical')
-                    match_installed(records,arch,historical,old_env,history,archive='historical')
-                    history['status']='observed-not-admitted'
-                except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                    history['error']=type(exc).__name__
+        # Historical package provenance is independent of current advisory
+        # freshness. Select exact publishing intervals; never weaken expiry.
+        collect_history(report,records,arch,work,env,retained,evidence)
         try:
             evidence['ubuntu_cve_feed'] = U['retain_oval'](retained/'noble-cve.oval.xml.bz2',P['run'],work,env)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:

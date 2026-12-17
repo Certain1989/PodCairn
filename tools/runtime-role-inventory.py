@@ -25,10 +25,11 @@ PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
 ENV = {'LC_ALL': 'C', 'PATH': PATH, 'GOTOOLCHAIN': 'local', 'GOPROXY': 'off', 'GOWORK': 'off'}
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
 ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'apt-cache', 'dpkg', 'dpkg-deb',
-                       'dpkg-query', 'gpgv', 'newuidmap', 'newgidmap', 'getsubids'),
+                       'dpkg-query', 'gpgv', 'apt-helper', 'newuidmap', 'newgidmap', 'getsubids'),
          'isolation': ('bwrap', 'unshare', 'setpriv', 'systemd-run', 'chroot', 'systemctl', 'systemd', 'sudo'),
          'control': ('bash', 'sh', 'perl', 'curl', 'tar', 'gpg', 'mkdir', 'cp', 'chown', 'chmod', 'rm', 'true', 'ldconfig'),
          'compiler': ('gcc', 'ld', 'make', 'nasm'),
+         'support': ('sudo_logsrvd', 'sudo_sendlog', 'sudoers.so', 'dpkg-source'),
          'inspection': ('python3', 'readelf', 'skopeo'),
          'runtime': ('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc',
                      'docker-proxy', 'docker-init', 'ctr', 'iptables', 'ip6tables', 'nft',
@@ -257,7 +258,11 @@ def search_path(text, arch):
     if not values:
         return 'absent' if not re.search(r'\((?:RPATH|RUNPATH)\)', text) else 'unresolved'
     fixed = {'/usr/lib/systemd', '/usr/lib/'+TRIPLETS[arch]+'/systemd'}
-    return 'systemd-private-directory' if len(values)==1 and set(values[0].split(':')) <= fixed else 'unresolved'
+    if len(values)==1 and set(values[0].split(':')) <= fixed:
+        return 'systemd-private-directory'
+    if values == ['/usr/libexec/sudo']:
+        return 'sudo-private-directory'
+    return 'unresolved'
 
 
 def loaded_profile(path=Path('/sys/kernel/security/apparmor/profiles')):
@@ -273,6 +278,92 @@ def loaded_profile(path=Path('/sys/kernel/security/apparmor/profiles')):
         return matches[0] if len(matches)==1 else 'not-listed' if not matches else 'unverified'
     except (OSError,ValueError):
         return 'unverified'
+
+
+def kernel_notes(path=Path('/sys/kernel/notes')):
+    """Observe the running kernel's public build note, not a byte binding."""
+    try:
+        with path.open('rb') as raw:
+            data=raw.read(1024*1024+1)
+        require(0<len(data)<=1024*1024,'invalid kernel notes size')
+        offset=0; ids=[]
+        while offset<len(data):
+            require(len(data)-offset>=12,'truncated kernel note')
+            namesz,descsz,kind=struct.unpack_from('<III',data,offset); offset+=12
+            require(namesz<=4096 and descsz<=65536,'oversize kernel note')
+            name=data[offset:offset+namesz]; offset+=(namesz+3)&~3
+            desc=data[offset:offset+descsz]; offset+=(descsz+3)&~3
+            require(offset<=len(data),'truncated kernel note payload')
+            if name==b'GNU\0' and kind==3:
+                require(16<=len(desc)<=64,'invalid kernel build ID')
+                ids.append(desc.hex())
+        require(len(ids)==1,'missing or ambiguous kernel build ID')
+        return {'status':'observed','build_id':ids[0],'notes_sha256':hashlib.sha256(data).hexdigest()}
+    except (OSError,ValueError,struct.error):
+        return {'status':'unverified'}
+
+
+def mapped_path_allowed(path, arch):
+    dirs={*library_directories(arch),Path('/usr/lib/systemd'),
+          Path('/usr/lib')/TRIPLETS[arch]/'systemd',Path('/usr/libexec/sudo'),
+          Path('/usr/lib/apt'),Path('/usr/bin'),Path('/usr/sbin'),Path('/bin'),Path('/sbin')}
+    python_module=re.fullmatch(r'/usr/lib/python3\.[0-9]{1,2}/lib-dynload',str(path.parent))
+    return bool((path.parent in dirs or python_module) and LIBRARY.fullmatch(path.name))
+
+
+def mapped_file_records(data, arch):
+    """Parse only fixed system-file mappings; never export arbitrary paths."""
+    require(type(data) is bytes and 0<len(data)<=2*1024*1024,'invalid process maps size')
+    identities={}; unknown=0
+    for line in data.splitlines():
+        parts=line.split(maxsplit=5)
+        require(len(parts)>=5 and re.fullmatch(rb'[0-9a-f]+:[0-9a-f]+',parts[3]) and
+                re.fullmatch(rb'[0-9]+',parts[4]),'invalid process map row')
+        inode=int(parts[4]);
+        if not inode:
+            continue
+        if len(parts)!=6:
+            unknown+=1;continue
+        try:
+            path=Path(parts[5].decode('utf-8',errors='strict'))
+            if not mapped_path_allowed(path,arch):
+                unknown+=1;continue
+            device=tuple(int(x,16) for x in parts[3].split(b':'))
+            value=(device,inode)
+            require(path not in identities or identities[path]==value,'competing process map identities')
+            identities[path]=value
+        except UnicodeError:
+            unknown+=1
+    require(len(identities)<=128,'oversize fixed mapped file inventory')
+    return identities,unknown
+
+
+def process_maps(arch, process):
+    # Only the actual inspection process and PID 1; never attempt privilege
+    # escalation or read arbitrary process state on a permission denial.
+    require(process in ('self','1'),'unexpected process observation')
+    target=Path('/proc')/process/'maps'
+    try:
+        with target.open('rb') as raw:
+            data=raw.read(2*1024*1024+1)
+        identities,unknown=mapped_file_records(data,arch)
+        files=[]; unresolved=0
+        for path,(device,inode) in sorted(identities.items()):
+            try:
+                resolved=path.resolve(strict=True)
+                require(mapped_path_allowed(resolved,arch),'unexpected mapped file location')
+                def check():
+                    st=resolved.stat()
+                    require(((os.major(st.st_dev),os.minor(st.st_dev)),st.st_ino)==(device,inode),
+                            'mapped inode differs')
+                check();identity=hash_regular(resolved);check()
+                files.append({'path':str(resolved),**identity,'package':system_package(resolved)})
+            except (OSError,ValueError,subprocess.SubprocessError):
+                unresolved+=1
+        return {'status':'observed-not-admitted','files':files,'unrecognized_rows':unknown,
+                'unresolved_files':unresolved,'binding':'observed-file-inodes-not-closure'}
+    except (OSError,ValueError,UnicodeError):
+        return {'status':'unavailable','binding':'unverified'}
 
 
 def kernel_observation():
@@ -296,6 +387,7 @@ def kernel_observation():
     except (ValueError,OSError,subprocess.SubprocessError):
         result['image']={'status':'unavailable'}
     result['status']='observed-not-bound'
+    result['running_notes']=kernel_notes()
     return result
 
 
@@ -336,8 +428,10 @@ def library_candidates(name, arch):
     # systemd's private shared library is not a default loader-directory
     # candidate. Include only its explicitly named vendor location as an
     # observation; callers still must resolve RUNPATH and loader binding.
-    if re.fullmatch(r'libsystemd-shared-[0-9]{2,4}\.so', name):
+    if re.fullmatch(r'libsystemd-(?:shared|core)-[0-9]{2,4}\.so', name):
         dirs = (*dirs, Path('/usr/lib/systemd'), Path('/usr/lib') / TRIPLETS[arch] / 'systemd')
+    if name == 'libsudo_util.so.0':
+        dirs = (*dirs, Path('/usr/libexec/sudo'))
     allowed = set(dirs)
     for directory in dirs:
         if directory.is_dir():
@@ -407,7 +501,8 @@ def static_dependencies(programs, arch):
             candidates = library_candidates(name, arch)
             libraries[name] = {'candidates': candidates}
             if (len(candidates) != 1 or any(c['package'] is None for c in candidates)
-                    or re.fullmatch(r'libsystemd-shared-[0-9]{2,4}\.so', name)):
+                    or re.fullmatch(r'libsystemd-(?:shared|core)-[0-9]{2,4}\.so', name)
+                    or name == 'libsudo_util.so.0'):
                 incomplete = True
             for row in candidates:
                 pending.update(set(references(row)) - libraries.keys())
@@ -448,6 +543,43 @@ def subordinate_ranges(path, account, uid):
         return {'status': 'unresolved'}
 
 
+def subordinate_collisions(path, database, account, uid):
+    """Check local file ranges and numeric IDs without retaining any offsets.
+
+    This cannot establish NSS, remote filesystems, or actual mapped resources.
+    """
+    try:
+        def read(p):
+            with p.open('rb') as raw:
+                data=raw.read(1024*1024+1)
+            require(len(data)<=1024*1024,'oversize local identity file')
+            return data.decode('utf-8',errors='strict').splitlines()
+        selected=[];others=[]
+        for line in read(path):
+            if not line or line.startswith('#'):
+                continue
+            fields=line.split(':')
+            require(len(fields)==3 and all(re.fullmatch(r'[0-9]{1,10}',x) for x in fields[1:]),
+                    'invalid subordinate allocation')
+            start,count=map(int,fields[1:]);end=start+count
+            require(0<start<end<=2**32-1,'invalid subordinate range')
+            (selected if fields[0] in (account,str(uid)) else others).append((start,end))
+        require(0<len(selected)<=128 and len(others)<=4096,'invalid allocation count')
+        local_ids=[]
+        for line in read(database):
+            if not line or line.startswith('#'):
+                continue
+            fields=line.split(':')
+            require(len(fields)>=4 and re.fullmatch(r'[0-9]{1,10}',fields[2]),'invalid local identity')
+            local_ids.append(int(fields[2]))
+        require(len(local_ids)<=65536,'oversize local identity inventory')
+        return {'status':'observed-local-files-only',
+                'overlaps_other_allocations':any(a<d and c<b for a,b in selected for c,d in others),
+                'overlaps_local_ids':any(a<=value<b for a,b in selected for value in local_ids)}
+    except (ValueError,OSError,UnicodeError):
+        return {'status':'unverified'}
+
+
 def provisioning_observations():
     uid = os.geteuid()
     result = {'nonroot': uid != 0, 'admission': 'not-qualified', 'multi_id_mapping': 'not-run',
@@ -458,6 +590,8 @@ def provisioning_observations():
         account = ''
     for name in ('subuid', 'subgid'):
         result['subordinate_ids'][name] = subordinate_ranges(Path('/etc') / name, account, uid)
+        result['subordinate_ids'][name]['local_collision_check']=subordinate_collisions(
+            Path('/etc')/name,Path('/etc')/('passwd' if name=='subuid' else 'group'),account,uid)
     for name in ('user/max_user_namespaces', 'kernel/unprivileged_userns_clone',
                  'kernel/apparmor_restrict_unprivileged_userns'):
         try:
@@ -491,6 +625,10 @@ def observe(name, arch, go):
     path = shutil.which(name, path=PATH)
     if path is None and name == 'systemd' and Path('/usr/lib/systemd/systemd').is_file():
         path = '/usr/lib/systemd/systemd'
+    if path is None and name == 'apt-helper' and Path('/usr/lib/apt/apt-helper').is_file():
+        path = '/usr/lib/apt/apt-helper'
+    if path is None and name == 'sudoers.so' and Path('/usr/libexec/sudo/sudoers.so').is_file():
+        path = '/usr/libexec/sudo/sudoers.so'
     if path is None and name == 'docker-init' and Path('/usr/libexec/docker/docker-init').is_file():
         path = '/usr/libexec/docker/docker-init'
     if path is None:
@@ -501,6 +639,10 @@ def observe(name, arch, go):
         allowed += (Path('/usr/libexec/docker'),)
     if name == 'systemd':
         allowed += (Path('/usr/lib/systemd'),)
+    if name == 'apt-helper':
+        allowed += (Path('/usr/lib/apt'),)
+    if name == 'sudoers.so':
+        allowed += (Path('/usr/libexec/sudo'),)
     require(target.parent in allowed,
             'unexpected role executable location')
     info = target.stat()
@@ -604,6 +746,8 @@ def collect(arch, revision, tree, run, attempt, go):
     result['provisioning_observations'] = provisioning_observations()
     result['host_kernel'] = kernel_observation()
     result['parent_observations'] = parent_identity(programs)
+    result['parent_observations']['inspection_process']=process_maps(arch,'self')
+    result['parent_observations']['pid1_process']=process_maps(arch,'1')
     image = os.environ.get('ImageVersion','')
     result['runner_image'] = image if re.fullmatch(r'20[0-9]{6}\.[0-9]{1,6}\.[0-9]{1,6}', image) else None
     result['go_tool'] = {'status':'unavailable'}

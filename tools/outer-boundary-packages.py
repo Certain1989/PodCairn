@@ -7,6 +7,7 @@ or permission to run an untrusted guest. No package is installed or executed.
 Only the supported Ubuntu host archive is queried.
 """
 import argparse
+import datetime as dt
 import hashlib
 import json
 from pathlib import Path
@@ -38,6 +39,36 @@ def sha(path):
         return hashlib.file_digest(raw, 'sha256').hexdigest()
 
 
+class ArchiveCommandError(subprocess.SubprocessError):
+    """Bounded reason codes, never raw subprocess diagnostics."""
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def archive_failure(program, returncode, stderr):
+    if program=='/usr/bin/curl':
+        return {6:'dns-unavailable',7:'connect-failed',22:'http-error',28:'timeout',
+                35:'tls-failed',51:'tls-verification-failed',60:'tls-verification-failed',
+                63:'download-size-limit'}.get(returncode,'transport-failed')
+    if program=='/usr/bin/apt-get':
+        text=stderr.lower()
+        for pattern, reason in ((b'not valid yet','release-not-yet-valid'),
+                                (b'is expired','release-expired'),
+                                (b'no_pubkey','archive-key-unavailable'),
+                                (b'not signed','archive-signature-rejected'),
+                                (b'certificate verification failed','tls-verification-failed'),
+                                (b'could not resolve','dns-unavailable'),
+                                (b'does not have a release file','release-unavailable'),
+                                (b'hash sum mismatch','archive-hash-mismatch'),
+                                (b'404','http-not-found'),
+                                (b'snapshot','snapshot-request-failed')):
+            if pattern in text:
+                return reason
+        return 'apt-command-failed'
+    return 'archive-command-failed'
+
+
 def run(args, work, env, *, timeout=60):
     # The per-file limit also applies to package/index downloads; the
     # aggregate package size is checked separately against signed metadata.
@@ -47,9 +78,12 @@ def run(args, work, env, *, timeout=60):
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        subprocess.run(args, cwd=work, env=env, stdout=stdout, stderr=stderr,
-                       check=True, timeout=timeout, preexec_fn=limits)
+        result=subprocess.run(args, cwd=work, env=env, stdout=stdout, stderr=stderr,
+                       check=False, timeout=timeout, preexec_fn=limits)
         require(max(stdout.tell(), stderr.tell()) <= output_limit, 'oversize archive command output')
+        if result.returncode:
+            stderr.seek(0)
+            raise ArchiveCommandError(archive_failure(args[0],result.returncode,stderr.read(output_limit)))
         stdout.seek(0)
         return stdout.read(output_limit).decode('utf-8', errors='strict')
 
@@ -180,8 +214,12 @@ def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*10
     return list(rows.values())
 
 
-def prepare_archive(arch, work, evidence, *, components=('main',), sources=False, snapshot=None, retain=None):
+def prepare_archive(arch, work, evidence, *, components=('main',), sources=False, snapshot=None, retain=None,
+                    pockets=('noble','noble-updates','noble-security')):
     archive_components(components)
+    require(0<len(pockets)<=3 and len(set(pockets))==len(pockets) and
+            set(pockets)<={'noble','noble-updates','noble-security'},'invalid Ubuntu pocket selection')
+    require(snapshot is None or retain is not None,'historical archive requires retained evidence')
     machine,uri,_=ARCHES[arch]
     require(platform.machine()==machine,'not the requested native architecture')
     # The existing trusted runner image supplies the Ubuntu archive keyring.
@@ -190,7 +228,7 @@ def prepare_archive(arch, work, evidence, *, components=('main',), sources=False
     cache=work/'cache'; cache.mkdir()
     source_file=work/'ubuntu.sources'
     require(snapshot is None or re.fullmatch(r'20[0-9]{6}T[0-9]{6}Z',snapshot),'invalid snapshot identity')
-    source_file.write_text(f"Types: deb{' deb-src' if sources else ''}\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: {' '.join(components)}\n"
+    source_file.write_text(f"Types: deb{' deb-src' if sources else ''}\nURIs: {uri}\nSuites: {' '.join(pockets)}\nComponents: {' '.join(components)}\n"
                        f'Architectures: {arch}\nSigned-By: {KEYRING} '+ ' '.join(sorted(KEYS))+'\n'+
                        (f'Snapshot: {snapshot}\n' if snapshot is not None else ''))
     status_file=work/'empty-status';status_file.touch()
@@ -211,6 +249,7 @@ APT::Update::Error-Mode "any";
 Acquire::AllowInsecureRepositories "false";
 Acquire::AllowDowngradeToInsecureRepositories "false";
 Acquire::Check-Valid-Until "true";
+Acquire::Check-Date "true";
 Acquire::https::Verify-Peer "true";
 Acquire::https::Verify-Host "true";
 Acquire::https::Timeout "20";
@@ -225,11 +264,14 @@ Acquire::Languages "none";
         evidence['snapshot']=snapshot
     if retain is not None:
         retention=runpy.run_path(str(Path(__file__).with_name('ubuntu-role-evidence.py')))
+        if snapshot is not None:
+            targets=run(['/usr/bin/apt-get','indextargets','--format','$(URI)'],work,env)
+            evidence['snapshot_origin']=retention['snapshot_index_origins'](targets,snapshot,arch,pockets)
         retain.mkdir(mode=0o700)
         shutil.copyfile(KEYRING,retain/'archive-keyring.gpg')
     for path in sorted(lists.glob('*_InRelease')):
         suite=path.name.rsplit('_',2)[-2]
-        require(suite in {'noble','noble-updates','noble-security'} and suite not in releases and
+        require(suite in pockets and suite not in releases and
                 path.is_file() and not path.is_symlink(),'unexpected signed release inventory')
         cmd=['/usr/bin/gpgv','--status-fd=1','--keyring',KEYRING]
         if retain is not None:
@@ -239,8 +281,11 @@ Acquire::Languages "none";
         releases[suite]={'sha256':sha(path),'signers':signers(status)}
         if retain is not None:
             require(0<clear.stat().st_size<=2*1024*1024,'invalid signed Ubuntu Release size')
-            releases[suite]['retained']=retention['retain_pocket'](path,clear.read_bytes(),suite,arch,components,sources,retain/suite)
-    require(set(releases)=={'noble','noble-updates','noble-security'},'incomplete authenticated Ubuntu pockets')
+            raw=clear.read_bytes()
+            if snapshot is not None:
+                releases[suite]['historical_dates']=retention['historical_release'](raw,snapshot,dt.datetime.now(dt.timezone.utc))
+            releases[suite]['retained']=retention['retain_pocket'](path,raw,suite,arch,components,sources,retain/suite)
+    require(set(releases)==set(pockets),'incomplete authenticated Ubuntu pockets')
     return uri,env
 
 

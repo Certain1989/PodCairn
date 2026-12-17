@@ -63,6 +63,32 @@ class HostInputs(unittest.TestCase):
         self.assertEqual(H['fixed_path']('/boot/vmlinuz-6.8.0-1-generic',ARCH),'/boot/vmlinuz-6.8.0-1-generic')
         with self.assertRaises(ValueError):H['fixed_path']('/boot/vmlinuz-../../synthetic',ARCH)
 
+    def test_historical_target_scope_and_failure_evidence(self):
+        data=report();data['roles']['bootstrap']={'synthetic':ROW};data['roles']['runtime']={}
+        data['roles']['runtime']['other']={**ROW,'path':'/usr/bin/other','package':{**PACKAGE,'package':'other:amd64'}}
+        data['static_dependencies']={'programs':{'bootstrap/synthetic':{'needed':['libsynthetic.so']}},
+            'libraries':{'libsynthetic.so':{'candidates':[{**ROW,'path':'/usr/lib/x86_64-linux-gnu/libsynthetic.so',
+                'package':{**PACKAGE,'package':'synthetic-lib:amd64'},'elf':{'needed':[]}}]}}}
+        rows,_=H['observed_packages'](data,ARCH)
+        for row in rows.values():row['status']='unavailable'
+        self.assertEqual(H['historical_role_packages'](data,rows),['synthetic','synthetic-lib'])
+        self.assertIn('other',rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);retained=root/'retained';retained.mkdir();evidence={}
+            selection={'snapshot':'20261129T120000Z','packages':['synthetic'],'pockets':['noble-updates'],'components':['main']}
+            def fail(*a,**kw):
+                self.assertEqual(kw['snapshot'],selection['snapshot']);self.assertEqual(kw['pockets'],('noble-updates',))
+                self.assertEqual(kw['components'],('main',));raise P['ArchiveCommandError']('release-expired')
+            with patch.dict(H['U'],{'historical_plan':lambda *a,**kw:{'plan':[selection]}}),patch.dict(P,{'prepare_archive':fail}):
+                H['collect_history'](data,rows,ARCH,root,{},retained,evidence)
+            history=evidence['historical_archive'];self.assertEqual(history['status'],'unavailable')
+            self.assertEqual(history['attempts'][0]['reason'],'release-expired')
+            self.assertEqual(history['deferred_other_roles'],['other'])
+            self.assertEqual(history['remaining_unavailable'],['other','synthetic','synthetic-lib'])
+        data['parent_observations']={'inspection_process':{'files':[{**ROW,'path':'/usr/lib/python3.12/lib-dynload/_hashlib.so'}]}}
+        rows,_=H['observed_packages'](data,ARCH)
+        self.assertIn('/usr/lib/python3.12/lib-dynload/_hashlib.so',rows['synthetic']['files'])
+
     def test_file_members_are_byte_bound_not_extracted(self):
         for mode,expected in (('match','matches'),('different','different'),('missing','missing'),('symlink','missing'),('alias','matches')):
             stream=io.BytesIO()
