@@ -252,6 +252,7 @@ jobs:
           python3 -B tools/test-runtime-layer.py
           python3 -B tools/test-runtime-oci.py
           python3 -B tools/test-runtime-role-inventory.py
+          python3 -B tools/test-runtime-vendor-inputs.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
           python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory Admission.test_native_experimental_refusal_is_event_independent
@@ -1279,6 +1280,37 @@ jobs:
         with:
           name: runtime-role-inventory-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-role-inventory.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Inspect signed vendor runtime package candidates
+        id: vendor-runtime
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 18
+        continue-on-error: true
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GOPRIVATE: ''
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/runtime-vendor-inputs.py; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          export GOBIN="$RUNNER_TEMP/vendor-runtime-scanner"
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          scanner="$GOBIN/govulncheck"
+          python3 -B tools/check-go-scanner.py "$scanner"
+          python3 -B tools/runtime-vendor-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/vendor-runtime" \
+            --go "$(command -v go)" --scanner "$scanner"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.vendor-runtime.outputs.requested == 'true' }}
+        with:
+          name: vendor-runtime-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vendor-runtime/
           if-no-files-found: error
           retention-days: 7
       - name: Observe bounded synthetic native workspace
