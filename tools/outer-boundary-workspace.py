@@ -29,7 +29,8 @@ INODES = 128
 OUTPUT = 32768
 CANARY = r'''package main
 import("bytes";"errors";"fmt";"os";"syscall";"time")
-func check(ok bool) { if !ok { fmt.Println("workspace-canary-fail"); os.Exit(1) } }
+var ordinal int
+func check(ok bool) { ordinal++; if !ok { fmt.Printf("workspace-canary-fail:%d\n",ordinal); os.Exit(1) } }
 func main(){
  check(len(os.Args)>=2 && os.Getuid()!=0 && os.Geteuid()!=0)
  if os.Args[1]=="descendant" || os.Args[1]=="timeout" { time.Sleep(30*time.Second); os.Exit(1) }
@@ -39,6 +40,7 @@ func main(){
  input,e:=os.ReadFile("/input");check(e==nil&&string(input)=="synthetic input\n")
  check(errors.Is(os.WriteFile("/input",[]byte("changed"),0600),syscall.EROFS))
  check(os.WriteFile("/tmp/forbidden",[]byte("x"),0600)!=nil)
+ check(os.WriteFile("/var/tmp/forbidden",[]byte("x"),0600)!=nil)
  for _,af:=range []int{syscall.AF_INET,syscall.AF_INET6}{fd,e:=syscall.Socket(af,syscall.SOCK_STREAM,0);if e==nil{syscall.Close(fd)};check(e!=nil)}
  check(syscall.Setuid(0)!=nil)
  if os.Args[1]=="overflow" {
@@ -58,10 +60,12 @@ func main(){
 def service(root,unit,mode,marker):
     require(mode in ('normal','overflow','timeout') and root.is_absolute() and
             re.fullmatch(r'podcairn-workspace-[0-9a-f]{32}\.service',unit),'invalid workspace diagnostic context')
-    properties = [x for x in outer['PROPERTIES'] if x != 'PrivateTmp=yes']
-    properties += ['PrivateTmp=no','WorkingDirectory=/work','KillMode=control-group',
+    # DynamicUser implies PrivateTmp and it cannot be disabled. Mask both
+    # temporary directories explicitly so only the quota-bound workspace is writable.
+    properties = list(outer['PROPERTIES'])
+    properties += ['WorkingDirectory=/work','KillMode=control-group',
                    'TemporaryFileSystem=/work:rw,nosuid,nodev,size=1048576,nr_inodes=128,mode=1777',
-                   'ReadWritePaths=/work','ReadOnlyPaths=/input','InaccessiblePaths=-/dev/shm -/dev/mqueue',
+                   'ReadWritePaths=/work','ReadOnlyPaths=/input','InaccessiblePaths=/tmp /var/tmp -/dev/shm -/dev/mqueue',
                    'UnsetEnvironment=GITHUB_TOKEN GH_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL']
     return ['/usr/bin/sudo','-n','/usr/bin/systemd-run','--wait','--pipe','--unit='+unit,
             '--property=RootDirectory='+str(root),'--property=RuntimeMaxSec='+('2s' if mode=='timeout' else '20s'),
@@ -84,6 +88,17 @@ def mount_observations(text,capacity):
             'private_workspace':typ=='tmpfs' and {'rw','nosuid','nodev'}<=work,
             'workspace_capacity':len(parts)==4 and all(x.isdecimal() for x in parts[:3]) and
               int(parts[0])*int(parts[1])==SIZE and int(parts[2])==INODES and parts[3]=='tmpfs'}
+
+
+def failure_observations(unit,process,capture):
+    out,err=capture.snapshot()
+    result=guest['launch_failure'](process,out,err)
+    result['output_limit_exceeded']=capture.overflow.is_set()
+    result['service_exit']=guest['service_exit'](unit)
+    match=re.fullmatch(rb'workspace-canary-fail:([1-9][0-9]{0,2})\n',out)
+    if match:
+        result['canary_check']=int(match.group(1))
+    return result
 
 
 def observe(root,unit,process,capture,controls,descendant=False):
@@ -133,7 +148,7 @@ def exercise(work,receipt):
     command(['/usr/bin/sudo','-n','/usr/bin/install','-m','0555','-o','root','-g','root',str(program),str(root/'canary')])
     inp=work/'input';inp.write_bytes(b'synthetic input\n')
     command(['/usr/bin/sudo','-n','/usr/bin/install','-m','0666','-o','root','-g','root',str(inp),str(root/'input')])
-    for name in ('dev','proc','sys','tmp','run','work'):
+    for name in ('dev','proc','sys','tmp','var','var/tmp','run','work'):
         command(['/usr/bin/sudo','-n','/usr/bin/install','-d','-m','0777' if name=='tmp' else '0755','-o','root','-g','root',str(root/name)])
     command(['/usr/bin/sudo','-n','/usr/bin/chown','root:root',str(root)])
     for mode in ('normal','overflow','timeout'):
@@ -156,12 +171,16 @@ def exercise(work,receipt):
                     else:
                         require(p.returncode!=0 and 2<=time.monotonic()-start<10 and b'timeout' in err.lower(),'workspace timeout not demonstrated')
                         controls['runtime_limit']=True
+            except (ValueError,OSError,subprocess.SubprocessError):
+                receipt['diagnostic']=failure_observations(unit,p,capture)
+                receipt['diagnostic']['trial']=mode
+                raise
             finally:
                 guest['stop'](unit,p)
                 for t in capture.threads:t.join(timeout=3)
                 require(not any(t.is_alive() for t in capture.threads),'forwarder teardown not observed')
                 controls['teardown']=True
-    require(marker.read_bytes()==b'synthetic host marker\n' and (root/'input').read_bytes()==b'synthetic input\n' and not list((root/'work').iterdir()) and not (root/'tmp/forbidden').exists(),'synthetic host or root changed')
+    require(marker.read_bytes()==b'synthetic host marker\n' and (root/'input').read_bytes()==b'synthetic input\n' and not list((root/'work').iterdir()) and not (root/'tmp/forbidden').exists() and not (root/'var/tmp/forbidden').exists(),'synthetic host or root changed')
     receipt['unchanged_inputs']=True
 
 
