@@ -163,6 +163,10 @@ APT::Install-Suggests "false";
 APT::Get::AllowUnauthenticated "false";
 Acquire::AllowInsecureRepositories "false";
 Acquire::AllowDowngradeToInsecureRepositories "false";
+Acquire::https::Verify-Peer "true";
+Acquire::https::Verify-Host "true";
+Acquire::https::Timeout "30";
+Acquire::Retries "1";
 ''')
     return config,binaries
 
@@ -251,7 +255,7 @@ def resolve(config,requested,spec,binaries,arch):
     return bind_binaries(parse_plan(result.stdout.decode('utf-8'),spec),spec,binaries,arch,requested)
 
 
-def plan(indexes,output,context):
+def plan(indexes,output,context, *, after_plan=None):
     require(not output.exists(),'output already exists')
     with tempfile.TemporaryDirectory(prefix='native-plan-') as temp:
         work = Path(temp); verified = work/'verified'; verified.mkdir(mode=0o700)
@@ -266,9 +270,11 @@ def plan(indexes,output,context):
                   'index_receipt_sha256':receipt_hash,'lock_sha256':I['sha'](N['LOCK'].read_bytes()),
                   'solver':{'version':subprocess.check_output([str(APT),'--version'],text=True,timeout=5).splitlines()[0],
                             'sha256':solver_hash},'architectures':{}}
+        configs = {}
         for arch in I['ARCHES']:
             state = work/arch; state.mkdir()
             config,binaries = prepare_apt(spec,verified,state,arch)
+            configs[arch] = config
             profiles = {}
             for profile in ('build','recipient'):
                 requested = roots(binaries['trixie'],arch,profile)
@@ -281,6 +287,8 @@ def plan(indexes,output,context):
         require(len(raw) <= 4*MAX_PLAN,'package plan receipt exceeds limit')
         with output.open('xb') as out:
             out.write(raw)
+        if after_plan is not None:
+            after_plan(result, raw, configs)
     return result
 
 

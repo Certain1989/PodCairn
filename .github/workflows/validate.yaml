@@ -246,6 +246,7 @@ jobs:
           python3 -B tools/test-debian-inputs.py
           python3 -B tools/test-debian-native-indexes.py
           python3 -B tools/test-debian-native-plan.py
+          python3 -B tools/test-debian-native-packages.py
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-runtime-layer.py
@@ -272,7 +273,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
@@ -303,6 +304,28 @@ jobs:
           path: ${{ runner.temp }}/native-plan.json
           if-no-files-found: error
           retention-days: 7
+      - name: Acquire the exact planned Debian archives without installation
+        id: native-packages
+        if: ${{ !cancelled() && steps.native-plan.outcome == 'success' }}
+        timeout-minutes: 12
+        continue-on-error: true
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-packages.py; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/debian-native-packages.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
+            "$RUNNER_TEMP/native-packages" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.native-packages.outputs.requested == 'true' && steps.native-packages.outcome == 'success' }}
+        with:
+          name: native-package-acquisition-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-packages/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
