@@ -260,6 +260,7 @@ jobs:
           python3 -B tools/test-outer-boundary-preflight.py
           python3 -B tools/test-outer-boundary-canary.py
           python3 -B tools/test-outer-boundary-guest.py
+          python3 -B tools/test-outer-boundary-workspace.py
           python3 -B tools/test-debian-kernel-evidence.py
       # Read-only acquisition of pinned public index bytes, even though
       # construction remains explicitly unadmitted. No package is executed.
@@ -1278,6 +1279,28 @@ jobs:
         with:
           name: runtime-role-inventory-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-role-inventory.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Observe bounded synthetic native workspace
+        id: native-workspace
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/outer-boundary-workspace.py; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/outer-boundary-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-workspace.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.native-workspace.outputs.requested == 'true' }}
+        with:
+          name: native-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-workspace.json
           if-no-files-found: error
           retention-days: 7
       # The construction path is not yet admitted. No event may bypass this
