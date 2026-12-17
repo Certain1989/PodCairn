@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import platform
+import shutil
+import runpy
 import struct
 import subprocess
 import sys
@@ -249,7 +251,105 @@ def inventory(archive, arch):
     return found
 
 
-def probe(arch, out):
+# Inspect only the proposed native executor set. None of these inputs may
+# execute in this experiment, even if the Go advisory scan is clean.
+EXECUTOR_MEMBERS = {'buildctl', 'buildkitd'}
+
+
+def stage_executor(archive, members, runtime, work, arch):
+    selected = work / 'executor'
+    selected.mkdir(mode=0o700)
+    with tarfile.open(archive, 'r:gz') as package:
+        for name in sorted(EXECUTOR_MEMBERS):
+            member = package.getmember('bin/' + name)
+            require(member.isfile() and member.size == members[name]['size'], 'executor member mismatch')
+            target = selected / name
+            with target.open('xb') as output:
+                shutil.copyfileobj(package.extractfile(member), output)
+            checked(target, members[name]['sha256'], 256 * 2**20)
+    shutil.copyfile(runtime, selected / 'runc')
+    checked(selected / 'runc', RUNC_PINS[arch][0], 32 * 2**20)
+    require({p.name for p in selected.iterdir()} == EXECUTOR_MEMBERS | {'runc'}, 'unexpected executor set')
+    for binary in selected.iterdir():
+        binary.chmod(0o400)
+    return selected
+
+
+def inspect_executor(archive, members, sbom, work, out, env, arch, go, scanner):
+    selected = stage_executor(archive, members, work / 'runtime', work, arch)
+    db = runpy.run_path(str(Path(__file__).with_name('go-vulndb.py')))
+    # The scanner is built using the existing authenticated Go module route.
+    scanner_info = decode(command([str(go), 'version', '-m', '-json', str(scanner)], 'scanner identity', env))
+    require(scanner_info['Path'] == 'golang.org/x/vuln/cmd/govulncheck' and
+            scanner_info['Main']['Version'] == db['SCANNER'], 'unexpected Go scanner')
+    env = {**env, 'PATH': str(go.parent) + ':' + env['PATH'], 'GOTOOLCHAIN': 'local',
+           'GOPROXY': 'off', 'GOSUMDB': 'sum.golang.org'}
+    db_root = work / 'go-db'
+    db['fetch'](db_root)
+    db_receipt = db['verify'](db_root)
+    report = {'architecture': arch, 'go_db': db_receipt, 'scanner': db['SCANNER'],
+              'scanner_sha256': digest(scanner), 'execution': 'not_run', 'admission': 'not_qualified',
+              'excluded_archive_members': sorted(set(members) - EXECUTOR_MEMBERS), 'binaries': {}}
+    spdx = sbom['predicate']
+    failures = []
+    for binary in sorted(selected.iterdir()):
+        name = binary.name
+        expected = RUNC_PINS[arch][0] if name == 'runc' else members[name]['sha256']
+        try:
+            info = decode(command([str(go), 'version', '-m', '-json', str(binary)], 'binary Go metadata', env))
+            settings = {row['Key']: row['Value'] for row in info.get('Settings', [])}
+            require(settings.get('GOARCH') == arch and settings.get('GOOS') == 'linux', 'unexpected Go build target')
+            modules = sorted({(x['Path'], x['Version']) for x in [info['Main'], *info.get('Deps', [])]
+                              if x.get('Path') and x.get('Version')})
+            # Keep replacement identities, not arbitrary build flags or paths.
+            replacements = [{'module': x['Path'], 'version': x['Version'],
+                             'replacement': x['Replace']} for x in info.get('Deps', []) if x.get('Replace')]
+            require(not any(not x['replacement'].get('Version') for x in replacements), 'unversioned module replacement')
+            headers = command(['readelf', '-W', '-l', '-d', '-S', str(binary)], 'ELF inspection', env).decode('utf-8')
+            elf_summary = [line.strip() for line in headers.splitlines() if any(token in line for token in
+                           ('INTERP', 'Requesting program interpreter', 'NEEDED', 'RPATH', 'RUNPATH', '.dep-v0'))]
+            entry = {'sha256': expected, 'go_version': info['GoVersion'], 'package': info['Path'],
+                     'modules': modules, 'replacements': replacements, 'elf_dependencies': elf_summary}
+            if name in EXECUTOR_MEMBERS:
+                files = [f for f in spdx['files'] if f['fileName'] == name]
+                require(len(files) == 1 and {'algorithm': 'SHA256', 'checksumValue': expected} in files[0]['checksums'],
+                        'executor SPDX file identity mismatch')
+                reported = {(p['name'], p['versionInfo']) for p in spdx['packages']
+                            if p.get('sourceInfo') == 'acquired package info from go module information: /' + name
+                            and p.get('versionInfo')}
+                entry['spdx_module_difference'] = {'binary_only': sorted(set(modules) - reported),
+                                                   'spdx_only': sorted(reported - set(modules))}
+            report['binaries'][name] = entry
+            raw = command([str(scanner), '-json', '-mode=binary', '-db', (db_root / 'db').as_uri(), str(binary)],
+                          'binary Go advisory scan', env, timeout=360)
+            require(0 < len(raw) <= 64 * 2**20, 'empty or oversized Go advisory report')
+            # govulncheck emits a stream of JSON values, not a JSON array.
+            decoder = json.JSONDecoder(object_pairs_hook=unique)
+            stream = raw.decode('utf-8')
+            messages, offset = [], 0
+            while offset < len(stream):
+                while offset < len(stream) and stream[offset].isspace():
+                    offset += 1
+                if offset == len(stream):
+                    break
+                message, offset = decoder.raw_decode(stream, offset)
+                messages.append(message)
+            require(messages and 'config' in messages[0], 'missing scanner configuration')
+            require(all(set(m) <= {'config', 'progress', 'SBOM', 'sbom', 'osv', 'finding'} for m in messages),
+                    'unexpected scanner report message')
+            entry['go_findings'] = [m['finding'] for m in messages if 'finding' in m]
+            entry['go_advisories'] = sorted({m['osv']['id'] for m in messages if 'osv' in m})
+            checked(binary, expected, 256 * 2**20)
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+            failures.append({'binary': name, 'error': type(exc).__name__})
+        finally:
+            (out / 'executor-inspection.json').write_text(json.dumps({**report, 'failures': failures}, indent=2) + '\n')
+    require(db['verify'](db_root) == db_receipt and digest(scanner) == report['scanner_sha256'],
+            'scanner or database changed')
+    require(not failures, 'incomplete static executor inspection')
+
+
+def probe(arch, out, go=None, scanner=None):
     require(platform.machine() == {'amd64': 'x86_64', 'arm64': 'aarch64'}[arch], 'non-native runner')
     out.mkdir()
     pins = PINS[arch]
@@ -346,6 +446,8 @@ def probe(arch, out):
             'execution': 'not_run', 'admission': 'not_qualified'}, indent=2) + '\n')
         if runtime_error is not None:
             raise runtime_error
+        if go is not None:
+            inspect_executor(archive, members, decode(sbom_bytes), work, out, env, arch, go, scanner)
 
 
 class Tests(unittest.TestCase):
@@ -444,6 +546,13 @@ class Tests(unittest.TestCase):
             names = ['bin/' + n for n in REQUIRED]
             write(names)
             self.assertEqual(set(inventory(path, 'amd64')), REQUIRED)
+            from unittest.mock import patch
+            runtime = Path(name) / 'runtime'
+            runtime.write_bytes(header)
+            with patch.dict(RUNC_PINS, {'amd64': (digest(runtime), 'unused')}):
+                selected = stage_executor(path, inventory(path, 'amd64'), runtime, Path(name), 'amd64')
+                self.assertEqual({p.name for p in selected.iterdir()}, EXECUTOR_MEMBERS | {'runc'})
+                self.assertTrue(all(not p.stat().st_mode & 0o111 for p in selected.iterdir()))
             with self.assertRaisesRegex(ValueError, 'architecture'):
                 inventory(path, 'arm64')
             for bad in (names[:-1], names + ['../bad'], names + names[:1], names + ['bin/unexpected']):
@@ -457,8 +566,9 @@ if __name__ == '__main__':
         unittest.main(argv=[sys.argv[0]])
     else:
         try:
-            require(len(sys.argv) == 3 and sys.argv[1] in PINS, 'usage: buildkit-release-probe.py ARCH EVIDENCE')
-            probe(sys.argv[1], Path(sys.argv[2]))
+            require(len(sys.argv) in (3, 5) and sys.argv[1] in PINS,
+                    'usage: buildkit-release-probe.py ARCH EVIDENCE [GO SCANNER]')
+            probe(sys.argv[1], Path(sys.argv[2]), *[Path(x).resolve(strict=True) for x in sys.argv[3:]])
         except (ValueError, KeyError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
             print('Release acquisition failed:', str(exc) if type(exc) is ValueError and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__, file=sys.stderr)
             sys.exit(1)

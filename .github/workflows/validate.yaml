@@ -1140,8 +1140,12 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
       # These bounded input diagnostics cannot admit an application build.
-      - name: Verify native BuildKit release acquisition
+      - name: Inspect authenticated native executor components without execution
         id: buildkit-release-experiment
         if: github.event_name == 'pull_request'
         timeout-minutes: 30
@@ -1149,8 +1153,11 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          export GOBIN="$RUNNER_TEMP/executor-scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOPROXY=off python3 -B tools/check-go-scanner.py "$GOBIN/govulncheck"
           python3 -B tools/buildkit-release-probe.py --self-test
-          python3 -B tools/buildkit-release-probe.py "$ARCH" "$RUNNER_TEMP/buildkit-release-$ARCH"
+          python3 -B tools/buildkit-release-probe.py "$ARCH" "$RUNNER_TEMP/buildkit-release-$ARCH" "$(command -v go)" "$GOBIN/govulncheck"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.buildkit-release-experiment.outcome != 'skipped' && steps.buildkit-release-experiment.outcome != '' }}
         with:
@@ -1158,15 +1165,28 @@ jobs:
           path: ${{ runner.temp }}/buildkit-release-${{ matrix.arch }}/
           retention-days: 7
           if-no-files-found: warn
+      - name: Inspect exact vendor glibc and binutils evidence
+        id: fedora-source-review
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        timeout-minutes: 30
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/fedora-probe.py --self-test
+          python3 -B tools/fedora-probe.py --review-source "$ARCH" "$RUNNER_TEMP/fedora-source-review-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.fedora-source-review.outcome != 'skipped' && steps.fedora-source-review.outcome != '' }}
+        with:
+          name: fedora-source-review-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fedora-source-review-${{ matrix.arch }}/
+          retention-days: 7
+          if-no-files-found: warn
       - name: Refuse experimental application admission
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           echo 'Experimental builder inputs are not application qualification'
           exit 1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}

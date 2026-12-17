@@ -356,6 +356,49 @@ class LinkedReview(unittest.TestCase):
             digest({'sources': closure['sources'][1:]}, report)
 
 
+class GlibcDisputes(unittest.TestCase):
+    def test_exact_scopes_and_invalidation(self):
+        ids = security['GLIBC_DISPUTES']
+        tracker = {'glibc': {ident: issue('open', urgency='unimportant') for ident in ids}}
+        version = security['GLIBC_DISPUTE_VERSION']
+        groups = [{'source': 'glibc', 'version': version, 'id': ident,
+                   'vendor': {'status': 'unresolved'}, 'findings': [{'target': 'synthetic-tag', 'Status': 'affected'}]}
+                  for ident in ids]
+        identity = dict.fromkeys(('closure_sha256', 'files_sha256', 'construction_sha256', 'inputs_sha256'), 'a'*64)
+        link = dict.fromkeys(('link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'), 'b'*64)
+        review = {'format': 1, 'source': 'glibc', 'version': version,
+                  'advisories': {ident: {'record_sha256': security['canonical_digest'](record), 'reason': 'synthetic'}
+                                 for ident, record in tracker['glibc'].items()}, 'architectures': {}}
+        for arch in ('amd64', 'arm64'):
+            review['architectures'][arch] = {scope: {'identity': dict(identity if scope != 'linked' else link),
+                'groups': {g['id']: security['dispute_group_digest'](g) for g in groups
+                           if g['id'] in security['dispute_ids'](scope)}} for scope in ('native', 'go', 'linked')}
+        review['architectures']['arm64']['native']['identity']['files_sha256'] = 'c'*64
+        evaluate = security['review_glibc_disputes']
+        self.assertEqual(len(evaluate(review, identity, groups, tracker, 'amd64', 'native')), 3)
+        self.assertEqual(len(evaluate(review, link, groups, tracker, 'amd64', 'linked')), 4)
+        for actual, arch, role in [(None, 'amd64', 'go'), (identity, 'arm64', 'native'),
+                (dict(link, launcher_sha256='e'*64), 'amd64', 'linked'),
+                (dict(identity, closure_sha256='e'*64), 'amd64', 'go'),
+                (dict(identity, construction_sha256='e'*64), 'amd64', 'native')]:
+            self.assertEqual(evaluate(review, actual, groups, tracker, arch, role), [])
+        changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2019-1010022']['description'] = 'changed'
+        self.assertEqual(len(evaluate(review, identity, groups, changed, 'amd64', 'native')), 2)
+        changed = copy.deepcopy(groups)
+        changed[0]['findings'][0]['target'] = 'another-temporary-tag'
+        self.assertEqual(len(evaluate(review, identity, changed, tracker, 'amd64', 'native')), 3)
+        changed[0]['findings'][0]['Status'] = 'unknown'
+        self.assertEqual(len(evaluate(review, identity, changed, tracker, 'amd64', 'native')), 2)
+        changed[1]['version'] = '2.42'
+        self.assertEqual(len(evaluate(review, link, changed, tracker, 'amd64', 'linked')), 2)
+        changed = copy.deepcopy(review)
+        changed['architectures']['amd64']['go']['groups']['CVE-2019-1010023'] = 'a'*64
+        with self.assertRaisesRegex(ValueError, 'disposition evidence'):
+            evaluate(changed, identity, groups, tracker, 'amd64', 'go')
+        self.assertEqual(len(groups), 4)
+
+
 class ReviewEvidence(unittest.TestCase):
     def test_uapi_inventory_includes_files_links_and_missing_docs(self):
         image = 'sha256:' + 'a'*64

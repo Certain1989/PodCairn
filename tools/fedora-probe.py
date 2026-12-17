@@ -302,30 +302,44 @@ rpm2archive --nocompression "${packages[0]}" > source.tar
 '''
 
 
-def replay_binutils(arch, image_id, key, work, evidence):
-    root = work / 'binutils-replay'
+GLIBC_PIN = '48f85abda7b9cb5cae06a433ec3f31aa94831de5726d05792233d7bbb3eed4d5'
+REVIEW_SOURCE_PINS = {'glibc': GLIBC_PIN, 'binutils': BINUTILS_PIN}
+REVIEW_FILES = {
+    'glibc': ('sysdeps/x86_64/nptl/tls.h', 'sysdeps/aarch64/nptl/tls.h',
+              'sysdeps/generic/stackguard-macros.h', 'elf/ldd.bash.in', 'elf/dl-load.c',
+              'elf/dl-map-segments.h', 'nptl/allocatestack.c', 'nptl/nptl-stack.c',
+              'nptl/pthread_create.c', 'malloc/arena.c', 'malloc/malloc.c', 'SECURITY.md'),
+    'binutils': ('bfd/cache.c', 'bfd/libbfd.c', 'bfd/elf64-x86-64.c', 'bfd/elf-eh-frame.c',
+                 'ld/ldelf.c', 'bfd/elf.c', 'bfd/merge.c', 'bfd/elf-strtab.c',
+                 'bfd/elflink.c', 'bfd/elfxx-x86.c'),
+}
+
+def replay_binutils(arch, image_id, key, work, evidence, component='binutils', review=False):
+    require(component in REVIEW_SOURCE_PINS, 'unexpected source review component')
+    root = work / (component + '-replay')
     root.mkdir()
     shutil.copyfile(key, root / 'key.asc')
-    cidfile = work / 'binutils-replay.cid'
+    cidfile = work / (component + '-replay.cid')
+    script = BINUTILS_REPLAY if component == 'binutils' else BINUTILS_REPLAY.replace('binutils', 'glibc').replace('2.47-1.fc45', '2.44-3.fc45').replace('2.47 1.fc45', '2.44 3.fc45')
     try:
         run(['docker', 'run', '--rm', '-i', '--cidfile', str(cidfile), '--pull=never',
              '--platform=linux/' + arch, '--security-opt=no-new-privileges', '--entrypoint=/bin/bash',
              '--network=bridge', '--mount', f'type=bind,src={root},dst=/probe', image_id,
-             '-s', '--', BINUTILS_PIN], timeout=480, data=BINUTILS_REPLAY.encode())
+             '-s', '--', REVIEW_SOURCE_PINS[component]], timeout=480, data=script.encode())
         available = (root / 'available.txt').read_text().splitlines()
-        require(available and all(re.fullmatch(r'binutils-[0-9]+:[A-Za-z0-9_.+~-]+\.src [1-9][0-9]*', row)
+        require(available and all(re.fullmatch(component + r'-[0-9]+:[A-Za-z0-9_.+~-]+\.src [1-9][0-9]*', row)
                                   for row in available), 'invalid available source inventory')
         (evidence / 'available.txt').write_text('\n'.join(available) + '\n')
         files = root / 'source-files.tsv'
         require(files.stat().st_size <= 2**20, 'oversize source inventory')
         shutil.copyfile(files, evidence / 'source-files.tsv')
         try:
-            details = source_payload_evidence(root / 'source.tar', 'binutils')
+            details = source_payload_evidence(root / 'source.tar', component, review=review)
         except (ValueError, OSError, tarfile.TarError) as exc:
             # Report a fixed diagnostic reason without raw third-party data.
             (evidence / 'source-failure.txt').write_text((str(exc) if type(exc) is ValueError else type(exc).__name__) + '\n')
             raise
-        (evidence / 'source-evidence.json').write_text(json.dumps({**details, 'srpm_sha256': BINUTILS_PIN,
+        (evidence / 'source-evidence.json').write_text(json.dumps({**details, 'srpm_sha256': REVIEW_SOURCE_PINS[component],
             'architecture': arch, 'admission': 'not_qualified'}, indent=2) + '\n')
     finally:
         if cidfile.is_file():
@@ -338,9 +352,161 @@ def replay_binutils(arch, image_id, key, work, evidence):
         run(['sudo', 'chown', '-hR', str(work.stat().st_uid), str(root)])
 
 
-def source_payload_evidence(path, component):
+# Signed RPM identities retained from the exact earlier native closure.
+REVIEW_BINARY_PINS = {'amd64': {'binutils': ['binutils-2.47-1.fc45.x86_64.rpm',
+                        '9a3060e6686dd00a239a86e95140816968fa68a782cb385613dea620676c1dfb',
+                        6545927,
+                        'binutils-2.47-1.fc45.src.rpm'],
+           'glibc': ['glibc-2.44-3.fc45.x86_64.rpm',
+                     '3697d887f28f2b33099ca22b59191d9e6f630cc0fc8e784be7d68f9493e02162',
+                     2593026,
+                     'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-common': ['glibc-common-2.44-3.fc45.x86_64.rpm',
+                            'f3d37a4c3ca3f85fd474765b2e175222e03115f99fc8dbc44a542546756903f0',
+                            430544,
+                            'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-devel': ['glibc-devel-2.44-3.fc45.x86_64.rpm',
+                           'e716f8dbce9027cfca2ba49b84554d675a1b55c3415911333ef5f8a7f4544476',
+                           680565,
+                           'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-minimal-langpack': ['glibc-minimal-langpack-2.44-3.fc45.x86_64.rpm',
+                                      '0a3ab10125341e5cf192c24397bdbe1954d32b656da06d302f4b14a014022030',
+                                      131261,
+                                      'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-static': ['glibc-static-2.44-3.fc45.x86_64.rpm',
+                            '441078d96328c10ccbb3e6aa23a5d39eeb8b594d058fcdc6b347f9c777f3b67a',
+                            7363276,
+                            'glibc-2.44-3.fc45.src.rpm']},
+ 'arm64': {'binutils': ['binutils-2.47-1.fc45.aarch64.rpm',
+                        'd9b83923ee78bc1f096aa1d97ba4b9ad23631e8312a4d1a945dc5321865d1419',
+                        6818470,
+                        'binutils-2.47-1.fc45.src.rpm'],
+           'glibc': ['glibc-2.44-3.fc45.aarch64.rpm',
+                     'a821c7ee6ca5f0f1a97d049a1e39fdc2342a5bb84bfbc2f3c157c8ad39f06356',
+                     2152559,
+                     'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-common': ['glibc-common-2.44-3.fc45.aarch64.rpm',
+                            'e6bb628a13cf933e5cbaa642e2d722d55786b86bca4dfd41c70e04fc23e3bfaa',
+                            415218,
+                            'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-devel': ['glibc-devel-2.44-3.fc45.aarch64.rpm',
+                           '08e5fcbfcdd603adfe6c48394bc595e5f82339bedfc0268d93f6fb124f734d3c',
+                           673372,
+                           'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-minimal-langpack': ['glibc-minimal-langpack-2.44-3.fc45.aarch64.rpm',
+                                      '9bf921d9f5c2d3c0b43cdcc1b439775f3e30b072fdf5aff638591b5e5cb13e43',
+                                      131229,
+                                      'glibc-2.44-3.fc45.src.rpm'],
+           'glibc-static': ['glibc-static-2.44-3.fc45.aarch64.rpm',
+                            '44e527e8e44df99e7b977ec95d61a96de2dfc4c83aa5e4cd2c36735a028175ae',
+                            6683449,
+                            'glibc-2.44-3.fc45.src.rpm']}}
+
+REVIEW_BINARY_SCRIPT = r'''set -euo pipefail
+export LC_ALL=C
+umask 022
+cd /probe
+. /etc/os-release
+[[ $ID == fedora && $VERSION_ID == 45 ]]
+mkdir repos signing packages
+keys=(--define '_keyring fs' --define '_keyringpath /probe/signing' --define '_pkgverify_level all')
+rpmkeys "${keys[@]}" --import /probe/key.asc
+for repo in fedora updates; do
+    case "$repo" in
+        fedora) path="releases/45/Everything/$1/os/" ;;
+        updates) path="updates/45/Everything/$1/" ;;
+    esac
+    printf '[%s]\nname=%s\nbaseurl=https://dl.fedoraproject.org/pub/fedora/linux/%s\nenabled=1\npkg_gpgcheck=1\ngpgkey=file:///probe/key.asc\nsslverify=1\nskip_if_unavailable=0\n'         "$repo" "$repo" "$path" > "repos/$repo.repo"
+done
+shift
+opts=(--releasever=45 --setopt=reposdir=/probe/repos --setopt=system_cachedir=/probe/cache
+      --setopt=keepcache=1 --setopt=skip_unavailable=0)
+dnf5 "${opts[@]}" --repo=fedora,updates download --destdir=/probe/packages "$@"
+'''
+
+
+def binary_review(arch, image_id, key, work, evidence):
+    root = work / 'binary-review'
+    root.mkdir()
+    shutil.copyfile(key, root / 'key.asc')
+    pins = REVIEW_BINARY_PINS[arch]
+    machine = PINS[arch][0]
+    specs = [name + '-0:' + row[0][len(name)+1:-4] for name, row in pins.items()]
+    # Download the exact RPMs; no package script or affected linker executes.
+    # Bind the scripts/triggers and ELF bytes to both vendor signatures and
+    # the previously observed exact installed package identities.
+    script = REVIEW_BINARY_SCRIPT + r'''
+for file in packages/*.rpm; do
+    rpmkeys "${keys[@]}" --checksig "$file"
+    rpm -qp --qf '%{NAME}\t%{SOURCERPM}\t%{ARCH}\n' "$file" > "$file.identity"
+    { rpm -qp --scripts "$file"; rpm -qp --triggers "$file"; rpm -qp --filetriggers "$file"; } > "$file.scripts"
+    if [[ $(rpm -qp --qf '%{NAME}' "$file") == binutils ]]; then
+        rpm2archive --nocompression "$file" > binutils.tar
+    fi
+done
+'''
+    cidfile = work / 'binary-review.cid'
+    try:
+        run(['docker', 'run', '--rm', '-i', '--cidfile', str(cidfile), '--pull=never',
+             '--platform=linux/' + arch, '--security-opt=no-new-privileges', '--entrypoint=/bin/bash',
+             '--network=bridge', '--mount', f'type=bind,src={root},dst=/probe', image_id,
+             '-s', '--', machine, *specs], timeout=480, data=script.encode())
+        packages = root / 'packages'
+        require({p.name for p in packages.glob('*.rpm')} == {r[0] for r in pins.values()}, 'unexpected review RPM set')
+        records = {}
+        for name, (filename, expected, size, source) in pins.items():
+            path = packages / filename
+            require(path.stat().st_size == size and file_hash(path) == expected, 'review RPM differs from prior closure')
+            require((packages / (filename + '.identity')).read_text().strip().split('\t') ==
+                    [name, source, machine], 'review RPM source or architecture mismatch')
+            scripts = (packages / (filename + '.scripts')).read_bytes()
+            require(len(scripts) <= 1024**2, 'oversize vendor script evidence')
+            records[name] = {'rpm_sha256': expected, 'source': source, 'script_sha256': sha(scripts),
+                             'script_bytes': len(scripts), 'loader_references': [
+                                 {'line': i, 'text': line} for i, line in enumerate(scripts.decode('utf-8').splitlines(), 1)
+                                 if re.search(r'\bldd\b|LD_TRACE_LOADED_OBJECTS|ld-linux|ldconfig', line)]}
+        # Inspect actual signed linker and library metadata without executing
+        # them. Missing stripped symbols do not establish affected-code absence.
+        targets = {'usr/bin/ld.bfd', 'usr/bin/as', 'usr/lib64/libbfd-2.47.20260726.so',
+                   'usr/lib64/libopcodes-2.47.20260726.so'}
+        functions = {'cache_bwrite', 'bfd_putl64', 'elf_x86_64_relocate_section', '_bfd_elf_write_section_eh_frame',
+                     'elf_orphan_compatible', 'bfd_elf_set_group_contents', '_bfd_write_merged_section',
+                     '_bfd_elf_strtab_delref', '_bfd_elf_eh_frame_section_offset', 'elf_link_add_object_symbols',
+                     'elf_x86_64_common_section_index', 'elf_x86_allocate_dynrelocs'}
+        found = {}
+        with tarfile.open(root / 'binutils.tar', 'r:*') as archive:
+            for member in archive:
+                path = PurePosixPath(member.name)
+                name = str(path)
+                if name not in targets:
+                    continue
+                require(member.isfile() and name not in found and 64 <= member.size <= 64 * 2**20,
+                        'invalid linker evidence member')
+                binary = work / ('elf-' + path.name)
+                with binary.open('xb') as output:
+                    shutil.copyfileobj(archive.extractfile(member), output)
+                binary.chmod(0o400)
+                elf = run(['readelf', '-W', '-h', '-d', '-s', str(binary)], capture=True).decode('utf-8')
+                found[name] = {'sha256': file_hash(binary), 'machine': [l.strip() for l in elf.splitlines() if 'Machine:' in l],
+                               'dynamic_dependencies': [l.strip() for l in elf.splitlines() if '(NEEDED)' in l],
+                               'visible_symbols': sorted({line.split()[-1].split('@')[0] for line in elf.splitlines()
+                                                           if line.split() and line.split()[-1].split('@')[0] in functions})}
+        require(set(found) == targets, 'incomplete signed linker file inventory')
+        (evidence / 'binary-review.json').write_text(json.dumps({'architecture': arch, 'packages': records,
+              'binutils_files': found, 'execution': 'not_run', 'admission': 'not_qualified'}, indent=2) + '\n')
+    finally:
+        if cidfile.is_file():
+            cid = cidfile.read_text().strip()
+            require(re.fullmatch(r'[a-f0-9]{64}', cid), 'invalid owned container ID')
+            subprocess.run(['docker', 'rm', '-f', cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        run(['sudo', 'chown', '-hR', str(work.stat().st_uid), str(root)])
+
+
+def source_payload_evidence(path, component, *, review=False):
     wanted = {'glibc': ('localedata/charmaps/CP1255', 'localedata/charmaps/CP1258'),
               'binutils': ('bfd/cache.c', 'ld/ldelf.c', 'bfd/elf-eh-frame.c')}[component]
+    if review:
+        wanted = REVIEW_FILES[component]
     result = {'component': component, 'payloads': [], 'source_files': {}, 'patch_references': []}
     # Different source archives in one SRPM can contain the same logical
     # filename (for example the separate gold and BFD trees). Collect
@@ -364,7 +530,7 @@ def source_payload_evidence(path, component):
             require(total <= LIMIT, 'oversize source payload')
             data = archive.extractfile(member).read()
             result['payloads'].append({'name': str(name), 'sha256': sha(data), 'size': len(data)})
-            if component == 'binutils' and name.name.endswith('.spec'):
+            if (component == 'binutils' or review) and name.name.endswith('.spec'):
                 require('spec' not in result and 0 < len(data) <= 1024**2, 'invalid or ambiguous source spec')
                 lines = data.decode('utf-8').splitlines()
                 # Preserve the declarations and relevant section boundaries
@@ -405,7 +571,7 @@ def source_payload_evidence(path, component):
                             require(target not in result['source_files'], 'ambiguous selected source file across archives')
                         raw = source.extractfile(item).read()
                         record = {'archive': str(name), 'path': item.name, 'sha256': sha(raw)}
-                        if component == 'glibc':
+                        if component == 'glibc' and not review:
                             record['mb_cur_max'] = re.findall(rb'^\s*<mb_cur_max>\s+([0-9]+)', raw, re.M)
                             record['mb_cur_max'] = [int(x) for x in record['mb_cur_max']]
                         if component == 'binutils':
@@ -416,6 +582,9 @@ def source_payload_evidence(path, component):
         require('spec' in result and all(candidates.values()), 'source spec or candidate files missing')
     else:
         require(set(result['source_files']) == set(wanted), 'selected source files missing')
+    if review:
+        require('spec' in result, 'missing source review spec')
+        result['preparation'] = 'unexpanded-vendor-recipe; applied patch proof not established'
     return result
 
 
@@ -531,7 +700,7 @@ class Scanner:
         return curl_control(result)
 
 
-def probe(arch, evidence, *, binutils_only=False):
+def probe(arch, evidence, *, binutils_only=False, review_only=False):
     machine, pin, go_pin = PINS[arch]
     require(platform.machine() == machine, 'non-native runner')
     evidence.mkdir()
@@ -565,12 +734,12 @@ def probe(arch, evidence, *, binutils_only=False):
                 require(total <= LIMIT, 'OCI transport archive too large')
                 output.write(chunk)
         ident = archive_identity(work / 'image.tar', arch)
-        if not binutils_only:
+        if not (binutils_only or review_only):
             fetch(prefix + image, work / 'refetch.tar.xz', 128 * 2**20)
             require(file_hash(work / 'refetch.tar.xz') == pin, 'historical image refetch mismatch')
         (evidence / 'base.json').write_text(json.dumps({**ident, 'archive': image, 'archive_sha256': pin,
             'key_fingerprint': KEY, 'signed_checksum_sha256': file_hash(work / checksum),
-            'historical_refetch': not binutils_only, 'bytes': (work / image).stat().st_size}, indent=2) + '\n')
+            'historical_refetch': not (binutils_only or review_only), 'bytes': (work / image).stat().st_size}, indent=2) + '\n')
         run(['bash', 'tools/install-skopeo.sh'], timeout=300)
         # Skopeo's Docker daemon transport uses the exact verified config and
         # uncompressed layer identities; no registry retrieval is involved.
@@ -582,6 +751,22 @@ def probe(arch, evidence, *, binutils_only=False):
             local = json.loads(run(['docker', 'image', 'inspect', tag], capture=True))[0]
             require(local['Id'] == ident['config'] and local['Os'] == 'linux' and local['Architecture'] == arch
                     and local['RootFS']['Layers'] == ident['diff_ids'], 'local image identity mismatch')
+            if review_only:
+                failures = []
+                for component in REVIEW_SOURCE_PINS:
+                    target = evidence / component
+                    target.mkdir()
+                    try:
+                        replay_binutils(arch, ident['config'], key, work, target, component=component, review=True)
+                    except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+                        failures.append(component + ': ' + type(exc).__name__)
+                try:
+                    binary_review(arch, ident['config'], key, work, evidence)
+                except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+                    failures.append('binary-review: ' + type(exc).__name__)
+                (evidence / 'review-status.json').write_text(json.dumps({'failures': failures, 'admission': 'not_qualified'}, indent=2) + '\n')
+                require(not failures, 'incomplete targeted source review')
+                return
             if binutils_only:
                 replay_binutils(arch, ident['config'], key, work, evidence)
                 return
@@ -746,6 +931,31 @@ class Controls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     source_payload_evidence(path, 'binutils')
 
+    def test_targeted_source_review(self):
+        def make_tar(files):
+            target = io.BytesIO()
+            with tarfile.open(fileobj=target, mode='w') as archive:
+                for name, raw in files.items():
+                    item = tarfile.TarInfo(name)
+                    item.size = len(raw)
+                    archive.addfile(item, io.BytesIO(raw))
+            return target.getvalue()
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'source.tar'
+            spec = b'Source0: source.tar\nPatch0: sample.patch\n%prep\n%autosetup\n%build\nmake\n%install\n'
+            payload = {f'glibc/{file}': b'synthetic' for file in REVIEW_FILES['glibc']}
+            path.write_bytes(make_tar({'source.tar': make_tar(payload), 'glibc.spec': spec,
+                                       'sample.patch': b'elf/ldd.bash.in'}))
+            observed = source_payload_evidence(path, 'glibc', review=True)
+            self.assertEqual(set(observed['source_files']), set(REVIEW_FILES['glibc']))
+            self.assertEqual(observed['patch_references'], [{'patch': 'sample.patch', 'file': 'elf/ldd.bash.in'}])
+            self.assertIn('not established', observed['preparation'])
+            self.assertEqual(observed['spec']['sha256'], sha(spec))
+            del payload['glibc/elf/ldd.bash.in']
+            path.write_bytes(make_tar({'source.tar': make_tar(payload), 'glibc.spec': spec}))
+            with self.assertRaisesRegex(ValueError, 'selected source files missing'):
+                source_payload_evidence(path, 'glibc', review=True)
+
     def test_source_plan(self):
         helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
         with tempfile.TemporaryDirectory() as name:
@@ -866,7 +1076,8 @@ if __name__ == '__main__':
     else:
         args = sys.argv[1:]
         binutils_only = args[:1] == ['--binutils-replay']
-        if binutils_only:
+        review_only = args[:1] == ['--review-source']
+        if binutils_only or review_only:
             args = args[1:]
-        require(len(args) == 2 and args[0] in PINS, 'usage: fedora-probe.py [--binutils-replay] ARCH EVIDENCE')
-        probe(args[0], Path(args[1]), binutils_only=binutils_only)
+        require(len(args) == 2 and args[0] in PINS, 'usage: fedora-probe.py [--binutils-replay|--review-source] ARCH EVIDENCE')
+        probe(args[0], Path(args[1]), binutils_only=binutils_only, review_only=review_only)

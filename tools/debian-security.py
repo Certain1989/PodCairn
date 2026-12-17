@@ -28,6 +28,7 @@ LIMIT = 256 * 1024 * 1024
 CLOSURE_LIMIT = 4 * 1024 * 1024
 VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
+GLIBC_DISPUTE_REVIEW = Path(__file__).with_name('debian-glibc-review.json')
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -624,6 +625,103 @@ def review_builder_locale(review, actual, groups, tracker, arch, role):
              'evidence': actual}]
 
 
+
+# These are distinct from source fixes and affected-code absence. Only the
+# specific historical glibc records and independently examined scopes qualify;
+# in particular, a builder's use of the dynamic loader is not covered.
+GLIBC_DISPUTES = {
+    'CVE-2019-1010022': 'upstream-hardening',
+    'CVE-2019-1010023': 'constrained-loader-input',
+    'CVE-2019-1010024': 'upstream-hardening',
+    'CVE-2019-1010025': 'upstream-hardening',
+}
+GLIBC_DISPUTE_VERSION = '2.41-12+deb13u6'
+
+
+def dispute_ids(scope):
+    require(scope in ('native', 'go', 'linked'), 'invalid glibc disposition scope')
+    return {ident for ident, kind in GLIBC_DISPUTES.items()
+            if scope == 'linked' or kind != 'constrained-loader-input'}
+
+
+def dispute_group_digest(group):
+    # The scanner's ephemeral image tag is already checked against the exact
+    # current scan and image. Every other finding field is identity evidence.
+    return canonical_digest({**group, 'findings': sorted(
+        ({k: v for k, v in row.items() if k != 'target'} for row in group['findings']),
+        key=canonical_digest)})
+
+
+def builder_dispute_identity(files, closure, arch, role, image_id, root):
+    if files is None:
+        return None
+    actual = builder_locale_identity(files, closure, arch, role, image_id, root, GLIBC_DISPUTE_VERSION)
+    if actual is None:
+        return None
+    return {'closure_sha256': sha(closure),
+            'files_sha256': canonical_digest({k: v for k, v in files.items() if k != 'image_id'}),
+            'construction_sha256': canonical_digest(actual),
+            'inputs_sha256': sha(read(root / 'tools/debian-inputs.json', CLOSURE_LIMIT))}
+
+
+def linked_dispute_identity(evidence, runtime, root):
+    if runtime is None:
+        return None
+    # The complete actual runtime export has already been checked against the
+    # actual application and decoder. Bind both, the entrypoint recipe and the
+    # fixed launcher. In particular, do not generalize the ldd disposition to
+    # a service that inspects arbitrary ELF executables or a new scratch layout.
+    return {'link_sha256': canonical_digest(evidence),
+            'runtime_sha256': canonical_digest(runtime['entries']),
+            'launcher_sha256': sha(read(root / 'pkg/podcairn/decoder_cli.go', 1024 * 1024)),
+            'recipe_sha256': sha(read(root / 'Dockerfile', 1024 * 1024))}
+
+
+def review_glibc_disputes(review, actual, groups, tracker, arch, scope):
+    """Apply reviewed, individual non-fix dispositions only to exact evidence."""
+    is_digest = lambda x: type(x) is str and re.fullmatch(r'[a-f0-9]{64}', x)
+    require(type(review) is dict and set(review) == {'format', 'source', 'version', 'advisories', 'architectures'} and
+            type(review['format']) is int and review['format'] == 1 and review['source'] == 'glibc' and
+            review['version'] == GLIBC_DISPUTE_VERSION and set(review['advisories']) == set(GLIBC_DISPUTES) and
+            set(review['architectures']) == {'amd64', 'arm64'}, 'invalid glibc disposition schema')
+    for ident, item in review['advisories'].items():
+        require(type(item) is dict and set(item) == {'record_sha256', 'reason'} and is_digest(item['record_sha256']) and
+                type(item['reason']) is str and 0 < len(item['reason']) <= 2048, 'invalid glibc disposition advisory')
+    for scopes in review['architectures'].values():
+        require(type(scopes) is dict and set(scopes) == {'native', 'go', 'linked'}, 'invalid glibc disposition roles')
+        for role, value in scopes.items():
+            keys = ({'link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'} if role == 'linked' else
+                    {'closure_sha256', 'files_sha256', 'construction_sha256', 'inputs_sha256'})
+            require(type(value) is dict and set(value) == {'identity', 'groups'} and
+                    type(value['identity']) is dict and set(value['identity']) == keys and
+                    all(is_digest(v) for v in value['identity'].values()) and
+                    type(value['groups']) is dict and set(value['groups']) == dispute_ids(role) and
+                    all(is_digest(v) for v in value['groups'].values()), 'invalid glibc disposition evidence')
+    require(arch in review['architectures'], 'invalid glibc disposition architecture')
+    selected = review['architectures'][arch][scope]
+    if actual != selected['identity']:
+        return []
+    result = []
+    seen = set()
+    for group in groups:
+        key = (group['source'], group['version'], group['id'])
+        if key[:2] != ('glibc', GLIBC_DISPUTE_VERSION) or key[2] not in dispute_ids(scope):
+            continue
+        ident = key[2]
+        require(ident not in seen, 'duplicate glibc disposition group')
+        seen.add(ident)
+        advisory = review['advisories'][ident]
+        current = tracker.get('glibc', {}).get(ident, {})
+        if (group['vendor'] is not None and group['vendor'].get('status') == 'unresolved' and
+                current.get('releases', {}).get(SUITE, {}).get('status') == 'open' and
+                canonical_digest(current) == advisory['record_sha256'] and
+                dispute_group_digest(group) == selected['groups'][ident]):
+            result.append({'source': key[0], 'version': key[1], 'id': ident,
+                           'status': GLIBC_DISPUTES[ident], 'reason': advisory['reason'],
+                           'record_sha256': advisory['record_sha256'], 'evidence': actual})
+    return result
+
+
 # Review inputs for the exact distributed static executable. A reviewed code
 # absence is not a vendor fix and never resolves a builder finding. Refresh the
 # individual review whenever source, configuration, executable, linker map or
@@ -745,7 +843,22 @@ def actual_linked_review(export, closure, linked, linked_report, tracker, runtim
     if runtime_inventory_result is not None:
         runtime_locale = runtime_locale_evidence(runtime_inventory_result,
                                                 root.parent / 'pkg/podcairn/decoder_cli.go')
-    return assess_linked_review(review, evidence, linked_report, tracker, runtime_locale)
+    result = assess_linked_review(review, evidence, linked_report, tracker, runtime_locale)
+    if GLIBC_DISPUTE_REVIEW.exists():
+        groups = [{'source': component['source'], 'version': component['version'], 'id': issue['id'],
+                   'vendor': issue, 'findings': []} for component in linked_report['components']
+                  for issue in component['issues'] if issue['status'] == 'unresolved']
+        reviewed = review_glibc_disputes(decode(read(GLIBC_DISPUTE_REVIEW, 64 * 1024)),
+                  linked_dispute_identity(evidence, runtime_inventory_result, root.parent),
+                  groups, tracker, arch, 'linked')
+        matches = {(row['source'], row['version'], row['id']): row for row in reviewed}
+        for item in result['issues']:
+            match = matches.get((item['source'], item['version'], item['id']))
+            if match is not None:
+                require(item['status'] == 'unresolved', 'overlapping linked glibc dispositions')
+                item.update(match)
+        result['unresolved'] = sum(row['status'] == 'unresolved' for row in result['issues'])
+    return result
 
 
 def gate(directory, tracker_directory, arch, linked_path, native_export=None,
@@ -806,8 +919,19 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
                            'closure_sha256': sha(closure), 'image_id': scan['image_id'],
                            'matched': locale}, out, sort_keys=True)
                 out.write('\n')
-        matched = {(row['source'], row['version'], row['id']) for row in historical + locale}
-        require(len(matched) == len(historical) + len(locale), 'overlapping builder dispositions')
+        disputes = []
+        if GLIBC_DISPUTE_REVIEW.exists() and (directory / f'{role}-files.json').exists():
+            files = decode(read(directory / f'{role}-files.json', 16 * 1024 * 1024))
+            actual = builder_dispute_identity(files, closure, arch, role, scan['image_id'], Path(__file__).resolve().parent.parent)
+            disputes = review_glibc_disputes(decode(read(GLIBC_DISPUTE_REVIEW, 64 * 1024)),
+                       actual, grouped, tracker, arch, role)
+            with (directory / f'{role}-glibc-review.json').open('x') as out:
+                json.dump({'architecture': arch, 'role': role, 'tracker': record,
+                           'closure_sha256': sha(closure), 'image_id': scan['image_id'],
+                           'matched': disputes}, out, sort_keys=True)
+                out.write('\n')
+        matched = {(row['source'], row['version'], row['id']) for row in historical + locale + disputes}
+        require(len(matched) == len(historical) + len(locale) + len(disputes), 'overlapping builder dispositions')
         builder_unresolved += len(grouped) - len(matched)
         if role == 'native':
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
@@ -819,7 +943,7 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
                     json.dump(reviewed, out, sort_keys=True, indent=2)
                     out.write('\n')
                 unresolved = reviewed['unresolved']
-                print(f"Debian {arch}: {linked_result['unresolved'] - unresolved} exact linked affected-code absence reviews matched")
+                print(f"Debian {arch}: {linked_result['unresolved'] - unresolved} exact linked source dispositions matched")
     # Full source-package reports include code not installed in the builder
     # (e.g. Linux kernel code when only UAPI headers are present). They are
     # review inputs, not an assertion that all such code is installed.
