@@ -33,7 +33,7 @@ ROLES = {'bootstrap': ('mmdebstrap', 'debootstrap', 'apt-get', 'apt-cache', 'dpk
                      'docker-proxy', 'docker-init', 'ctr', 'iptables', 'ip6tables', 'nft',
                      'pigz', 'xz', 'modprobe', 'mount', 'umount')}
 RUNTIME_PACKAGES = ('libseccomp2', 'libc6', 'libcap2', 'libapparmor1', 'uidmap', 'fuse-overlayfs')
-GO_RUNTIME = frozenset(('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc', 'docker-proxy', 'ctr'))
+GO_RUNTIME = frozenset(('docker', 'dockerd', 'containerd', 'containerd-shim-runc-v2', 'runc', 'docker-proxy', 'ctr', 'skopeo'))
 VERSION = re.compile(r'[A-Za-z0-9.+:~_-]{1,128}\Z')
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9+.-]{0,127}(?::[a-z0-9-]{1,32})?\Z')
 MODULE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._~+/-]{0,255}\Z')
@@ -263,7 +263,7 @@ def library_directories(arch):
 
 
 def library_candidates(name, arch):
-    """Observe only fixed default-directory candidates, never run the loader.
+    """Observe fixed directory candidates, never run the loader.
 
     This is not a loader resolution algorithm: cache, hwcaps, environment,
     dlopen, alternate roots and actual service configuration require separate
@@ -271,6 +271,11 @@ def library_candidates(name, arch):
     """
     require(LIBRARY.fullmatch(name) and name not in ('.', '..'), 'invalid library name')
     dirs = library_directories(arch)
+    # systemd's private shared library is not a default loader-directory
+    # candidate. Include only its explicitly named vendor location as an
+    # observation; callers still must resolve RUNPATH and loader binding.
+    if re.fullmatch(r'libsystemd-shared-[0-9]{2,4}\.so', name):
+        dirs = (*dirs, Path('/usr/lib/systemd'))
     allowed = set(dirs)
     for directory in dirs:
         if directory.is_dir():
@@ -339,7 +344,8 @@ def static_dependencies(programs, arch):
         try:
             candidates = library_candidates(name, arch)
             libraries[name] = {'candidates': candidates}
-            if len(candidates) != 1 or any(c['package'] is None for c in candidates):
+            if (len(candidates) != 1 or any(c['package'] is None for c in candidates)
+                    or re.fullmatch(r'libsystemd-shared-[0-9]{2,4}\.so', name)):
                 incomplete = True
             for row in candidates:
                 pending.update(set(references(row)) - libraries.keys())
@@ -421,13 +427,18 @@ def provisioning_observations():
 
 def observe(name, arch, go):
     path = shutil.which(name, path=PATH)
+    if path is None and name == 'docker-init' and Path('/usr/libexec/docker/docker-init').is_file():
+        path = '/usr/libexec/docker/docker-init'
     if path is None:
         return {'status': 'absent'}
     target = Path(path).resolve(strict=True)
-    require(target.parent in (Path('/usr/bin'), Path('/usr/sbin'), Path('/bin'), Path('/sbin')),
+    allowed = (Path('/usr/bin'), Path('/usr/sbin'), Path('/bin'), Path('/sbin'))
+    if name == 'docker-init':
+        allowed += (Path('/usr/libexec/docker'),)
+    require(target.parent in allowed,
             'unexpected role executable location')
     info = target.stat()
-    result = {'status': 'observed', **hash_regular(target), 'package': system_package(target),
+    result = {'status': 'observed', **hash_regular(target), 'path': str(target), 'package': system_package(target),
               'root_owned': info.st_uid == 0, 'setuid': bool(info.st_mode & stat.S_ISUID),
               'setgid': bool(info.st_mode & stat.S_ISGID)}
     result['elf'] = None
@@ -524,6 +535,13 @@ def collect(arch, revision, tree, run, attempt, go):
                 for name, row in rows.items() if row['status'] == 'observed'}
     result['static_dependencies'] = static_dependencies(programs, arch)
     result['provisioning_observations'] = provisioning_observations()
+    profile = Path('/etc/apparmor.d/mmdebstrap')
+    try:
+        result['provisioning_observations']['vendor_profile'] = {
+            'status': 'observed', 'path': str(profile), **hash_regular(profile),
+            'package': system_package(profile), 'loaded': 'unverified'}
+    except (ValueError, OSError):
+        result['provisioning_observations']['vendor_profile'] = {'status': 'unavailable'}
     for service, binary in (('docker.service', 'dockerd'), ('containerd.service', 'containerd')):
         result['runtime_service_observations'][service] = service_identity(service, binary)
     return result

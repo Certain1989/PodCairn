@@ -253,6 +253,7 @@ jobs:
           python3 -B tools/test-runtime-oci.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-runtime-vendor-inputs.py
+          python3 -B tools/test-runtime-host-inputs.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
           python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory Admission.test_native_experimental_refusal_is_event_independent
@@ -1271,7 +1272,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/runtime-role-inventory.py; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
@@ -1280,6 +1281,28 @@ jobs:
         with:
           name: runtime-role-inventory-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime-role-inventory.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Observe authenticated host and bootstrap package inputs
+        id: runtime-host-inputs
+        if: ${{ !cancelled() && steps.runtime-role-inventory.outputs.requested == 'true' && steps.runtime-role-inventory.outcome == 'success' }}
+        timeout-minutes: 18
+        continue-on-error: true
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/runtime-host-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" \
+            "$RUNNER_TEMP/runtime-host-inputs.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.runtime-host-inputs.outputs.requested == 'true' }}
+        with:
+          name: runtime-host-inputs-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-host-inputs.json
           if-no-files-found: error
           retention-days: 7
       - name: Inspect signed vendor runtime package candidates

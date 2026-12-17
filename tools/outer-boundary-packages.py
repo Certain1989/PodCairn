@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import platform
 import re
+import resource
 import stat
 import subprocess
 import tempfile
@@ -36,8 +37,19 @@ def sha(path):
 
 
 def run(args, work, env, *, timeout=60):
-    return subprocess.run(args,cwd=work,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                          check=True,timeout=timeout).stdout.decode('utf-8',errors='strict')
+    # The per-file limit also applies to package/index downloads; the
+    # aggregate package size is checked separately against signed metadata.
+    maximum = 512 * 1024 * 1024
+    output_limit = 8 * 1024 * 1024
+    def limits():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        subprocess.run(args, cwd=work, env=env, stdout=stdout, stderr=stderr,
+                       check=True, timeout=timeout, preexec_fn=limits)
+        require(max(stdout.tell(), stderr.tell()) <= output_limit, 'oversize archive command output')
+        stdout.seek(0)
+        return stdout.read(output_limit).decode('utf-8', errors='strict')
 
 
 def signers(status):
@@ -49,7 +61,13 @@ def signers(status):
     return sorted(result)
 
 
-def package_metadata(data, package, version, arch, *, emulator_only=True):
+def archive_components(components):
+    require(tuple(components) in (('main',), ('main', 'universe')), 'unexpected Ubuntu archive components')
+    return '(?:' + '|'.join(components) + ')'
+
+
+def package_metadata(data, package, version, arch, *, emulator_only=True, components=('main',)):
+    component=archive_components(components)
     records=[]
     for paragraph in data.split('\n\n'):
         fields={}
@@ -64,7 +82,7 @@ def package_metadata(data, package, version, arch, *, emulator_only=True):
                 re.fullmatch(r'[a-f0-9]{64}',fields.get('SHA256','')) and
                 re.fullmatch(r'[1-9][0-9]{0,9}',fields.get('Size','')) and
                 0<int(fields['Size'])<=100*1024*1024 and
-                re.fullmatch(r'pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',fields['Filename']) and
+                re.fullmatch(r'pool/'+component+r'/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',fields['Filename']) and
                 (not emulator_only or fields['Filename'].startswith('pool/main/q/qemu/')),
                 'invalid authenticated package metadata')
         records.append({'package':package,'version':version,'architecture':fields['Architecture'],
@@ -85,7 +103,7 @@ def exact_candidate(package,work,env):
     return versions[0]
 
 
-def download_plan(plan, arch, requested, uri):
+def download_plan(plan, arch, requested, uri, *, components=('main',)):
     """APT --print-uris emits a download record for every selected archive.
 
     Use the destination filename (which retains epochs), not the mirror's
@@ -93,6 +111,7 @@ def download_plan(plan, arch, requested, uri):
     not the trust anchor: each record is checked against signed index metadata
     and every downloaded archive is independently verified by SHA256.
     """
+    component=archive_components(components)
     result = {}
     require(len(plan) <= 1024*1024, 'dependency plan exceeds bound')
     for line in plan.splitlines():
@@ -101,14 +120,14 @@ def download_plan(plan, arch, requested, uri):
         m = re.fullmatch(r"'([^'\s]+)' ([^\s]+) ([1-9][0-9]{0,9}) (?:[A-Za-z0-9-]+:[a-fA-F0-9]+)", line)
         require(m is not None, 'unrecognized package download plan record')
         remote, dest, size = m.groups()
-        require(remote.startswith(uri+'/pool/main/'), 'unexpected package download origin')
+        require(any(remote.startswith(uri+'/pool/'+c+'/') for c in components), 'unexpected package download origin')
         filename = unquote(dest, errors='strict')
         parts = re.fullmatch(r'([a-z0-9][a-z0-9+.-]{0,127})_([0-9][A-Za-z0-9.+:~\-]{0,127})_([a-z0-9]+)\.deb',filename)
         require(parts is not None, 'invalid selected package filename')
         name,version,actual_arch = parts.groups()
         require(actual_arch in (arch,'all') and name not in result, 'foreign or duplicate closure package')
         relative = unquote(remote[len(uri)+1:], errors='strict')
-        require(re.fullmatch(r'pool/main/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',relative),
+        require(re.fullmatch(r'pool/'+component+r'/[a-z0-9+.-]+/[a-z0-9+.-]+/[A-Za-z0-9_.+~%-]+\.deb',relative),
                 'invalid package download path')
         result[name] = {'version':version,'architecture':actual_arch,'size':int(size),'filename':relative}
     require(0<len(result)<=512 and all(result.get(name,{}).get('version')==version for name,version in requested.items()),
@@ -133,14 +152,15 @@ def guest_kernel_name(data,version):
     return names.pop()
 
 
-def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*1024):
+def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*1024,components=('main',),location=None):
     rows={name:package_metadata(run(['/usr/bin/apt-cache','show',name+'='+version],work,env),
-              name,version,arch,emulator_only=False) for name,version in sorted(selected.items())}
+              name,version,arch,emulator_only=False,components=components) for name,version in sorted(selected.items())}
     if plan is not None:
         require(set(plan)<=set(rows) and all(all(rows[name][key]==value for key,value in selected_row.items())
                 for name,selected_row in plan.items()), 'download plan differs from authenticated package metadata')
     require(sum(row['size'] for row in rows.values())<=maximum,'dependency closure exceeds acquisition bound')
-    location=work/'packages';location.mkdir()
+    location=work/'packages' if location is None else location
+    location.mkdir()
     run(['/usr/bin/apt-get','download',*(name+'='+version for name,version in sorted(selected.items()))],
         location,env,timeout=240)
     seen=set()
@@ -158,15 +178,16 @@ def authenticate_packages(selected,arch,work,env,*,plan=None,maximum=512*1024*10
     return list(rows.values())
 
 
-def collect(arch, work, evidence):
-    machine,uri,emulator=ARCHES[arch]
+def prepare_archive(arch, work, evidence, *, components=('main',)):
+    archive_components(components)
+    machine,uri,_=ARCHES[arch]
     require(platform.machine()==machine,'not the requested native architecture')
     # The existing trusted runner image supplies the Ubuntu archive keyring.
     require(Path(KEYRING).is_file() and not Path(KEYRING).is_symlink(),'archive keyring unavailable')
     lists=work/'lists'; lists.mkdir(); (lists/'partial').mkdir()
     cache=work/'cache'; cache.mkdir()
     sources=work/'ubuntu.sources'
-    sources.write_text(f'Types: deb\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: main\n'
+    sources.write_text(f"Types: deb\nURIs: {uri}\nSuites: noble noble-updates noble-security\nComponents: {' '.join(components)}\n"
                        f'Architectures: {arch}\nSigned-By: {KEYRING} '+ ' '.join(sorted(KEYS))+'\n')
     status_file=work/'empty-status';status_file.touch()
     config=work/'apt.conf'
@@ -203,6 +224,12 @@ Acquire::Languages "none";
         status=run(['/usr/bin/gpgv','--status-fd=1','--keyring',KEYRING,str(path)],work,env)
         releases[suite]={'sha256':sha(path),'signers':signers(status)}
     require(set(releases)=={'noble','noble-updates','noble-security'},'incomplete authenticated Ubuntu pockets')
+    return uri,env
+
+
+def collect(arch, work, evidence):
+    _,_,emulator=ARCHES[arch]
+    uri,env=prepare_archive(arch,work,evidence)
     requested={name:exact_candidate(name,work,env) for name in (emulator,'qemu-system-common','qemu-system-data')}
     plan=run(['/usr/bin/apt-get','-qq','--yes','--download-only','--print-uris','--no-install-recommends','install',
               *(name+'='+version for name,version in requested.items())],work,env,timeout=60)

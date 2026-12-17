@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Read-only authentication of observed Ubuntu role packages and bootstrap candidates.
+
+No installation, profile change, candidate execution or loader binding is
+performed. A signed package match is not security or containment admission.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import resource
+import runpy
+import subprocess
+import tarfile
+import tempfile
+
+HERE = Path(__file__).parent
+P = runpy.run_path(str(HERE / 'outer-boundary-packages.py'))
+R = runpy.run_path(str(HERE / 'runtime-role-inventory.py'))
+COMPONENTS = ('main', 'universe')
+MAX_TAR = 512 * 1024 * 1024
+VENDOR = {'docker-ce', 'docker-ce-cli', 'containerd.io'}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def source_identity(row):
+    parts = row['source'].split(' ', 1)
+    return parts[0], parts[1][1:-1] if len(parts) == 2 else row['version']
+
+
+def fixed_path(path, arch):
+    require(type(path) is str and path.startswith('/') and len(path) <= 256, 'invalid observed role path')
+    target = Path(path)
+    require(str(target) == path and '..' not in target.parts and '.' not in target.parts,
+            'invalid observed role path')
+    allowed = {*R['library_directories'](arch), Path('/usr/lib/systemd'), Path('/usr/bin'),
+               Path('/usr/sbin'), Path('/bin'), Path('/sbin'), Path('/usr/libexec/docker')}
+    require((target.parent in allowed and R['LIBRARY'].fullmatch(target.name)) or
+            path == '/etc/apparmor.d/mmdebstrap', 'unexpected observed role path')
+    return path
+
+
+def observed_packages(report, arch):
+    """Keep exact installed observations, including unavailable and vendor rows."""
+    roles = [row for rows in report['roles'].values() for row in rows.values()
+             if row.get('status') == 'observed']
+    roles += [row for record in report['static_dependencies']['libraries'].values()
+              for row in record.get('candidates', [])]
+    profile = report['provisioning_observations'].get('vendor_profile', {})
+    if profile.get('status') == 'observed':
+        roles.append(profile)
+    require(0 < len(roles) <= 256, 'invalid observed role count')
+    result, unresolved = {}, []
+    for row in roles:
+        path = fixed_path(row['path'], arch)
+        package = row.get('package')
+        require(re.fullmatch(r'[0-9a-f]{64}', row['sha256']) and type(row['size']) is int
+                and 0 < row['size'] <= R['MAX_BINARY'], 'invalid observed role bytes')
+        if package is None:
+            unresolved.append(path)
+            continue
+        require(set(package) == {'package', 'version', 'architecture', 'source', 'source_version'}
+                and R['PACKAGE'].fullmatch(package['package']) and R['PACKAGE'].fullmatch(package['source'])
+                and package['architecture'] in (arch, 'all') and all(R['VERSION'].fullmatch(package[k])
+                for k in ('version', 'source_version')), 'invalid installed package identity')
+        name, _, suffix = package['package'].partition(':')
+        require(not suffix or suffix == package['architecture'], 'foreign installed package identity')
+        identity = {**package, 'package': name}
+        record = result.setdefault(name, {'installed': identity, 'files': {}})
+        require(record['installed'] == identity, 'conflicting installed package identities')
+        file = {k: row[k] for k in ('size', 'sha256')}
+        require(path not in record['files'] or record['files'][path] == file, 'conflicting observed file bytes')
+        record['files'][path] = file
+    return result, sorted(set(unresolved))
+
+
+def archive_file_matches(stream, targets):
+    """Hash only fixed regular members; no extraction, symlink or path traversal."""
+    aliases = {}
+    for path in targets:
+        candidates = {path.lstrip('/')}
+        if path.startswith(('/usr/bin/', '/usr/sbin/', '/usr/lib/', '/usr/lib64/')):
+            candidates.add(path[5:])
+        elif path.startswith(('/bin/', '/sbin/', '/lib/', '/lib64/')):
+            candidates.add('usr'+path)
+        for candidate in candidates:
+            require(candidate not in aliases or aliases[candidate] == path, 'ambiguous observed path alias')
+            aliases[candidate] = path
+    seen = {}
+    with tarfile.open(fileobj=stream, mode='r:') as tar:
+        for count, member in enumerate(tar, 1):
+            require(count <= 100000, 'oversize package member count')
+            name = member.name.removeprefix('./')
+            if name not in aliases:
+                continue
+            path = aliases[name]
+            # Merged-/usr symlink aliases may exist; only regular member
+            # bytes qualify, and competing regular aliases are rejected.
+            if not member.isfile():
+                continue
+            require(path not in seen and 0 < member.size <= R['MAX_BINARY'], 'ambiguous or oversized package member')
+            with tar.extractfile(member) as raw:
+                seen[path] = {'size': member.size, 'sha256': hashlib.file_digest(raw, 'sha256').hexdigest()}
+    return {path: {'status': 'matches' if seen.get(path) == expected else
+                   'different' if path in seen else 'missing', 'archive_file': seen.get(path)}
+            for path, expected in sorted(targets.items())}
+
+
+def inspect_files(path, targets):
+    def limits():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_TAR, MAX_TAR))
+    with tempfile.TemporaryFile() as raw, tempfile.TemporaryFile() as err:
+        result = subprocess.run(['/usr/bin/dpkg-deb', '--fsys-tarfile', str(path)], stdout=raw, stderr=err,
+                                env=R['ENV'], timeout=60, preexec_fn=limits)
+        require(result.returncode == 0 and 0 < raw.tell() < MAX_TAR and err.tell() < 1024*1024,
+                'bounded package member inspection failed')
+        raw.seek(0)
+        return archive_file_matches(raw, targets)
+
+
+def collect(report, arch, work, evidence):
+    records, unresolved = observed_packages(report, arch)
+    evidence.update(installed=records, unowned_paths=unresolved, bootstrap={'status': 'not-run'},
+                    package_authentication='incomplete', loader_binding='unverified')
+    for name, row in records.items():
+        row['status'] = 'vendor-separate' if name in VENDOR else 'unavailable'
+    uri, env = P['prepare_archive'](arch, work, evidence, components=COMPONENTS)
+    selected = {}
+    for name, row in records.items():
+        if name in VENDOR:
+            continue
+        installed = row['installed']
+        try:
+            raw = P['run'](['/usr/bin/apt-cache', 'show', name+'='+installed['version']], work, env)
+            candidate = P['package_metadata'](raw, name, installed['version'], arch,
+                                              emulator_only=False, components=COMPONENTS)
+            require(candidate['architecture'] == installed['architecture'] and source_identity(candidate) ==
+                    (installed['source'], installed['source_version']), 'installed source identity differs')
+            row['signed_metadata'] = candidate
+            row['status'] = 'signed-metadata'
+            selected[name] = installed['version']
+        except (ValueError, OSError, subprocess.SubprocessError):
+            continue
+    try:
+        if selected:
+            location = work/'installed-packages'
+            acquired = P['authenticate_packages'](selected, arch, work, env, components=COMPONENTS, location=location)
+            paths = {P['run'](['/usr/bin/dpkg-deb', '-f', str(path), 'Package'], location, env).strip(): path
+                     for path in location.iterdir()}
+            for row in acquired:
+                name = row['package']; record = records[name]
+                record['archive'] = row
+                try:
+                    record['file_matches'] = inspect_files(paths[name], record['files'])
+                    record['status'] = ('authenticated-file-match' if all(x['status'] == 'matches' for x in
+                                         record['file_matches'].values()) else 'authenticated-file-mismatch')
+                except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError):
+                    record['status'] = 'authenticated-file-inspection-incomplete'
+    except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+        evidence['installed_acquisition_error'] = type(exc).__name__
+    # This is the explicitly selected bootstrap candidate, not an installed
+    # or executable root. Keep its independent empty-state solver closure.
+    boot = evidence['bootstrap']
+    requested = {name:P['exact_candidate'](name, work, env) for name in ('mmdebstrap', 'uidmap', 'apparmor')}
+    boot.update(status='resolved', requested=requested)
+    plan = P['run'](['/usr/bin/apt-get', '-qq', '--yes', '--download-only', '--print-uris', '--no-install-recommends',
+                     'install', *(name+'='+version for name, version in requested.items())], work, env, timeout=60)
+    rows = P['download_plan'](plan, arch, requested, uri, components=COMPONENTS)
+    boot.update(status='planned', plan=rows, solver_empty_installed_state=True)
+    boot['packages'] = P['authenticate_packages']({name: row['version'] for name, row in rows.items()}, arch, work, env,
+                                               plan=rows, components=COMPONENTS, location=work/'bootstrap-packages')
+    boot['status'] = 'authenticated-candidate-package-bytes'
+    evidence['package_authentication'] = 'observed-not-admitted'
+    evidence['installed_coverage'] = ('complete-observed-ubuntu-files' if not unresolved and
+        all(row['status'] in ('authenticated-file-match','vendor-separate') for row in records.values())
+        else 'incomplete')
+
+
+def decode_report(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate role report key')
+            result[key] = value
+        return result
+    require(0 < len(raw) <= 4*1024*1024, 'invalid role report size')
+    result = json.loads(raw, object_pairs_hook=unique)
+    require(type(result) is dict, 'invalid role report object')
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('arch', choices=R['ARCHES']); p.add_argument('revision'); p.add_argument('tree')
+    p.add_argument('run'); p.add_argument('attempt'); p.add_argument('role_report', type=Path)
+    p.add_argument('output', type=Path)
+    a = p.parse_args()
+    require(a.role_report.is_file() and not a.role_report.is_symlink() and a.role_report.stat().st_size <= 4*1024*1024,
+            'invalid role report')
+    raw = a.role_report.read_bytes()
+    report = decode_report(raw)
+    require(all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (a.revision, a.tree))
+            and all(re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in (a.run, a.attempt)),
+            'invalid run identity')
+    context = {'architecture':a.arch, 'revision':a.revision, 'tree':a.tree, 'run_id':a.run, 'run_attempt':a.attempt}
+    require(all(report.get(k)==v for k,v in context.items()) and report.get('kind')=='installed-role-observations'
+            and report.get('admission')=='not-qualified', 'mixed role report context')
+    evidence = {'format':1, 'kind':'host-input-observations', **context, 'admission':'not-qualified',
+                'candidate_execution':'not-run', 'installation':'not-run', 'status':'incomplete',
+                'role_report_sha256':hashlib.sha256(raw).hexdigest(), 'evidence':{}}
+    with tempfile.TemporaryDirectory(prefix='podcairn-host-inputs-') as tmp:
+        try:
+            collect(report, a.arch, Path(tmp), evidence['evidence'])
+            evidence['status'] = 'observed-not-admitted'
+        except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+            evidence['failure'] = type(exc).__name__
+    with a.output.open('x') as out:
+        json.dump(evidence,out,sort_keys=True); out.write('\n')
+    return 0 if evidence['status']=='observed-not-admitted' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -124,6 +124,10 @@ class RoleInventory(unittest.TestCase):
                 self.assertEqual(result['package_authentication'],'unverified')
                 if mode == 'complete':
                     self.assertEqual(set(result['libraries']),set(entries))
+        with patch.dict(G, {'library_candidates':lambda name,arch:[row([])]}):
+            result = R['static_dependencies']({'synthetic':row(['libsystemd-shared-255.so'])},arch)
+        self.assertEqual(result['status'],'incomplete')
+        self.assertEqual(len(result['libraries']['libsystemd-shared-255.so']['candidates']),1)
         with patch.dict(G,{'library_candidates':lambda name,arch:[row(['lib'+str(int(name[3:-3])+1)+'.so'])],
                            'MAX_LIBRARIES':4}):
             result = R['static_dependencies']({'synthetic':row(['lib0.so'])},arch)
