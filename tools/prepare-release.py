@@ -322,6 +322,10 @@ def verify_prepared(work, revision, run, attempt, index, archive):
                 runtime_source_dir=work / "sources" / "runtime")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "verify-binding", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
+    # Refresh the actual Go advisory data at every protected prepare/recheck;
+    # changed relevant records demand a new canonical validation attempt.
+    subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "refresh-go", str(work / "scans"),
+                    str(work / "inspection.txt"), revision, index, archive], check=True, timeout=360)
 
 
 def main(args):

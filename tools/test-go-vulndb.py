@@ -23,7 +23,7 @@ evidence = load("release-scan-evidence")
 OLD = "2020-01-01T00:00:00Z"
 ID = "GO-2020-9999"
 MODULE = "example.invalid/synthetic"
-METADATA = "\tpath\tgolang.org/x/vuln/cmd/govulncheck\n\tmod\tgolang.org/x/vuln\tv1.10.0\th1:synthetic\n"
+METADATA = "/synthetic/scanner: go1.27.5\n\tpath\tgolang.org/x/vuln/cmd/govulncheck\n\tmod\tgolang.org/x/vuln\tv1.10.0\th1:synthetic\n"
 
 
 def contents():
@@ -113,7 +113,7 @@ class GoDatabase(unittest.TestCase):
             binary = Path(tmp) / "synthetic-binary"
             binary.write_bytes(b"not a real executable")
             try:
-                with patch.object(db.subprocess, "check_output", return_value=METADATA), \
+                with patch.object(db.subprocess, "check_output", side_effect=[METADATA, f"/synthetic/binary: go1.27.5\n\tpath\t{MODULE}\n\tmod\t{MODULE}\tv1.0.0\n"]), \
                         patch.object(db.subprocess, "run") as scanner:
                     db.scan(root, Path("/synthetic/scanner"), ["-mode=binary", str(binary)])
                     scanner.assert_called_once_with(["/synthetic/scanner", "-db", (root / "db").as_uri(), "-mode=binary", str(binary)], check=True)
@@ -121,7 +121,9 @@ class GoDatabase(unittest.TestCase):
                 self.assertEqual(receipt["binary_sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
                 self.assertEqual(receipt["modified"], OLD)
                 self.assertEqual(receipt["sha256"], db.digest(root / "vulndb.zip"))
-                with patch.object(db.subprocess, "check_output", return_value=METADATA), \
+                self.assertEqual(receipt["module_scope"], {"stdlib": "go1.27.5", "toolchain": "go1.27.5", MODULE: "v1.0.0"})
+                self.assertEqual(receipt["relevant_sha256"], db.relevant_projection(root, receipt["module_scope"]))
+                with patch.object(db.subprocess, "check_output", side_effect=[METADATA, f"/synthetic/binary: go1.27.5\n\tpath\t{MODULE}\n\tmod\t{MODULE}\tv1.0.0\n"]), \
                         patch.object(db.subprocess, "run", side_effect=subprocess.CalledProcessError(3, "synthetic-scanner")):
                     with self.assertRaises(subprocess.CalledProcessError):
                         db.scan(root, Path("/synthetic/scanner"), ["-mode=binary", str(binary)])
@@ -134,6 +136,39 @@ class GoDatabase(unittest.TestCase):
             finally:
                 for directory in (root / "db", root / "db/index", root / "db/ID"):
                     directory.chmod(0o700)
+
+    def test_module_projection_and_current_comparison(self):
+        scope = {'stdlib': 'go1.27.5', 'toolchain': 'go1.27.5', MODULE: 'v1.0.0'}
+        now = db.utc_now()
+        base = contents()
+        unrelated = 'GO-2020-9998'
+        more = contents()
+        more['index/vulns.json'].append({'id': unrelated, 'modified': OLD})
+        more['index/modules.json'].append({'path': 'example.invalid/other', 'vulns': [{'id': unrelated, 'modified': OLD}]})
+        more[f'ID/{unrelated}.json'] = {'id': unrelated, 'modified': OLD, 'affected': [{'package': {'ecosystem': 'Go', 'name': 'example.invalid/other'}}]}
+        changed = contents(); changed[f'ID/{ID}.json']['details'] = 'synthetic change'
+        for name, value in (('same', base), ('unrelated', more), ('changed', changed)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / 'snapshot'
+                def curl(cmd, **kwargs):
+                    make_zip(Path(cmd[cmd.index('--output') + 1]), value)
+                    return '200'
+                with patch.object(db.subprocess, 'check_output', side_effect=curl):
+                    db.fetch(root)
+                fresh = db.verify(root)
+                projection = db.relevant_projection(root, scope)
+                if name == 'same':
+                    prior = {'go_db_sha256': fresh['sha256'], 'go_db_retrieved': fresh['retrieved'],
+                             'go_module_scope': scope, 'go_relevant_sha256': projection}
+                if name == 'changed':
+                    with self.assertRaisesRegex(ValueError, 'content changed'):
+                        evidence.compare_current_go([prior], root, db.utc_now())
+                else:
+                    evidence.compare_current_go([prior], root, db.utc_now())
+        for metadata in ('not Go build info', '/binary: go1.27.5\n\tpath\tsynthetic\n\tdep\tbad\tv1.0.0\n\t=>\tlocal\t(devel)\n',
+                         '/binary: go1.27.5\n\tpath\tsynthetic\n\tdep\tbad\tv1.0.0\n\tdep\tbad\tv1.0.1\n'):
+            with patch.object(db.subprocess, 'check_output', return_value=metadata), self.assertRaises(ValueError):
+                db.binary_module_scope(Path('/synthetic/binary'))
 
     def test_failed_authoritative_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,13 +187,13 @@ class GoDatabase(unittest.TestCase):
         item = {"architecture": "amd64", "revision": revision, "index": index,
                 "archive_sha256": archive, "binary_sha256": binary, "run_id": "123", "run_attempt": "1",
                 "go_db_modified": OLD, "go_db_retrieved": current, "go_db_source": db.SOURCE,
-                "go_db_sha256": "e" * 64, "go_scan_completed": current, "scan_completed": current,
+                "go_db_sha256": "e" * 64, "go_module_scope": {"stdlib": "go1.27.5", "toolchain": "go1.27.5", "github.com/Certain1989/PodCairn": "(devel)", MODULE: "v1.0.0"}, "go_relevant_sha256": "f" * 64, "go_scan_completed": current, "scan_completed": current,
                 "trivy": {"updated": current, "downloaded": current, "next_update": db.stamp(now + dt.timedelta(days=1)),
                           "source": evidence.trivy_evidence.SOURCE, **{key: "a" * 64 for key in ("sha256", "metadata_sha256", *evidence.trivy_evidence.REPORT_KEYS)}}, "go_scanner": db.SCANNER, "image_scanner": "v0.77.0", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
         evidence.validate(item, "amd64", revision, index, archive, binary)
         for field, value in (("go_db_retrieved", stale), ("go_scan_completed", future),
                              ("go_db_modified", future), ("go_db_sha256", "wrong"),
-                             ("go_db_source", "https://example.invalid"), ("trivy", dict(item["trivy"], updated=stale)),
+                             ("go_db_source", "https://example.invalid"), ("go_module_scope", {}), ("go_relevant_sha256", "wrong"), ("trivy", dict(item["trivy"], updated=stale)),
                              ("image_scanner", "v0.76.2"),
                              ("scan_completed", stale), ("binary_sha256", "0" * 64), ("native_builder", "0" * 64), ("builder_config", "wrong")):
             with self.subTest(field=field), self.assertRaises(ValueError):

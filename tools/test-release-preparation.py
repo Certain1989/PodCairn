@@ -64,6 +64,10 @@ if Path(sys.argv[0]).name == 'git':
     if args == ['rev-parse', 'HEAD']: print('1'*40)
     elif args == ['status', '--porcelain', '--untracked-files=all']: pass
     else: raise AssertionError(args)
+elif Path(sys.argv[0]).name == 'curl':
+    assert args[-1] == 'https://vuln.go.dev/vulndb.zip'
+    Path(args[args.index('--output')+1]).write_bytes((root/'go-db.zip').read_bytes())
+    print('200', end='')
 else:
     assert args[:3] == ['api', '--hostname', 'github.com'], args
     path = args[-1]
@@ -96,7 +100,7 @@ class Preparation(unittest.TestCase):
         self.remote.mkdir()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('gh', 'git'):
+        for name in ('gh', 'git', 'curl'):
             path = self.bin / name
             path.write_text(REMOTE)
             path.chmod(0o700)
@@ -252,12 +256,31 @@ class Preparation(unittest.TestCase):
         scan_module = load(self.tools/'release-scan-evidence.py')
         sbom_module = load(self.tools/'release-sbom.py')
         scans = self.root/'scans'; scans.mkdir()
+        go_db = load(self.tools/'go-vulndb.py')
+        go_scope = {'stdlib': 'go1.27.5', 'toolchain': 'go1.27.5', 'github.com/Certain1989/PodCairn': '(devel)'}
+        ident = 'GO-2020-9999'
+        db_data = {'index/db.json': {'modified': current},
+                   'index/vulns.json': [{'id': ident, 'modified': current}],
+                   'index/modules.json': [{'path': 'stdlib', 'vulns': [{'id': ident, 'modified': current}]}],
+                   f'ID/{ident}.json': {'id': ident, 'modified': current,
+                       'affected': [{'package': {'ecosystem': 'Go', 'name': 'stdlib'}}]}}
+        self.go_db_data = db_data
+        def write_go_fixture(values):
+            with zipfile.ZipFile(self.remote/'go-db.zip', 'w') as archive:
+                for name, value in values.items():
+                    archive.writestr(name, json.dumps(value))
+        self.write_go_fixture = write_go_fixture
+        write_go_fixture(db_data)
+        db_root = self.root/'go-fixture'; db_root.mkdir(); (db_root/'db').mkdir()
+        go_db.unpack(self.remote/'go-db.zip', db_root/'db', now)
+        go_projection = go_db.relevant_projection(db_root, go_scope)
         binaries = scan_module.binaries(inspection)
         for arch in native.handoff.ARCHES:
             fingerprint = evidence[arch]['producer']['builder_fingerprint']
             receipt = dict(architecture=arch, revision=REV, index=self.index, archive_sha256=self.archive,
                 binary_sha256=binaries[arch], run_id=RUN, run_attempt=ATTEMPT, go_db_modified=current,
-                go_db_retrieved=current, go_db_source='https://vuln.go.dev/vulndb.zip', go_db_sha256='1'*64,
+                go_db_retrieved=current, go_db_source='https://vuln.go.dev/vulndb.zip', go_db_sha256=sha((self.remote/'go-db.zip').read_bytes()),
+                go_module_scope=go_scope, go_relevant_sha256=go_projection,
                 go_scan_completed=current, scan_completed=current, go_scanner='v1.10.0', image_scanner='v0.77.0',
                 candidate_builder=fingerprint, native_builder=fingerprint, builder_config='sha256:'+'2'*64,
                 trivy=dict(source=scan_module.trivy_evidence.SOURCE, sha256='3'*64, metadata_sha256='4'*64,
@@ -318,6 +341,12 @@ class Preparation(unittest.TestCase):
         self.assertTrue((target/'sources/native-source-binding.json').is_file())
         result = self.prepare(target, 'recheck')
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        changed = dict(self.go_db_data)
+        ident = 'ID/GO-2020-9999.json'
+        changed[ident] = dict(changed[ident], details='changed synthetic advisory')
+        self.write_go_fixture(changed)
+        self.assertNotEqual(self.prepare(target, 'recheck').returncode, 0)
+        self.write_go_fixture(self.go_db_data)
         # Publication must read the staged source bytes anonymously and refuse
         # a missing, private or substituted public asset before registry writes.
         release = load(self.tools/'release-sources.py')
