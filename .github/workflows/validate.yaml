@@ -246,6 +246,7 @@ jobs:
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-runtime-layer.py
+          python3 -B tools/test-runtime-oci.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
