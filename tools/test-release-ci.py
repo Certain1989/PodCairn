@@ -200,6 +200,10 @@ class Admission(unittest.TestCase):
                      "completed_at": None if name == "check" else "2026-01-01T10:02:00Z"}
                     for i, name in enumerate(sorted(names))]
 
+        def diagnostic(jobs, rec=record):
+            p.validate_weekly_active_attempt(rec, {"jobs": jobs, "total_count": len(jobs)},
+                                             REV, "123", "1", p.REPO_ID)
+
         def admit(jobs, rec=record):
             with patch.object(p, "api", return_value=rec), \
                     patch.object(p, "paginated", return_value={"jobs": jobs, "total_count": len(jobs)}):
@@ -211,7 +215,9 @@ class Admission(unittest.TestCase):
                 names |= {marker} if collapse else members
             with self.subTest(collapsed=collapsed):
                 jobs = inventory(names)
-                admit(jobs)
+                diagnostic(jobs)
+                with self.assertRaisesRegex(p.PreflightError, "complete admitted inventory"):
+                    admit(jobs)
                 # Neither weekly route is release admission, even with a
                 # successful completed run and aggregate.
                 completed = [dict(job, status="completed", conclusion="success")
@@ -222,27 +228,27 @@ class Admission(unittest.TestCase):
                 for marker, members in families.items():
                     mixed = names | members | {marker}
                     with self.assertRaises(p.PreflightError):
-                        admit(inventory(mixed))
+                        diagnostic(inventory(mixed))
                 for name in names - {"check"}:
                     with self.assertRaises(p.PreflightError):
-                        admit(inventory(names - {name}))
+                        diagnostic(inventory(names - {name}))
                 for name in names - {"check", "classify-security", "source-security"}:
                     for conclusion in ("success", "failure", "cancelled"):
                         with self.assertRaises(p.PreflightError):
-                            admit([dict(job, conclusion=conclusion) if job["name"] == name else job
+                            diagnostic([dict(job, conclusion=conclusion) if job["name"] == name else job
                                    for job in jobs])
                 for fields in ({"run_attempt": 2}, {"head_sha": "0" * 40},
                                {"conclusion": "failure"}, {"conclusion": "cancelled"},
                                {"started_at": "2025-12-31T23:59:00Z"}):
                     with self.assertRaises(p.PreflightError):
-                        admit([dict(job, **fields) if job["name"] == "source-security" else job
+                        diagnostic([dict(job, **fields) if job["name"] == "source-security" else job
                                for job in jobs])
                 with self.assertRaises(p.PreflightError):
-                    admit(jobs + [dict(jobs[0], id=999)])
+                    diagnostic(jobs + [dict(jobs[0], id=999)])
                 with self.assertRaises(p.PreflightError):
-                    admit(inventory(names | {"unexpected"}))
+                    diagnostic(inventory(names | {"unexpected"}))
                 with self.assertRaises(p.PreflightError):
-                    admit(jobs, dict(record, run_attempt=2))
+                    diagnostic(jobs, dict(record, run_attempt=2))
 
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -273,6 +279,24 @@ class Admission(unittest.TestCase):
                        for job in jobs]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
+
+    def test_native_experimental_refusal_is_event_independent(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        hold = qualification.split("      - name: Refuse experimental application admission\n", 1)[1]
+        condition, script = hold.split("        run: |\n", 1)
+        self.assertEqual(condition.strip(), "if: ${{ !cancelled() }}")
+        script = textwrap.dedent(script.split("      - ", 1)[0])
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                result = subprocess.run(["bash", "-e", "-c", script],
+                                        env=dict(os.environ, GITHUB_EVENT_NAME=event),
+                                        capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+        self.assertLess(qualification.index("Refuse experimental application admission"),
+                        qualification.index("actions/download-artifact@"))
+        self.assertLess(qualification.index("Refuse experimental application admission"),
+                        qualification.index("qualify-native.sh"))
 
     def test_native_pipeline_has_one_same_run_construction_route(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()

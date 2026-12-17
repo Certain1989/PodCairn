@@ -225,6 +225,10 @@ def check_attempt(env):
     payload = paginated(path + "/jobs?per_page=100", "jobs", repo)
     if env.get("GITHUB_EVENT_NAME") == "schedule" and env.get("GITHUB_EVENT_SCHEDULE") == "17 5 * * 1":
         validate_weekly_active_attempt(record, payload, revision, run, attempt, int(repo_id))
+        # A fresh source scan is useful but does not refresh the admitted
+        # builder, executor and distributed component inventories. Until the
+        # complete security scope is available, weekly admission fails closed.
+        raise PreflightError("complete admitted inventory required for weekly security qualification")
     else:
         validate_active_attempt(record, payload, revision, run, attempt, env["GITHUB_EVENT_NAME"], int(repo_id))
     print("Complete fresh qualification job origins verified")
