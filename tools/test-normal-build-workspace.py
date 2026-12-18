@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 from pathlib import Path
+import re
 import runpy
 import tarfile
 import tempfile
@@ -49,18 +50,20 @@ def inspect_fixture(source):
             'Mounts': [{'Type': 'bind', 'Source': str(source), 'Destination': '/input', 'RW': False}]}
 
 
-def installer_fixture(mirror, control, command):
+def installer_fixture(mirror, control, base, bootstrap):
     return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
-            'Config': {'User': '0:0', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', command],
+            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['/usr/bin/sleep','infinity'],
             'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
                     'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
-            'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':False,'Privileged':False,
+            'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,
             'CapDrop':['ALL'],'CapAdd':list(W['INSTALL_CAPS']),'SecurityOpt':['no-new-privileges'],
             'PidsLimit':128,'Memory':4*1024*MIB,'MemorySwap':4*1024*MIB,'NanoCpus':2_000_000_000,
-            'StorageOpt':{'size':'3G'},'Tmpfs':copy.deepcopy(W['INSTALL_TMPFS']),'Ulimits':[
+            'StorageOpt':{},'Tmpfs':copy.deepcopy(W['INSTALL_TMPFS']),'Ulimits':[
                 {'Name':n,'Soft':v,'Hard':v} for n,v in [('fsize',1024*MIB),('core',0),('nofile',256)]]},
             'Mounts':[{'Type':'bind','Source':str(mirror),'Destination':'/input/mirror','RW':False},
-                      {'Type':'bind','Source':str(control),'Destination':'/input/control','RW':False}]}
+                      {'Type':'bind','Source':str(control),'Destination':'/input/control','RW':False},
+                      {'Type':'bind','Source':str(base),'Destination':'/input/base','RW':False},
+                      {'Type':'bind','Source':str(bootstrap),'Destination':'/input/bootstrap','RW':False}]}
 
 
 class Workspace(unittest.TestCase):
@@ -192,6 +195,34 @@ class Workspace(unittest.TestCase):
         for names in (['../status'],['status','extra'],[]):
             with self.assertRaises(ValueError): W['read_base_status'](Runtime(names),'c'*64)
 
+    def test_base_archive_set_preserves_metadata_and_rejects_unsafe_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); base=root/'base'; base.mkdir()
+            for name in W['BASE_ROOT_DIRS']:
+                with tarfile.open(base/(name+'.tar'),'w') as archive:
+                    if name=='usr':
+                        directory=tarfile.TarInfo('bin'); directory.type=tarfile.DIRTYPE; directory.mode=0o755
+                        archive.addfile(directory)
+                        file=tarfile.TarInfo('bin/tool'); file.mode=0o4755; file.size=9; file.uid=120; file.gid=121
+                        archive.addfile(file,io.BytesIO(b'synthetic'))
+                        link=tarfile.TarInfo('tool'); link.type=tarfile.SYMTYPE; link.linkname='bin/tool'
+                        archive.addfile(link)
+            receipt=W['validate_tree'](base,1024*1024)
+            self.assertEqual(receipt['entries'],3)
+            self.assertEqual(receipt['bytes'],9)
+            self.assertEqual(set(receipt['archives']),{name+'.tar' for name in W['BASE_ROOT_DIRS']})
+            with tarfile.open(base/'usr.tar','w') as archive:
+                bad=tarfile.TarInfo('../outside'); bad.size=1
+                archive.addfile(bad,io.BytesIO(b'x'))
+            with self.assertRaises(ValueError): W['validate_tree'](base,1024*1024)
+
+    def test_installer_script_does_not_copy_base_twice(self):
+        imports={'debian':'20261215T204305Z','debian-security':'20261215T204305Z'}
+        packages=[{'name':'gcc','version':'14.2.0-1','architecture':'amd64'}]
+        command,_=W['installer_script']('amd64',packages,imports)
+        self.assertNotIn('cp -a',command)
+        self.assertIn('stat -f -c %T /usr',command)
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 
@@ -222,22 +253,27 @@ class Workspace(unittest.TestCase):
             self.assertIn('AllowUnauthenticated "false"',config)
             self.assertIn('sourcelist "/input/control/sources.list"',config)
             self.assertEqual((control/'sources.list').read_text(),sources)
+            base=root/'base'; base.mkdir(); bootstrap=root/'bootstrap'; bootstrap.write_bytes(b'synthetic')
             args,_=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
-                                     root/'mirror',control,{'packages':packages},imports)
+                                     root/'mirror',control,base,bootstrap,{'packages':packages},imports)
             self.assertIn('--network',args); self.assertIn('none',args)
-            self.assertIn('--storage-opt',args); self.assertIn('size=3G',args)
-            fixture=installer_fixture(root/'mirror',control,command)
-            W['inspect_installer'](fixture,IMAGE,root/'mirror',control,'amd64',command)
+            self.assertIn('--read-only',args); self.assertNotIn('--storage-opt',args)
+            self.assertEqual(W['INSTALL_TMPFS_BYTES'], sum(int(re.search(r'size=(\d+)m',x).group(1))*MIB
+                                                            for x in W['INSTALL_TMPFS'].values()))
+            self.assertLessEqual(W['INSTALL_TMPFS_BYTES'],3*1024*MIB)
+            fixture=installer_fixture(root/'mirror',control,base,bootstrap)
+            W['inspect_installer'](fixture,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
             created=copy.deepcopy(fixture); created['AppArmorProfile']=''
-            W['inspect_installer'](created,IMAGE,root/'mirror',control,'amd64',command,check_apparmor=False)
+            W['inspect_installer'](created,IMAGE,root/'mirror',control,base,bootstrap,'amd64',check_apparmor=False)
             with self.assertRaises(ValueError):
-                W['inspect_installer'](created,IMAGE,root/'mirror',control,'amd64',command,check_apparmor=True)
-            for key,value in [('NetworkMode','host'),('Privileged',True),('Memory',0),('StorageOpt',{})]:
+                W['inspect_installer'](created,IMAGE,root/'mirror',control,base,bootstrap,'amd64',check_apparmor=True)
+            for key,value in [('NetworkMode','host'),('Privileged',True),('Memory',0),('StorageOpt',{'size':'3G'}),
+                              ('ReadonlyRootfs',False)]:
                 row=copy.deepcopy(fixture); row['HostConfig'][key]=value
                 with self.subTest(key=key),self.assertRaises(ValueError):
-                    W['inspect_installer'](row,IMAGE,root/'mirror',control,'amd64',command)
+                    W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
             row=copy.deepcopy(fixture); row['AppArmorProfile']='unconfined'
-            with self.assertRaises(ValueError): W['inspect_installer'](row,IMAGE,root/'mirror',control,'amd64',command)
+            with self.assertRaises(ValueError): W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)

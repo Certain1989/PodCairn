@@ -241,7 +241,7 @@ jobs:
           go mod graph
           printf '%s\n' '129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b  pkg/podcairn/static/oat.min.css' | sha256sum -c -
       - name: Validate frozen Debian snapshot input specification
-        timeout-minutes: 2
+        timeout-minutes: 5
         run: |
           python3 -B tools/test-debian-inputs.py
           python3 -B tools/test-debian-native-indexes.py
@@ -254,6 +254,7 @@ jobs:
           python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-normal-build-workspace.py
+          go test ./tools/workspace-bootstrap
           python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-runtime-vendor-inputs.py
           python3 -B tools/test-runtime-host-inputs.py
@@ -1302,7 +1303,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
@@ -1420,7 +1421,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.normal-workspace-selection.outputs.requested == 'true'
@@ -1443,7 +1444,8 @@ jobs:
           python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
             --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json" \
-            --mirror-output "$RUNNER_TEMP/normal-native-mirror.tar"
+            --mirror-output "$RUNNER_TEMP/normal-native-mirror.tar" \
+            --system-output "$RUNNER_TEMP/normal-native-system"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
         with:
@@ -1452,6 +1454,7 @@ jobs:
             ${{ runner.temp }}/normal-workspace.json
             ${{ runner.temp }}/normal-native-plan.json
             ${{ runner.temp }}/normal-native-mirror.tar
+            ${{ runner.temp }}/normal-native-system/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

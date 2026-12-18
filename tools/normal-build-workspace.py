@@ -27,6 +27,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 INPUT = runpy.run_path(str(HERE / 'debian-inputs.py'))
@@ -367,7 +368,19 @@ TMPFS = {'/work': 'rw,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777',
          '/tmp': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=1024,mode=1777'}
 RUNTIME_MOUNTS = {'/etc/hosts', '/etc/hostname', '/etc/resolv.conf'}
 INSTALL_CAPS = ('CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID')
-INSTALL_TMPFS = {'/tmp': 'rw,nosuid,nodev,noexec,size=256m,nr_inodes=8192,mode=1777'}
+INSTALL_TMPFS = {
+    '/usr': 'rw,nosuid,nodev,size=2048m,nr_inodes=524288,mode=755',
+    '/var': 'rw,nosuid,nodev,size=384m,nr_inodes=131072,mode=755',
+    '/etc': 'rw,nosuid,nodev,size=128m,nr_inodes=32768,mode=755',
+    '/tmp': 'rw,nosuid,nodev,noexec,size=256m,nr_inodes=65536,mode=1777',
+    '/root': 'rw,nosuid,nodev,noexec,size=64m,nr_inodes=16384,mode=700',
+    '/run': 'rw,nosuid,nodev,noexec,size=32m,nr_inodes=8192,mode=755',
+    '/opt': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=4096,mode=755',
+    '/home': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=4096,mode=755',
+    '/boot': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=4096,mode=755',
+}
+INSTALL_TMPFS_BYTES = 2960 * MIB
+BASE_ROOT_DIRS = ('usr', 'etc', 'var', 'root', 'run', 'opt', 'home', 'boot')
 
 
 def installer_script(arch, packages, imports):
@@ -407,18 +420,25 @@ def installer_script(arch, packages, imports):
         'test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0',
         'test "$(cat /sys/fs/cgroup/pids.max)" = 128',
         'test "$(cat /sys/fs/cgroup/cpu.max)" = "200000 100000"',
-        'test "$(stat -f -c %T /tmp)" = tmpfs',
+        "awk '$5==\"/\" {if ($6 ~ /(^|,)ro(,|$)/) ok=1} END {exit !ok}' /proc/self/mountinfo",
         'test "$(ulimit -f)" = 2097152',
         'test "$(ulimit -n)" = 256',
         "awk -v path=/input/mirror '$5==path && $6 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         "awk -v path=/input/control '$5==path && $6 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
+        "awk -v path=/input/base '$5==path && $6 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         'if touch /input/control/write-probe 2>/dev/null; then exit 31; fi',
         'if touch /input/mirror/write-probe 2>/dev/null; then exit 32; fi',
+        'if touch /input/base/write-probe 2>/dev/null; then exit 33; fi',
+        *[f"test \"$(stat -f -c %T {path})\" = tmpfs" for path in INSTALL_TMPFS],
+        *[f"awk -v path={path} '$5==path && $6 ~ /(^|,)rw(,|$)/ {{ok=1}} END {{exit !ok}}' /proc/self/mountinfo"
+          for path in INSTALL_TMPFS],
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
         '/usr/bin/apt-get -qq update',
         '/usr/bin/apt-get -qq --download-only --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         '/usr/bin/apt-get -qq --no-download --no-install-recommends --no-remove -y install ' + ' '.join(debs),
+        '/usr/bin/apt-get -qq clean',
+        'rm -rf /var/lib/apt/lists/* /tmp/*',
         'test -z "$(dpkg --print-foreign-architectures)"',
         "printf '%s\\n' package-inventory-begin",
         "dpkg-query -W -f='${db:Status-Abbrev}\\t${binary:Package}\\t${Architecture}\\t${Version}\\t${source:Package}\\t${source:Version}\\n'",
@@ -427,25 +447,31 @@ def installer_script(arch, packages, imports):
     return '\n'.join(lines) + '\n', '\n'.join(sources) + '\n'
 
 
-def install_args(image, arch, name, mirror_dir, control_dir, plan, imports):
+def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap, plan, imports):
     require(DIGEST.fullmatch(image) and arch in ARCHES and
             re.fullmatch(r'podcairn-installer-[0-9a-f]{24}', name) and
-            all(p.is_absolute() and not any(x in str(p) for x in ',\n\r') for p in (mirror_dir, control_dir)) and
-            len({mirror_dir, control_dir}) == 2,
+            all(p.is_absolute() and not any(x in str(p) for x in ',\n\r')
+                for p in (mirror_dir, control_dir, base_dir, bootstrap)) and
+            len({mirror_dir, control_dir, base_dir, bootstrap}) == 4 and
+            sum(int(re.search(r'size=(\d+)m', flags).group(1)) * MIB for flags in INSTALL_TMPFS.values()) == INSTALL_TMPFS_BYTES and
+            INSTALL_TMPFS_BYTES <= 3 * 1024 * MIB,
             'invalid offline package installer inputs')
     command, sources = installer_script(arch, plan['packages'], imports)
     return (['create', '--name', name, '--label', 'org.podcairn.workspace=package-install',
              '--platform', 'linux/' + arch, '--pull', 'never', '--network', 'none', '--ipc', 'private',
              '--user', '0:0', '--cap-drop', 'ALL', *[x for cap in INSTALL_CAPS for x in ('--cap-add', cap)],
              '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '4g',
-             '--memory-swap', '4g', '--cpus', '2', '--storage-opt', 'size=3G',
+             '--memory-swap', '4g', '--cpus', '2', '--read-only',
              '--ulimit', 'fsize=1073741824:1073741824', '--ulimit', 'core=0:0', '--ulimit', 'nofile=256:256',
-             '--tmpfs', '/tmp:' + INSTALL_TMPFS['/tmp'], '--workdir', '/input/control',
+             *[x for path, flags in INSTALL_TMPFS.items() for x in ('--tmpfs', path + ':' + flags)],
+             '--workdir', '/input/control',
              '--env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', '--env', 'LC_ALL=C', '--env', 'HOME=/root',
              '--env', 'DEBIAN_FRONTEND=noninteractive', '--env', 'APT_CONFIG=/input/control/apt.conf',
              '--mount', f'type=bind,src={mirror_dir},dst=/input/mirror,readonly',
-             '--mount', f'type=bind,src={control_dir},dst=/input/control,readonly', '--entrypoint', '/bin/bash',
-             image, '-ec', command], sources)
+             '--mount', f'type=bind,src={control_dir},dst=/input/control,readonly',
+             '--mount', f'type=bind,src={base_dir},dst=/input/base,readonly',
+             '--mount', f'type=bind,src={bootstrap},dst=/input/bootstrap,readonly',
+             '--entrypoint', '/input/bootstrap', image, '/usr/bin/sleep', 'infinity'], sources)
 
 
 def write_installer_control(directory, arch, sources):
@@ -475,58 +501,204 @@ def write_installer_control(directory, arch, sources):
         path.chmod(0o400)
 
 
-def inspect_installer(value, image, mirror, control, arch, command, *, check_apparmor=True):
+def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, check_apparmor=True):
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
     mounts = value['Mounts']
     require(value['Image'] == image and
             (not check_apparmor or value.get('AppArmorProfile') == 'docker-default') and
-            c.get('User') == '0:0' and c.get('Entrypoint') == ['/bin/bash'] and
-            c.get('Cmd') == ['-ec', command] and
-            h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and h.get('ReadonlyRootfs') is False and
+            c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
+            c.get('Cmd') == ['/usr/bin/sleep', 'infinity'] and
+            h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and h.get('ReadonlyRootfs') is True and
             h.get('Privileged') is False and h.get('CapDrop') == ['ALL'] and set(caps) == set(INSTALL_CAPS) and
             len(caps) == len(INSTALL_CAPS) and h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']) and
             h.get('PidsLimit') == 128 and h.get('Memory') == h.get('MemorySwap') == 4*1024*MIB and
-            h.get('NanoCpus') == 2_000_000_000 and h.get('StorageOpt') == {'size': '3G'} and
+            h.get('NanoCpus') == 2_000_000_000 and not h.get('StorageOpt') and
             not any(h.get(k) for k in ('PidMode','UTSMode','UsernsMode','Devices','DeviceRequests','DeviceCgroupRules',
                                        'PortBindings','PublishAllPorts','ExtraHosts','VolumesFrom','Binds')) and
             h.get('Tmpfs') == INSTALL_TMPFS, 'unexpected configured package installation controls')
     limits = {x['Name']:(x['Soft'],x['Hard']) for x in h['Ulimits']}
     binds = [m for m in mounts if m.get('Type') == 'bind']
     env = dict(x.split('=',1) for x in c.get('Env',[]) if '=' in x)
+    binds = [m for m in binds if m.get('Destination') not in RUNTIME_MOUNTS]
+    runtime = [m for m in mounts if m.get('Destination') in RUNTIME_MOUNTS]
     require(limits == {'fsize':(1024*MIB,1024*MIB),'core':(0,0),'nofile':(256,256)} and
-            len(binds) == 2 and
+            len(binds) == 4 and
             {(m['Source'],m['Destination'],m['RW']) for m in binds} ==
-            {(str(mirror),'/input/mirror',False),(str(control),'/input/control',False)} and
-            all(m.get('Type') == 'bind' or (m.get('Type') == 'tmpfs' and m.get('Destination') == '/tmp') for m in mounts) and
+            {(str(mirror),'/input/mirror',False),(str(control),'/input/control',False),
+             (str(base),'/input/base',False),(str(bootstrap),'/input/bootstrap',False)} and
+            len(runtime) == len({m['Destination'] for m in runtime}) and
+            all(m.get('Type') == 'bind' and m.get('RW') is False for m in runtime) and
+            all((m.get('Type') == 'bind' and m.get('Destination') in
+                 {'/input/mirror','/input/control','/input/base','/input/bootstrap'} | RUNTIME_MOUNTS) or
+                (m.get('Type') == 'tmpfs' and m.get('Destination') in INSTALL_TMPFS) for m in mounts) and
             env.get('APT_CONFIG') == '/input/control/apt.conf' and env.get('DEBIAN_FRONTEND') == 'noninteractive' and
             env.get('HOME') == '/root' and env.get('LC_ALL') == 'C' and
             set(env) <= {'PATH','HOME','LC_ALL','DEBIAN_FRONTEND','APT_CONFIG'},
             'unexpected package installation mounts or limits')
 
 
-def install_packages(runtime, arch, image, mirror, plan, spec, work):
+def build_workspace_bootstrap(work, arch):
+    go = shutil.which('go')
+    cache = work/'bootstrap-cache'; modules = work/'bootstrap-modules'; home = work/'bootstrap-home'
+    for path in (cache, modules, home): path.mkdir(mode=0o700)
+    tool_cache = Path(os.environ.get('RUNNER_TOOL_CACHE', '/nonexistent')).resolve()
+    require(go is not None and Path(go).resolve().is_relative_to(tool_cache),
+            'pinned hosted Go toolchain required for workspace bootstrap')
+    env = {'PATH': str(Path(go).parent) + ':/usr/bin:/bin', 'HOME': str(home), 'GOENV': 'off',
+           'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOFLAGS': '-mod=readonly', 'GOPROXY': 'off',
+           'GOSUMDB': 'off', 'GOCACHE': str(cache), 'GOMODCACHE': str(modules), 'CGO_ENABLED': '0',
+           'GOOS': 'linux', 'GOARCH': arch}
+    try:
+        version = subprocess.run([go, 'version'], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False)
+        require(version.returncode == 0 and b'go1.27.5 ' in version.stdout and len(version.stdout) < 1024 and
+                len(version.stderr) < 1024, 'unexpected hosted Go version for workspace bootstrap')
+        output = work/'workspace-bootstrap'
+        def bounds():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (16*MIB, 16*MIB))
+        result = subprocess.run([go, 'build', '-trimpath', '-buildvcs=false', '-o', str(output),
+                                 './tools/workspace-bootstrap'], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
+                               check=False, preexec_fn=bounds)
+        require(result.returncode == 0 and len(result.stdout) <= MIB and len(result.stderr) <= MIB and
+                output.is_file() and 0 < output.stat().st_size <= 16*MIB,
+                'pinned workspace bootstrap compilation failed')
+        output.chmod(0o500)
+        return output
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError('pinned workspace bootstrap unavailable: ' + type(error).__name__) from None
+
+
+def validate_tree(root, maximum):
+    require(root.is_dir() and not root.is_symlink(), 'invalid copied base archive set')
+    total, count, archive_bytes = 0, 0, 0
+    require({p.name for p in root.iterdir()} == {name + '.tar' for name in BASE_ROOT_DIRS},
+            'unexpected copied base archive set')
+    for path in sorted(root.iterdir()):
+        require(path.is_file() and not path.is_symlink(), 'invalid copied base archive')
+        with tarfile.open(path, 'r:') as archive:
+            members = archive.getmembers()
+            require(len(members) <= 250_000, 'invalid copied base archive entries')
+            seen = set()
+            for member in members:
+                name = member.name
+                pure = Path(name)
+                require(name and not pure.is_absolute() and '\\' not in name and
+                        all(part not in ('', '.', '..') for part in pure.parts) and
+                        pure.as_posix() == name and name not in seen and
+                        0 <= member.uid <= 2**31-1 and 0 <= member.gid <= 2**31-1 and
+                        0 <= member.mode <= 0o7777,
+                        'invalid copied base archive member')
+                seen.add(name); count += 1
+                require(count <= 250_000, 'copied base archive entry count exceeds bound')
+                if member.isfile():
+                    require(0 <= member.size <= maximum, 'invalid copied base archive file')
+                    total += member.size
+                    require(total <= maximum, 'copied base archive exceeds bound')
+                elif member.isdir():
+                    require(member.size == 0, 'invalid copied base directory')
+                elif member.issym():
+                    link = member.linkname
+                    resolved = os.path.normpath(os.path.join(str(pure.parent), link))
+                    absolute_safe = os.path.isabs(link) and '\\' not in link and '..' not in Path(link).parts
+                    relative_safe = not os.path.isabs(link) and resolved != '..' and not resolved.startswith('..'+os.sep)
+                    require('\\' not in link and (absolute_safe or relative_safe), 'unsafe copied base link')
+                elif member.islnk():
+                    target = Path(member.linkname)
+                    require(not target.is_absolute() and all(x not in ('', '.', '..') for x in target.parts) and
+                            target.as_posix() in seen, 'invalid copied base hardlink')
+                else:
+                    require(False, 'unsupported copied base archive entry')
+        archive_bytes += path.stat().st_size
+        require(archive_bytes <= maximum, 'copied base archive set exceeds byte bound')
+    return {'bytes': total, 'entries': count,
+            'archives': {p.name: file_identity(p, maximum)[0] for p in sorted(root.iterdir())}}
+
+
+def base_snapshot_args(image, arch, name):
+    require(DIGEST.fullmatch(image) and arch in ARCHES and
+            re.fullmatch(r'podcairn-base-[0-9a-f]{24}', name), 'invalid pinned base snapshot inputs')
+    return ['create', '--name', name, '--label', 'org.podcairn.workspace=base-snapshot',
+            '--platform', 'linux/'+arch, '--pull', 'never', '--network', 'none', '--ipc', 'private',
+            '--read-only', '--user', '65534:65534', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--pids-limit', '16', '--memory', '256m', '--memory-swap', '256m', '--cpus', '1',
+            '--ulimit', 'fsize=1048576:1048576', '--ulimit', 'core=0:0', '--ulimit', 'nofile=64:64',
+            '--log-driver', 'none', '--entrypoint', '/bin/true', image, '/bin/true']
+
+
+def export_base_tree(runtime, image, arch, work, maximum):
+    name='podcairn-base-'+secrets.token_hex(12); cid=None; tree=work/'package-base'; tree.mkdir(mode=0o700)
+    try:
+        cid=runtime.docker(*base_snapshot_args(image,arch,name)).decode().strip()
+        require(ID.fullmatch(cid),'invalid pinned base snapshot container ID')
+        source=runtime.inspect('container',cid)
+        h,c=source['HostConfig'],source['Config']
+        require(source['Image']==image and c.get('User')=='65534:65534' and c.get('Entrypoint')==['/bin/true'] and
+                h.get('ReadonlyRootfs') is True and h.get('NetworkMode')=='none' and h.get('CapDrop')==['ALL'] and
+                h.get('Privileged') is False and h.get('SecurityOpt') in (['no-new-privileges'],['no-new-privileges:true']) and
+                not any(h.get(k) for k in ('PidMode','UTSMode','UsernsMode','Devices','DeviceRequests','Binds')),
+                'unexpected pinned base snapshot controls')
+        runtime.docker('start','--attach',cid,timeout=30)
+        running=runtime.inspect('container',cid)
+        require(running.get('AppArmorProfile')=='docker-default' and
+                running.get('State',{}).get('Status')=='exited' and running['State'].get('ExitCode')==0 and
+                not running['State'].get('OOMKilled'),'pinned base snapshot execution failed')
+        for directory in BASE_ROOT_DIRS:
+            raw=runtime.docker('cp',cid+':/'+directory+'/.','-',timeout=120,limit=maximum)
+            target=tree/(directory+'.tar')
+            with target.open('xb') as archive: archive.write(raw)
+        receipt=validate_tree(tree,maximum)
+        return tree,receipt
+    finally:
+        code,raw=runtime.command(['/usr/bin/docker','container','inspect',name],check=False)
+        if code==0:
+            actual=decode(raw)[0]
+            require(actual.get('Image')==image and
+                    actual.get('Config',{}).get('Labels',{}).get('org.podcairn.workspace')=='base-snapshot' and
+                    (cid is None or actual.get('Id')==cid),'refuse cleanup of unrelated pinned base snapshot')
+            runtime.docker('rm','-f',actual['Id'])
+        code,_=runtime.command(['/usr/bin/docker','container','inspect',name],check=False)
+        require(code!=0,'pinned base snapshot teardown failed')
+
+
+def install_packages(runtime, arch, image, mirror, plan, spec, work, system_output):
     debian=runpy.run_path(str(HERE/'debian-inventory.py'))
     control=work/'install-control'
     name='podcairn-installer-'+secrets.token_hex(12)
-    tag='podcairn-installer:'+secrets.token_hex(12)
-    code,_=runtime.command(['/usr/bin/docker','image','inspect',tag],check=False)
-    require(code != 0,'unexpected preexisting installer image tag')
+    base,base_info=export_base_tree(runtime,image,arch,work,LIMIT)
+    bootstrap=build_workspace_bootstrap(work,arch)
     script,sources=installer_script(arch,plan['packages'],spec['imports'])
     write_installer_control(control,arch,sources)
-    args,_=install_args(image,arch,name,mirror,control,plan,spec['imports'])
+    args,_=install_args(image,arch,name,mirror,control,base,bootstrap,plan,spec['imports'])
     cid=None
-    committed=None
+    system=work/'installed-system'; system.mkdir(mode=0o700)
     try:
         cid=runtime.docker(*args,limit=META).decode().strip()
         require(ID.fullmatch(cid),'invalid package installer container ID')
-        inspect_installer(runtime.inspect('container',cid),image,mirror,control,arch,script)
-        output=runtime.docker('start','--attach',cid,timeout=1200,limit=16*MIB)
+        inspect_installer(runtime.inspect('container',cid),image,mirror,control,base,bootstrap,arch,check_apparmor=False)
+        runtime.docker('start',cid,timeout=60)
         running=runtime.inspect('container',cid)
-        inspect_installer(running,image,mirror,control,arch,script,check_apparmor=True)
+        inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
-        require(state.get('Status')=='exited' and state.get('ExitCode')==0 and not state.get('OOMKilled') and
-                not state.get('Error'),'offline package installation did not complete')
+        require(state.get('Status')=='running' and not state.get('OOMKilled') and not state.get('Error'),
+                'bounded package workspace did not start')
+        ready=work/'bootstrap-ready'; ready.unlink(missing_ok=True)
+        deadline=time.monotonic()+120
+        while time.monotonic()<deadline:
+            code,_=runtime.command(['/usr/bin/docker','cp',cid+':/tmp/.podcairn-base-ready',str(ready)],
+                                   check=False,timeout=15,limit=1024)
+            if code==0 and ready.is_file(): break
+            ready.unlink(missing_ok=True)
+            time.sleep(0.25)
+        require(ready.is_file() and ready.read_bytes()==b'ready\n','bounded package filesystem bootstrap failed')
+        output=runtime.docker('exec',cid,'/usr/bin/bash','-ec',script,timeout=1200,limit=16*MIB)
+        running=runtime.inspect('container',cid)
+        inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
+        state=running['State']
+        require(state.get('Status')=='running' and not state.get('OOMKilled') and not state.get('Error'),
+                'offline package installation did not complete')
         marker='package-inventory-begin\n'; end='\npackage-inventory-end\n'
         require(output.count(marker.encode())==1 and output.count(end.encode())==1,'missing or duplicate installed inventory')
         raw=output.split(marker.encode(),1)[1].split(end.encode(),1)[0]
@@ -545,19 +717,18 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work):
         inventory=[{'name':name,'architecture':architecture,'version':values[0],
                     'source':values[1],'source_version':values[2]}
                    for (name,architecture),values in sorted(installed.items())]
-        committed=runtime.docker('commit',cid,tag,limit=META).decode().strip()
-        require(DIGEST.fullmatch(committed),'invalid temporary installed image identity')
-        image_info=runtime.inspect('image',tag)
-        require(image_info.get('Id')==committed and image_info.get('Os')=='linux' and image_info.get('Architecture')==arch,
-                'temporary installed image identity mismatch')
-        return {'tag':tag,'image':committed,'package_count':len(installed),'inventory':inventory,
+        for directory in BASE_ROOT_DIRS:
+            raw=runtime.docker('cp',cid+':/'+directory+'/.','-',timeout=180,limit=INSTALL_TMPFS_BYTES)
+            target=system/(directory+'.tar')
+            with target.open('xb') as archive: archive.write(raw)
+        tree_info=validate_tree(system,INSTALL_TMPFS_BYTES)
+        require(not system_output.exists() and system_output.parent.is_dir(),
+                'installed package output path already exists')
+        shutil.move(str(system),str(system_output))
+        return {'package_count':len(installed),'inventory':inventory,
                 'inventory_sha256':hashlib.sha256(canonical_inventory).hexdigest(),
+                'base_tree':base_info,'installed_tree':tree_info,
                 'configured_controls':True,'effective_controls':True,'teardown':True}
-    except BaseException:
-        code,raw=runtime.command(['/usr/bin/docker','image','inspect',tag],check=False)
-        if code==0 and committed and decode(raw)[0].get('Id')==committed:
-            runtime.docker('image','rm',tag)
-        raise
     finally:
         code,raw=runtime.command(['/usr/bin/docker','container','inspect',name],check=False)
         if code==0:
@@ -782,7 +953,7 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
                 {p.name for p in source.iterdir()} == {'marker'}, 'synthetic control failure')
         receipt['effective_controls'] = True
         if plan_inputs is not None:
-            indexes, output, context, archive_output = plan_inputs
+            indexes, output, context, archive_output, system_output = plan_inputs
             raw_status=read_base_status(runtime,cid)
             native=runpy.run_path(str(HERE/'normal-native-inputs.py'))
             plan_work=work/'native-plan'; plan_work.mkdir(mode=0o700)
@@ -797,17 +968,17 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
             with output.open('xb') as f: f.write(data)
             receipt['native_plan_sha256']=digest(data)
             try:
-                installed=install_packages(runtime,arch,image,mirror,plan,spec,work)
+                installed=install_packages(runtime,arch,image,mirror,plan,spec,work,system_output)
             except BaseException as error:
                 receipt['installation']={'kind':'ordinary-offline-signed-package-installation',
                     'status':'failed','error_kind':type(error).__name__,'teardown':False,
                     'candidate_execution':'not-run'}
                 raise
-            receipt['_installer_tag']=installed.pop('tag')
             receipt['installation']={'kind':'ordinary-offline-signed-package-installation',
-                'status':'completed','image':installed['image'],'package_count':installed['package_count'],
+                'status':'completed','package_count':installed['package_count'],
                 'inventory':installed['inventory'],
                 'inventory_sha256':installed['inventory_sha256'],
+                'base_tree':installed['base_tree'],'installed_tree':installed['installed_tree'],
                 'configured_controls':installed['configured_controls'],
                 'effective_controls':installed['effective_controls'],
                 'teardown':installed['teardown'],'candidate_execution':'not-run'}
@@ -830,11 +1001,16 @@ def main():
     p.add_argument('arch', choices=ARCHES); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run_id'); p.add_argument('run_attempt'); p.add_argument('output', type=Path)
     p.add_argument('--indexes', type=Path); p.add_argument('--plan-output', type=Path)
-    p.add_argument('--mirror-output', type=Path)
+    p.add_argument('--mirror-output', type=Path); p.add_argument('--system-output', type=Path)
     a = p.parse_args()
-    require((a.indexes is None)==(a.plan_output is None)==(a.mirror_output is None), 'incomplete native plan context')
+    require((a.indexes is None)==(a.plan_output is None)==(a.mirror_output is None)==(a.system_output is None),
+            'incomplete native plan context')
     if a.plan_output is not None: require(not a.plan_output.exists(), 'native plan output already exists')
     if a.mirror_output is not None: require(not a.mirror_output.exists(), 'native mirror output already exists')
+    if a.system_output is not None:
+        runner_temp=Path(os.environ['RUNNER_TEMP']).resolve()
+        require(a.system_output.is_absolute() and a.system_output.parent.resolve().is_relative_to(runner_temp) and
+                not a.system_output.exists(), 'invalid or existing installed system output')
     require(platform.system() == 'Linux' and platform.machine() == ARCHES[a.arch] and os.geteuid() != 0 and
             os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             os.environ.get('RUNNER_OS') == 'Linux' and os.environ.get('RUNNER_ARCH') == {'amd64':'X64','arm64':'ARM64'}[a.arch] and
@@ -860,19 +1036,9 @@ def main():
             try:
                 runtime.acquire(a.arch, tag, receipt)
                 context={k:getattr(a,k) for k in ('revision','tree','run_id','run_attempt')}
-                plan_inputs=None if a.indexes is None else (a.indexes,a.plan_output,context,a.mirror_output)
+                plan_inputs=None if a.indexes is None else (a.indexes,a.plan_output,context,a.mirror_output,a.system_output)
                 probe(runtime, a.arch, receipt['base']['config'], work, receipt, plan_inputs=plan_inputs)
             finally:
-                installer_tag=receipt.pop('_installer_tag',None)
-                if installer_tag is not None:
-                    code,raw=runtime.command(['/usr/bin/docker','image','inspect',installer_tag],check=False)
-                    if code==0:
-                        require('installation' in receipt and decode(raw)[0]['Id']==receipt['installation']['image'],
-                                'refuse cleanup of unrelated installed workspace image')
-                        runtime.docker('image','rm',installer_tag)
-                    require(not runtime.docker('image','ls','--filter','reference='+installer_tag,'--format','{{.ID}}').strip(),
-                            'installed workspace image cleanup failed')
-                    receipt['installation']['image_cleanup']=True
                 code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
                 if code == 0:
                     require('base' in receipt and decode(raw)[0]['Id'] == receipt['base']['config'], 'refuse cleanup of unrelated image')

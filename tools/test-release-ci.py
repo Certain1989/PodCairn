@@ -289,6 +289,7 @@ class Admission(unittest.TestCase):
         guard = inventory.split("          echo 'requested=true'", 1)[0]
         for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",
                      "tools/normal-native-inputs.py", "tools/debian-native-packages.py",
+                     "tools/workspace-bootstrap/main.go", "tools/workspace-bootstrap/main_test.go",
                      "tools/debian-inputs.json"):
             with self.subTest(path=path):
                 self.assertIn(path, guard)
@@ -296,6 +297,7 @@ class Admission(unittest.TestCase):
         self.assertIn("runtime-host-inputs.py", qualification)
         workspace = qualification.split("      - name: Verify workspace controls and install exact offline packages\n", 1)[1]
         self.assertIn("--mirror-output \"$RUNNER_TEMP/normal-native-mirror.tar\"", workspace)
+        self.assertIn("--system-output \"$RUNNER_TEMP/normal-native-system\"", workspace)
         self.assertIn("context,plan_work,'build'", (HERE.parent / "tools/normal-build-workspace.py").read_text())
         selector = qualification.split("      - name: Select ordinary workspace input qualification\n", 1)[1]
         selector = selector.split("      - uses: actions/download-artifact@", 1)[0]
@@ -304,8 +306,10 @@ class Admission(unittest.TestCase):
         self.assertIn('fetch-depth: 0', checkout)
         self.assertIn('git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py', selector)
         self.assertIn('tools/debian-native-packages.py', selector)
+        self.assertIn('tools/workspace-bootstrap/main.go', selector)
         upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
         self.assertIn("${{ runner.temp }}/normal-native-mirror.tar", upload)
+        self.assertIn("${{ runner.temp }}/normal-native-system/", upload)
         self.assertIn("compression-level: 0", upload)
 
     def test_native_experimental_refusal_is_event_independent(self):
