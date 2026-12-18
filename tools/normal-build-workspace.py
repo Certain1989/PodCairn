@@ -494,6 +494,18 @@ def installer_failure_class(output):
     return phases[-1] if phases else 'unclassified'
 
 
+def failed_exec_state(state):
+    require(type(state) is dict, 'invalid post-exec container state')
+    status=state.get('Status') if state.get('Status') in (
+        'created','running','restarting','exited','paused','dead') else 'unknown'
+    code=state.get('ExitCode') if type(state.get('ExitCode')) is int and \
+        -1 <= state['ExitCode'] <= 255 else 'unknown'
+    kind=('container-oom' if state.get('OOMKilled') else
+          'container-error' if state.get('Error') else
+          'container-running' if status=='running' else 'container-stopped')
+    return kind,status,code
+
+
 def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap, plan, imports):
     require(DIGEST.fullmatch(image) and arch in ARCHES and
             re.fullmatch(r'podcairn-installer-[0-9a-f]{24}', name) and
@@ -813,7 +825,16 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         code = state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
         require(status=='running' and not state.get('OOMKilled') and not state.get('Error'),
                 f'bounded package workspace stopped before transaction (status={status},exit={code},oom={state.get("OOMKilled") is True})')
-        output=runtime.docker('exec',cid,'/bin/sh','-ec',script,timeout=1200,limit=16*MIB)
+        try:
+            output=runtime.docker('exec',cid,'/bin/sh','-ec',script,timeout=1200,limit=16*MIB)
+        except ValueError:
+            # A failed exec can be caused by either a container lifecycle
+            # transition or the daemon's process-start path. Observe only the
+            # already allowlisted state fields after failure; never expose
+            # daemon text, host paths, or arbitrary inspect data.
+            failed=runtime.inspect('container',cid)
+            failed_kind,failed_status,failed_code=failed_exec_state(failed.get('State',{}))
+            require(False,f'local runtime exec failed after readiness ({failed_kind},status={failed_status},exit={failed_code})')
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']

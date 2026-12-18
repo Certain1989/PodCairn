@@ -277,6 +277,20 @@ class Workspace(unittest.TestCase):
                 self.assertEqual(result,expected)
                 self.assertNotIn('/private',result)
 
+    def test_failed_exec_state_is_reduced_to_safe_labels(self):
+        classify=W['failed_exec_state']
+        self.assertEqual(classify({'Status':'running','ExitCode':0}),
+                         ('container-running','running',0))
+        self.assertEqual(classify({'Status':'exited','ExitCode':137,'OOMKilled':True}),
+                         ('container-oom','exited',137))
+        self.assertEqual(classify({'Status':'running','ExitCode':0,'OOMKilled':True}),
+                         ('container-oom','running',0))
+        self.assertEqual(classify({'Status':'running','ExitCode':0,'Error':'/private/path'}),
+                         ('container-error','running',0))
+        self.assertEqual(classify({'Status':'mystery','ExitCode':900}),
+                         ('container-stopped','unknown','unknown'))
+        with self.assertRaises(ValueError): classify('/private/daemon/detail')
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 
