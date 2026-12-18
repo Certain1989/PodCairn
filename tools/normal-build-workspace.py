@@ -218,6 +218,7 @@ class LocalRuntime:
                 info.get('DefaultRuntime') == 'runc' and info.get('CgroupVersion') == '2', 'unsupported local runtime')
         security = info.get('SecurityOptions') or []
         require(any(s.startswith('name=seccomp') for s in security) and
+                any(s.startswith('name=apparmor') for s in security) and
                 not any(s.startswith(('name=rootless', 'name=userns')) for s in security), 'unexpected host runtime security configuration')
         require(v.get('Server', {}).get('Os') == 'linux' and v['Server'].get('Arch') == arch and
                 v.get('Client', {}).get('Arch') == arch, 'unexpected Docker native identity')
@@ -284,6 +285,7 @@ PROBE = r'''set -eu
 [ "$(id -u):$(id -g)" = 65534:65534 ]
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status
+grep -Fxq 'docker-default (enforce)' /proc/self/attr/current
 for field in CapEff CapPrm CapBnd CapAmb; do grep -Eq "^$field:[[:space:]]+0+$" /proc/self/status; done
 # No nested mapped user namespace is selected by this ordinary route.
 [ "$(awk '{print $1 ":" $2 ":" $3}' /proc/self/uid_map)" = 0:0:4294967295 ]
@@ -348,6 +350,7 @@ def installer_script(arch, packages, imports):
         '[ "$(id -u)" = 0 ]',
         "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status",
         "grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status",
+        "grep -Fxq 'docker-default (enforce)' /proc/self/attr/current",
         f"for field in CapEff CapPrm CapBnd; do value=$(awk -v key=\"$field:\" '$1==key {{print $2}}' /proc/self/status); "
         f"test $((16#$value)) -eq {cap_mask}; done",
         "grep -Eiq '^CapAmb:[[:space:]]+0+$' /proc/self/status",
@@ -429,7 +432,8 @@ def inspect_installer(value, image, mirror, control, arch, command):
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
     mounts = value['Mounts']
-    require(value['Image'] == image and c.get('User') == '0:0' and c.get('Entrypoint') == ['/bin/bash'] and
+    require(value['Image'] == image and value.get('AppArmorProfile') == 'docker-default' and
+            c.get('User') == '0:0' and c.get('Entrypoint') == ['/bin/bash'] and
             c.get('Cmd') == ['-ec', command] and
             h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and h.get('ReadonlyRootfs') is False and
             h.get('Privileged') is False and h.get('CapDrop') == ['ALL'] and set(caps) == set(INSTALL_CAPS) and
@@ -532,7 +536,8 @@ def probe_args(image, arch, name, source):
 
 def inspect_probe(value, image, source):
     h, c = value['HostConfig'], value['Config']
-    require(value['Image'] == image and c['User'] == '65534:65534' and c['Entrypoint'] == ['/bin/bash'] and
+    require(value['Image'] == image and value.get('AppArmorProfile') == 'docker-default' and
+            c['User'] == '65534:65534' and c['Entrypoint'] == ['/bin/bash'] and
             c['Cmd'] == ['-ec', PROBE] and c['WorkingDir'] == '/work' and
             h['NetworkMode'] == 'none' and h['IpcMode'] == 'private' and h['ReadonlyRootfs'] is True and
             h['Privileged'] is False and h['CapDrop'] == ['ALL'] and not h.get('CapAdd') and

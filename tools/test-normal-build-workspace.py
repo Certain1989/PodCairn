@@ -38,7 +38,8 @@ def fixture(path, arch='amd64', *, config=None, bad_diff=False):
 
 
 def inspect_fixture(source):
-    return {'Image': IMAGE, 'Config': {'User': '65534:65534', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', W['PROBE']],
+    return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
+            'Config': {'User': '65534:65534', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', W['PROBE']],
             'WorkingDir': '/work', 'Env': ['PATH=/usr/bin:/bin', 'HOME=/work', 'LC_ALL=C']},
             'HostConfig': {'NetworkMode': 'none', 'IpcMode': 'private', 'ReadonlyRootfs': True, 'Privileged': False,
             'CapDrop': ['ALL'], 'CapAdd': None, 'SecurityOpt': ['no-new-privileges'], 'PidsLimit': 32,
@@ -49,7 +50,8 @@ def inspect_fixture(source):
 
 
 def installer_fixture(mirror, control, command):
-    return {'Image': IMAGE, 'Config': {'User': '0:0', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', command],
+    return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
+            'Config': {'User': '0:0', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', command],
             'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
                     'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
             'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':False,'Privileged':False,
@@ -205,6 +207,8 @@ class Workspace(unittest.TestCase):
                 row=copy.deepcopy(fixture); row['HostConfig'][key]=value
                 with self.subTest(key=key),self.assertRaises(ValueError):
                     W['inspect_installer'](row,IMAGE,root/'mirror',control,'amd64',command)
+            row=copy.deepcopy(fixture); row['AppArmorProfile']='unconfined'
+            with self.assertRaises(ValueError): W['inspect_installer'](row,IMAGE,root/'mirror',control,'amd64',command)
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)
@@ -215,13 +219,14 @@ class Workspace(unittest.TestCase):
             with self.subTest(field=field):
                 row=inspect_fixture(source); row['HostConfig'][field]=value
                 with self.assertRaises(ValueError): W['inspect_probe'](row,IMAGE,source)
-        for mutation in ('mount','socket','env','image','user','cmd','limits'):
+        for mutation in ('mount','socket','env','image','apparmor','user','cmd','limits'):
             with self.subTest(mutation=mutation):
                 row=inspect_fixture(source)
                 if mutation=='mount': row['Mounts'][0]['RW']=True
                 if mutation=='socket': row['Mounts'].append({'Type':'bind','Source':'/var/run/docker.sock','Destination':'/var/run/docker.sock','RW':True})
                 if mutation=='env': row['Config']['Env'].append('GITHUB_TOKEN=synthetic')
                 if mutation=='image': row['Image']='sha256:'+'2'*64
+                if mutation=='apparmor': row['AppArmorProfile']='unconfined'
                 if mutation=='user': row['Config']['User']='0'
                 if mutation=='cmd': row['Config']['Cmd']=['true']
                 if mutation=='limits': row['HostConfig']['Ulimits'].pop()
