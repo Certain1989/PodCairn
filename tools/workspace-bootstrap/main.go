@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -208,7 +207,7 @@ func nativeMode(mode int64) os.FileMode {
 }
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "wait" {
+	if len(os.Args) != 2 || os.Args[1] != "install" {
 		fmt.Fprintln(os.Stderr, "invalid workspace bootstrap invocation")
 		os.Exit(2)
 	}
@@ -217,10 +216,16 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stdout, "workspace-bootstrap-ready")
-	// Remain PID 1 without depending on a dynamically linked binary in the
-	// reconstructed root. Explicit docker exec calls perform the offline
-	// package transaction; stopping the container ends this wait loop.
-	stopped := make(chan os.Signal, 1)
-	signal.Notify(stopped, syscall.SIGINT, syscall.SIGTERM)
-	<-stopped
+	// Start the single bounded package transaction as the container's initial
+	// process. This keeps command creation inside the same ordinary container
+	// lifecycle as the authenticated bootstrap, without a second daemon exec
+	// operation. The script is a fixed read-only input generated and mounted by
+	// the trusted host harness; package identities are validated before here.
+	if err := syscall.Exec("/bin/sh", []string{"sh", "-e", "/input/control/installer.sh"}, []string{
+		"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/root",
+		"DEBIAN_FRONTEND=noninteractive", "APT_CONFIG=/input/control/apt.conf",
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot start bounded package transaction")
+		os.Exit(1)
+	}
 }

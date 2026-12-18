@@ -53,7 +53,7 @@ def inspect_fixture(source):
 
 def installer_fixture(mirror, control, base, bootstrap):
     return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
-            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['wait'], 'WorkingDir': '/',
+            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['install'], 'WorkingDir': '/',
             'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
                     'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
             'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,
@@ -281,20 +281,6 @@ class Workspace(unittest.TestCase):
         self.assertEqual(classify(docker,b'OCI runtime exec failed: unable to start container process'),
                          'exec-runtime-start-failed')
 
-    def test_failed_exec_state_is_reduced_to_safe_labels(self):
-        classify=W['failed_exec_state']
-        self.assertEqual(classify({'Status':'running','ExitCode':0}),
-                         ('container-running','running',0))
-        self.assertEqual(classify({'Status':'exited','ExitCode':137,'OOMKilled':True}),
-                         ('container-oom','exited',137))
-        self.assertEqual(classify({'Status':'running','ExitCode':0,'OOMKilled':True}),
-                         ('container-oom','running',0))
-        self.assertEqual(classify({'Status':'running','ExitCode':0,'Error':'/private/path'}),
-                         ('container-error','running',0))
-        self.assertEqual(classify({'Status':'mystery','ExitCode':900}),
-                         ('container-stopped','unknown','unknown'))
-        with self.assertRaises(ValueError): classify('/private/daemon/detail')
-
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 
@@ -320,14 +306,18 @@ class Workspace(unittest.TestCase):
             W['installer_script']('amd64',packages+packages,imports)
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); control=root/'control'
-            W['write_installer_control'](control,'amd64',sources)
+            W['write_installer_control'](control,'amd64',sources,command)
             config=(control/'apt.conf').read_text()
             self.assertIn('AllowUnauthenticated "false"',config)
             self.assertIn('sourcelist "/input/control/sources.list"',config)
             self.assertEqual((control/'sources.list').read_text(),sources)
+            self.assertEqual((control/'installer.sh').read_text(),command)
+            self.assertEqual((control/'installer.sh').stat().st_mode & 0o777,0o400)
             base=root/'base'; base.mkdir(); bootstrap=root/'bootstrap'; bootstrap.write_bytes(b'synthetic')
-            args,_=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
+            args,_,container_script=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
                                      root/'mirror',control,base,bootstrap,{'packages':packages},imports)
+            self.assertEqual(container_script,command)
+            self.assertEqual(args[-1],'install')
             self.assertIn('--network',args); self.assertIn('none',args)
             self.assertIn('--read-only',args); self.assertNotIn('--storage-opt',args)
             self.assertEqual(args[args.index('--workdir')+1], '/')

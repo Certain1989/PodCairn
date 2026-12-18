@@ -495,18 +495,6 @@ def installer_failure_class(output):
     return phases[-1] if phases else 'unclassified'
 
 
-def failed_exec_state(state):
-    require(type(state) is dict, 'invalid post-exec container state')
-    status=state.get('Status') if state.get('Status') in (
-        'created','running','restarting','exited','paused','dead') else 'unknown'
-    code=state.get('ExitCode') if type(state.get('ExitCode')) is int and \
-        -1 <= state['ExitCode'] <= 255 else 'unknown'
-    kind=('container-oom' if state.get('OOMKilled') else
-          'container-error' if state.get('Error') else
-          'container-running' if status=='running' else 'container-stopped')
-    return kind,status,code
-
-
 def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap, plan, imports):
     require(DIGEST.fullmatch(image) and arch in ARCHES and
             re.fullmatch(r'podcairn-installer-[0-9a-f]{24}', name) and
@@ -532,12 +520,14 @@ def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap
              '--mount', f'type=bind,src={control_dir},dst=/input/control,readonly',
              '--mount', f'type=bind,src={base_dir},dst=/input/base,readonly',
              '--mount', f'type=bind,src={bootstrap},dst=/input/bootstrap,readonly',
-             '--entrypoint', '/input/bootstrap', image, 'wait'], sources)
+             '--entrypoint', '/input/bootstrap', image, 'install'], sources, command)
 
 
-def write_installer_control(directory, arch, sources):
+def write_installer_control(directory, arch, sources, script):
     require(not directory.exists() and arch in ARCHES and type(sources) is str and
-            len(sources) <= 4096 and sources.endswith('\n'), 'invalid package installer control')
+            len(sources) <= 4096 and sources.endswith('\n') and type(script) is str and
+            len(script) <= MIB and script.startswith('set -eu\n') and script.endswith('\n'),
+            'invalid package installer control')
     directory.mkdir(mode=0o700)
     (directory/'empty').mkdir(mode=0o700)
     config = ('Dir::Etc::parts "/input/control/empty";\n'
@@ -555,7 +545,8 @@ def write_installer_control(directory, arch, sources):
               'Acquire::AllowDowngradeToInsecureRepositories "false";\n'
               'Acquire::Languages "none";\nAcquire::PDiffs "false";\n'
               'APT::Update::Error-Mode "any";\n')
-    for name, data in (('apt.conf', config.encode('ascii')), ('sources.list', sources.encode('ascii'))):
+    for name, data in (('apt.conf', config.encode('ascii')), ('sources.list', sources.encode('ascii')),
+                       ('installer.sh', script.encode('ascii'))):
         path = directory/name
         with path.open('xb') as out:
             out.write(data)
@@ -572,7 +563,7 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
         'image': value['Image'] == image,
         'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
         'identity': c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
-                    c.get('Cmd') == ['wait'],
+                    c.get('Cmd') == ['install'],
         'working-directory': c.get('WorkingDir') == '/',
         'isolation': h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and
                      h.get('ReadonlyRootfs') is True and h.get('Privileged') is False and
@@ -622,7 +613,7 @@ BOOTSTRAP_ERRORS = frozenset((
     'cannot close pinned base archive', 'cannot restore pinned base hardlink',
     'cannot preserve pinned base directory owner', 'cannot preserve pinned base directory mode',
     'cannot prepare bounded temporary filesystem', 'cannot publish bounded workspace readiness',
-    'cannot start bounded workspace',
+    'cannot start bounded workspace', 'cannot start bounded package transaction',
 ))
 
 
@@ -795,53 +786,25 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
     base,base_info=export_base_tree(runtime,image,arch,work,LIMIT)
     bootstrap=build_workspace_bootstrap(work,arch)
     script,sources=installer_script(arch,plan['packages'],spec['imports'])
-    write_installer_control(control,arch,sources)
-    args,_=install_args(image,arch,name,mirror,control,base,bootstrap,plan,spec['imports'])
+    write_installer_control(control,arch,sources,script)
+    args,_,_=install_args(image,arch,name,mirror,control,base,bootstrap,plan,spec['imports'])
     cid=None
     system=work/'installed-system'; system.mkdir(mode=0o700)
     try:
         cid=runtime.docker(*args,limit=META).decode().strip()
         require(ID.fullmatch(cid),'invalid package installer container ID')
         inspect_installer(runtime.inspect('container',cid),image,mirror,control,base,bootstrap,arch,check_apparmor=False)
-        runtime.docker('start',cid,timeout=60)
+        code,output=runtime.command(['/usr/bin/docker','start','--attach',cid],
+                                    check=False,timeout=1200,limit=16*MIB)
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
-        if state.get('Status')!='running' or state.get('OOMKilled') or state.get('Error'):
-            logs=runtime.bounded_logs(cid)
-            status=state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
-            code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
-            detail=bootstrap_failure_class(logs)
-            require(False,f'bounded package workspace did not start (status={status},exit={code},oom={state.get("OOMKilled") is True},bootstrap={detail})')
-        logs=b''
-        deadline=time.monotonic()+120
-        while time.monotonic()<deadline:
-            logs=runtime.bounded_logs(cid)
-            if bootstrap_ready(logs): break
-            time.sleep(0.25)
-        require(bootstrap_ready(logs),'bounded package filesystem bootstrap failed ('+
-                bootstrap_failure_class(logs)+')')
-        before_exec = runtime.inspect('container',cid)
-        state = before_exec.get('State',{})
-        status = state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
-        code = state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
-        require(status=='running' and not state.get('OOMKilled') and not state.get('Error'),
-                f'bounded package workspace stopped before transaction (status={status},exit={code},oom={state.get("OOMKilled") is True})')
-        try:
-            output=runtime.docker('exec',cid,'/bin/sh','-ec',script,timeout=1200,limit=16*MIB)
-        except ValueError:
-            # A failed exec can be caused by either a container lifecycle
-            # transition or the daemon's process-start path. Observe only the
-            # already allowlisted state fields after failure; never expose
-            # daemon text, host paths, or arbitrary inspect data.
-            failed=runtime.inspect('container',cid)
-            failed_kind,failed_status,failed_code=failed_exec_state(failed.get('State',{}))
-            require(False,f'local runtime exec failed after readiness ({failed_kind},status={failed_status},exit={failed_code})')
-        running=runtime.inspect('container',cid)
-        inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
-        state=running['State']
-        require(state.get('Status')=='running' and not state.get('OOMKilled') and not state.get('Error'),
-                'offline package installation did not complete')
+        status=state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
+        exit_code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
+        if code!=0 or status!='exited' or exit_code!=0 or state.get('OOMKilled') or state.get('Error'):
+            require(False,f'offline package transaction failed (status={status},exit={exit_code},oom={state.get("OOMKilled") is True},bootstrap={bootstrap_failure_class(output[:4096])},phase={installer_failure_class(output)})')
+        require(bootstrap_ready(output),'bounded package filesystem bootstrap failed ('+
+                bootstrap_failure_class(output)+')')
         marker='package-inventory-begin\n'; end='\npackage-inventory-end\n'
         require(output.count(marker.encode())==1 and output.count(end.encode())==1,'missing or duplicate installed inventory')
         raw=output.split(marker.encode(),1)[1].split(end.encode(),1)[0]
