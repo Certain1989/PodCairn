@@ -597,11 +597,17 @@ def installer_error_class(output):
                 ('conflict', ('conflict', 'overwrit')),
                 ('download', ('download', 'fetch', 'connect')),
                 ('lock', ('lock',)),
+                ('selection', ('not found', 'no such', 'locate', 'find', 'candidate')),
                 ('permission', ('permission', 'denied')),
                 ('policy', ('remove', 'downgrad', 'allow')),
+                ('platform', ('architecture', 'arch:', 'foreign')),
+                ('repository', ('repository', 'release', 'source')),
+                ('security', ('signature', 'hash', 'checksum', 'integrity')),
                 ('resource', ('space', 'memory', 'resource')),
                 ('script', ('dpkg', 'script', 'configure')),
-                ('version', ('version', 'candidate'))):
+                ('version', ('version',)),
+                ('package', ('package', 'pkg')),
+                ('operation', ('unable', 'cannot', 'could not', 'failed', 'invalid', 'error'))):
             if any(term in text for term in terms):
                 signals.append(label)
         if signals:

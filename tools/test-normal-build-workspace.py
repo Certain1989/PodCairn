@@ -298,7 +298,9 @@ class Workspace(unittest.TestCase):
                (b'E: Package fixture but it is not installable','package-dependency-unavailable'),
                (b"E: Version 'synthetic' for 'fixture' was not found",'package-version-unavailable'),
                (b'E: Cannot process archive /private/runner/path while staging fixture',
-                'package-manager-rejected;signals=archive'),
+                'package-manager-rejected;signals=archive,operation'),
+               (b'E: Could not find fixture package at /private/runner/path',
+                'package-manager-rejected;signals=selection,package,operation'),
                (b'workspace-phase-apt-download\nworkspace-phase-apt-install\nE: unknown rejection',
                 'package-manager-rejected'),
                (b'ordinary apt output','no-error-signal'))
