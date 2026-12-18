@@ -252,7 +252,7 @@ class LocalRuntime:
                     'DOCKER_CONFIG': str(home), 'DOCKER_HOST': 'unix:///var/run/docker.sock'}
         require(stat.S_ISSOCK(Path('/var/run/docker.sock').stat().st_mode), 'local Docker socket required')
 
-    def command(self, args, *, timeout=30, check=True, limit=META, combined=False):
+    def command(self, args, *, timeout=30, check=True, limit=META, combined=False, summarize_error=None):
         def bounds():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
@@ -263,6 +263,9 @@ class LocalRuntime:
                                     timeout=timeout, preexec_fn=bounds)
             require(out.tell() < limit and err.tell() < limit and
                     (not combined or out.tell() + err.tell() < limit), 'runtime command output exceeded bound')
+            if summarize_error is not None:
+                err.seek(0)
+                summarize_error(err)
             if check:
                 err.seek(0)
                 stderr=err.read()
@@ -1311,7 +1314,7 @@ def remove_probe(runtime, name, cid, image):
                                '--format', '{{.ID}}').strip(), 'workspace teardown failed')
 
 
-def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
+def probe(runtime, arch, image, work, receipt, *, plan_inputs=None, build=None):
     source = work / 'input'; source.mkdir(mode=0o755)
     marker = source / 'marker'; marker.write_bytes(b'synthetic-input\n'); marker.chmod(0o666)
     name = 'podcairn-workspace-' + secrets.token_hex(12)
@@ -1347,10 +1350,18 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
             installation = {'status': 'failed', 'runtime_driver': receipt['runtime']['driver'],
                             'snapshot_cleanup': False}
             receipt['installation'] = installation
-            with NATIVE_ROOT['prepare'](runtime, arch, receipt['base'], mirror, plan, spec, INPUT['SUITES'],
-                                        work, installation, write_control=write_installer_control) as prepared:
-                installation['compiler_probe'] = probe_prepared(runtime, arch, prepared, work, plan, installation)
-            installation['status'] = 'completed'
+            if build is not None:
+                ffmpeg, native_output = build
+                producer = runpy.run_path(str(HERE/'native-producer.py'))
+                producer['produce'](runtime, arch, receipt['base'], plan, spec, mirror, indexes, raw_status,
+                                    context, ffmpeg, work, native_output, installation,
+                                    write_control=write_installer_control)
+            else:
+                with NATIVE_ROOT['prepare'](runtime, arch, receipt['base'], mirror, plan, spec, INPUT['SUITES'],
+                                            work, installation, write_control=write_installer_control) as prepared:
+                    installation['compiler_probe'] = probe_prepared(runtime, arch, prepared, work, plan, installation)
+                installation['status'] = 'completed'
+
     finally:
         remove_probe(runtime, name, cid, image)
         receipt['teardown'] = True
@@ -1361,10 +1372,20 @@ def main():
     p.add_argument('arch', choices=ARCHES); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run_id'); p.add_argument('run_attempt'); p.add_argument('output', type=Path)
     p.add_argument('--indexes', type=Path); p.add_argument('--plan-output', type=Path)
+    p.add_argument('--ffmpeg-inputs', type=Path); p.add_argument('--build-output', type=Path)
     a = p.parse_args()
     require((a.indexes is None) == (a.plan_output is None), 'incomplete native plan context')
     if a.plan_output is not None:
         require(not a.plan_output.exists(), 'native plan output already exists')
+    require((a.ffmpeg_inputs is None) == (a.build_output is None)
+            and (a.build_output is None or a.indexes is not None), 'incomplete native build inputs')
+    build = None
+    if a.build_output is not None:
+        runner_temp = Path(os.environ['RUNNER_TEMP']).resolve()
+        target = a.build_output
+        require(target.is_absolute() and target.parent.resolve().is_relative_to(runner_temp)
+                and not target.exists() and not target.is_symlink(), 'invalid native build output path')
+        build = (a.ffmpeg_inputs, target)
     require(platform.system() == 'Linux' and platform.machine() == ARCHES[a.arch] and os.geteuid() != 0 and
             os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             os.environ.get('RUNNER_OS') == 'Linux' and os.environ.get('RUNNER_ARCH') == {'amd64':'X64','arm64':'ARM64'}[a.arch] and
@@ -1391,7 +1412,7 @@ def main():
                 runtime.acquire(a.arch, tag, receipt)
                 context={k:getattr(a,k) for k in ('revision','tree','run_id','run_attempt')}
                 plan_inputs=None if a.indexes is None else (a.indexes, a.plan_output, context)
-                probe(runtime, a.arch, receipt['base']['config'], work, receipt, plan_inputs=plan_inputs)
+                probe(runtime, a.arch, receipt['base']['config'], work, receipt, plan_inputs=plan_inputs, build=build)
             finally:
                 code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
                 if code == 0:

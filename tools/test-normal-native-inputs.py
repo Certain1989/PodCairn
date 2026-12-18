@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Synthetic tests of actual-base transaction planning, without installation."""
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -62,5 +63,45 @@ class Plan(unittest.TestCase):
             self.assertEqual(rows,self.compiler)
             self.assertIn('--print-uris',run.call_args.args[0]); self.assertIn('--no-remove',run.call_args.args[0])
             self.assertNotIn('update',run.call_args.args[0]); self.assertEqual(run.call_args.kwargs['env']['APT_CONFIG'],str(config))
+
+    def linked_plan(self):
+        packages = [{'name': name, 'source': source, 'source_version': '1.0', 'architecture': 'amd64'}
+                    for name, source in [('libc6-dev', 'glibc'), ('libgcc-14-dev', 'gcc-14')]]
+        sources = []
+        for package in packages:
+            name = package['source']
+            directory = 'pool/main/g/' + name
+            sources.append({'name': name, 'version': '1.0', 'directories': [directory],
+                            'archive_paths': [P['prefix_for'](SPEC, 'debian') + directory],
+                            'files': {name + '.dsc': {'bytes': 3, 'sha256': hashlib.sha256(b'abc').hexdigest()}}})
+        return {'architecture': 'amd64', 'packages': packages, 'sources': sources}
+
+    def test_exact_static_source_acquisition(self):
+        plan = self.linked_plan()
+        target = self.root/'sources'
+        requests = []
+        def fetch(url, path, limit, *, ca):
+            requests.append((url, limit, ca))
+            path.write_bytes(b'abc')
+            return b'abc'
+        self.assertEqual(N['acquire_linked_sources'](plan, SPEC, target, fetch=fetch),
+                         [('gcc-14', '1.0'), ('glibc', '1.0')])
+        self.assertEqual({p.name for p in target.iterdir()}, {'gcc-14.dsc', 'glibc.dsc'})
+        self.assertEqual([url.rsplit('/',1)[1] for url, _, _ in requests], ['gcc-14.dsc', 'glibc.dsc'])
+        self.assertTrue(all(url.startswith(P['I']['SNAPSHOT']) and n == 3 for url, n, _ in requests))
+        self.assertTrue(all('archive_paths' not in row for row in N['native_closure'](plan)['sources']))
+
+    def test_static_source_rejects_mismatch_and_unexpected_path(self):
+        plan = self.linked_plan()
+        target = self.root/'sources'
+        def corrupt(url, path, limit, *, ca):
+            path.write_bytes(b'xyz')
+            return b'xyz'
+        with self.assertRaisesRegex(ValueError, 'signed identity'):
+            N['acquire_linked_sources'](plan, SPEC, target, fetch=corrupt)
+        self.assertFalse(target.exists())
+        plan['sources'][0]['archive_paths'][0] = 'https://example.invalid/glibc'
+        with self.assertRaisesRegex(ValueError, 'signed source location'):
+            N['acquire_linked_sources'](plan, SPEC, target, fetch=corrupt)
 
 if __name__=='__main__': unittest.main()

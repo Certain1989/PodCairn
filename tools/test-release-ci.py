@@ -294,18 +294,18 @@ class Admission(unittest.TestCase):
                 self.assertIn(path, guard)
         self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
         self.assertIn("runtime-host-inputs.py", qualification)
-        workspace = workflow.split("  native-provisioning-proof:\n", 1)[1]
-        workspace = workspace.split("  qualification:\n", 1)[0]
-        self.assertIn("runs-on: ubuntu-24.04-arm", workspace)
-        self.assertIn("ARCH: arm64", workspace)
+        workspace = qualification.split("      - name: Build native outputs offline\n", 1)[1]
+        workspace = workspace.split("      # Refresh static evidence", 1)[0]
         self.assertIn("github.event.pull_request.draft", workspace)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workspace)
         self.assertIn('--indexes "$RUNNER_TEMP/normal-indexes"', workspace)
         self.assertIn('--plan-output "$RUNNER_TEMP/normal-native-plan.json"', workspace)
-        self.assertIn("${{ runner.temp }}/normal-workspace.json", workspace)
-        self.assertNotIn(".tar", workspace)
-        self.assertNotIn("actions/download-artifact@", workspace)
-        self.assertIn("tools/debian-native-indexes.py", workspace)
+        self.assertIn('--ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"', workspace)
+        self.assertIn('--build-output "$RUNNER_TEMP/native-build"', workspace)
+        upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
+        self.assertIn("${{ runner.temp }}/native-build.json", upload)
+        self.assertNotIn(".tar", upload)
+        self.assertNotIn("/native-build/", upload)
 
     def test_native_experimental_refusal_is_event_independent(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -321,7 +321,13 @@ class Admission(unittest.TestCase):
                                         capture_output=True, timeout=5)
                 self.assertNotEqual(result.returncode, 0)
         pre, post = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)
-        self.assertNotIn("actions/download-artifact@", pre)
+        downloads = pre.split("actions/download-artifact@")[1:]
+        self.assertEqual(len(downloads), 2)
+        for group, prefix in zip(downloads, ("native-indexes-", "native-source-")):
+            step = group.split("\n      - ", 1)[0]
+            self.assertIn("name: " + prefix + "${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}", step)
+            self.assertIn("digest-mismatch: error", step)
+            self.assertIn("github.event.pull_request.draft", step)
         self.assertIn("actions/download-artifact@", post)
         self.assertLess(qualification.index("Refuse incomplete native candidate admission"),
                         qualification.index("qualify-native.sh"))

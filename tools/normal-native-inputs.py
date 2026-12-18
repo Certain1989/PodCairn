@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import tempfile
 
@@ -131,6 +132,73 @@ def acquire_transaction(receipt,config,verified,spec,work):
     mirror=work/'mirror'
     files=PACK['local_mirror'](spec,verified,{receipt['architecture']:{p['name']:p for p in downloads}},actual,mirror)
     return mirror, {'files':len(files),'bytes':sum(s for _,s in files.values()),'downloaded_sha256':sorted(actual)}
+
+
+def native_closure(plan):
+    return {'architecture': plan['architecture'], 'role': 'native',
+            'packages': [{key: value for key, value in row.items() if key != 'archive_path'}
+                         for row in plan['packages']],
+            'sources': [{key: value for key, value in row.items() if key != 'archive_paths'}
+                        for row in plan['sources']]}
+
+
+def acquire_linked_sources(plan, spec, destination, *, fetch=I['fetch']):
+    """Fetch only the signed sources of the expected installed static inputs.
+
+    The native linker map is checked later against this closure. A new
+    linked owner must have matching corresponding source before admission.
+    """
+    required = {'libc6-dev': 'glibc', 'libgcc-14-dev': 'gcc-14'}
+    wanted = {}
+    for package in plan['packages']:
+        name = package['name']
+        if name in required:
+            require(name not in wanted and package['source'] == required[name] and
+                    package['architecture'] == plan['architecture'] and
+                    D['VERSION'].fullmatch(package['source_version']),
+                    'unexpected installed static library source')
+            wanted[name] = (package['source'], package['source_version'])
+    require(wanted.keys() == required.keys(), 'missing installed static library source')
+
+    prefixes = tuple(P['prefix_for'](spec, archive) for archive in set(I['SUITES'].values()))
+    files, selected = {}, set()
+    for source in plan['sources']:
+        key = source['name'], source['version']
+        if key not in wanted.values():
+            continue
+        require(key not in selected and source['archive_paths'] and source['files'],
+                'duplicate or incomplete corresponding source')
+        selected.add(key)
+        paths = []
+        for candidate in source['archive_paths']:
+            prefix = next((p for p in prefixes if candidate.startswith(p)), None)
+            require(prefix is not None and candidate[len(prefix):] in source['directories'] and
+                    re.fullmatch(r'/archive/[A-Za-z0-9+._/~-]+', candidate) and
+                    all(part not in ('', '.', '..') for part in candidate[1:].split('/')),
+                    'invalid signed source location')
+            paths.append(candidate)
+        for name, metadata in source['files'].items():
+            require(name not in files and re.fullmatch(r'[A-Za-z0-9+._~-]+', name) and name not in ('.', '..')
+                    and D['HEX'].fullmatch(metadata['sha256']) and type(metadata['bytes']) is int
+                    and 0 < metadata['bytes'] <= 128*1024*1024, 'invalid corresponding source member')
+            files[name] = (sorted(paths)[0], metadata)
+    require(selected == set(wanted.values()) and 0 < len(files) <= 32 and
+            sum(v['bytes'] for _, v in files.values()) <= 256*1024*1024,
+            'missing or excessive signed corresponding source')
+    destination.mkdir(mode=0o700)
+    try:
+        for name, (path, metadata) in sorted(files.items()):
+            target = destination/name
+            url = I['SNAPSHOT'].removesuffix('/archive/') + path + '/' + name
+            data = fetch(url, target, metadata['bytes'], ca=I['TRANSPORT_CA'])
+            require(len(data) == metadata['bytes'] and I['sha'](data) == metadata['sha256'],
+                    'corresponding source differs from signed identity')
+            target.chmod(0o444)
+        destination.chmod(0o555)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
+    return sorted(selected)
 
 
 def main():

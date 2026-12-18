@@ -255,6 +255,8 @@ jobs:
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-normal-build-workspace.py
           python3 -B tools/test-native-build-root.py
+          python3 -B tools/test-native-build-output.py
+          bash -n tools/native-compile.sh
           go test ./tools/workspace-bootstrap
           python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-runtime-vendor-inputs.py
@@ -1230,50 +1232,6 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Temporary preflight for the draft's provisioning rollout. It supplies
-  # no candidate artifact and cannot satisfy the normal qualification gate.
-  native-provisioning-proof:
-    needs: [classify]
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && needs.classify.outputs.mode == 'full'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    env:
-      ARCH: arm64
-      REVISION: ${{ github.event.pull_request.head.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - name: Authenticate exact signed Debian indexes
-        timeout-minutes: 9
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-indexes"
-      - name: Prove signed vendor setup and nonroot native compiler
-        id: normal-workspace
-        timeout-minutes: 35
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
-            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
-        with:
-          name: normal-workspace-${{ env.ARCH }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/normal-workspace.json
-            ${{ runner.temp }}/normal-native-plan.json
-          if-no-files-found: error
-          retention-days: 7
-
   qualification:
     needs: [classify, source-security]
     permissions:
@@ -1300,6 +1258,43 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
+        with:
+          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/normal-indexes
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
+        with:
+          name: native-source-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-source-evidence
+          digest-mismatch: error
+      - name: Build native outputs offline
+        id: build-native
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
+        timeout-minutes: 90
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-build.json" \
+            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json" \
+            --ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs" \
+            --build-output "$RUNNER_TEMP/native-build"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build-native.outputs.requested == 'true' }}
+        with:
+          name: native-build-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-build.json
+            ${{ runner.temp }}/normal-native-plan.json
+          if-no-files-found: error
+          retention-days: 7
       # Refresh static evidence when the exact inspection implementation changes.
       # No candidate tool is executed and the following refusal remains mandatory.
       - name: Inspect authenticated executor advisory scope
