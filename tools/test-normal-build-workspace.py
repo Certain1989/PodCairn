@@ -372,9 +372,11 @@ class Workspace(unittest.TestCase):
         self.assertNotIn('noexec',W['INSTALL_TMPFS']['/var'])
         self.assertIn('signed-by=/input/mirror/archive-keyring.gpg',sources)
         self.assertIn('file:/input/mirror/archive/debian/20261215T204305Z',sources)
-        self.assertIn('test ! -e /usr/sbin/policy-rc.d',command)
+        self.assertIn('policy_created=0',command)
+        self.assertIn('cmp -s /input/control/policy-rc.d /usr/sbin/policy-rc.d',command)
         self.assertIn('install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d',command)
-        self.assertIn('rm -f /usr/sbin/policy-rc.d',command)
+        self.assertIn('workspace-phase-service-policy',command)
+        self.assertIn('if [ "$policy_created" = 1 ]; then rm -f /usr/sbin/policy-rc.d; fi',command)
         self.assertEqual(len(sources.splitlines()),3)
         with self.assertRaises(ValueError):
             W['installer_script']('amd64',packages+packages,imports)

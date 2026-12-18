@@ -478,8 +478,11 @@ def installer_script(arch, packages, imports):
         # daemons in this disposable, network-disabled build root. Use the
         # standard policy-rc.d hook; it refuses service starts without granting
         # access to the host service manager or weakening container controls.
-        'test ! -e /usr/sbin/policy-rc.d',
-        'install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d',
+        "printf '%s\\n' workspace-phase-service-policy",
+        'policy_created=0',
+        'if [ -e /usr/sbin/policy-rc.d ]; then test -f /usr/sbin/policy-rc.d && '
+        '[ ! -L /usr/sbin/policy-rc.d ] && cmp -s /input/control/policy-rc.d /usr/sbin/policy-rc.d; '
+        'else install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d; policy_created=1; fi',
         "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
         "printf '%s\\n' workspace-phase-apt-install",
@@ -489,7 +492,7 @@ def installer_script(arch, packages, imports):
         '/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
-        'rm -f /usr/sbin/policy-rc.d',
+        'if [ "$policy_created" = 1 ]; then rm -f /usr/sbin/policy-rc.d; fi',
         'rm -rf /var/lib/apt/lists/* /tmp/*',
         'test -z "$(dpkg --print-foreign-architectures)"',
         "printf '%s\\n' workspace-phase-inventory",
@@ -501,7 +504,7 @@ def installer_script(arch, packages, imports):
 
 
 INSTALLER_PHASES = frozenset(('workspace-phase-controls', 'workspace-phase-apt-update',
-    'workspace-phase-apt-install', 'workspace-phase-apt-clean',
+    'workspace-phase-service-policy', 'workspace-phase-apt-install', 'workspace-phase-apt-clean',
     'workspace-phase-inventory'))
 
 
