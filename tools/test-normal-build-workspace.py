@@ -287,6 +287,9 @@ class Workspace(unittest.TestCase):
                 row=copy.deepcopy(fixture); row['HostConfig'][key]=value
                 with self.subTest(key=key),self.assertRaises(ValueError):
                     W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
+            row=copy.deepcopy(fixture); row['HostConfig']['NetworkMode']='host'
+            with self.assertRaisesRegex(ValueError,'isolation'):
+                W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
             row=copy.deepcopy(fixture); row['AppArmorProfile']='unconfined'
             with self.assertRaises(ValueError): W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
 

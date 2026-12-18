@@ -506,18 +506,25 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
     mounts = value['Mounts']
-    require(value['Image'] == image and
-            (not check_apparmor or value.get('AppArmorProfile') == 'docker-default') and
-            c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
-            c.get('Cmd') == ['/usr/bin/sleep', 'infinity'] and
-            h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and h.get('ReadonlyRootfs') is True and
-            h.get('Privileged') is False and h.get('CapDrop') == ['ALL'] and set(caps) == set(INSTALL_CAPS) and
-            len(caps) == len(INSTALL_CAPS) and h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']) and
-            h.get('PidsLimit') == 128 and h.get('Memory') == h.get('MemorySwap') == 4*1024*MIB and
-            h.get('NanoCpus') == 2_000_000_000 and not h.get('StorageOpt') and
-            not any(h.get(k) for k in ('PidMode','UTSMode','UsernsMode','Devices','DeviceRequests','DeviceCgroupRules',
-                                       'PortBindings','PublishAllPorts','ExtraHosts','VolumesFrom','Binds')) and
-            h.get('Tmpfs') == INSTALL_TMPFS, 'unexpected configured package installation controls')
+    checks = {
+        'image': value['Image'] == image,
+        'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
+        'identity': c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
+                    c.get('Cmd') == ['/usr/bin/sleep', 'infinity'],
+        'isolation': h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and
+                     h.get('ReadonlyRootfs') is True and h.get('Privileged') is False and
+                     h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']),
+        'capabilities': h.get('CapDrop') == ['ALL'] and set(caps) == set(INSTALL_CAPS) and
+                        len(caps) == len(INSTALL_CAPS),
+        'resources': h.get('PidsLimit') == 128 and h.get('Memory') == h.get('MemorySwap') == 4*1024*MIB and
+                     h.get('NanoCpus') == 2_000_000_000 and not h.get('StorageOpt'),
+        'namespace': not any(h.get(k) for k in ('PidMode','UTSMode','UsernsMode','Devices','DeviceRequests',
+                                                'DeviceCgroupRules','PortBindings','PublishAllPorts',
+                                                'ExtraHosts','VolumesFrom','Binds')),
+        'tmpfs': h.get('Tmpfs') == INSTALL_TMPFS,
+    }
+    failed = sorted(name for name, valid in checks.items() if not valid)
+    require(not failed, 'unexpected configured package installation controls: ' + ','.join(failed))
     limits = {x['Name']:(x['Soft'],x['Hard']) for x in h['Ulimits']}
     binds = [m for m in mounts if m.get('Type') == 'bind']
     env = dict(x.split('=',1) for x in c.get('Env',[]) if '=' in x)
