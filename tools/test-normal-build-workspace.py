@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -235,6 +236,10 @@ class Workspace(unittest.TestCase):
         command,_=W['installer_script']('amd64',packages,imports)
         self.assertNotIn('cp -a',command)
         self.assertIn('stat -f -c %T /usr',command)
+        self.assertNotIn('16#',command)
+        self.assertIn("grep -Eiq '^CapEff:[[:space:]]+0*db$' /proc/self/status",command)
+        result=subprocess.run(['/bin/dash','-n'],input=command,text=True,capture_output=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     def test_workspace_bootstrap_build_uses_repository_root(self):
         self.assertEqual(W['ROOT'], Path(__file__).resolve().parents[1])

@@ -428,8 +428,8 @@ def installer_script(arch, packages, imports):
         "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status",
         "grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status",
         "grep -Fxq 'docker-default (enforce)' /proc/self/attr/current",
-        f"for field in CapEff CapPrm CapBnd; do value=$(awk -v key=\"$field:\" '$1==key {{print $2}}' /proc/self/status); "
-        f"test $((16#$value)) -eq {cap_mask}; done",
+        *[f"grep -Eiq '^{field}:[[:space:]]+0*{cap_mask:x}$' /proc/self/status"
+          for field in ('CapEff', 'CapPrm', 'CapBnd')],
         "grep -Eiq '^CapAmb:[[:space:]]+0+$' /proc/self/status",
         '[ "$(ls -1 /sys/class/net)" = lo ]',
         'for socket in /run/docker.sock /var/run/docker.sock /run/containerd/containerd.sock; do [ ! -e "$socket" ]; done',
@@ -793,7 +793,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
             time.sleep(0.25)
         require(bootstrap_ready(logs),'bounded package filesystem bootstrap failed ('+
                 bootstrap_failure_class(logs)+')')
-        output=runtime.docker('exec',cid,'/usr/bin/bash','-ec',script,timeout=1200,limit=16*MIB)
+        output=runtime.docker('exec',cid,'/bin/sh','-ec',script,timeout=1200,limit=16*MIB)
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
