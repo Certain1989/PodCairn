@@ -476,10 +476,11 @@ def installer_script(arch, packages, imports):
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
         "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
-        "printf '%s\\n' workspace-phase-apt-download",
-        '/usr/bin/apt-get -qq --download-only --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-install",
-        '/usr/bin/apt-get -qq --no-download --no-install-recommends --no-remove -y install ' + ' '.join(debs),
+        # APT reads only the authenticated local file: repositories mounted
+        # read-only. The container has no network; a single transaction avoids
+        # resolving a second package plan after a separate download-only run.
+        '/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
         'rm -rf /var/lib/apt/lists/* /tmp/*',
@@ -493,7 +494,7 @@ def installer_script(arch, packages, imports):
 
 
 INSTALLER_PHASES = frozenset(('workspace-phase-controls', 'workspace-phase-apt-update',
-    'workspace-phase-apt-download', 'workspace-phase-apt-install', 'workspace-phase-apt-clean',
+    'workspace-phase-apt-install', 'workspace-phase-apt-clean',
     'workspace-phase-inventory'))
 
 

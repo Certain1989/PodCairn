@@ -301,7 +301,7 @@ class Workspace(unittest.TestCase):
                 'package-manager-rejected;signals=archive,operation-cannot'),
                (b'E: Could not find fixture package at /private/runner/path',
                 'package-manager-rejected;signals=selection,package,operation-could-not'),
-               (b'workspace-phase-apt-download\nworkspace-phase-apt-install\nE: unknown rejection',
+               (b'workspace-phase-apt-update\nworkspace-phase-apt-install\nE: unknown rejection',
                 'package-manager-rejected'),
                (b'ordinary apt output','no-error-signal'))
         for output,expected in cases:
@@ -343,8 +343,14 @@ class Workspace(unittest.TestCase):
         imports={'debian':'20261215T204305Z','debian-security':'20261215T204305Z'}
         packages=[{'name':'gcc','version':'14.2.0-1','architecture':'amd64'}]
         command,sources=W['installer_script']('amd64',packages,imports)
-        self.assertIn('--download-only',command)
-        self.assertIn('--no-download',command)
+        self.assertIn('/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install gcc=14.2.0-1',command)
+        self.assertNotIn('--allow-unauthenticated',command)
+        self.assertNotIn('--allow-downgrades',command)
+        args,_,_=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'0'*24,Path('/private/mirror'),Path('/private/control'),
+                                   Path('/private/base'),Path('/private/bootstrap'),
+                                   {'packages':packages},imports)
+        self.assertIn('--network',args)
+        self.assertEqual(args[args.index('--network')+1],'none')
         self.assertIn('NoNewPrivs',command)
         self.assertIn('CapBnd',command)
         self.assertIn("path=/usr",command)
