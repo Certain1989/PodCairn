@@ -511,11 +511,15 @@ def installer_error_class(output):
         return 'signature-key-unavailable'
     if any(term in text for term in ('expkeysig','keyexpired','key expired')):
         return 'signature-key-expired'
-    if 'badsig' in text or 'signature verification failed' in text:
+    if 'badsig' in text:
         return 'signature-invalid'
+    if 'signature verification failed' in text:
+        return 'signature-check-failed'
     if 'nodata' in text:
         return 'signed-release-missing'
-    if any(term in text for term in ('not signed','signatures could not be verified','signature')):
+    if 'not signed' in text:
+        return 'release-not-signed'
+    if any(term in text for term in ('signatures could not be verified','signature')):
         return 'signature-verification'
     if any(term in text for term in ('does not have a release file','no release file',
                                      'release file is expired','release file is not valid yet')):

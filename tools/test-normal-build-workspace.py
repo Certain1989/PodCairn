@@ -271,6 +271,8 @@ class Workspace(unittest.TestCase):
                (b'NO_PUBKEY 0123456789ABCDEF','signature-key-unavailable'),
                (b'EXPKEYSIG 0123456789ABCDEF','signature-key-expired'),
                (b'BADSIG 0123456789ABCDEF','signature-invalid'),
+               (b'signature verification failed','signature-check-failed'),
+               (b'The Release file is not signed','release-not-signed'),
                (b"Signed file isn't valid, got 'NODATA'",'signed-release-missing'),
                (b'Hash Sum mismatch /private/file','index-hash'),
                (b'Could not resolve host','unexpected-network'),
