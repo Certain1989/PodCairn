@@ -11,6 +11,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import hashlib
 import os
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -121,12 +122,21 @@ def live_jobs(expected, run_record, job_payload, commit):
     run, attempt = int(expected['run_id']), int(expected['run_attempt'])
     revision = expected['revision']
     repo_id = Q['REPO_ID']
-    require(commit.get('sha')==revision and commit.get('tree',{}).get('sha')==expected['tree'] and
-            run_record.get('id')==run and run_record.get('run_attempt')==attempt and
-            run_record.get('head_sha')==revision and run_record.get('repository',{}).get('id')==repo_id and
-            run_record.get('head_repository',{}).get('id')==repo_id and run_record.get('path')==Q['WORKFLOW'] and
-            run_record.get('event') in ('push','pull_request','schedule','workflow_dispatch') and
-            run_record.get('status')=='in_progress', 'native controller workflow identity differs')
+    checks = {'commit': commit.get('sha')==revision,
+              'tree': commit.get('tree',{}).get('sha')==expected['tree'],
+              'run': run_record.get('id')==run, 'attempt': run_record.get('run_attempt')==attempt,
+              'head': run_record.get('head_sha')==revision,
+              'repository': run_record.get('repository',{}).get('id')==repo_id,
+              'head_repository': run_record.get('head_repository',{}).get('id')==repo_id,
+              'workflow': run_record.get('path')==Q['WORKFLOW'],
+              'event': run_record.get('event') in ('push','pull_request','schedule','workflow_dispatch'),
+              'status': run_record.get('status')=='in_progress'}
+    failed = sorted(name for name, ok in checks.items() if not ok)
+    # Only fixed check names and a bounded Actions status enum reach the log.
+    status = run_record.get('status')
+    observed = f" (status {status})" if 'status' in failed and isinstance(status, str) and \
+        re.fullmatch(r'[a-z_]{1,20}', status) else ''
+    require(not failed, f"native controller workflow identity differs: {', '.join(failed)}{observed}")
     jobs=job_payload['jobs']
     require(job_payload['total_count']==len(jobs) and 0<len(jobs)<=100 and
             len({j['id'] for j in jobs})==len(jobs) and

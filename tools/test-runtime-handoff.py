@@ -232,7 +232,10 @@ class Handoff(unittest.TestCase):
         with self.assertRaises(ValueError): materialize(a=bad)
         bad=copy.deepcopy(artifacts); bad['artifacts'].append({**bad['artifacts'][0],'id':999}); bad['total_count']+=1
         with self.assertRaises(ValueError): materialize(a=bad)
-        with self.assertRaises(ValueError): materialize(c={**commit,'tree':{'sha':'0'*40}})
+        with self.assertRaisesRegex(ValueError, r'differs: tree$'): materialize(c={**commit,'tree':{'sha':'0'*40}})
+        with self.assertRaisesRegex(ValueError, r'differs: head, status \(status queued\)$'):
+            materialize(r={**run,'status':'queued','head_sha':'0'*40})
+        with self.assertRaisesRegex(ValueError, r'differs: status$'): materialize(r={**run,'status':'secret value'})
         with self.assertRaises(ValueError): materialize(download=lambda row,path:path.write_bytes(b'wrong'))
         self.assertFalse(dest.exists())
 
