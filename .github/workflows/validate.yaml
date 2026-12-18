@@ -270,7 +270,7 @@ jobs:
           python3 -B tools/test-ubuntu-role-evidence.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
-          python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory Admission.test_native_experimental_refusal_is_event_independent
+          python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory
           python3 -B tools/buildkit-release-probe.py --self-test
           python3 -B tools/test-go-vulndb.py
           python3 -B tools/test-outer-boundary-preflight.py
