@@ -178,8 +178,7 @@ def verify_linked(arch, revision, build, native_receipt, runtime_file, tracker_d
              'debian_advisory_scope': digest_record(report['components']), 'ffmpeg': ffmpeg,
              'sbom': native_sbom(arch, decoder_sha, source_sha, linked, R['OCI']['decode'](closure))}
     H['write_receipt'](output, value)
-    if reviewed['unresolved'] or ffmpeg['unresolved']:
-        review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg['unresolved'])
+    review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg['unresolved'])
     require(reviewed['unresolved'] == 0 and not ffmpeg['unresolved'], 'unresolved shipped native advisories')
 
 
@@ -201,7 +200,7 @@ def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved
     disputes = {group['id']: DEBIAN['dispute_group_digest'](group) for group in groups
                 if (group['source'], group['version']) == ('glibc', DEBIAN['GLIBC_DISPUTE_VERSION'])
                 and group['id'] in DEBIAN['GLIBC_DISPUTES']}
-    print('native-review-diagnostic ' + DEBIAN['json'].dumps({
+    print('native-review-evidence ' + DEBIAN['json'].dumps({
         'architecture': arch, 'linked_evidence': reviewed['evidence'],
         'reviewed_identity_matches': reviewed['reviewed_identity_matches'],
         'glibc_linked_identity': DEBIAN['linked_dispute_identity'](reviewed['evidence'], runtime['inventory'], REPO),
@@ -209,7 +208,9 @@ def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved
         'unresolved': sorted(f"{row['source']}={row['version']}:{row['id']}" for row in reviewed['issues']
                              if row['status'] == 'unresolved'),
         'ffmpeg_unresolved': ffmpeg_unresolved,
-        'link_map_members_present': {name: name in link_map for name in REVIEW_MEMBERS}},
+        'link_map_members_present': {name: name in link_map for name in REVIEW_MEMBERS},
+        # Positive control: archive members are recorded in this map form.
+        'link_map_libc_members_recorded': 'libc.a(' in link_map},
         sort_keys=True), flush=True)
 
 
