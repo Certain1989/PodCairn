@@ -474,6 +474,12 @@ def installer_script(arch, packages, imports):
         "awk -v path=/usr '$5==path && $6 ~ /(^|,)rw(,|$)/ && $6 !~ /(^|,)noexec(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
+        # Debian's maintainer scripts must configure packages without starting
+        # daemons in this disposable, network-disabled build root. Use the
+        # standard policy-rc.d hook; it refuses service starts without granting
+        # access to the host service manager or weakening container controls.
+        'test ! -e /usr/sbin/policy-rc.d',
+        'install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d',
         "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
         "printf '%s\\n' workspace-phase-apt-install",
@@ -483,6 +489,7 @@ def installer_script(arch, packages, imports):
         '/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
+        'rm -f /usr/sbin/policy-rc.d',
         'rm -rf /var/lib/apt/lists/* /tmp/*',
         'test -z "$(dpkg --print-foreign-architectures)"',
         "printf '%s\\n' workspace-phase-inventory",
@@ -707,11 +714,12 @@ def write_installer_control(directory, arch, sources, script):
               'Acquire::Languages "none";\nAcquire::PDiffs "false";\n'
               'APT::Update::Error-Mode "any";\n')
     for name, data in (('apt.conf', config.encode('ascii')), ('sources.list', sources.encode('ascii')),
-                       ('installer.sh', script.encode('ascii'))):
+                       ('installer.sh', script.encode('ascii')),
+                       ('policy-rc.d', b'#!/bin/sh\nexit 101\n')):
         path = directory/name
         with path.open('xb') as out:
             out.write(data)
-        path.chmod(0o400)
+        path.chmod(0o555 if name == 'policy-rc.d' else 0o400)
 
 
 def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, check_apparmor=True):

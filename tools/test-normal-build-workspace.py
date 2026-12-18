@@ -372,6 +372,9 @@ class Workspace(unittest.TestCase):
         self.assertNotIn('noexec',W['INSTALL_TMPFS']['/var'])
         self.assertIn('signed-by=/input/mirror/archive-keyring.gpg',sources)
         self.assertIn('file:/input/mirror/archive/debian/20261215T204305Z',sources)
+        self.assertIn('test ! -e /usr/sbin/policy-rc.d',command)
+        self.assertIn('install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d',command)
+        self.assertIn('rm -f /usr/sbin/policy-rc.d',command)
         self.assertEqual(len(sources.splitlines()),3)
         with self.assertRaises(ValueError):
             W['installer_script']('amd64',packages+packages,imports)
@@ -384,6 +387,8 @@ class Workspace(unittest.TestCase):
             self.assertEqual((control/'sources.list').read_text(),sources)
             self.assertEqual((control/'installer.sh').read_text(),command)
             self.assertEqual((control/'installer.sh').stat().st_mode & 0o777,0o400)
+            self.assertEqual((control/'policy-rc.d').read_bytes(),b'#!/bin/sh\nexit 101\n')
+            self.assertEqual((control/'policy-rc.d').stat().st_mode & 0o777,0o555)
             base=root/'base'; base.mkdir(); bootstrap=root/'bootstrap'; bootstrap.write_bytes(b'synthetic')
             args,_,container_script=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
                                      root/'mirror',control,base,bootstrap,{'packages':packages},imports)
