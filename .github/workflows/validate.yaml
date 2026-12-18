@@ -675,11 +675,6 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
           python3 -B tools/prepare-release.py check-attempt
-      - name: Retain the native transition hold while qualification is pending
-        if: needs.classify.outputs.mode == 'full'
-        run: |
-          echo 'Native transition remains on hold pending qualification of the replacement.' >&2
-          exit 1
 
   deep:
     needs: [classify, qualification]

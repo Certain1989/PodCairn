@@ -183,16 +183,19 @@ class Context(unittest.TestCase):
 
     def test_native_artifact_flows_to_application_in_same_run(self):
         workflow = (ROOT / ".github/workflows/validate.yaml").read_text()
-        native = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        producer = workflow.split("  native-amd64:\n", 1)[1].split("\n  native-arm64:", 1)[0]
+        arm = workflow.split("  native-arm64:\n", 1)[1].split("\n  qualification:", 1)[0]
+        admission = workflow.split("  qualification:\n", 1)[1].split("\n  weekly-security:", 1)[0]
         candidate = workflow.split("  candidate:\n", 1)[1].split("\n  image-smoke:", 1)[0]
-        self.assertIn("arch: amd64", native)
-        self.assertIn("arch: arm64", native)
-        self.assertIn('bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"', native)
-        self.assertLess(native.index("actions/download-artifact@"), native.index("qualify-native.sh"))
-        self.assertIn("native-handoff.py merge", candidate)
-        self.assertIn("release-sources.py bind", candidate)
-        self.assertIn("native-handoff.py verify-inputs", candidate)
-        self.assertIn('"$material/sources/ffmpeg-inputs" --arch "$arch"', candidate)
+        self.assertIn("ARCH: amd64", producer)
+        self.assertIn("ARCH: arm64", arm)
+        self.assertIn("steps: *native-steps", arm)
+        self.assertIn("tools/normal-build-workspace.py", producer)
+        self.assertLess(producer.index("actions/download-artifact@"), producer.index("normal-build-workspace.py"))
+        self.assertIn("needs: [classify, native-amd64, native-arm64]", admission)
+        self.assertIn("tools/native-controller.py", admission)
+        self.assertIn("tools/native-assembly.py", candidate)
+        self.assertIn("needs.qualification.outputs.authority-digest", candidate)
         self.assertIn("candidate-oci-${{ steps.build.outputs.revision }}", candidate)
         for obsolete in ("application-qualification:", "qualification-route.py", "component_refresh",
                          "application-handoff.py", "decoder-components-"):
