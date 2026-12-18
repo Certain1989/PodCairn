@@ -21,6 +21,7 @@ N = runpy.run_path(str(HERE/'native-qualify.py'))
 A = runpy.run_path(str(HERE/'native-role-advisories.py'))
 S = runpy.run_path(str(HERE/'release-sbom.py'))
 MODE = runpy.run_path(str(HERE/'qualification-mode.py'))
+W = N['W']
 require = Q['require']
 ARCHES = ('amd64', 'arm64')
 
@@ -112,16 +113,26 @@ def scan_platform(work, image, index, revision, arch, runtime, scanner, database
             and fresh_go['module_scope'] == expected['go_module_scope'],
             'linked Go advisory scope changed; require fresh native qualification')
     (database/'scan.json').unlink()
+    with tarfile.open(wrapper) as envelope, envelope.extractfile('layer-0.tar') as layer:
+        diff_id = 'sha256:' + hashlib.file_digest(layer, 'sha256').hexdigest()
+    store = W['image_store'](W['decode'](runtime.docker('info', '--format', '{{json .}}')))
+    loaded = None
     try:
         runtime.docker('load', '--input', str(wrapper), timeout=120)
-        image_id = runtime.inspect('image', tag)['Id']
-        require(image_id == expected['runtime_config'], 'weekly image scan config differs')
-        subprocess.run(['bash', 'tools/native-trivy.sh', 'amd64', tag, image_id, str(binary),
+        image = runtime.inspect('image', tag)
+        loaded = image.get('Id')
+        # The containerd image store reports its recorded manifest, not the
+        # config digest; then bind the exact single layer and platform.
+        require(W['DIGEST'].fullmatch(str(loaded)) and image.get('Os') == 'linux' and
+                image.get('RootFS', {}).get('Layers') == [diff_id] and
+                (loaded == expected['runtime_config'] if store == 'classic' else store == 'containerd'),
+                'weekly image scan config differs')
+        subprocess.run(['bash', 'tools/native-trivy.sh', 'amd64', tag, loaded, str(binary),
                         str(work/f'{arch}-scan')], env=env, check=True, timeout=720)
     finally:
         code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
         if code == 0:
-            require(runtime.inspect('image', tag)['Id'] == expected['runtime_config'], 'refuse cleanup of unrelated image')
+            require(loaded is not None and runtime.inspect('image', tag)['Id'] == loaded, 'refuse cleanup of unrelated image')
             runtime.docker('image', 'rm', tag)
 
 

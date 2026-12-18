@@ -63,23 +63,30 @@ def local_runtime(root, pins, arch, context, workspace):
     wrapper = workspace/'load.tar'
     with (stage/H['LAYER']).open('rb') as stream:
         image_id = R['write_load_wrapper'](stream, config, layer['diff_id'], wrapper, tag)
+    store = W['image_store'](W['decode'](runtime.docker('info', '--format', '{{json .}}')))
+    loaded = None
     try:
         runtime.docker('load', '--input', str(wrapper), timeout=120)
         actual = runtime.inspect('image', tag)
+        loaded = actual.get('Id')
         wanted = R['image_config']({**context, 'version': version}, arch, layer)
-        require(actual['Id'] == image_id and actual['Architecture'] == arch and actual['Os'] == 'linux'
+        # The classic store reports the config digest; the containerd image
+        # store reports its recorded manifest. Either way bind exact content.
+        require(W['DIGEST'].fullmatch(str(loaded)) and (loaded == image_id if store == 'classic' else store == 'containerd')
+                and actual['Architecture'] == arch and actual['Os'] == 'linux'
                 and actual['RootFS']['Layers'] == [layer['diff_id']]
                 and all(actual['Config'].get(key) == value for key, value in wanted['config'].items()),
                 'loaded scratch image differs from the verified native bytes')
         result = runtime.docker('run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
-                                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', image_id, '--version',
+                                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', loaded, '--version',
                                 timeout=25)
         require(result.decode('ascii').strip() == 'PodCairn ' + version, 'native application version smoke failed')
-        yield runtime, tag, image_id, layer
+        yield runtime, tag, image_id, loaded, layer
     finally:
         code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
         if code == 0:
-            require(runtime.inspect('image', tag)['Id'] == image_id, 'refuse cleanup of unrelated native image')
+            require(loaded is not None and runtime.inspect('image', tag)['Id'] == loaded,
+                    'refuse cleanup of unrelated native image')
             runtime.docker('image', 'rm', tag)
         require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(),
                 'native smoke image cleanup failed')
@@ -91,16 +98,16 @@ def test_runtime(arch, revision, build, native_receipt, target, scans):
     pins = native['installation']['runtime_inputs']
     with tempfile.TemporaryDirectory(prefix='podcairn-native-smoke-', dir=os.environ['RUNNER_TEMP']) as temp:
         stage = Path(temp)
-        with local_runtime(build/'root', pins, arch, context, stage) as (runtime, tag, image_id, layer):
+        with local_runtime(build/'root', pins, arch, context, stage) as (runtime, tag, image_id, ref, layer):
             env = {key: os.environ[key] for key in ('PATH', 'RUNNER_TEMP', 'HOME', 'GOMODCACHE', 'GOCACHE')
                    if key in os.environ}
             env.update(GOTOOLCHAIN='local', GOWORK='off', GOFLAGS='-mod=readonly', LC_ALL='C')
-            subprocess.run(['bash', 'tools/decoder/qualify-decoder.sh', image_id, str(build/'compiled')],
+            subprocess.run(['bash', 'tools/decoder/qualify-decoder.sh', ref, str(build/'compiled')],
                            env=env, cwd=REPO, check=True, timeout=600)
-            subprocess.run(['bash', 'tools/native-trivy.sh', arch, tag, image_id, str(build/'root/podcairn'),
+            subprocess.run(['bash', 'tools/native-trivy.sh', arch, tag, ref, str(build/'root/podcairn'),
                             str(scans)], env=env, cwd=REPO, check=True, timeout=600)
             cid = runtime.docker('create', '--pull', 'never', '--network', 'none', '--read-only',
-                                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', image_id).decode().strip()
+                                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', ref).decode().strip()
             require(W['ID'].fullmatch(cid), 'invalid scratch inventory container')
             try:
                 raw = runtime.docker('export', cid, timeout=90, limit=R['LAYER']['LIMIT'])
@@ -109,7 +116,7 @@ def test_runtime(arch, revision, build, native_receipt, target, scans):
             archive = stage/'scratch.tar'
             archive.write_bytes(raw)
             inventory = DEBIAN['runtime_inventory'](archive, image_id, build/'root/podcairn', build/'root/podcairn-ffmpeg')
-            value = {**context, 'architecture': arch, 'image': image_id, 'layer': layer, 'inventory': inventory,
+            value = {**context, 'architecture': arch, 'image': image_id, 'image_reference': ref, 'layer': layer, 'inventory': inventory,
                      'workspace': digest(native_receipt), 'runtime_controls': 'passed',
                      'scan_report': digest(scans/'runtime-vulns.json'),
                      'scan_database': digest(scans/'database.json'), 'sbom': digest(scans/'runtime.cdx.json')}
