@@ -215,5 +215,21 @@ class Context(unittest.TestCase):
         self.assertIn("fetch-source.sh", builder)
 
 
+
+class DecoderNotice(unittest.TestCase):
+    def test_notice_describes_the_shipped_native_route(self):
+        import runpy
+        root = Path(__file__).resolve().parent
+        notices = (root.parent / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        section = notices.split("## Standalone audio validation executable", 1)[1].split("\n## ", 1)[0]
+        layer = runpy.run_path(str(root / "runtime-layer.py"))
+        self.assertNotIn("musl", section)
+        self.assertIn("glibc", section)
+        self.assertIn("ffmpeg-<arch>-source.tar.gz", section)
+        for name in layer["PROOF"]["DEBIAN_NOTICES"]:
+            shown = name.removesuffix(".copyright")
+            self.assertIn(shown, section, name)
+
+
 if __name__ == "__main__":
     unittest.main()
