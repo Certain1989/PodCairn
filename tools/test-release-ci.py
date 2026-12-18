@@ -295,6 +295,13 @@ class Admission(unittest.TestCase):
         workspace = qualification.split("      - name: Verify workspace controls and install exact offline packages\n", 1)[1]
         self.assertIn("--mirror-output \"$RUNNER_TEMP/normal-native-mirror.tar\"", workspace)
         self.assertIn("context,plan_work,'build'", (HERE.parent / "tools/normal-build-workspace.py").read_text())
+        selector = qualification.split("      - name: Select ordinary workspace input qualification\n", 1)[1]
+        selector = selector.split("      - uses: actions/download-artifact@", 1)[0]
+        self.assertIn('BASE: ${{ github.event.pull_request.base.sha }}', selector)
+        checkout = qualification.split('      - uses: actions/checkout@', 1)[1].split('      - uses: actions/setup-go@', 1)[0]
+        self.assertIn('fetch-depth: 0', checkout)
+        self.assertIn('git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py', selector)
+        self.assertIn('tools/debian-native-packages.py', selector)
         upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
         self.assertIn("${{ runner.temp }}/normal-native-mirror.tar", upload)
         self.assertIn("compression-level: 0", upload)

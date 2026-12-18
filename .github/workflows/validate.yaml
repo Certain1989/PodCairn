@@ -211,7 +211,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -1243,7 +1243,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -1404,11 +1404,12 @@ jobs:
         id: normal-workspace-selection
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.normal-workspace-selection.outputs.requested == 'true'
