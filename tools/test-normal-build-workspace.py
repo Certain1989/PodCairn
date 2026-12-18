@@ -252,6 +252,11 @@ class Workspace(unittest.TestCase):
         self.assertFalse(ready(b'workspace-bootstrap-ready\nworkspace-bootstrap-ready\n'))
         self.assertFalse(ready(b'other output\n'))
 
+    def test_installer_failure_class_reports_only_known_phase(self):
+        classify=W['installer_failure_class']
+        self.assertEqual(classify(b'workspace-phase-apt-install\n'), 'workspace-phase-apt-install')
+        self.assertEqual(classify(b'/private/path denied\n'), 'unclassified')
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 

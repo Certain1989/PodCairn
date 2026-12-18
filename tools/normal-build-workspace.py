@@ -249,7 +249,11 @@ class LocalRuntime:
             require(out.tell() < limit and err.tell() < limit, 'runtime command output exceeded bound')
             if check:
                 err.seek(0)
-                category = runtime_failure_category(args, err.read())
+                stderr=err.read()
+                category = runtime_failure_category(args, stderr)
+                if len(args) > 1 and args[1] == 'exec':
+                    out.seek(0)
+                    category += ';phase=' + installer_failure_class(out.read() + stderr)
                 require(result.returncode == 0, 'local runtime operation failed: ' + args[0].rsplit('/', 1)[-1] + ' ' + args[1] + ' (' + category + ')')
             out.seek(0)
             return result.returncode, out.read()
@@ -419,6 +423,7 @@ def installer_script(arch, packages, imports):
     cap_mask = sum(1 << cap_indexes[name] for name in INSTALL_CAPS)
     lines = [
         'set -eu',
+        "printf '%s\\n' workspace-phase-controls",
         '[ "$(id -u)" = 0 ]',
         "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status",
         "grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status",
@@ -446,17 +451,33 @@ def installer_script(arch, packages, imports):
           for path in INSTALL_TMPFS],
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
+        "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
+        "printf '%s\\n' workspace-phase-apt-download",
         '/usr/bin/apt-get -qq --download-only --no-install-recommends --no-remove -y install ' + ' '.join(debs),
+        "printf '%s\\n' workspace-phase-apt-install",
         '/usr/bin/apt-get -qq --no-download --no-install-recommends --no-remove -y install ' + ' '.join(debs),
+        "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
         'rm -rf /var/lib/apt/lists/* /tmp/*',
         'test -z "$(dpkg --print-foreign-architectures)"',
+        "printf '%s\\n' workspace-phase-inventory",
         "printf '%s\\n' package-inventory-begin",
         "dpkg-query -W -f='${db:Status-Abbrev}\\t${binary:Package}\\t${Architecture}\\t${Version}\\t${source:Package}\\t${source:Version}\\n'",
         "printf '%s\\n' package-inventory-end",
     ]
     return '\n'.join(lines) + '\n', '\n'.join(sources) + '\n'
+
+
+INSTALLER_PHASES = frozenset(('workspace-phase-controls', 'workspace-phase-apt-update',
+    'workspace-phase-apt-download', 'workspace-phase-apt-install', 'workspace-phase-apt-clean',
+    'workspace-phase-inventory'))
+
+
+def installer_failure_class(output):
+    require(type(output) is bytes and len(output) <= 32*MIB, 'invalid installer diagnostic')
+    phases = [line for line in output.decode('utf-8',errors='replace').splitlines() if line in INSTALLER_PHASES]
+    return phases[-1] if phases else 'unclassified'
 
 
 def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap, plan, imports):
