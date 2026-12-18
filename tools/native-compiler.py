@@ -65,7 +65,10 @@ read -r block blocks inodes < <(stat -f -c '%S %b %c' /work)
 [ "$inodes" -eq 131072 ]
 awk '$5=="/tmp" && $6 ~ /(^|,)noexec(,|$)/ && $6 ~ /(^|,)nosuid(,|$)/ && $6 ~ /(^|,)nodev(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo
 [ "$(ulimit -c)" = 0 ]
-[ "$(ulimit -n)" = 256 ]
+[ "$1" = 256 ] || [ "$1" = 512 ]
+[ "$(ulimit -n)" = "$1" ]
+[ "$(ulimit -Hn)" = "$1" ]
+shift
 [ "$(ulimit -f)" = 262144 ]
 for socket in /run/docker.sock /run/containerd/containerd.sock; do [ ! -e "$socket" ]; done
 for mount do

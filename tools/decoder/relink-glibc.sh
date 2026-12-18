@@ -65,7 +65,8 @@ mkdir "$work/build" "$work/replacement"
     printf '%s\n' native-stage:recipient-libc-configure
     CFLAGS=-O2 "$work/glibc/configure" --prefix=/usr --disable-werror --with-headers="$work/headers"
     printf '%s\n' native-stage:recipient-libc-build
-    make -j"${BUILD_JOBS:-2}"
+    # The recipient links libc.a. Do not build glibc's unrelated test/support programs.
+    make -j"${BUILD_JOBS:-2}" lib
 )
 install -m 0444 "$work/build/libc.a" "$work/replacement/libc.a"
 # Run the real delivered source recipe from the corresponding-source directory,

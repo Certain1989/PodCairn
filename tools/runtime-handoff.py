@@ -13,7 +13,6 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
-import resource
 import subprocess
 import shutil
 import stat
@@ -28,6 +27,10 @@ PRODUCER = 'producer.json'
 SOURCE = 'ffmpeg-source.tar.gz'
 LAYER = R['LAYER']['OUTPUT']
 CANDIDATE = 'candidate.json'
+CONTROLLER = 'native-admission'
+ASSEMBLER = 'candidate'
+PRODUCER_NAMES = {'amd64': 'qualification (ubuntu-26.04, amd64)',
+                  'arm64': 'qualification (ubuntu-26.04-arm, arm64)'}
 
 
 @contextmanager
@@ -87,12 +90,12 @@ def authority_identity(authority, authority_digest, expected):
     R['context'](expected)
     require(R['digest_id'](authority_digest) and R['OCI']['digest'](R['canonical'](authority)) == authority_digest,
             'untrusted native controller identity')
-    R['shape'](authority, R['CONTEXT'] | {'assembly_job_id', 'producers'})
+    R['shape'](authority, R['CONTEXT'] | {'controller_job_id', 'producers'})
     require(all(authority[k] == expected[k] for k in R['CONTEXT']) and
-            R['matches'](authority['assembly_job_id'], r'[1-9][0-9]{0,19}'),
+            R['matches'](authority['controller_job_id'], r'[1-9][0-9]{0,19}'),
             'native controller is not the expected attempt')
     R['shape'](authority['producers'], R['ARCHES'])
-    jobs, artifacts = {authority['assembly_job_id']}, set()
+    jobs, artifacts = {authority['controller_job_id']}, set()
     for row in authority['producers'].values():
         R['shape'](row, {'job_id', 'artifact_id', 'artifact_digest', 'producer_receipt',
                          'admission_digest', 'status'})
@@ -109,18 +112,12 @@ def authorize(control, authority, authority_digest, expected):
     control_identity(control)
     assembly = control['assembly']
     require(all(assembly.get(k)==expected[k] for k in R['CONTEXT']) and
-            assembly.get('job_id')==authority['assembly_job_id'] and
+            assembly.get('job_id') != authority['controller_job_id'] and
             all(control['producer_receipts'][a]==authority['producers'][a]['producer_receipt'] for a in R['ARCHES']),
             'native control differs from authenticated controller attempt')
 
 
-def live_producer_artifacts(expected, authority, run_record, job_payload, artifact_payload, commit):
-    """Check trusted Actions API records against an independently authorized upload map.
-
-    GitHub's artifact metadata binds a workflow, not a particular producer
-    job by itself. The separately authenticated authority must bind the job,
-    upload ID/digest and independent admission; names alone are not authority.
-    """
+def live_jobs(expected, run_record, job_payload, commit):
     run, attempt = int(expected['run_id']), int(expected['run_attempt'])
     revision = expected['revision']
     repo_id = Q['REPO_ID']
@@ -136,25 +133,40 @@ def live_producer_artifacts(expected, authority, run_record, job_payload, artifa
             all(type(j.get('id')) is int and j['id']>0 and j.get('run_id')==run and
                 j.get('run_attempt')==attempt and j.get('head_sha')==revision for j in jobs),
             'incomplete or mixed native job inventory')
-    index={j['id']:j for j in jobs}
-    assembly=index.get(int(authority['assembly_job_id']),{})
-    require(assembly.get('name')=='candidate' and assembly.get('status')=='in_progress' and
-            assembly.get('conclusion') is None, 'native assembler job not active')
-    started=Q['timestamp'](run_record.get('run_started_at'))
-    assembly_start=Q['timestamp'](assembly.get('started_at'))
-    require(started<=assembly_start, 'invalid assembly attempt interval')
+    require(len({job['name'] for job in jobs}) == len(jobs), 'ambiguous exact workflow job names')
+    return {j['name']: j for j in jobs}
+
+
+def live_producer_artifacts(expected, authority, run_record, job_payload, artifact_payload, commit, *, issuing=False):
+    """Check trusted Actions records against producer job output bindings."""
+    jobs = live_jobs(expected, run_record, job_payload, commit)
+    run, attempt = int(expected['run_id']), int(expected['run_attempt'])
+    revision, repo_id = expected['revision'], Q['REPO_ID']
+    controller = jobs.get(CONTROLLER, {})
+    require(str(controller.get('id')) == authority['controller_job_id'], 'unexpected native controller job')
+    started = Q['timestamp'](run_record.get('run_started_at'))
+    controller_start = Q['timestamp'](controller.get('started_at'))
+    require(started <= controller_start, 'invalid native controller interval')
+    if issuing:
+        require(controller.get('status') == 'in_progress' and controller.get('conclusion') is None,
+                'native controller is not active')
+    else:
+        assembly = jobs.get(ASSEMBLER, {})
+        require(controller.get('status') == 'completed' and controller.get('conclusion') == 'success'
+                and assembly.get('status') == 'in_progress' and assembly.get('conclusion') is None
+                and controller_start <= Q['timestamp'](controller.get('completed_at'))
+                <= Q['timestamp'](assembly.get('started_at')), 'native controller did not authorize active assembly')
     artifacts=artifact_payload['artifacts']
     require(artifact_payload['total_count']==len(artifacts) and 0<len(artifacts)<=1000 and
             all(type(a.get('id')) is int and a['id']>0 for a in artifacts) and
             len({a['id'] for a in artifacts})==len(artifacts), 'incomplete native artifact inventory')
     selected={}
     for arch in sorted(R['ARCHES']):
-        runner='ubuntu-24.04' if arch=='amd64' else 'ubuntu-24.04-arm'
         approved=authority['producers'][arch]
-        job=index.get(int(approved['job_id']),{})
-        require(job.get('name')==f'qualification ({runner}, {arch})' and
+        job=jobs.get(PRODUCER_NAMES[arch], {})
+        require(str(job.get('id')) == approved['job_id'] and
                 job.get('status')=='completed' and job.get('conclusion')=='success' and
-                started<=Q['timestamp'](job.get('started_at'))<=Q['timestamp'](job.get('completed_at'))<=assembly_start,
+                started<=Q['timestamp'](job.get('started_at'))<=Q['timestamp'](job.get('completed_at'))<=controller_start,
                 'native producer did not complete successfully in this attempt')
         name=f'native-producer-{arch}-{revision}-{attempt}'
         matches=[a for a in artifacts if a.get('name')==name]
@@ -172,9 +184,9 @@ def live_producer_artifacts(expected, authority, run_record, job_payload, artifa
 
 
 def materialize_producers(authority, authority_digest, expected, target, run_record, job_payload,
-                          artifact_payload, commit, download):
+                          artifact_payload, commit, download, *, issuing=False):
     authority_identity(authority,authority_digest,expected)
-    selected=live_producer_artifacts(expected,authority,run_record,job_payload,artifact_payload,commit)
+    selected=live_producer_artifacts(expected,authority,run_record,job_payload,artifact_payload,commit, issuing=issuing)
     target=Path(target)
     with private_directory(target.parent):
         target.mkdir(mode=0o700)
@@ -202,7 +214,7 @@ def materialize_producers(authority, authority_digest, expected, target, run_rec
 
 
 def live_materialize(authority, authority_digest, expected, target):
-    """Run only in the trusted controller, never inside a candidate build."""
+    """Read back externally authorized uploads in the assembly job."""
     require(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_REPOSITORY')==Q['REPO'] and
             os.environ.get('GITHUB_REPOSITORY_ID')==str(Q['REPO_ID']) and os.environ.get('GITHUB_JOB')=='candidate' and
             all(os.environ.get(key)==expected[field] for key,field in (('GITHUB_RUN_ID','run_id'),
@@ -217,15 +229,8 @@ def live_materialize(authority, authority_digest, expected, target):
     jobs=Q['paginated'](path+'/jobs?per_page=100','jobs')
     artifacts=Q['paginated'](f"actions/runs/{expected['run_id']}/artifacts?per_page=100",'artifacts')
     commit=Q['api'](f"git/commits/{expected['revision']}")
-    def download(metadata,path):
-        def limits():
-            resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-            cap=metadata['size_in_bytes']
-            resource.setrlimit(resource.RLIMIT_FSIZE,(cap,cap))
-        with path.open('xb') as out, tempfile.TemporaryFile() as err:
-            subprocess.run(['gh','api','--hostname','github.com',f"repos/{Q['REPO']}/actions/artifacts/{metadata['id']}/zip"],
-                           stdout=out,stderr=err,check=True,timeout=300,preexec_fn=limits)
-    materialize_producers(authority,authority_digest,expected,target,run_record,jobs,artifacts,commit,download)
+    materialize_producers(authority, authority_digest, expected, target, run_record, jobs, artifacts, commit,
+                          Q['download_artifact'])
 
 
 def source_snapshot(directory, producer, arch, snapshot):

@@ -8,28 +8,31 @@ supported upgrades and restore transitions must be qualified before distribution
 
 ## Routine maintenance
 
-Dependabot proposes Go application module, Docker and GitHub Actions updates.
-The isolated native probes use the application module lock, not a second graph.
-Review the graph when changing SQLite or its generated libc. Keep Go's exact patch synchronized across the
-builder, validation and development tools; review Alpine builder package pins,
-CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
-`tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
-and architecture-specific SHA-256 digests. The build downloads and verifies only
-those files, installs them offline and refuses any other package changes. BusyBox
-can update its builder account database; the runtime copies a snapshot of the original pinned
-base account file, and OCI inspection continues to check the exact passwd and
-CA bundle hashes. Review
-new versions and signatures before updating both architecture records. The
-maintenance inventory distinguishes newer packages from unavailable or changed
-locked APKs. Check upstream Podstash
-for independently applicable fixes without importing incompatible code or
-changing archive scope. Review these items monthly and address urgent reachable
-vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, native probes, runtime/builder
-images and exact binary scans. Full functional, decoder, browser, race, filesystem
-and archive-scale validation runs monthly and on changes classified for full validation
-(deep only on main or full canonical dispatch). Weekly security-only runs
-cannot authorize a release. The mandatory `source-security` job runs independently of the
-media-dependent `source-check` job; full qualification requires both.
+Review the locked Go module graph and synchronize the exact SDK patch across
+construction, validation and development. Review the signed Debian snapshot,
+per-architecture base manifest and native package locks before changing them.
+Keep the checked-in FFmpeg source, patch, notices and scanner pins aligned with
+the material actually used by both producer jobs. Review new advisories
+weekly and triage material findings promptly.
+
+Validate uses the supported GitHub-hosted Docker Engine on native AMD64 and
+ARM64 against the same authenticated Debian 13 build root. Signed package setup
+uses a disposable writable container layer. The supervisor samples the layer
+and disk reserve every five seconds, with a 3 GiB budget and a 3 GiB reserve.
+The device can grow between samples. Compilation and recipient relinking run
+in separate networkless, read-only containers with bounded private scratch
+space. The producer evidence records the exact package inventory, prepared
+image identity, writable-layer samples, output hashes and cleanup.
+
+The full route runs native, runtime, browser, race and filesystem checks on
+substantive changes. Archive-scale tests also run on `main` and monthly. Weekly
+security-only validation refreshes the last applicable fully qualified `main`
+bytes using fresh source, vendor, linked decoder, Go and exact image checks.
+It fails closed on missing prior evidence, relevant scope changes or scanner
+failure. Protected release still requires fresh exact-main full qualification.
+The mandatory `source-security` job runs independently of the media-dependent
+`source-check` job. Full qualification requires both.
+
 For native FFmpeg, a source-only advisory record may be explicitly pending
 while both exact native producers collect configuration, linker and binary
 evidence. The aggregate and release gates require a final record for
@@ -218,19 +221,18 @@ publication is separately authorized. Preserve the release and its source assets
 while distributing the image. Never substitute short-lived workflow artifacts
 for durable release source access.
 
-Each platform builder fingerprint from the actual native candidate solve is
-compared against the separately scanned native toolchain/OS inputs (installed
-package inventory, executable and library bytes, compiler tree, symlinks, CA and
-account files). The candidate merges exact verified native OCI outputs without
-rebuilding the executables. Native source and advisory receipts and per-platform
-FFmpeg source packages are bound to the exact decoder and OCI identity alongside
-the existing runtime and builder SBOMs. Temporary CI binary artifacts are
-admitted only after same-attempt source transfer and verification, with actual
-source expiry checked before and after each binary upload, with at least one
-hour of additional source availability. Native OCI, test-decoder and combined
-candidate artifacts have seven-day retention, compared with 35 days for the
-common source bundle and ten days for separate FFmpeg packages. Scheduled maintenance
-monitors FFmpeg releases, advisories and decoder builder package version drift;
-these are triage signals rather than proof of reachability or absence of defects.
+An independent read-only CI job authenticates both native producer jobs,
+artifact identities and corresponding source. Assembly consumes their exact
+fixed-file layers and writes a scratch OCI archive. The native SBOM binds the
+linked Debian libc and GCC inputs to the decoder and corresponding source. The
+runtime SBOM covers the exact distributed image. Both evidence sets are bound
+to the same attempt and verified again during release preparation.
+
+PR candidate binaries are retained for seven days. Full canonical `main`
+candidates and security evidence are retained for 35 days to support weekly
+monitoring between reconstructions. The exact source packages outlive their
+binary recipients by at least one hour, verified after each binary upload.
+Registry publication still requires durable anonymous access to the exact source
+assets and a fresh release preflight.
 If registry publication partially succeeds, inspect the existing tag and recover
 manually; do not rerun the dispatch blindly.

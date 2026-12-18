@@ -4,11 +4,13 @@ import hashlib
 import io
 from pathlib import Path
 import runpy
+import subprocess
 import tarfile
 import tempfile
 import unittest
 
 EXTRACT = runpy.run_path(str(Path(__file__).with_name('native-build-output.py')))['extract']
+COMPILER = runpy.run_path(str(Path(__file__).with_name('native-compiler.py')))
 EXPECTED = {'podcairn': (0o555, 32), 'source/config.h': (0o444, 64)}
 
 
@@ -54,6 +56,18 @@ class BuildOutput(unittest.TestCase):
             with self.subTest(size=len(malformed.getvalue())), self.assertRaises(ValueError):
                 EXTRACT(malformed, self.dest, EXPECTED)
             self.assertFalse(self.dest.exists())
+
+    def test_compiler_descriptor_controls_consume_the_limit_argument(self):
+        script = COMPILER['CONTROLS']
+        start = script.index('[ "$(ulimit -c)" = 0 ]') + len('[ "$(ulimit -c)" = 0 ]')
+        end = script.index('[ "$(ulimit -f)" = 262144 ]')
+        control = script[start:end] + '\n[ "$1" = / ]'
+        for profile, limit in COMPILER['OPEN_FILES'].items():
+            for actual, success in ((limit, True), (384, False)):
+                with self.subTest(profile=profile, limit=limit, actual=actual):
+                    result = subprocess.run(['/bin/bash', '-ec', f'ulimit -n {actual}\n'+control,
+                                             'compiler', str(limit), '/'], capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, success)
 
     def test_existing_destination_is_unchanged(self):
         self.dest.mkdir()

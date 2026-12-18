@@ -294,6 +294,73 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
+def inspect_fixed(archive, expected, revision, source, entries, outer, *, origin, version,
+                  arch=None, output=None, native=None, evidence=None, layout=None, load_tag=None):
+    """Check direct OCI against its externally approved index and revision."""
+    import runpy
+    fixed = runpy.run_path(str(Path(__file__).with_name('runtime-oci.py')))
+    def blob(row):
+        return entries[fixed['blob_path'](row['digest'])]
+    index = decode(blob(outer))
+    producers, layers, assembly = {}, {}, None
+    for row in index['manifests']:
+        if row.get('platform') != {'architecture': 'unknown', 'os': 'unknown'}:
+            continue
+        manifest = decode(blob(row))
+        require(len(manifest['layers']) == 1, 'invalid fixed OCI attestation extent')
+        statement = decode(blob(manifest['layers'][0]))
+        predicate = statement['predicate']
+        candidate = predicate['assembly']
+        if assembly is not None:
+            require(candidate == assembly, 'mixed fixed OCI assembly identities')
+        assembly = candidate
+        producer = predicate['producer']
+        platform = producer['architecture']
+        require(platform not in producers, 'duplicate fixed native producer')
+        producers[platform] = producer
+        layers[platform] = predicate['layer']
+    require(assembly is not None and assembly['revision'] == revision and assembly['origin'] == origin
+            and assembly['version'] == version, 'fixed OCI assembly differs from approved source')
+    require(set(producers) == ({native} if native else {'amd64', 'arm64'}), 'fixed OCI platform inventory mismatch')
+    with archive.open('rb') as stream:
+        archive_digest = fixed['archive_identity'](stream, archive.stat().st_size)
+        fixed['verify'](stream, assembly, producers, layers, expected, archive_digest)
+    images = {}
+    for desc in index['manifests']:
+        platform = desc['platform']['architecture']
+        if platform not in producers:
+            continue
+        manifest = decode(blob(desc))
+        config = blob(manifest['config'])
+        layer = layers[platform]
+        files = producers[platform]['files']
+        for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
+            require(files['licenses/'+name] == digest((source/name).read_bytes()), 'fixed image license differs')
+        for name, value in fixed['LAYER']['PROOF']['DEBIAN_NOTICES'].items():
+            require(files['licenses/ffmpeg/debian-'+name] == 'sha256:'+value, 'fixed Debian notice differs')
+        for name in set(NOTICE_HASHES) & set(fixed['LAYER']['VERIFY']['NOTICES']):
+            require(files['licenses/ffmpeg/'+name] == 'sha256:'+NOTICE_HASHES[name], 'fixed decoder notice differs')
+        image_config = manifest['config']['digest']
+        images[platform] = (desc['digest'], image_config, config, [])
+        if evidence is not None:
+            evidence[platform] = {'decoder': files['podcairn-ffmpeg'],
+                                  'manifest': desc['digest'], 'config': image_config}
+        print(platform, 'build-root', producers[platform]['materials']['native_root'])
+        print(platform, 'native-source', producers[platform]['materials']['corresponding_source'])
+        print(platform, 'decoder', files['podcairn-ffmpeg'])
+        print(platform, 'manifest', desc['digest'], 'config', image_config,
+              'binary', files['podcairn'], 'CA', files['etc/ssl/certs/ca-certificates.crt'])
+        if output and platform == arch:
+            data = blob(manifest['layers'][0])
+            fixed['write_load_wrapper'](io.BytesIO(data), config, layer['diff_id'], output, load_tag)
+            print('expected loaded config', image_config)
+    require(not output or arch in images, 'requested load architecture is absent')
+    if layout is not None:
+        layout.update(entries=entries, outer=outer, descriptors=index['manifests'])
+    print('verified image index', expected, 'revision', revision)
+    return images
+
+
 def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None,
             evidence=None, layout=None, load_tag="podcairn:candidate"):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
@@ -341,6 +408,10 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     outer = index["manifests"][0]
     descriptor(outer, INDEX, "annotations")
     require(outer["digest"] == expected, "layout does not point to expected index")
+    if set(outer['annotations']) == {'io.containerd.image.name', 'org.opencontainers.image.ref.name'}:
+        return inspect_fixed(archive, expected, revision, source, entries, outer, origin=origin, version=version,
+                             arch=arch, output=output, native=native, evidence=evidence, layout=layout,
+                             load_tag=load_tag)
     annotations = outer["annotations"]
     require(annotations == {
         "io.containerd.image.name": "docker.io/library/podcairn:candidate",

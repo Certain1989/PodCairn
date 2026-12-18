@@ -20,7 +20,7 @@ class ToolchainPins(unittest.TestCase):
         updated = dict(self.sources)
         for path in ("Dockerfile", "tools/decoder/Dockerfile.native",
                      "tools/patch-builder.sh", ".github/workflows/validate.yaml",
-                     ".github/workflows/maintenance.yaml", "tools/debian-inputs.json"):
+                     ".github/workflows/maintenance.yaml", "tools/debian-inputs.json", "tools/native-go-sdk.json"):
             updated[path] = updated[path].replace("1.27.5", "1.27.6")
         old_digest = "b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968"
         for path in ("Dockerfile", "tools/decoder/Dockerfile.native"):
@@ -51,6 +51,7 @@ class ToolchainPins(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "govulncheck and receipt"):
             pins.check(updated)
         updated = dict(self.sources)
+        path = "tools/native-trivy.sh"
         updated[path] = updated[path].replace("trivy/releases/download/v0.77.0", "trivy/releases/download/v0.78.0")
         with self.assertRaisesRegex(ValueError, "Trivy and receipt"):
             pins.check(updated)

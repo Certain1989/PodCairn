@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 import subprocess
 import time
@@ -21,9 +22,10 @@ native = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(native)
 REPO = 'Certain1989/PodCairn'
 BINDING = 'native-source-binding.json'
+DEBIAN_SOURCE = runpy.run_path(str(HERE/'debian-proof.py'))
 LIMITS = {'native-runtime-source.tar': native.source.TOTAL_LIMIT + 1024 * 1024,
           'native-advisories.json': native.security.ADVISORY_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
-          **{f'ffmpeg-{arch}-source.tar.gz': native.handoff.MAX_SOURCE for arch in native.handoff.ARCHES}}
+          **{f'ffmpeg-{arch}-source.tar.gz': DEBIAN_SOURCE['SOURCE_LIMIT'] for arch in native.handoff.ARCHES}}
 
 
 class SourceVerificationError(ValueError):
@@ -42,6 +44,23 @@ def digest(path, cap):
         return {'size': path.stat().st_size, 'sha256': hashlib.file_digest(raw, 'sha256').hexdigest()}
 
 
+def decoder_source_evidence(evidence, common, path, arch, revision, run, attempt):
+    require(evidence['runtime_source'] == common, 'release source does not match native platform evidence')
+    if evidence.get('format') == 'fixed-native-v1':
+        require(evidence['architecture'] == arch and evidence['revision'] == revision
+                and evidence['run_id'] == run and evidence['run_attempt'] == attempt
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['decoder_sha256'])
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['source_sha256']),
+                'fixed native source evidence belongs to a different candidate')
+        decoder = evidence['decoder_sha256'][7:]
+        DEBIAN_SOURCE['verify_detached_source'](path, decoder, arch, evidence['source_sha256'][7:])
+        return decoder
+    item = native.handoff.check_receipt(evidence['producer'], arch, revision, run, attempt)
+    require(native.handoff.check_source(path, item['decoder_sha256'], arch) == item['source_sha256'],
+            'FFmpeg release source differs from native producer receipt')
+    return item['decoder_sha256']
+
+
 def bind(work, revision, run, attempt, index, archive):
     native.handoff.context(revision, run, attempt)
     require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
@@ -52,14 +71,10 @@ def bind(work, revision, run, attempt, index, archive):
     decoders = {}
     for arch in native.handoff.ARCHES:
         record = native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
-        item = native.handoff.check_receipt(record['producer'], arch, revision, run, attempt)
-        require(record['runtime_source'] == common, 'release source does not match native platform evidence')
         name = f'ffmpeg-{arch}-source.tar.gz'
         path = sources / name
-        require(native.handoff.check_source(path, item['decoder_sha256'], arch) == item['source_sha256'],
-                'FFmpeg release source differs from native producer receipt')
+        decoders[arch] = decoder_source_evidence(record, common, path, arch, revision, run, attempt)
         assets[name] = digest(path, LIMITS[name])
-        decoders[arch] = item['decoder_sha256']
     result = dict(revision=revision, run=run, attempt=attempt, index=index, archive_sha256=archive,
                   decoder_sha256=decoders, assets=assets)
     native.write_json(sources / BINDING, result)
@@ -79,18 +94,14 @@ def verify_binding(work, revision, run, attempt, index, archive):
             and value.get('archive_sha256') == archive,
             'release source binding identity changed')
     common = native.check_source(sources / 'runtime', revision, run, attempt)
+    expected_decoders = {}
+    expected_assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
     for arch in native.handoff.ARCHES:
         evidence = native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
-        require(evidence['runtime_source'] == common, 'release source does not match native platform evidence')
-        decoder = native.handoff.check_receipt(evidence['producer'], arch, revision, run, attempt)['decoder_sha256']
-        require(native.handoff.check_source(sources / f'ffmpeg-{arch}-source.tar.gz', decoder, arch)
-                == evidence['producer']['source_sha256'], 'FFmpeg source differs from native producer receipt')
-    expected_assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
-    expected_assets.update({f'ffmpeg-{arch}-source.tar.gz': digest(
-        sources / f'ffmpeg-{arch}-source.tar.gz', LIMITS[f'ffmpeg-{arch}-source.tar.gz'])
-        for arch in native.handoff.ARCHES})
-    expected_decoders = {arch: native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
-                         ['producer']['decoder_sha256'] for arch in native.handoff.ARCHES}
+        name = f'ffmpeg-{arch}-source.tar.gz'
+        path = sources / name
+        expected_decoders[arch] = decoder_source_evidence(evidence, common, path, arch, revision, run, attempt)
+        expected_assets[name] = digest(path, LIMITS[name])
     require(value.get('assets') == expected_assets and value.get('decoder_sha256') == expected_decoders,
             'release source assets or decoder identities changed')
     print('Exact runtime and FFmpeg source binding revalidated')
@@ -124,7 +135,7 @@ def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id
         require(re.fullmatch(r'[1-9][0-9]*', upload_id), 'invalid binary upload ID')
         if kind == 'candidate-oci' and set(arches) == set(native.handoff.ARCHES):
             recipient_name = f'{kind}-{revision}-{attempt}'
-        elif len(arches) == 1 and (kind == 'native-oci' or kind == 'test-decoder' and arches == ('amd64',)):
+        elif len(arches) == 1 and (kind in ('native-oci', 'native-producer') or kind == 'test-decoder' and arches == ('amd64',)):
             recipient_name = f'{kind}-{arches[0]}-{revision}-{attempt}'
         else:
             raise SourceVerificationError('invalid binary recipient')

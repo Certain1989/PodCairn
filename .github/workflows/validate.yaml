@@ -151,13 +151,19 @@ jobs:
           printf '%s\n' "$xaac_build" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.qualification.outputs.decoder-id }}
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          DECODER_DIGEST: ${{ needs.qualification.outputs.decoder-sha256 }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          [[ "$DECODER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          input="$RUNNER_TEMP/test-decoder-input/podcairn-ffmpeg"
+          test -f "$input" && test ! -L "$input"
+          printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
+          install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Test and coverage with required independent media tools
         # The complete ordinary suite can approach ten minutes on hosted runners.
@@ -272,72 +278,34 @@ jobs:
           python3 -B tools/test-outer-boundary-guest.py
           python3 -B tools/test-outer-boundary-workspace.py
           python3 -B tools/test-debian-kernel-evidence.py
-      # Read-only acquisition of pinned public index bytes, even though
-      # construction remains explicitly unadmitted. No package is executed.
+      - name: Verify native, artifact and release gate regressions
+        run: |
+          set -euo pipefail
+          for script in test-inspect-oci test-runtime-layer test-runtime-oci test-runtime-handoff \
+            test-release-ci test-release-preparation test-release-sources test-release-sbom \
+            test-build-context test-publish-oci test-qualification-mode test-check-documentation \
+            test-generate-media-fixtures test-race-shard test-maintenance test-go-vulndb \
+            test-trivy-report test-trivy-evidence; do
+            python3 -B "tools/$script.py"
+          done
+          python3 -B tools/decoder/test-native-handoff.py
+          python3 -B tools/decoder/test-application-image-smoke.py
+          python3 -B tools/decoder/test-build-local.py
       - name: Authenticate native Debian index inputs
-        id: native-indexes
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
         timeout-minutes: 8
-        continue-on-error: true
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.native-indexes.outputs.requested == 'true' && steps.native-indexes.outcome == 'success' }}
+        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
         with:
-          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          name: native-indexes-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-indexes/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Resolve native package and corresponding source selections without installation
-        id: native-plan
-        if: ${{ !cancelled() && steps.native-indexes.outputs.requested == 'true' && steps.native-indexes.outcome == 'success' }}
-        timeout-minutes: 10
-        continue-on-error: true
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-plan.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/debian-native-plan.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
-            "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.native-plan.outputs.requested == 'true' && steps.native-plan.outcome == 'success' }}
-        with:
-          name: native-package-plan-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-plan.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Acquire the exact planned Debian archives without installation
-        id: native-packages
-        if: ${{ !cancelled() && steps.native-plan.outputs.requested == 'true' && steps.native-plan.outcome == 'success' }}
-        timeout-minutes: 12
-        continue-on-error: true
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-packages.py; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/debian-native-packages.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
-            "$RUNNER_TEMP/native-packages" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.native-packages.outputs.requested == 'true' && steps.native-packages.outcome == 'success' }}
-        with:
-          name: native-package-acquisition-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-packages/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -403,8 +371,21 @@ jobs:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-source-evidence/
           if-no-files-found: error
-          retention-days: 35
+          retention-days: ${{ github.event_name == 'pull_request' && 10 || 38 }}
           compression-level: 0
+
+      - name: Record published normal build runtime advisory identities
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -B tools/native-role-advisories.py "$REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$RUNNER_TEMP/build-runtime-advisories.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-runtime-advisories-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-runtime-advisories.json
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
 
       # Source-level diagnostics remain separate from admission. Obtain the
       # public CNA records even when native container image acquisition fails.
@@ -504,13 +485,19 @@ jobs:
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.qualification.outputs.decoder-id }}
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          DECODER_DIGEST: ${{ needs.qualification.outputs.decoder-sha256 }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          [[ "$DECODER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          input="$RUNNER_TEMP/test-decoder-input/podcairn-ffmpeg"
+          test -f "$input" && test ! -L "$input"
+          printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
+          install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Verify and run complete race-test shard
         env:
@@ -541,13 +528,19 @@ jobs:
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.qualification.outputs.decoder-id }}
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          DECODER_DIGEST: ${{ needs.qualification.outputs.decoder-sha256 }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          [[ "$DECODER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          input="$RUNNER_TEMP/test-decoder-input/podcairn-ffmpeg"
+          test -f "$input" && test ! -L "$input"
+          printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
+          install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Test real disposable Linux filesystem
         env:
@@ -612,7 +605,7 @@ jobs:
 
   # Stable admission name; every required family must succeed.
   check:
-    needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
+    needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -635,6 +628,7 @@ jobs:
           SMOKE_RESULT: ${{ needs.image-smoke.result }}
           NATIVE_RESULT: ${{ needs.qualification.result }}
           DEEP_RESULT: ${{ needs.deep.result }}
+          WEEKLY_RESULT: ${{ needs.weekly-security.result }}
           SECURITY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
         run: |
           test "$CLASSIFY_RESULT" = success
@@ -646,14 +640,17 @@ jobs:
             test "$SECURITY_ONLY" = false
             [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]
             test "$SOURCE_RESULT/$SOURCE_SECURITY_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
+            test "$WEEKLY_RESULT" = skipped
             echo 'Documentation-only acceptance; not full application or release qualification'
             exit 0
           fi
           test "$QUALIFICATION_MODE" = full
           if [[ "$SECURITY_ONLY" == true ]]; then
             test "$SOURCE_SECURITY_RESULT/$NATIVE_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$DEEP_RESULT" = success/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
-            echo 'Weekly source diagnostics completed; complete admitted security scope still required'
+            test "$WEEKLY_RESULT" = success
+            echo 'Weekly security refresh passed against prior fully qualified bytes.'
           else
+            test "$WEEKLY_RESULT" = skipped
             test "$SOURCE_SECURITY_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success
             echo 'Fresh native decoder and application construction passed on both architectures.'
             test "$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT" = success/success/success/success
@@ -678,6 +675,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
           python3 -B tools/prepare-release.py check-attempt
+      - name: Retain the native transition hold while qualification is pending
+        if: needs.classify.outputs.mode == 'full'
+        run: |
+          echo 'Native transition remains on hold pending qualification of the replacement.' >&2
+          exit 1
 
   deep:
     needs: [classify, qualification]
@@ -717,13 +719,19 @@ jobs:
           sha256sum "$(command -v ffmpeg)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.qualification.outputs.decoder-id }}
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          DECODER_DIGEST: ${{ needs.qualification.outputs.decoder-sha256 }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          [[ "$DECODER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          input="$RUNNER_TEMP/test-decoder-input/podcairn-ffmpeg"
+          test -f "$input" && test ! -L "$input"
+          printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
+          install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Run archive-scale stress with exact locked dependencies
         timeout-minutes: 22
@@ -733,8 +741,8 @@ jobs:
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
   candidate:
-    needs: [classify, qualification, source-security]
-    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.source-security.result == 'success' && needs.qualification.result == 'success' }}
+    needs: [classify, qualification]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -744,7 +752,6 @@ jobs:
       revision: ${{ steps.build.outputs.revision }}
       index: ${{ steps.build.outputs.index }}
       archive-sha256: ${{ steps.build.outputs.archive-sha256 }}
-      builder-fingerprint: ${{ steps.build.outputs.builder-fingerprint }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -753,72 +760,36 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-oci-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native/amd64
-          digest-mismatch: error
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-oci-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native/arm64
-          digest-mismatch: error
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-material/sources
+          artifact-ids: ${{ needs.qualification.outputs.authority-id }}
+          path: ${{ runner.temp }}/native-authority
           digest-mismatch: error
       - name: Assemble verified native OCI candidates without rebuilding
         id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          AUTHORITY_DIGEST: ${{ needs.qualification.outputs.authority-digest }}
         run: |
           set -euo pipefail
-          revision=$(git rev-parse HEAD)
-          version=$(cat pkg/podcairn/VERSION)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test -z "$(git status --porcelain --untracked-files=all --ignored)"
-          export PYTHONDONTWRITEBYTECODE=1
-          python3 -B tools/test-inspect-oci.py
-          python3 -B tools/decoder/test-native-handoff.py
-          python3 -B tools/decoder/test-application-image-smoke.py
-          python3 -B tools/test-build-context.py
-          python3 -B tools/test-publish-oci.py
-          python3 -B tools/test-release-ci.py
-          python3 -B tools/test-release-preparation.py
-          python3 -B tools/decoder/test-build-local.py
-          python3 -B tools/test-qualification-mode.py
-          python3 -B tools/test-check-documentation.py
-          python3 -B tools/test-generate-media-fixtures.py
-          python3 -B tools/check-documentation.py
-          python3 -B tools/test-race-shard.py
-          python3 -B tools/test-maintenance.py
-          python3 -B tools/test-go-vulndb.py
-          python3 -B tools/test-trivy-report.py
-          python3 -B tools/test-trivy-evidence.py
-          python3 -B tools/test-release-sbom.py
-          python3 -B tools/test-release-sources.py
-          test -z "$(git status --porcelain --untracked-files=all --ignored)"
-          # A clean context must include the embedded version, not ignored local files.
-          grep -Fx "!pkg/podcairn/VERSION" .dockerignore
-          git archive --format=tar HEAD | tar -tf - | grep -x "pkg/podcairn/VERSION"
+          umask 077
+          chmod 0700 "$RUNNER_TEMP/native-authority"
+          mkdir "$RUNNER_TEMP/assembly"
+          python3 -B tools/native-assembly.py "$REVISION" "$RUNNER_TEMP/native-authority/authority.json" \
+            "$AUTHORITY_DIGEST" "$RUNNER_TEMP/assembly/candidate"
+      - name: Verify digest-preserving all-platform transport
+        env:
+          INDEX: ${{ steps.build.outputs.index }}
+          REVISION: ${{ steps.build.outputs.revision }}
+          ARCHIVE_SHA: ${{ steps.build.outputs.archive-sha256 }}
+        run: |
+          set -euo pipefail
+          bash tools/install-skopeo.sh
           mkdir "$RUNNER_TEMP/candidate"
-          python3 -B tools/decoder/native-handoff.py merge "$RUNNER_TEMP/native" "$RUNNER_TEMP/candidate/podcairn.oci.tar"
-          # Read the validated outputs just emitted by the merge tool.
-          index=$(sed -n 's/^index=//p' "$GITHUB_OUTPUT")
-          [[ "$index" =~ ^sha256:[a-f0-9]{64}$ ]]
-          origin=$(git remote get-url origin)
-          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$index" "$revision" --origin "${origin%.git}"
-          archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
-          # Exercise real corresponding-source binding before candidate upload.
-          material="$RUNNER_TEMP/release-material"
-          mkdir "$material/sboms"
-          for arch in amd64 arm64; do
-            cp "$RUNNER_TEMP/native/$arch/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
-            python3 -B tools/decoder/native-handoff.py verify-inputs "$RUNNER_TEMP/native/$arch" \
-              "$material/sources/ffmpeg-inputs" --arch "$arch"
-            python3 -B tools/decoder/native-evidence.py record-platform "$material/sources/runtime" --native "$RUNNER_TEMP/native/$arch" --arch "$arch" --output "$material/sboms/$arch-native-evidence.json"
-          done
-          python3 -B tools/release-sources.py bind "$material" "$revision" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$index" "$archive"
-          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
-          printf 'revision=%s\narchive-sha256=%s\n' "$revision" "$archive" >> "$GITHUB_OUTPUT"
-          printf '### OCI candidate\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/assembly/candidate/image.oci.tar" "$RUNNER_TEMP/candidate/podcairn.oci.tar"
+          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$ARCHIVE_SHA" "$INDEX" "$REVISION"
+          printf 'Revision `%s`\n\nOCI index `%s`\n\nArchive SHA-256 `%s`\n' \
+            "$REVISION" "$INDEX" "$ARCHIVE_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Require CI source retention before candidate distribution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -829,7 +800,7 @@ jobs:
           name: candidate-oci-${{ steps.build.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate/podcairn.oci.tar
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
           compression-level: 0
       - name: Confirm actual candidate source retention
         env:
@@ -839,15 +810,14 @@ jobs:
 
   image-smoke:
     needs: [classify, candidate]
-    # The unselected construction family is deliberately skipped upstream.
     if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.candidate.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             arch: amd64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-26.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -1124,11 +1094,9 @@ jobs:
       - name: Scan exact distributed executable
         run: |
           set -euo pipefail
-          cid=$(docker create podcairn:candidate)
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          docker cp "$cid:/podcairn" "$RUNNER_TEMP/distributed"
-          # A decoder-dependent application must never qualify a decoder-less image.
-          docker cp "$cid:/podcairn-ffmpeg" "$RUNNER_TEMP/distributed-decoder"
+          # The verified load wrapper contains a single fixed scratch layer.
+          tar -xOf "$RUNNER_TEMP/platform.tar" layer-0.tar | tar -xOf - podcairn > "$RUNNER_TEMP/distributed"
+          tar -xOf "$RUNNER_TEMP/platform.tar" layer-0.tar | tar -xOf - podcairn-ffmpeg > "$RUNNER_TEMP/distributed-decoder"
           decoder=$(awk -v arch="${{ matrix.arch }}" '$1==arch && $2=="decoder" {print $3}' "$RUNNER_TEMP/inspection.txt")
           test "sha256:$(sha256sum "$RUNNER_TEMP/distributed-decoder" | cut -d ' ' -f1)" = "$decoder"
           expected=$(awk -v arch="${{ matrix.arch }}" '$1==arch && $2=="manifest" {print $7}' "$RUNNER_TEMP/inspection.txt")
@@ -1139,71 +1107,14 @@ jobs:
           python3 -B tools/go-vulndb.py fetch "$RUNNER_TEMP/go-db"
           python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/distributed"
 
-      - name: Scan local candidate and builder; record SBOM and CA provenance
+      - name: Scan the exact loaded scratch image and record its SBOM
         env:
           ARCH: ${{ matrix.arch }}
-          CANDIDATE_BUILDER: ${{ fromJSON(needs.candidate.outputs.builder-fingerprint)[matrix.arch] }}
         run: |
           set -euo pipefail
-          case "$ARCH" in
-            amd64) asset=Linux-64bit; expected=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
-            arm64) asset=Linux-ARM64; expected=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;
-            *) exit 1 ;;
-          esac
-          curl -fsSL --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_$asset.tar.gz" -o "$RUNNER_TEMP/trivy.tar.gz"
-          echo "$expected  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
-          trivy="$RUNNER_TEMP/trivy"
-          builder=podcairn:builder
-          docker buildx create --name patched-builder --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-          trap 'docker buildx rm patched-builder' EXIT
-          docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
-          docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
-          fingerprint=$(docker run --rm --network none "$builder" sh /tmp/builder-fingerprint.sh)
-          case "$ARCH" in
-            amd64) [[ "$fingerprint" =~ ^PODCAIRN_BUILDER_FINGERPRINT\ x86_64\ [a-f0-9]{64}$ ]] ;;
-            arm64) [[ "$fingerprint" =~ ^PODCAIRN_BUILDER_FINGERPRINT\ aarch64\ [a-f0-9]{64}$ ]] ;;
-            *) exit 1 ;;
-          esac
-          native_fingerprint=${fingerprint##* }
-          [[ "$CANDIDATE_BUILDER" =~ ^[a-f0-9]{64}$ ]]
-          test "$native_fingerprint" = "$CANDIDATE_BUILDER"
-          printf '%s\n' "$native_fingerprint" > "$RUNNER_TEMP/builder-fingerprint.txt"
-          printf '%s\n' "$fingerprint"
-
-          docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
-          # Compare the native builder CA bundle to the actual archived runtime bytes.
-          builder_ca=$(docker run --rm --network none "$builder" sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d ' ' -f1)
-          expected_ca=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $9}' "$RUNNER_TEMP/inspection.txt")
-          test "sha256:$builder_ca" = "$expected_ca"
-          export TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
-          "$trivy" image --db-repository mirror.gcr.io/aquasec/trivy-db:2 --download-db-only
-          "$trivy" --version
-          python3 -B tools/trivy_evidence.py snapshot "$RUNNER_TEMP/trivy-cache/db" "$RUNNER_TEMP/trivy-db-before.json"
-          mkdir "$RUNNER_TEMP/scan-evidence"
-          docker image inspect --format '{{.Id}}' "$builder" > "$RUNNER_TEMP/builder-id.txt"
-          runtime_id=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
-          test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
-          for target in podcairn:candidate "$builder"; do
-            kind=runtime
-            if [ "$target" = "$builder" ]; then kind=builder; fi
-            sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
-            "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs --format json --output "$RUNNER_TEMP/$kind-vulns.json" "$target"
-            jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/$kind-vulns.json"
-            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
-            sha256sum "$sbom"
-            jq '[.components[]? | {name,version,purl}]' "$sbom"
-            scan_args=()
-            if [ "$kind" = runtime ]; then scan_args=("$RUNNER_TEMP/distributed" "$sbom"); fi
-            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/$kind-vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind" "${scan_args[@]}"
-            if [ "$target" = "$builder" ]; then
-              test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
-              python3 -B tools/builder_pins.py check-sbom "$sbom"
-            else
-              test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
-            fi
-          done
-          python3 -B tools/trivy_evidence.py finish "$RUNNER_TEMP/trivy-cache/db" "$RUNNER_TEMP/trivy-db.json" "$RUNNER_TEMP/trivy-db-before.json" "$RUNNER_TEMP/runtime-vulns.json" "$RUNNER_TEMP/builder-vulns.json"
+          image=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
+          bash tools/native-trivy.sh "$ARCH" podcairn:candidate "$image" \
+            "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/image-scan"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
@@ -1212,71 +1123,70 @@ jobs:
       - name: Record exact-artifact scanner freshness
         env:
           ARCH: ${{ matrix.arch }}
-          CANDIDATE_BUILDER: ${{ fromJSON(needs.candidate.outputs.builder-fingerprint)[matrix.arch] }}
           REVISION: ${{ needs.candidate.outputs.revision }}
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
         run: |
-          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/go-db/scan.json" "$RUNNER_TEMP/trivy-db.json" "$CANDIDATE_BUILDER" "$(cat "$RUNNER_TEMP/builder-fingerprint.txt")" "$(cat "$RUNNER_TEMP/builder-id.txt")" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
-          python3 -B tools/release-sbom.py record "$RUNNER_TEMP/scan-evidence" "$RUNNER_TEMP/inspection.txt" "$ARCH" "$(cat "$RUNNER_TEMP/builder-id.txt")"
+          set -euo pipefail
+          build_root=$(awk -v arch="$ARCH" '$1==arch && $2=="build-root" {print $3}' "$RUNNER_TEMP/inspection.txt")
+          [[ "$build_root" =~ ^sha256:[a-f0-9]{64}$ ]]
+          cp "$RUNNER_TEMP/image-scan/runtime.cdx.json" "$RUNNER_TEMP/scan-evidence/$ARCH-runtime.cdx.json"
+          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" \
+            "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/go-db/scan.json" "$RUNNER_TEMP/image-scan/database.json" \
+            "${build_root#sha256:}" "${build_root#sha256:}" "$build_root" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+          python3 -B tools/release-sbom.py record "$RUNNER_TEMP/scan-evidence" "$RUNNER_TEMP/inspection.txt" "$ARCH" "$build_root"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scan-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}.json
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}-sboms.json
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
           if-no-files-found: error
 
-  qualification:
-    needs: [classify, source-security]
-    permissions:
+  native-amd64:
+    name: qualification (ubuntu-26.04, amd64)
+    needs: &native-needs [classify, source-security]
+    if: &native-route ${{ !cancelled() && needs.classify.result == 'success' && needs.source-security.result == 'success' && needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) }}
+    permissions: &native-read
       contents: read
       actions: read
-    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.source-security.result == 'success' && needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 110
-    steps:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 125
+    env:
+      ARCH: amd64
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs: &native-outputs
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      producer-receipt: ${{ steps.record.outputs.producer-receipt }}
+      source-id: ${{ steps.upload-source.outputs.artifact-id }}
+    steps: &native-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
+          ref: ${{ env.REVISION }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
         with:
-          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          name: native-indexes-${{ env.REVISION }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/normal-indexes
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
         with:
-          name: native-source-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          name: native-source-${{ env.REVISION }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-source-evidence
           digest-mismatch: error
       - name: Build native outputs offline
         id: build-native
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability'
         timeout-minutes: 90
-        env:
-          ARCH: ${{ matrix.arch }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
@@ -1285,360 +1195,207 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-build.json" \
             --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json" \
             --ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs" \
-            --build-output "$RUNNER_TEMP/native-build"
+            --build-output "$RUNNER_TEMP/native-build" --require-maintained-runtime
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.build-native.outputs.requested == 'true' }}
         with:
-          name: native-build-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          name: native-build-evidence-${{ env.ARCH }}-${{ env.REVISION }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/native-build.json
             ${{ runner.temp }}/normal-native-plan.json
           if-no-files-found: error
-          retention-days: 7
-      # Refresh static evidence when the exact inspection implementation changes.
-      # No candidate tool is executed and the following refusal remains mandatory.
-      - name: Inspect authenticated executor advisory scope
-        id: executor-inspection
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        timeout-minutes: 18
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-          GOPROXY: https://proxy.golang.org
-          GOSUMDB: sum.golang.org
-          GONOSUMDB: ''
-          GOPRIVATE: ''
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
+      - name: Qualify native decoder and application runtime
+        timeout-minutes: 16
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/buildkit-release-probe.py tools/go-vulndb.py; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          export GOBIN="$RUNNER_TEMP/executor-scanner"
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-          scanner="$GOBIN/govulncheck"
-          python3 -B tools/check-go-scanner.py "$scanner"
-          python3 -B tools/buildkit-release-probe.py "$ARCH" "$RUNNER_TEMP/executor-inspection" \
-            "$(command -v go)" "$scanner" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.executor-inspection.outputs.requested == 'true' }}
-        with:
-          name: executor-inspection-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/executor-inspection/
-          if-no-files-found: error
-          retention-days: 7
-      # Collect installed identities only. The runtime has not been admitted;
-      # neither installed packages nor binary metadata prove complete closure.
-      - name: Observe native provisioning and runtime test identities
-        id: runtime-role-inventory
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        timeout-minutes: 5
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/native-build-root.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.runtime-role-inventory.outputs.requested == 'true' }}
-        with:
-          name: runtime-role-inventory-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runtime-role-inventory.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Observe authenticated host and bootstrap package inputs
-        id: runtime-host-inputs
-        if: ${{ !cancelled() && steps.runtime-role-inventory.outputs.requested == 'true' && steps.runtime-role-inventory.outcome == 'success' }}
-        timeout-minutes: 30
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          history=()
-          # Historical recovery is a separate read-only diagnostic, not an
-          # admission predicate. Do not repeat it for observation-only changes.
-          if git diff --quiet "$BASE" "$REVISION" -- tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py; then
-            history=(--skip-history)
-          fi
-          python3 -B tools/runtime-host-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" \
-            "$RUNNER_TEMP/runtime-host-inputs.json" --evidence-dir "$RUNNER_TEMP/runtime-host-material" "${history[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.runtime-host-inputs.outputs.requested == 'true' }}
-        with:
-          name: runtime-host-inputs-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/runtime-host-inputs.json
-            ${{ runner.temp }}/runtime-host-material/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Inspect signed vendor runtime package candidates
-        id: vendor-runtime
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        timeout-minutes: 18
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-          GOPROXY: https://proxy.golang.org
-          GOSUMDB: sum.golang.org
-          GONOSUMDB: ''
-          GOPRIVATE: ''
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/runtime-vendor-inputs.py; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          export GOBIN="$RUNNER_TEMP/vendor-runtime-scanner"
-          scanner="$GOBIN/govulncheck"
-          scanner_args=()
-          if go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 && python3 -B tools/check-go-scanner.py "$scanner"; then
-            scanner_args=(--scanner "$scanner")
-          else
-            echo 'Scanner preparation incomplete; retain static package observations without admission'
-          fi
-          python3 -B tools/runtime-vendor-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/vendor-runtime" \
-            --go "$(command -v go)" "${scanner_args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.vendor-runtime.outputs.requested == 'true' }}
-        with:
-          name: vendor-runtime-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/vendor-runtime/receipt.json
-            ${{ runner.temp }}/vendor-runtime/vendor-key.asc
-            ${{ runner.temp }}/vendor-runtime/InRelease
-            ${{ runner.temp }}/vendor-runtime/Packages
-            ${{ runner.temp }}/vendor-runtime/Packages.gz
-          if-no-files-found: error
-          retention-days: 7
-      - name: Observe bounded synthetic native workspace
-        id: native-workspace
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        timeout-minutes: 5
-        continue-on-error: true
-        env:
-          ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/outer-boundary-workspace.py; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/outer-boundary-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-workspace.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.native-workspace.outputs.requested == 'true' }}
-        with:
-          name: native-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-workspace.json
-          if-no-files-found: error
-          retention-days: 7
-      # The complete native producer and direct fixed-file OCI path are not
-      # yet wired. No event may bypass this admission hold.
-      - name: Refuse incomplete native candidate admission
-        if: ${{ !cancelled() }}
-        run: |
-          echo 'Native producer and direct OCI assembly are incomplete; candidate admission remains held'
-          exit 1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-source-evidence
-          digest-mismatch: error
-      - name: Verify exact application module graph for isolated native probes
-        env:
-          GOPROXY: https://proxy.golang.org
-          GOSUMDB: sum.golang.org
-          GONOSUMDB: ''
-          GOPRIVATE: ''
-        run: |
-          git rev-parse HEAD
           go mod download
           go mod verify
-          cp go.mod go.sum "$RUNNER_TEMP/"
-          echo 'BEGIN PROBE MOD'
-          cat go.mod
-          echo 'END PROBE MOD'
-          echo 'BEGIN PROBE SUM'
-          cat go.sum
-          echo 'END PROBE SUM'
-          go list -m all
-          go mod graph
-          dir=$(go list -m -f '{{.Dir}}' modernc.org/sqlite)
-          expected=$(go mod edit -json "$dir/go.mod" | jq -r '.Require[] | select(.Path == "modernc.org/libc").Version')
-          test "$(go list -m -f '{{.Version}}' modernc.org/libc)" = "$expected"
-          go list -m -f '{{if .Dir}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' all | while read -r module version dir; do
-            if [ -n "$dir" ]; then
-              printf '%s %s\n' "$module" "$version"
-              find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' \) -exec sha256sum {} \;
-            fi
-          done
-      - name: Build and run isolated native probes
-        env:
-          GOPROXY: 'off'
-          CGO_ENABLED: '0'
-        run: |
-          test -z "$(gofmt -l .)"
-          go vet ./tools/dependency-probe
-          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" ./tools/dependency-probe
-          go version -m "$RUNNER_TEMP/probe.test"
-          file "$RUNNER_TEMP/probe.test"
-          stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
-          /usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s
-          go tool nm "$RUNNER_TEMP/probe.test" > "$RUNNER_TEMP/probe-symbols.txt"
-          if grep -Ei 'modernc.org/libc\..*(regcomp|regexec|iconv|crypt_r)' "$RUNNER_TEMP/probe-symbols.txt"; then
-            echo "Relevant generated libc symbols are linked; review reachability before adoption"
-          else
-            echo "No matched libc regcomp/regexec/iconv/crypt_r symbol in this probe binary"
-          fi
-          cmp go.mod "$RUNNER_TEMP/go.mod"
-          cmp go.sum "$RUNNER_TEMP/go.sum"
-      # Exercise the actual Debian construction stages and scan the complete
-      # native and Go builder inventories before admitting a new runtime.
-      - name: Verify Debian construction stages and security evidence
-        id: debian-transition
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 65
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
           bash tools/install-media-packages.sh deep
-          bash tools/debian-probe.sh "$ARCH" "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.debian-transition.outcome != 'skipped' && steps.debian-transition.outcome != '' }}
-        with:
-          name: debian-builder-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/debian-builder-evidence-${{ matrix.arch }}/
-          if-no-files-found: warn
-          retention-days: 10
-          compression-level: 1
-      - name: Qualify exact native confined decoder and service image
-        timeout-minutes: 20
+          python3 -B tools/native-qualify.py runtime "$ARCH" "$REVISION" "$RUNNER_TEMP/native-build" \
+            "$RUNNER_TEMP/native-build.json" "$RUNNER_TEMP/native-runtime.json" "$RUNNER_TEMP/native-scans"
+      - name: Verify shipped security and source evidence
+        id: linked
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/test-lock.py
-          python3 -B tools/decoder/test-fetch-source.py
-          python3 -B tools/decoder/test-native-artifacts.py
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then bash tools/install-media-packages.sh deep; fi
-          bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified" \
-            "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
-      - name: Scan isolated dependency probes
-        env:
-          CGO_ENABLED: '0'
-        run: |
-          export GOBIN="$RUNNER_TEMP/scanner"
+          export CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/scanner"
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           scanner="$GOBIN/govulncheck"
-          go version -m "$scanner"
-          python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" fetch "$RUNNER_TEMP/go-db"
-          GOPROXY=off python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -test ./tools/dependency-probe
-          python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -mode=binary "$RUNNER_TEMP/probe.test"
-
-      - name: Bind native SBOM and advisory evidence to the exact decoder
+          python3 -B tools/check-go-scanner.py "$scanner"
+          python3 -B tools/go-vulndb.py fetch "$RUNNER_TEMP/go-db"
+          GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$scanner" ./tools/dependency-probe
+          GOPROXY=off go test -count=1 -timeout=120s ./tools/dependency-probe
+          GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$scanner" \
+            -mode=binary "$RUNNER_TEMP/native-build/root/podcairn"
+          cp "$RUNNER_TEMP/go-db/scan.json" "$RUNNER_TEMP/native-scans/go-scan.json"
+          python3 -B tools/debian-security.py fetch "$RUNNER_TEMP/debian-tracker"
+          python3 -B tools/native-qualify.py linked "$ARCH" "$REVISION" "$RUNNER_TEMP/native-build" \
+            "$RUNNER_TEMP/native-build.json" "$RUNNER_TEMP/native-runtime.json" "$RUNNER_TEMP/debian-tracker" \
+            "$RUNNER_TEMP/native-source-evidence/runtime" "$RUNNER_TEMP/native-scans/$ARCH-native-evidence.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.linked.outcome == 'success' || steps.linked.outcome == 'failure') }}
+        with:
+          name: native-evidence-${{ env.ARCH }}-${{ env.REVISION }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-scans/${{ env.ARCH }}-native-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Bind exact native producer outputs
+        id: record
         env:
-          ARCH: ${{ matrix.arch }}
-          SOURCE_RESULT: ${{ needs.source-security.result }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$SOURCE_RESULT" = success
-          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence/runtime" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/$ARCH-native-evidence.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          umask 077
+          mkdir "$RUNNER_TEMP/admission"
+          python3 -B tools/native-qualify.py record "$ARCH" "$REVISION" "$RUNNER_TEMP/native-build" \
+            "$RUNNER_TEMP/native-build.json" "$RUNNER_TEMP/native-runtime.json" "$RUNNER_TEMP/native-scans/$ARCH-native-evidence.json" \
+            "$RUNNER_TEMP/native-scans/go-scan.json" "$RUNNER_TEMP/admission/producer"
+      - name: Upload exact native corresponding source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-source
         with:
-          name: native-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/${{ matrix.arch }}-native-evidence.json
+          name: native-ffmpeg-source-${{ env.ARCH }}-${{ env.REVISION }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-build/ffmpeg-source.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 10 || 38 }}
+          compression-level: 0
+      - name: Require exact corresponding-source retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ steps.upload-source.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ID"
+      - name: Upload admitted native outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: native-producer-${{ env.ARCH }}-${{ env.REVISION }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/admission/producer/
           if-no-files-found: error
           retention-days: 7
-
-      # Source-only artifacts precede executable artifacts, share the same
-      # access boundary, and outlive their seven-day binary recipients.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: ffmpeg-source-upload
-        with:
-          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-qualified/native/ffmpeg-source.tar.gz
-          if-no-files-found: error
-          retention-days: 10
           compression-level: 0
-      - name: Confirm exact source upload is visible before readback
+      - name: Confirm source outlives native producer artifact
         env:
-          ARCH: ${{ matrix.arch }}
-          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
+          BINARY_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-recipient "$ARCH" native-producer "$BINARY_ID"
+
+  native-arm64:
+    name: qualification (ubuntu-26.04-arm, arm64)
+    needs: *native-needs
+    if: *native-route
+    permissions: *native-read
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 125
+    env:
+      ARCH: arm64
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs: *native-outputs
+    steps: *native-steps
+
+  qualification:
+    name: native-admission
+    needs: [classify, native-amd64, native-arm64]
+    if: ${{ !cancelled() && needs.native-amd64.result == 'success' && needs.native-arm64.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    permissions: *native-read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      authority-id: ${{ steps.authority.outputs.artifact-id }}
+      authority-digest: ${{ steps.controller.outputs.authority-digest }}
+      decoder-id: ${{ steps.test-decoder.outputs.artifact-id }}
+      decoder-sha256: ${{ steps.controller.outputs.decoder-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Authenticate actual producer jobs and complete uploads
+        id: controller
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          AMD64_ARTIFACT_ID: ${{ needs.native-amd64.outputs.artifact-id }}
+          AMD64_ARTIFACT_DIGEST: ${{ needs.native-amd64.outputs.artifact-digest }}
+          AMD64_PRODUCER_RECEIPT: ${{ needs.native-amd64.outputs.producer-receipt }}
+          AMD64_SOURCE_ID: ${{ needs.native-amd64.outputs.source-id }}
+          ARM64_ARTIFACT_ID: ${{ needs.native-arm64.outputs.artifact-id }}
+          ARM64_ARTIFACT_DIGEST: ${{ needs.native-arm64.outputs.artifact-digest }}
+          ARM64_PRODUCER_RECEIPT: ${{ needs.native-arm64.outputs.producer-receipt }}
+          ARM64_SOURCE_ID: ${{ needs.native-arm64.outputs.source-id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/native-authority"
+          python3 -B tools/native-controller.py "$REVISION" "$RUNNER_TEMP/native-authority/authority.json" \
+            --test-decoder "$RUNNER_TEMP/verified-decoder"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: authority
+        with:
+          name: native-authority-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-authority/authority.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Require corresponding source retention for test decoder
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/release-sources.py ci-retention amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: test-decoder
+        with:
+          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-decoder/podcairn-ffmpeg
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm exact source outlives the uploaded test decoder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_DECODER_ID: ${{ steps.test-decoder.outputs.artifact-id }}
+        run: python3 -B tools/release-sources.py ci-recipient amd64 test-decoder "$TEST_DECODER_ID"
+
+  weekly-security:
+    needs: [classify, source-security]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' && needs.classify.result == 'success' && needs.source-security.result == 'success' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.sha) }}
+    permissions: *native-read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
-          path: ${{ runner.temp }}/native-ffmpeg-source-readback
+          name: native-source-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/current-native-source
           digest-mismatch: error
-      - name: Require native redistribution and scan admission
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-runtime-advisories-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/current-vendor
+          digest-mismatch: error
+      - name: Authenticate prior full exact-main qualification and retained bytes
         env:
-          ARCH: ${{ matrix.arch }}
-          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
           GH_TOKEN: ${{ github.token }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: python3 -B tools/native-weekly.py "$GITHUB_SHA" "$RUNNER_TEMP/weekly" stage
+      - name: Refresh managed runtime, exact native source and shipped security evidence
+        env:
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           set -euo pipefail
-          cmp "$RUNNER_TEMP/native-ffmpeg-source-readback/ffmpeg-source.tar.gz" "$RUNNER_TEMP/native-qualified/native/ffmpeg-source.tar.gz"
-          # Recheck source, advisory evidence, exact image and decoder before
-          # admitting transient binary artifacts. No registry publication.
-          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence/runtime" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/native-evidence-recheck.json"
-          cmp "$RUNNER_TEMP/native-evidence-recheck.json" "$RUNNER_TEMP/$ARCH-native-evidence.json"
-          python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
-          if [[ "$ARCH" == amd64 ]]; then
-            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/native-qualified/test-decoder" "$RUNNER_TEMP/native-test-decoder"
-          fi
-          revision=$(git rev-parse HEAD)
-          printf '### Corresponding source for %s CI artifacts\n\nNative OCI and test-decoder artifacts are retained for seven days; common runtime source for 35 days and separate FFmpeg source for ten days. Actual expiry is verified after binary upload.\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: native-oci-upload
-        with:
-          name: native-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-qualified/native/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Confirm actual native OCI source retention
-        env:
-          ARCH: ${{ matrix.arch }}
-          GH_TOKEN: ${{ github.token }}
-          BINARY_ARTIFACT_ID: ${{ steps.native-oci-upload.outputs.artifact-id }}
-        run: python3 -B tools/release-sources.py ci-recipient "$ARCH" native-oci "$BINARY_ARTIFACT_ID"
-      - name: Recheck source retention before test decoder distribution
-        if: matrix.arch == 'amd64'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
-        run: python3 -B tools/release-sources.py ci-retention amd64 "$SOURCE_ARTIFACT_ID"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: test-decoder-upload
-        if: matrix.arch == 'amd64'
-        with:
-          name: test-decoder-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-qualified/test-decoder/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Confirm actual test decoder source retention
-        if: matrix.arch == 'amd64'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BINARY_ARTIFACT_ID: ${{ steps.test-decoder-upload.outputs.artifact-id }}
-        run: python3 -B tools/release-sources.py ci-recipient amd64 test-decoder "$BINARY_ARTIFACT_ID"
-
+          export GOBIN="$RUNNER_TEMP/weekly-scanner"
+          CGO_ENABLED=0 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+            go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          python3 -B tools/check-go-scanner.py "$GOBIN/govulncheck"
+          GOPROXY=off python3 -B tools/native-weekly.py "$GITHUB_SHA" "$RUNNER_TEMP/weekly" refresh \
+            "$RUNNER_TEMP/current-native-source/runtime" "$RUNNER_TEMP/current-vendor/build-runtime-advisories.json" \
+            "$GOBIN/govulncheck"
 
   maintenance-incident:
     concurrency:

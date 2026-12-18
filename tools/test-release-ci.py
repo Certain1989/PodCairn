@@ -45,7 +45,7 @@ RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
 
 def jobs_fixture():
     return [{"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
-             "status": "completed", "conclusion": "success",
+             "status": "completed", "conclusion": "skipped" if name == "weekly-security" else "success",
              "started_at": "2026-01-01T10:01:00Z", "completed_at": "2026-01-01T10:02:00Z"}
             for i, name in enumerate(sorted(p.JOBS))]
 
@@ -155,7 +155,7 @@ class Admission(unittest.TestCase):
         jobs = []
         for i, original in enumerate(sorted(p.JOBS)):
             name = "classify-security" if original == "classify" else original
-            needed = original in {"classify", "source-security"}
+            needed = original in {"classify", "source-security", "weekly-security"}
             is_check = original == "check"
             jobs.append({"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
                          "status": "in_progress" if is_check else "completed",
@@ -165,7 +165,9 @@ class Admission(unittest.TestCase):
         record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
         payload = {"jobs": jobs, "total_count": len(jobs)}
         p.validate_weekly_active_attempt(record, payload, REV, "123", "1", p.REPO_ID)
-        for name, changes in (("source-security", {"conclusion": "failure"}),
+        for name, changes in (("weekly-security", {"conclusion": "skipped"}),
+                              ("weekly-security", {"started_at": "2025-12-31T23:59:00Z"}),
+                              ("source-security", {"conclusion": "failure"}),
                               ("source-security", {"started_at": "2025-12-31T23:59:00Z"}),
                               ("candidate", {"conclusion": "success"}),
                               ("check", {"status": "completed", "conclusion": "success"})):
@@ -182,19 +184,18 @@ class Admission(unittest.TestCase):
         # Independent expected job names, not the validator's matrix mapping.
         families = {"race": {f"race ({i})" for i in range(race.SHARD_COUNT)},
                     "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
-                    "qualification": {"qualification (ubuntu-24.04, amd64)",
-                                      "qualification (ubuntu-24.04-arm, arm64)"},
-                    "image-smoke": {"image-smoke (ubuntu-24.04, amd64)",
-                                    "image-smoke (ubuntu-24.04-arm, arm64)"}}
+                    "image-smoke": {"image-smoke (ubuntu-26.04, amd64)",
+                                    "image-smoke (ubuntu-26.04-arm, arm64)"}}
         base = {"classify-security", "source-security", "source-check", "check",
-                "candidate", "deep", "race-compile"}
+                "candidate", "deep", "race-compile", "native-admission", "weekly-security",
+                "qualification (ubuntu-26.04, amd64)", "qualification (ubuntu-26.04-arm, arm64)"}
 
         def inventory(names):
             return [{"name": name, "id": i + 1, "run_id": 123,
                      "run_attempt": 1, "head_sha": REV,
                      "status": "in_progress" if name == "check" else "completed",
                      "conclusion": None if name == "check" else
-                         "success" if name in {"classify-security", "source-security"} else "skipped",
+                         "success" if name in {"classify-security", "source-security", "weekly-security"} else "skipped",
                      "started_at": "2026-01-01T10:03:00Z" if name == "check" else
                          "2026-01-01T10:01:00Z",
                      "completed_at": None if name == "check" else "2026-01-01T10:02:00Z"}
@@ -209,15 +210,14 @@ class Admission(unittest.TestCase):
                     patch.object(p, "paginated", return_value={"jobs": jobs, "total_count": len(jobs)}):
                 p.check_attempt(env)
 
-        for collapsed in product((False, True), repeat=4):
+        for collapsed in product((False, True), repeat=len(families)):
             names = base.copy()
             for (marker, members), collapse in zip(families.items(), collapsed):
                 names |= {marker} if collapse else members
             with self.subTest(collapsed=collapsed):
                 jobs = inventory(names)
                 diagnostic(jobs)
-                with self.assertRaisesRegex(p.PreflightError, "complete admitted inventory"):
-                    admit(jobs)
+                admit(jobs)
                 # Neither weekly route is release admission, even with a
                 # successful completed run and aggregate.
                 completed = [dict(job, status="completed", conclusion="success")
@@ -232,7 +232,7 @@ class Admission(unittest.TestCase):
                 for name in names - {"check"}:
                     with self.assertRaises(p.PreflightError):
                         diagnostic(inventory(names - {name}))
-                for name in names - {"check", "classify-security", "source-security"}:
+                for name in names - {"check", "classify-security", "source-security", "weekly-security"}:
                     for conclusion in ("success", "failure", "cancelled"):
                         with self.assertRaises(p.PreflightError):
                             diagnostic([dict(job, conclusion=conclusion) if job["name"] == name else job
@@ -250,6 +250,34 @@ class Admission(unittest.TestCase):
                 with self.assertRaises(p.PreflightError):
                     diagnostic(jobs, dict(record, run_attempt=2))
 
+    def test_weekly_selects_applicable_full_run_and_checks_origin(self):
+        weekly = runpy.run_path(str(HERE/'native-weekly.py'))
+        from datetime import timedelta
+        older = dict(RUN, head_sha='2'*40)
+        followup = dict(RUN, id=125, head_sha='3'*40, event='schedule', updated_at='2026-01-02T10:05:00Z')
+        now = p.timestamp('2026-01-03T10:05:00Z')
+
+        def get(path):
+            if path.startswith('actions/workflows/'):
+                return {'workflow_runs': [older, followup]}
+            return followup if '/125/' in path else older
+
+        def jobs(path, field):
+            if '/125/' in path:
+                return {'jobs': [{'name': 'classify-security', 'conclusion': 'success'}]}
+            records = [dict(job, head_sha=older['head_sha']) for job in jobs_fixture()]
+            return {'jobs': records, 'total_count': len(records)}
+
+        selected = weekly['last_full'](REV, now, get, jobs, lambda *_: 'documentation')
+        self.assertEqual(selected[:3], (older['head_sha'], '123', '1'))
+        with self.assertRaisesRegex(ValueError, 'no retained full exact-main'):
+            weekly['last_full'](REV, now, get, jobs, lambda *_: 'full')
+        with self.assertRaisesRegex(ValueError, 'no retained full exact-main'):
+            weekly['last_full'](REV, now+timedelta(days=35), get, jobs, lambda *_: 'documentation')
+        older['head_repository'] = {'id': p.REPO_ID+1}
+        with self.assertRaisesRegex(ValueError, 'unqualified validation run'):
+            weekly['last_full'](REV, now, get, jobs, lambda *_: 'documentation')
+
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         indices = list(range(race.SHARD_COUNT))
@@ -258,7 +286,7 @@ class Admission(unittest.TestCase):
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn("race-compile", p.JOBS)
-        self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
+        self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
         tests = sorted({("synthetic/package", name) for name in race.COST} |
                        {("synthetic/package", name) for name, _ in race.ISOLATED} |
@@ -280,75 +308,40 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
-    def test_normal_workspace_changes_refresh_actual_runtime_role_evidence(self):
+    def test_native_construction_uses_one_readonly_recipe_and_signed_inputs(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
-        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        self.assertNotIn("docker buildx", workflow)
         self.assertNotIn('git diff --quiet HEAD^ HEAD --', workflow)
-        self.assertGreaterEqual(workflow.count('git diff --quiet "$BASE" "$REVISION" --'), 7)
-        inventory = qualification.split("      - name: Observe native provisioning and runtime test identities\n", 1)[1]
-        guard = inventory.split("          echo 'requested=true'", 1)[0]
-        for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",
-                     "tools/normal-native-inputs.py", "tools/debian-native-packages.py", "tools/native-build-root.py",
-                     "tools/debian-inputs.json"):
-            with self.subTest(path=path):
-                self.assertIn(path, guard)
-        self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
-        self.assertIn("runtime-host-inputs.py", qualification)
-        workspace = qualification.split("      - name: Build native outputs offline\n", 1)[1]
-        workspace = workspace.split("      # Refresh static evidence", 1)[0]
-        self.assertIn("github.event.pull_request.draft", workspace)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workspace)
-        self.assertIn('--indexes "$RUNNER_TEMP/normal-indexes"', workspace)
-        self.assertIn('--plan-output "$RUNNER_TEMP/normal-native-plan.json"', workspace)
-        self.assertIn('--ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"', workspace)
-        self.assertIn('--build-output "$RUNNER_TEMP/native-build"', workspace)
-        upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
-        self.assertIn("${{ runner.temp }}/native-build.json", upload)
-        self.assertNotIn(".tar", upload)
-        self.assertNotIn("/native-build/", upload)
+        native = workflow.split("  native-amd64:\n", 1)[1].split("\n  qualification:", 1)[0]
+        self.assertEqual(native.count("tools/normal-build-workspace.py"), 1)
+        self.assertIn("steps: &native-steps", native)
+        self.assertIn("steps: *native-steps", native)
+        self.assertIn("runs-on: ubuntu-26.04-arm", native)
+        self.assertIn("needs.source-security.result == 'success'", native)
+        self.assertIn("github.event.schedule != '17 5 * * 1'", native)
+        for prefix in ("native-indexes-", "native-source-"):
+            self.assertIn("name: " + prefix + "${{ env.REVISION }}-${{ github.run_attempt }}", native)
+        self.assertEqual(native.count("digest-mismatch: error"), 2)
+        self.assertIn('--ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"', native)
+        self.assertIn('--build-output "$RUNNER_TEMP/native-build"', native)
+        self.assertNotIn("experimental", native)
 
-    def test_native_experimental_refusal_is_event_independent(self):
+    def test_native_admission_is_outside_producer_and_assembly_jobs(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
-        hold = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)[1]
-        condition, script = hold.split("        run: |\n", 1)
-        self.assertEqual(condition.strip(), "if: ${{ !cancelled() }}")
-        script = textwrap.dedent(script.split("      - ", 1)[0])
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            with self.subTest(event=event):
-                result = subprocess.run(["bash", "-e", "-c", script],
-                                        env=dict(os.environ, GITHUB_EVENT_NAME=event),
-                                        capture_output=True, timeout=5)
-                self.assertNotEqual(result.returncode, 0)
-        pre, post = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)
-        downloads = pre.split("actions/download-artifact@")[1:]
-        self.assertEqual(len(downloads), 2)
-        for group, prefix in zip(downloads, ("native-indexes-", "native-source-")):
-            step = group.split("\n      - ", 1)[0]
-            self.assertIn("name: " + prefix + "${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}", step)
-            self.assertIn("digest-mismatch: error", step)
-            self.assertIn("github.event.pull_request.draft", step)
-        self.assertIn("actions/download-artifact@", post)
-        self.assertLess(qualification.index("Refuse incomplete native candidate admission"),
-                        qualification.index("qualify-native.sh"))
-
-    def test_native_pipeline_has_one_same_run_construction_route(self):
-        workflow = (HERE.parent / p.WORKFLOW).read_text()
-        self.assertNotIn("application-qualification:", workflow)
-        self.assertNotIn("qualification-path", workflow)
-        self.assertNotIn("component_refresh", workflow)
-        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
-        self.assertIn("needs: [classify, source-security]", qualification)
-        self.assertIn("needs.source-security.result == 'success'", qualification)
-        self.assertIn("ubuntu-24.04-arm", qualification)
-        self.assertIn("native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}", qualification)
-        self.assertLess(qualification.index("actions/download-artifact@"), qualification.index("qualify-native.sh"))
+        self.assertIn("needs: [classify, native-amd64, native-arm64]", qualification)
+        self.assertIn("needs.native-amd64.result == 'success'", qualification)
+        self.assertIn("needs.native-arm64.result == 'success'", qualification)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", qualification)
+        for arch in ("amd64", "arm64"):
+            for output in ("artifact-id", "artifact-digest", "producer-receipt"):
+                self.assertIn(f"needs.native-{arch}.outputs.{output}", qualification)
         candidate = workflow.split("  candidate:\n", 1)[1].split("\n  image-smoke:", 1)[0]
-        self.assertIn("needs: [classify, qualification, source-security]", candidate)
-        self.assertIn("native-handoff.py merge", candidate)
-        self.assertIn("release-sources.py bind", candidate)
-        self.assertIn("native-handoff.py verify-inputs", candidate)
-        self.assertNotIn('"$RUNNER_TEMP/native/{arch}/native.json"', candidate)
+        self.assertIn("needs.qualification.result == 'success'", candidate)
+        self.assertIn("needs.qualification.outputs.authority-id", candidate)
+        self.assertIn("needs.qualification.outputs.authority-digest", candidate)
+        self.assertIn("tools/native-assembly.py", candidate)
+        self.assertIn("tools/publish-oci.sh verify", candidate)
         self.assertLess(candidate.index("release-sources.py ci-retention"), candidate.index("actions/upload-artifact@"))
 
     def test_image_smoke_after_alternative_routes(self):
@@ -382,17 +375,11 @@ class Admission(unittest.TestCase):
         self.assertIn("--ffmpeg-source", security)
         self.assertIn('ffmpeg_source="$evidence/ffmpeg-inputs"', security)
         self.assertIn('native-source-evidence/runtime', security)
-        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
-        self.assertEqual(qualification.count('record-platform "$RUNNER_TEMP/native-source-evidence/runtime"'), 2)
-        self.assertIn("retention-days: 35", security)
-        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
-        self.assertLess(qualification.index("actions/download-artifact@"), qualification.index("qualify-native.sh"))
-        self.assertIn('ffmpeg-source=$source_input', (HERE / 'decoder/qualify-native.sh').read_text())
-        dockerfile = (HERE / 'decoder/Dockerfile.native').read_text()
-        self.assertIn('COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz', dockerfile)
-        self.assertIn('COPY --from=ffmpeg-source /native-notices/', dockerfile)
-        self.assertIn('chmod 0444 /decoder/notices/*', dockerfile)
-        self.assertNotIn('RUN sh fetch-source.sh', dockerfile)
+        self.assertIn("github.event_name == 'pull_request' && 10 || 38", security)
+        native = workflow.split("  native-amd64:\n", 1)[1].split("\n  qualification:", 1)[0]
+        self.assertLess(native.index("actions/download-artifact@"), native.index("normal-build-workspace.py"))
+        self.assertLess(native.index("ci-retention"), native.index("Upload admitted native outputs"))
+        self.assertIn("ci-recipient", native)
 
     def test_media_package_provisioning(self):
         # Exercise the actual shell helper without network access or privileges.

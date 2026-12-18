@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Synthetic exact-byte native OCI envelope controls; no candidate execution."""
+import contextlib
 import copy
 import gzip
 import hashlib
@@ -12,6 +13,7 @@ import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 R = runpy.run_path(str(Path(__file__).with_name('runtime-oci.py')))
@@ -125,6 +127,38 @@ class RuntimeOCI(unittest.TestCase):
             self.assertEqual(stmt['predicate']['layer'], self.layers[arch])
             self.assertNotIn(receipt['index'], json.dumps(stmt))
             self.assertNotIn('slsa', stmt['predicateType'])
+
+    def test_release_consumer_verifies_direct_image_and_corresponding_source(self):
+        inspection = R['OCI']['inspect']
+        source = self.root / 'checked-source'
+        (source / 'pkg/podcairn').mkdir(parents=True)
+        (source / 'pkg/podcairn/VERSION').write_text(self.assembly['version']+'\n')
+        sample = FIXTURES['synthetic'](62)
+        (source / 'LICENSE').write_bytes(sample['licenses/LICENSE'])
+        (source / 'THIRD_PARTY_NOTICES.md').write_bytes(sample['licenses/THIRD_PARTY_NOTICES.md'])
+        notices = {name: digest(sample['licenses/ffmpeg/'+name])[7:] for name in L['VERIFY']['NOTICES']}
+        debian = {name: digest(sample['licenses/ffmpeg/debian-'+name])[7:] for name in L['PROOF']['DEBIAN_NOTICES']}
+        receipt = self.assemble()
+        original = runpy.run_path
+        def load(path):
+            return R if Path(path).name == 'runtime-oci.py' else original(path)
+        with patch.object(runpy, 'run_path', load), patch.dict(L['PROOF']['DEBIAN_NOTICES'], debian), \
+                patch.dict(inspection.__globals__['NOTICE_HASHES'], notices):
+            config_tar = self.root/'native-load.tar'
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                values = inspection(self.output, receipt['index'], self.assembly['revision'], source,
+                                    arch='arm64', output=config_tar, origin=self.assembly['origin'])
+            self.assertEqual(values.keys(), {'amd64', 'arm64'})
+            for arch, producer in self.producers.items():
+                self.assertIn(f"{arch} native-source {producer['materials']['corresponding_source']}", out.getvalue())
+            with tarfile.open(config_tar) as uncompressed:
+                self.assertEqual(digest(uncompressed.extractfile('layer-0.tar').read()), self.layers['arm64']['diff_id'])
+            for revision, origin, index in (('0'*40, self.assembly['origin'], receipt['index']),
+                                            (self.assembly['revision'], 'https://github.com/example/other', receipt['index']),
+                                            (self.assembly['revision'], self.assembly['origin'], digest(b'other'))):
+                with self.assertRaises(ValueError):
+                    inspection(self.output, index, revision, source, origin=origin)
 
     def test_consumer_exact_layout_and_load_wrapper(self):
         receipt = self.assemble()

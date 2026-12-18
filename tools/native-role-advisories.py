@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Capture stable fingerprints of the normal build runtime's vendor advisories."""
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import urllib.request
+
+REPOS = ('moby/moby', 'moby/go-archive', 'containerd/containerd', 'opencontainers/runc',
+         'distribution/distribution', 'podman-container-tools/skopeo')
+LIMIT = 8 * 1024 * 1024
+FIELDS = ('ghsa_id', 'cve_id', 'summary', 'description', 'severity', 'vulnerabilities',
+          'published_at', 'updated_at', 'withdrawn_at')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def projection(rows):
+    require(type(rows) is list and len(rows) < 100, 'incomplete vendor advisory inventory')
+    result = {}
+    for row in rows:
+        ident = row['ghsa_id']
+        require(re.fullmatch(r'GHSA-(?:[0-9a-z]{4}-){2}[0-9a-z]{4}', ident) and ident not in result
+                and row.get('published_at'), 'invalid vendor advisory identity')
+        current = {key: row.get(key) for key in FIELDS}
+        result[ident] = hashlib.sha256(json.dumps(current, sort_keys=True, separators=(',', ':'),
+                                                  allow_nan=False).encode()).hexdigest()
+    return result
+
+
+def fetch(repo):
+    url = f'https://api.github.com/repos/{repo}/security-advisories?state=published&per_page=100'
+    request = urllib.request.Request(url, headers={'User-Agent': 'PodCairn-maintenance',
+                                                  'Accept': 'application/vnd.github+json',
+                                                  'X-GitHub-Api-Version': '2026-03-10'})
+    with urllib.request.urlopen(request, timeout=25) as response:
+        require(response.geturl() == url and 'rel="next"' not in response.headers.get('Link', ''),
+                'unexpected vendor advisory redirect or additional page')
+        data = response.read(LIMIT+1)
+    require(len(data) <= LIMIT, 'oversize vendor advisory source')
+    return json.loads(data)
+
+
+def collect(revision, run, attempt, output, get=fetch):
+    record = {'revision': revision, 'run_id': run, 'run_attempt': attempt,
+              'retrieved': datetime.now(timezone.utc).isoformat(),
+              'vendors': {repo: projection(get(repo)) for repo in REPOS}}
+    with output.open('x') as out:
+        json.dump(record, out, sort_keys=True)
+
+
+if __name__ == '__main__':
+    try:
+        revision, run, attempt, destination = sys.argv[1:]
+        require(re.fullmatch(r'[0-9a-f]{40}', revision) and all(re.fullmatch(r'[1-9][0-9]{0,19}', value)
+                for value in (run, attempt)), 'invalid advisory observation context')
+        collect(revision, run, attempt, Path(destination))
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise SystemExit(f'Build runtime advisory acquisition failed ({type(exc).__name__})') from None

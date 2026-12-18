@@ -242,6 +242,13 @@ def runtime_failure_category(args, stderr):
     return 'unclassified' if not signals else 'unclassified; signals=' + ','.join(signals)
 
 
+def maintained_runtime(observed):
+    # The supported Docker Engine branch is tracked independently of the
+    # hosted runner OS label. Reassess the exact tool scope on branch changes.
+    return all(re.fullmatch(r'29\.[0-9]+\.[0-9]+', observed['versions'][role])
+               for role in ('client', 'server'))
+
+
 class LocalRuntime:
     def __init__(self, work):
         # Do not forward the Actions environment, Docker contexts, registry
@@ -335,6 +342,7 @@ class LocalRuntime:
         _, listening = self.command(['/usr/bin/ss', '-H', '-ltn'])
         require(not re.search(rb':(?:2375|2376)\s', listening), 'unexpected Docker TCP listener')
         require(info.get('Driver') in ('overlay2', 'overlayfs'), 'unsupported local storage driver')
+        require(info.get('Swarm', {}).get('LocalNodeState') == 'inactive', 'managed build runner has active Swarm')
         return {'versions': versions, 'driver': info['Driver'], 'cgroup': '2',
                 'local_unix_service': True, 'provider_trusted': True,
                 'security_options': sorted(x.split(',')[0] for x in security if x.split(',')[0] in ('name=seccomp', 'name=apparmor', 'name=selinux', 'name=cgroupns'))}
@@ -344,7 +352,12 @@ class LocalRuntime:
         expected = spec['images'][INPUT['IMAGES'][0]]['platforms'][arch]
         dest = self.work / 'base'; dest.mkdir(mode=0o700)
         _, version = self.command(['/usr/bin/skopeo', '--version'])
-        match = re.fullmatch(rb'skopeo version (\d+)\.(\d+)\.(\d+)\n?', version)
+        self.command(['/usr/bin/dpkg-query', '-W', 'skopeo'])
+        require(not self.command(['/usr/bin/dpkg', '-V', 'skopeo'])[1], 'Ubuntu Skopeo package verification failed')
+        # Ubuntu 26.04 packages a vendor-supported 1.21 snapshot which prints
+        # the upstream development suffix. The package check above and exact
+        # positive descriptor, layer and config readback below are mandatory.
+        match = re.fullmatch(rb'skopeo version (\d+)\.(\d+)\.(\d+)(?:-dev)?\n?', version)
         require(match and tuple(map(int, match.groups())) >= (1, 13, 3), 'unsupported image transport')
         # Fixed origin only; transport runs before the workspace and receives
         # no credentials. Require the original manifest and blob identities.
@@ -1372,6 +1385,7 @@ def main():
     p.add_argument('arch', choices=ARCHES); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run_id'); p.add_argument('run_attempt'); p.add_argument('output', type=Path)
     p.add_argument('--indexes', type=Path); p.add_argument('--plan-output', type=Path)
+    p.add_argument('--require-maintained-runtime', action='store_true')
     p.add_argument('--ffmpeg-inputs', type=Path); p.add_argument('--build-output', type=Path)
     a = p.parse_args()
     require((a.indexes is None) == (a.plan_output is None), 'incomplete native plan context')
@@ -1405,6 +1419,9 @@ def main():
         with tempfile.TemporaryDirectory(prefix='podcairn-normal-workspace-', dir=os.environ['RUNNER_TEMP']) as tmp:
             work = Path(tmp); runtime = LocalRuntime(work)
             receipt['runtime'] = runtime.observe(a.arch)
+            if a.require_maintained_runtime:
+                receipt['runtime']['maintained_branch'] = maintained_runtime(receipt['runtime'])
+                require(receipt['runtime']['maintained_branch'], 'unmaintained Docker Engine branch')
             tag = 'podcairn-workspace:' + secrets.token_hex(12)
             code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
             require(code != 0, 'unexpected preexisting workspace image')

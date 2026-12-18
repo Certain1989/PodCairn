@@ -336,7 +336,7 @@ class Preparation(unittest.TestCase):
         self.run_record = dict(id=123, run_attempt=1, repository={'id': prepare.REPO_ID}, head_repository={'id': prepare.REPO_ID},
             path=prepare.WORKFLOW, event='push', head_branch='main', head_sha=REV, status='completed', conclusion='success',
             run_started_at='2026-01-01T10:00:00Z', updated_at='2026-01-01T10:05:00Z')
-        self.jobs = [dict(name=name, id=i+1, run_id=123, run_attempt=1, head_sha=REV, status='completed', conclusion='success',
+        self.jobs = [dict(name=name, id=i+1, run_id=123, run_attempt=1, head_sha=REV, status='completed', conclusion='skipped' if name == 'weekly-security' else 'success',
                           started_at='2026-01-01T10:01:00Z', completed_at='2026-01-01T10:02:00Z') for i,name in enumerate(sorted(prepare.JOBS))]
 
     def add_zip(self, kind, members):

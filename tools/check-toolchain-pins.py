@@ -12,9 +12,9 @@ FILES = (
     ".github/workflows/maintenance.yaml", "tools/decoder/qualify-native.sh",
     "tools/decoder/build-local.sh",
     "tools/oci-transport.sh", "tools/go-vulndb.py", "tools/release-scan-evidence.py",
-    "tools/debian-probe.sh", "tools/debian-inputs.json",
+    "tools/debian-probe.sh", "tools/debian-inputs.json", "tools/native-trivy.sh", "tools/native-go-sdk.json",
 )
-BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh", "tools/debian-probe.sh")
+BUILDKIT_PATHS = ("tools/decoder/qualify-native.sh", "tools/debian-probe.sh")
 
 
 def require(ok, message):
@@ -38,6 +38,10 @@ def check(sources):
             "application and native Go builder base pins diverge")
     go_tag, go_digest = bases[0][0]
     go_version, alpine_branch = re.fullmatch(r"(\d+\.\d+\.\d+)-alpine(\d+\.\d+)", go_tag).groups()
+    sdk = json.loads(sources['tools/native-go-sdk.json'])
+    require(sdk['version'] == 'go'+go_version and set(sdk['linux']) == {'amd64', 'arm64'}
+            and all(re.fullmatch(r'[0-9a-f]{64}', value) for value in sdk['linux'].values()),
+            'official native SDK and workflow Go versions diverge')
     workflow_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
                                 sources[".github/workflows/validate.yaml"], "validation Go")
     maintenance_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
@@ -77,7 +81,7 @@ def check(sources):
     require(set(go_scanners + go_receipt + release_go_receipt) == {go_scanners[0]},
             "govulncheck and receipt versions diverge")
     trivy_versions = values(r"trivy/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/",
-                            sources[".github/workflows/validate.yaml"], "Trivy")
+                            sources["tools/native-trivy.sh"], "Trivy")
     release_trivy_receipt = values(r'image_scanner.*== "(v[0-9]+\.[0-9]+\.[0-9]+)"',
                                    sources["tools/release-scan-evidence.py"], "release Trivy receipt")
     debian_trivy = values(r"trivy/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/",

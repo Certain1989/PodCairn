@@ -258,6 +258,31 @@ def assemble(output_fd, assembly, producers, layers, streams):
     return result
 
 
+def write_load_wrapper(layer, config, diff_id, destination, tag):
+    """Wrap verified platform bytes for local Docker loading only."""
+    require(matches(tag, r'podcairn:(?:candidate|qualification-[a-z0-9]{8})') and digest_id(diff_id),
+            'invalid local Docker load identity')
+    config_id = OCI['digest'](config)
+    config_name = config_id[7:] + '.json'
+    with gzip.GzipFile(fileobj=layer) as gz, tempfile.TemporaryFile() as raw:
+        digest = hashlib.sha256()
+        while block := gz.read(1024 * 1024):
+            require(raw.tell() + len(block) <= LAYER['LIMIT'], 'oversize native load layer')
+            digest.update(block)
+            raw.write(block)
+        require('sha256:' + digest.hexdigest() == diff_id, 'native load layer differs')
+        size = raw.tell()
+        raw.seek(0)
+        with tarfile.open(destination, 'x:', format=tarfile.USTAR_FORMAT) as load:
+            OCI['put'](load, config_name, config)
+            entry = tarfile.TarInfo('layer-0.tar')
+            entry.size = size
+            load.addfile(entry, raw)
+            OCI['put'](load, 'manifest.json', canonical([{
+                'Config': config_name, 'RepoTags': [tag], 'Layers': ['layer-0.tar']}]))
+    return config_id
+
+
 def materialize_consumer(stream, assembly, producers, layers, expected_index,
                          expected_archive, target, arch, load_tag):
     """Prepare exact transfer blobs and a platform-specific Docker load tar.
@@ -288,8 +313,6 @@ def materialize_consumer(stream, assembly, producers, layers, expected_index,
         require(not stream.read(1), 'oversize native consumer input')
         receipt = verify(snapshot, assembly, producers, layers, expected_index, expected_archive)
         config = canonical(image_config(assembly, arch, layers[arch]))
-        config_id = OCI['digest'](config)
-        config_name = config_id[7:] + '.json'
         target.mkdir(mode=0o700)
         try:
             layout = target / 'layout'
@@ -307,22 +330,9 @@ def materialize_consumer(stream, assembly, producers, layers, expected_index,
                 # bytes and the original uncompressed layer. Do not repack
                 # the root filesystem or use the Docker wrapper for transfer.
                 path = blob_path(layers[arch]['digest'])
-                with tar.extractfile(path) as source, gzip.GzipFile(fileobj=source) as gz, tempfile.TemporaryFile() as raw:
-                    digest = hashlib.sha256()
-                    while block := gz.read(1024 * 1024):
-                        require(raw.tell() + len(block) <= LAYER['LIMIT'], 'oversize native load layer')
-                        digest.update(block)
-                        raw.write(block)
-                    require('sha256:' + digest.hexdigest() == layers[arch]['diff_id'], 'native load layer differs')
-                    size = raw.tell()
-                    raw.seek(0)
-                    with tarfile.open(target / 'load.tar', 'x:', format=tarfile.USTAR_FORMAT) as load:
-                        OCI['put'](load, config_name, config)
-                        entry = tarfile.TarInfo('layer-0.tar')
-                        entry.size = size
-                        load.addfile(entry, raw)
-                        OCI['put'](load, 'manifest.json', canonical([{
-                            'Config': config_name, 'RepoTags': [load_tag], 'Layers': ['layer-0.tar']}]))
+                with tar.extractfile(path) as source:
+                    config_id = write_load_wrapper(source, config, layers[arch]['diff_id'],
+                                                   target/'load.tar', load_tag)
         except BaseException:
             shutil.rmtree(target)
             raise

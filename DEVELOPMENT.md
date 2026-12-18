@@ -186,13 +186,13 @@ archives, logs or real archive data.
 
 ## Candidate image artifacts
 
-Validation creates one non-published OCI image archive for Linux amd64 and
-arm64, with minimal BuildKit provenance. The inspection tool checks content
-digests, both platform manifests, runtime file inventory, notices and
-configuration before the archive is uploaded as a short-lived workflow
-artifact. Both native smoke jobs download that same artifact, verify the
-archive and index digests, load the corresponding image config/layers, and
-run and scan it. A Docker image ID is a config digest, not an index digest.
+Validation assembles one scratch OCI image archive for Linux AMD64 and ARM64
+from independently authenticated same-attempt native outputs. The inspection
+tool checks the manifests, digests, exact runtime files, notices and
+configuration before upload. Skopeo verifies all-platform transfer. Each native
+smoke job verifies the same archive and index, loads its platform's image and
+runs and scans those bytes. The Docker image ID identifies the configuration.
+Use the OCI index digest when identifying the complete multi-platform archive.
 
 The OCI archive contains public application source-derived binaries and
 notices, not data, configuration from an installation, or credentials.

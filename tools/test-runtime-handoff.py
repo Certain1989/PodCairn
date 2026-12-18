@@ -32,7 +32,7 @@ class Handoff(unittest.TestCase):
         self.control = {'assembly':fixture.assembly, 'producer_receipts':{}}
         self.records, self.hashes = {}, {}
         self.expected={k:fixture.assembly[k] for k in R['CONTEXT']}
-        self.authority={**self.expected,'assembly_job_id':fixture.assembly['job_id'],'producers':{}}
+        self.authority={**self.expected,'controller_job_id':'444','producers':{}}
         for arch in sorted(R['ARCHES']):
             directory = self.inputs / arch; directory.mkdir(mode=0o700)
             producer = copy.deepcopy(fixture.producers[arch])
@@ -189,11 +189,13 @@ class Handoff(unittest.TestCase):
                 'head_repository':{'id':repo},'path':H['Q']['WORKFLOW'],'event':'pull_request',
                 'status':'in_progress','head_branch':'synthetic','run_started_at':start}
         common={'run_id':run,'run_attempt':attempt,'head_sha':revision,'started_at':start}
-        jobs=[{**common,'id':int(self.authority['assembly_job_id']),'name':'candidate',
-               'status':'in_progress','conclusion':None,'started_at':assembly}]
+        jobs=[{**common,'id':int(self.control['assembly']['job_id']),'name':'candidate',
+               'status':'in_progress','conclusion':None,'started_at':assembly},
+              {**common,'id':int(self.authority['controller_job_id']),'name':H['CONTROLLER'],
+               'status':'completed','conclusion':'success','started_at':finish,'completed_at':assembly}]
         artifacts=[]; paths={}
         for arch in sorted(R['ARCHES']):
-            approved=self.authority['producers'][arch]; runner='ubuntu-24.04' if arch=='amd64' else 'ubuntu-24.04-arm'
+            approved=self.authority['producers'][arch]; runner='ubuntu-26.04' if arch=='amd64' else 'ubuntu-26.04-arm'
             jobs.append({**common,'id':int(approved['job_id']),'name':f'qualification ({runner}, {arch})',
                          'status':'completed','conclusion':'success','completed_at':finish})
             path=self.root/(arch+'.zip')
@@ -233,6 +235,30 @@ class Handoff(unittest.TestCase):
         with self.assertRaises(ValueError): materialize(c={**commit,'tree':{'sha':'0'*40}})
         with self.assertRaises(ValueError): materialize(download=lambda row,path:path.write_bytes(b'wrong'))
         self.assertFalse(dest.exists())
+
+    def test_controller_requires_every_admission_step_and_binds_uploads(self):
+        controller = runpy.run_path(str(Path(__file__).with_name('native-controller.py')))
+        run, jobs, artifacts, commit, paths = self.live_fixture()
+        admission = jobs['jobs'][1]
+        admission.update(status='in_progress', conclusion=None)
+        for job in jobs['jobs'][2:]:
+            job['steps'] = [{'number': i, 'name': name, 'status': 'completed', 'conclusion': 'success'}
+                            for i, name in enumerate(sorted(controller['ADMISSION_STEPS']), 1)]
+        uploads = {arch: {key: record[key] for key in ('artifact_id', 'artifact_digest', 'producer_receipt')}
+                   for arch, record in self.authority['producers'].items()}
+        issue = controller['producer_authority']
+        sources = {'amd64': '21', 'arm64': '22'}
+        issued = issue(self.expected, run, jobs, commit, uploads, sources)
+        self.assertEqual(issued['controller_job_id'], str(admission['id']))
+        digested = digest(R['canonical'](issued))
+        dest = self.root/'controller-readback'
+        H['materialize_producers'](issued, digested, self.expected, dest, run, jobs, artifacts, commit,
+                                  lambda row,path:shutil.copyfile(paths[row['id']],path), issuing=True)
+        for arch in R['ARCHES']:
+            self.assertEqual(issued['producers'][arch]['artifact_id'], uploads[arch]['artifact_id'])
+        jobs['jobs'][2]['steps'][0]['conclusion'] = 'skipped'
+        with self.assertRaisesRegex(ValueError, 'missing or incomplete'):
+            issue(self.expected, run, jobs, commit, uploads, sources)
 
     def test_read_control_rejects_duplicate_and_untrusted_bytes(self):
         path=self.root/'control.json'; data=R['canonical'](self.control); path.write_bytes(data)

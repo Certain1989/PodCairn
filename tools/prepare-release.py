@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import sys
 import zipfile
@@ -23,16 +24,16 @@ WORKFLOW = ".github/workflows/validate.yaml"
 SHARD_COUNT = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["SHARD_COUNT"]
 RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
 PLATFORMS = {f"({runner}, {arch})" for runner, arch in
-             (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64"))}
+             (("ubuntu-26.04", "amd64"), ("ubuntu-26.04-arm", "arm64"))}
 NATIVE_JOBS = {f"qualification {platform}" for platform in PLATFORMS}
-CORE_JOBS = {"classify", "source-check", "source-security", "check", "candidate", "deep", "race-compile",
+CORE_JOBS = {"classify", "source-check", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
              *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
              *(f"image-smoke {platform}" for platform in PLATFORMS)}
-JOBS = CORE_JOBS | NATIVE_JOBS
+WEEKLY_JOB = "weekly-security"
+JOBS = CORE_JOBS | NATIVE_JOBS | {WEEKLY_JOB}
 SKIPPED_MATRIX_FAMILIES = {
     "race": RACE_JOBS,
     "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
-    "qualification": NATIVE_JOBS,
     "image-smoke": {f"image-smoke {platform}" for platform in PLATFORMS},
 }
 LIMIT = 128 * 1024 * 1024
@@ -157,6 +158,8 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     validate_run(record, revision, run, attempt)
     jobs = job_inventory(payload, revision, run, attempt)
     required = qualification_job_set(jobs)
+    require(jobs[WEEKLY_JOB]["status"] == "completed" and jobs[WEEKLY_JOB]["conclusion"] == "skipped",
+            "full release run has unexpected weekly qualification")
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
 
 
@@ -182,6 +185,8 @@ def validate_active_attempt(record, payload, revision, run, attempt, event, repo
     check = jobs["check"]
     require(check.get("status") == "in_progress" and check.get("conclusion") is None,
             "aggregate job is not executing in this attempt")
+    require(jobs[WEEKLY_JOB]["status"] == "completed" and jobs[WEEKLY_JOB]["conclusion"] == "skipped",
+            "full validation has unexpected weekly qualification")
     required = qualification_job_set(jobs) - {"check"}
     if event == "pull_request":
         require(jobs["deep"]["status"] == "completed" and jobs["deep"]["conclusion"] == "skipped",
@@ -199,7 +204,7 @@ def validate_weekly_active_attempt(record, payload, revision, run, attempt, repo
     check = jobs["check"]
     require(check.get("status") == "in_progress" and check.get("conclusion") is None,
             "weekly aggregate job is not executing in this attempt")
-    successful = {"classify-security", "source-security"}
+    successful = {"classify-security", "source-security", WEEKLY_JOB}
     # Inventory validation already requires exactly one representation of each
     # skipped matrix family, including a collapsed job-level skip.
     skipped = set(jobs) - successful - {"check", "maintenance-incident"}
@@ -225,10 +230,6 @@ def check_attempt(env):
     payload = paginated(path + "/jobs?per_page=100", "jobs", repo)
     if env.get("GITHUB_EVENT_NAME") == "schedule" and env.get("GITHUB_EVENT_SCHEDULE") == "17 5 * * 1":
         validate_weekly_active_attempt(record, payload, revision, run, attempt, int(repo_id))
-        # A fresh source scan is useful but does not refresh the admitted
-        # builder, executor and distributed component inventories. Until the
-        # complete security scope is available, weekly admission fails closed.
-        raise PreflightError("complete admitted inventory required for weekly security qualification")
     else:
         validate_active_attempt(record, payload, revision, run, attempt, env["GITHUB_EVENT_NAME"], int(repo_id))
     print("Complete fresh qualification job origins verified")
@@ -246,7 +247,7 @@ def select_artifacts(payload, revision, run, attempt, sources=False):
                 for arch in ("amd64", "arm64")}}
     if sources:
         names = {f"native-source-{revision}-{attempt}": (None, SOURCE_ARTIFACT_LIMIT),
-                 **{f"native-ffmpeg-source-{arch}-{revision}-{attempt}": (f"ffmpeg-{arch}-source.tar.gz", 32 * 1024 * 1024)
+                 **{f"native-ffmpeg-source-{arch}-{revision}-{attempt}": (f"ffmpeg-{arch}-source.tar.gz", 256 * 1024 * 1024)
                     for arch in ("amd64", "arm64")}}
     result = []
     for name, (member, cap) in names.items():
@@ -289,6 +290,119 @@ def extract(zpath, metadata, member, cap, target):
     extract_members(zpath, metadata, {member: (cap, target)})
 
 
+def download_artifact(metadata, path):
+    cap = metadata['size_in_bytes']
+    def bounds():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
+    route = f"repos/{REPO}/actions/artifacts/{metadata['id']}/zip"
+    with path.open('xb') as out, tempfile.TemporaryFile() as err:
+        subprocess.run(['gh', 'api', '--hostname', 'github.com', route], stdin=subprocess.DEVNULL,
+                       stdout=out, stderr=err, check=True, timeout=300, preexec_fn=bounds)
+
+
+def exact_artifact(items, revision, run, name, cap, target, inventory):
+    matches = [item for item in items if item['name'] == name]
+    require(len(matches) == 1, 'missing or ambiguous exact maintenance artifact')
+    item = matches[0]
+    origin = item['workflow_run']
+    require(origin.get('id') == int(run) and origin.get('head_sha') == revision
+            and origin.get('repository_id') == origin.get('head_repository_id') == REPO_ID
+            and origin.get('head_branch') == 'main' and item.get('expired') is False
+            and type(item.get('id')) is int and item['id'] > 0
+            and type(item.get('size_in_bytes')) is int and 0 < item['size_in_bytes'] <= cap + 65536
+            and re.fullmatch(r'sha256:[a-f0-9]{64}', item.get('digest', '')), 'invalid exact maintenance artifact')
+    download_artifact(item, target)
+    extract_members(target, item, inventory)
+    target.unlink()
+
+
+def stage_candidate(work, artifacts, revision, run, attempt):
+    scans = work/'scans'
+    scans.mkdir(mode=0o700)
+    for item, member, cap in select_artifacts(artifacts, revision, run, attempt):
+        archive = work/'qualified-artifact.zip'
+        download_artifact(item, archive)
+        extract(archive, item, member, cap, (work if member.endswith('.tar') else scans)/member)
+        archive.unlink()
+
+
+def stage_sources(work, artifacts, revision, run, attempt):
+    sources = work/'sources'
+    runtime = sources/'runtime'
+    runtime.mkdir(parents=True, mode=0o700)
+    inputs = work/'ffmpeg-inputs'
+    (inputs/'native-notices').mkdir(parents=True, mode=0o700)
+    for item, member, cap in select_artifacts(artifacts, revision, run, attempt, sources=True):
+        archive = work/'qualified-source.zip'
+        download_artifact(item, archive)
+        if member is None:
+            entries = SOURCE_ARTIFACT['destinations'](runtime, inputs, SOURCE_MEMBERS)
+            extract_members(archive, item, entries)
+            SOURCE_ARTIFACT['verify_tree'](runtime, inputs, SOURCE_MEMBERS)
+        else:
+            extract(archive, item, 'ffmpeg-source.tar.gz', cap, sources/member)
+        archive.unlink()
+
+
+def check_fixed_source(work, evidence, arch, revision, run, attempt, *, compare_ffmpeg_inputs=False,
+                       current_tracker=None, qualified_at=None):
+    """Repeat direct native source and generated advisory evidence verification."""
+    tools = Path(__file__).parent
+    proof = runpy.run_path(str(tools/'debian-proof.py'))
+    ffmpeg = runpy.run_path(str(tools/'decoder/native-evidence.py'))
+    expected = {'config_components.h': 1024*1024, 'ffmpeg-link.map': 16*1024*1024,
+                'debian/linked-inputs.tsv': 1024*1024, 'debian/package-closure.json': 4*1024*1024}
+    inputs = tuple(proof['VERIFY']['SOURCE'])
+    if compare_ffmpeg_inputs:
+        expected.update({name: proof['VERIFY']['MAX_FILE'] for name in inputs})
+    sources = work/'sources'
+    checked, _ = proof['verify_detached_source'](sources/f'ffmpeg-{arch}-source.tar.gz',
+                    evidence['decoder_sha256'][7:], arch, evidence['source_sha256'][7:], selected=expected)
+    runtime = sources/'runtime'
+    source_record = ffmpeg['check_source'](runtime, revision, run, attempt, require_fresh=qualified_at is None)
+    require(source_record == evidence['runtime_source'], 'candidate native source identity changed')
+    dispositions = ffmpeg['final_advisories'](
+        ffmpeg['read_json'](runtime/'native-advisories.json'), arch, expected, source_record,
+        {'decoder_sha256': evidence['decoder_sha256'][7:], 'source_sha256': checked}, runtime,
+        require_fresh=qualified_at is None)
+    require(dispositions == evidence['ffmpeg'] and not dispositions['unresolved'],
+            'FFmpeg build advisory disposition differs from exact source')
+    if compare_ffmpeg_inputs:
+        for name in inputs:
+            require(expected[name] == (work/'ffmpeg-inputs'/name).read_bytes(),
+                    'native build source differs from advisory-reviewed source artifact')
+    if current_tracker is not None:
+        security = runpy.run_path(str(tools/'debian-security.py'))
+        tracker, record = current_tracker
+        result = security['assess'](expected['debian/package-closure.json'], tracker, record, arch, 'native',
+                                    expected['debian/linked-inputs.tsv'].decode('ascii'))
+        require('sha256:'+security['canonical_digest'](result['components']) == evidence['debian_advisory_scope'],
+                'linked Debian advisory scope changed; require fresh native qualification')
+        old = evidence['debian_linked']['tracker']
+        retrieved = datetime.fromisoformat(old['retrieved'])
+        require(retrieved.tzinfo is not None and timedelta(0) <= (qualified_at or datetime.now(retrieved.tzinfo))
+                - retrieved <= timedelta(days=7), 'linked Debian advisory disposition is stale')
+
+
+def refresh_build_runtime(work, revision, run, attempt):
+    advisory = runpy.run_path(str(Path(__file__).with_name('native-role-advisories.py')))
+    record = work/'build-runtime-advisories.json'
+    require(record.is_file() and not record.is_symlink() and 0 < record.stat().st_size <= 1024*1024,
+            'missing qualified build runtime advisory observations')
+    old = json.loads(record.read_bytes())
+    require((old['revision'], old['run_id'], old['run_attempt']) == (revision, run, attempt)
+            and old['vendors'].keys() == set(advisory['REPOS']), 'mixed build runtime advisory context')
+    retrieved = datetime.fromisoformat(old['retrieved'])
+    require(retrieved.tzinfo is not None and timedelta(0) <= datetime.now(retrieved.tzinfo) - retrieved <= timedelta(days=7),
+            'stale build runtime advisory observations')
+    with tempfile.TemporaryDirectory(prefix='podcairn-release-runtime-') as staged:
+        target = Path(staged)/'current.json'
+        advisory['collect'](revision, run, attempt, target)
+        fresh = json.loads(target.read_bytes())
+        require(old['vendors'] == fresh['vendors'], 'build runtime advisory content changed; require fresh native qualification')
+
+
 def verify_prepared(work, revision, run, attempt, index, archive):
     work = Path(work)
     image = work / "podcairn.oci.tar"
@@ -316,14 +430,29 @@ def verify_prepared(work, revision, run, attempt, index, archive):
             target = staged / path.name
             require(target.is_file() and not target.is_symlink() and target.stat().st_size == path.stat().st_size
                     and target.read_bytes() == path.read_bytes(), "prepared SBOM evidence changed")
-        # Re-evaluate the exact native advisory dispositions against the retained
-        # source package and runtime source, in addition to metadata admission.
-        for arch in ("amd64", "arm64"):
-            identity = sbom["identity"](work / "scans" / f"{arch}.json", work / "inspection.txt", arch)
-            require((identity["run_id"], identity["run_attempt"]) == (run, attempt), "receipt attempt changed")
-            sbom["native"].check_platform_record(json.loads((verified / f"{arch}-native-evidence.json").read_bytes()), identity,
-                source_package=work / "sources" / f"ffmpeg-{arch}-source.tar.gz",
-                runtime_source_dir=work / "sources" / "runtime")
+        # Re-evaluate native package and linked-disposition evidence without
+        # executing an executable or reconstructing a runtime image.
+        evidence = {arch: json.loads((verified / f"{arch}-native-evidence.json").read_bytes())
+                    for arch in ("amd64", "arm64")}
+        with tempfile.TemporaryDirectory(prefix='podcairn-release-advisories-') as fresh:
+            tracker = None
+            if any(row.get('format') == 'fixed-native-v1' for row in evidence.values()):
+                require(all(row.get('format') == 'fixed-native-v1' for row in evidence.values()),
+                        'mixed native release evidence formats')
+                security = runpy.run_path(str(Path(__file__).with_name('debian-security.py')))
+                destination = Path(fresh)/'tracker'
+                security['fetch'](destination)
+                tracker = security['load_tracker'](destination)
+                refresh_build_runtime(work, revision, run, attempt)
+            for arch, native in evidence.items():
+                identity = sbom["identity"](work / "scans" / f"{arch}.json", work / "inspection.txt", arch)
+                require((identity["run_id"], identity["run_attempt"]) == (run, attempt), "receipt attempt changed")
+                if tracker is not None:
+                    check_fixed_source(work, native, arch, revision, run, attempt, current_tracker=tracker)
+                else:
+                    sbom["native"].check_platform_record(native, identity,
+                        source_package=work / "sources" / f"ffmpeg-{arch}-source.tar.gz",
+                        runtime_source_dir=work / "sources" / "runtime")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "verify-binding", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
     # Refresh the actual Go advisory data at every protected prepare/recheck;
@@ -356,16 +485,9 @@ def main(args):
     require(notes.is_file() and not notes.is_symlink() and 0 < notes.stat().st_size <= 65536, "missing versioned release notes")
     work = Path(work)
     work.mkdir(mode=0o700)
-    scans = work / "scans"
-    scans.mkdir(mode=0o700)
+    scans = work/'scans'
     artifacts = paginated(f"actions/runs/{run}/artifacts?per_page=100", "artifacts")
-    for a, member, cap in select_artifacts(artifacts, revision, run, attempt):
-        zpath = work / (member + ".zip")
-        with zpath.open("xb") as f:
-            subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=180)
-        target = (work if member.endswith(".tar") else scans) / member
-        extract(zpath, a, member, cap, target)
-        zpath.unlink()
+    stage_candidate(work, artifacts, revision, run, attempt)
     image = work / "podcairn.oci.tar"
     require(hashlib.sha256(image.read_bytes()).hexdigest() == archive, "owner-approved archive digest mismatch")
     with (work / "inspection.txt").open("x") as f:
@@ -378,32 +500,25 @@ def main(args):
         require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
     subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
                     str(work / "inspection.txt"), str(work / "sboms")], check=True)
-    sources = work / "sources"
-    runtime = sources / "runtime"
-    runtime.mkdir(parents=True, mode=0o700)
-    ffmpeg_inputs = work / "ffmpeg-inputs"
-    ffmpeg_inputs.mkdir(mode=0o700)
-    for a, member, cap in select_artifacts(artifacts, revision, run, attempt, sources=True):
-        zpath = work / "source-artifact.zip"
-        with zpath.open("xb") as f:
-            subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=300)
-        if member is None:
-            (ffmpeg_inputs / "native-notices").mkdir(mode=0o700)
-            members = SOURCE_ARTIFACT["destinations"](runtime, ffmpeg_inputs, SOURCE_MEMBERS)
-            extract_members(zpath, a, members)
-            SOURCE_ARTIFACT["verify_tree"](runtime, ffmpeg_inputs, SOURCE_MEMBERS)
-        else:
-            extract(zpath, a, "ffmpeg-source.tar.gz", cap, sources / member)
-        zpath.unlink()
+    sources = work/'sources'
+    ffmpeg_inputs = work/'ffmpeg-inputs'
+    stage_sources(work, artifacts, revision, run, attempt)
     handoff = runpy.run_path(str(Path(__file__).with_name("decoder") / "native-handoff.py"))
     for arch in ("amd64", "arm64"):
         evidence = json.loads((work / "sboms" / f"{arch}-native-evidence.json").read_text())
-        _, package_files = handoff["check_source"](sources / f"ffmpeg-{arch}-source.tar.gz",
-                                                    evidence["producer"]["decoder_sha256"], arch,
-                                                    include_contents=True)
-        for name in ("ffmpeg-9.1.tar.xz", "ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
-            require(package_files[name] == (ffmpeg_inputs / name).read_bytes(),
-                    "native build source differs from advisory-reviewed source artifact")
+        if arch == 'amd64' and evidence.get('format') == 'fixed-native-v1':
+            name = 'build-runtime-advisories.json'
+            exact_artifact(artifacts['artifacts'], revision, run, f'build-runtime-advisories-{revision}-{attempt}',
+                           1024*1024, work/'build-role.zip', {name: (1024*1024, work/name)})
+        if evidence.get('format') == 'fixed-native-v1':
+            check_fixed_source(work, evidence, arch, revision, run, attempt, compare_ffmpeg_inputs=True)
+        else:
+            _, package_files = handoff["check_source"](sources / f"ffmpeg-{arch}-source.tar.gz",
+                                                        evidence["producer"]["decoder_sha256"], arch,
+                                                        include_contents=True)
+            for name in ("ffmpeg-9.1.tar.xz", "ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
+                require(package_files[name] == (ffmpeg_inputs / name).read_bytes(),
+                        "native build source differs from advisory-reviewed source artifact")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
     verify_prepared(work, revision, run, attempt, index, archive)

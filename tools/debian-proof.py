@@ -242,7 +242,7 @@ def verify_material(material, closure, rows, arch, decoder_digest):
     return limits
 
 
-def verify_detached_source(path, decoder_digest, arch, archive_digest):
+def verify_detached_source(path, decoder_digest, arch, archive_digest, *, selected=None):
     """Verify source from a separately verified same-run producer receipt.
 
     Decode once under explicit byte bounds. Validate every raw tar header,
@@ -287,6 +287,11 @@ def verify_detached_source(path, decoder_digest, arch, archive_digest):
                         'detached source material changed')
                 verify_package_notices(staged)
                 hashes = {}
+                if selected is not None:
+                    require(selected.keys() <= set(limits), 'unexpected extracted source metadata request')
+                    for name, cap in selected.items():
+                        require((staged/name).stat().st_size <= cap, 'oversize requested source metadata')
+                        selected[name] = (staged/name).read_bytes()
                 for name in sorted(limits):
                     with (staged / name).open('rb') as data:
                         hashes[name] = hashlib.file_digest(data, 'sha256').hexdigest()
