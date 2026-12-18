@@ -220,6 +220,11 @@ class Workspace(unittest.TestCase):
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)
+        managed=inspect_fixture(source)
+        managed['Mounts'].extend({'Type':'bind','Source':f'/var/lib/docker/containers/{"c"*64}/{name.lstrip("/")}',
+                                  'Destination':name,'RW':False} for name in sorted(W['RUNTIME_MOUNTS']))
+        managed['Mounts'].append({'Type':'tmpfs','Source':'shm','Destination':'/dev/shm','RW':True})
+        W['inspect_probe'](managed, IMAGE, source)
         for field,value in [('NetworkMode','host'), ('IpcMode','host'), ('PidMode','host'), ('UsernsMode','host'),
                             ('Privileged',True), ('CapAdd',['SYS_ADMIN']), ('ReadonlyRootfs',False), ('Memory',0),
                             ('MemorySwap',-1), ('PidsLimit',-1), ('SecurityOpt',['seccomp=unconfined']), ('Tmpfs',{}),

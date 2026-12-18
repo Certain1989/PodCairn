@@ -326,6 +326,7 @@ printf 'normal-workspace-controls-ok\n'
 '''
 TMPFS = {'/work': 'rw,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777',
          '/tmp': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=1024,mode=1777'}
+RUNTIME_MOUNTS = {'/etc/hosts', '/etc/hostname', '/etc/resolv.conf'}
 INSTALL_CAPS = ('CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID')
 INSTALL_TMPFS = {'/tmp': 'rw,nosuid,nodev,noexec,size=256m,nr_inodes=8192,mode=1777'}
 
@@ -542,27 +543,49 @@ def probe_args(image, arch, name, source):
 
 
 def inspect_probe(value, image, source):
-    h, c = value['HostConfig'], value['Config']
-    require(value['Image'] == image and value.get('AppArmorProfile') == 'docker-default' and
-            c['User'] == '65534:65534' and c['Entrypoint'] == ['/bin/bash'] and
-            c['Cmd'] == ['-ec', PROBE] and c['WorkingDir'] == '/work' and
-            h['NetworkMode'] == 'none' and h['IpcMode'] == 'private' and h['ReadonlyRootfs'] is True and
-            h['Privileged'] is False and h['CapDrop'] == ['ALL'] and not h.get('CapAdd') and
-            h['SecurityOpt'] in (['no-new-privileges'], ['no-new-privileges:true']) and
-            h['PidsLimit'] == 32 and h['Memory'] == h['MemorySwap'] == 256 * MIB and h['NanoCpus'] == 1000000000 and
-            h['ShmSize'] == 16 * MIB and h['LogConfig']['Type'] == 'none' and
-            all(not h.get(k) for k in ('PidMode', 'UTSMode', 'UsernsMode', 'Devices', 'DeviceRequests', 'DeviceCgroupRules', 'PortBindings', 'PublishAllPorts', 'ExtraHosts', 'VolumesFrom', 'Binds')) and
-            h['Tmpfs'] == TMPFS, 'unexpected actual workspace configuration')
+    h, c = value.get('HostConfig') or {}, value.get('Config') or {}
+    checks = {
+        'image': value.get('Image') == image,
+        'apparmor': value.get('AppArmorProfile') == 'docker-default',
+        'user': c.get('User') == '65534:65534',
+        'entrypoint': c.get('Entrypoint') == ['/bin/bash'],
+        'command': c.get('Cmd') == ['-ec', PROBE],
+        'workdir': c.get('WorkingDir') == '/work',
+        'network': h.get('NetworkMode') == 'none',
+        'ipc': h.get('IpcMode') == 'private',
+        'readonly-root': h.get('ReadonlyRootfs') is True,
+        'privileged': h.get('Privileged') is False,
+        'cap-drop': h.get('CapDrop') == ['ALL'] and not h.get('CapAdd'),
+        'no-new-privileges': h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']),
+        'pids': h.get('PidsLimit') == 32,
+        'memory': h.get('Memory') == h.get('MemorySwap') == 256 * MIB,
+        'cpu': h.get('NanoCpus') == 1000000000,
+        'shm': h.get('ShmSize') == 16 * MIB,
+        'log-driver': (h.get('LogConfig') or {}).get('Type') == 'none',
+        'no-host-sharing': all(not h.get(k) for k in (
+            'PidMode', 'UTSMode', 'UsernsMode', 'Devices', 'DeviceRequests', 'DeviceCgroupRules',
+            'PortBindings', 'PublishAllPorts', 'ExtraHosts', 'VolumesFrom', 'Binds')),
+        'tmpfs': h.get('Tmpfs') == TMPFS,
+    }
+    require(all(checks.values()), 'unexpected actual workspace configuration: ' +
+            ','.join(key for key, ok in checks.items() if not ok))
     limits = {x['Name']: (x['Soft'], x['Hard']) for x in h['Ulimits']}
-    require(limits == {'fsize': (MIB, MIB), 'core': (0, 0), 'nofile': (64, 64)}, 'unexpected workspace resource limits')
+    require(limits == {'fsize': (MIB, MIB), 'core': (0, 0), 'nofile': (64, 64)},
+            'unexpected workspace resource limits')
     mounts = value['Mounts']
     # Docker versions differ in whether tmpfs appears in this list. The
     # HostConfig map and actual mounted filesystem are separately checked.
-    binds = [x for x in mounts if x['Type'] == 'bind']
+    binds = [x for x in mounts if x['Type'] == 'bind' and x['Destination'] not in RUNTIME_MOUNTS]
+    runtime = [x for x in mounts if x['Destination'] in RUNTIME_MOUNTS]
     require(len(binds) == 1 and binds[0]['Source'] == str(source) and binds[0]['Destination'] == '/input' and
-            binds[0]['RW'] is False and all(x['Type'] == 'bind' or (x['Type'] == 'tmpfs' and x['Destination'] in TMPFS)
-                                             for x in mounts), 'unexpected workspace mounts')
-    require(all(x.split('=', 1)[0] in ('PATH', 'HOME', 'LC_ALL') for x in c['Env']), 'unexpected workspace environment')
+            binds[0]['RW'] is False and len(runtime) == len({x['Destination'] for x in runtime}) and
+            {x['Destination'] for x in runtime} <= RUNTIME_MOUNTS and
+            all(x['Type'] == 'bind' and x['RW'] is False for x in runtime) and
+            all((x['Type'] == 'bind' and x['Destination'] in {'/input'} | RUNTIME_MOUNTS) or
+                (x['Type'] == 'tmpfs' and x['Destination'] in set(TMPFS) | {'/dev/shm'}) for x in mounts),
+            'unexpected workspace mounts: mount-set')
+    require(all(x.split('=', 1)[0] in ('PATH', 'HOME', 'LC_ALL') for x in c.get('Env', [])),
+            'unexpected workspace environment: variables')
 
 
 def read_base_status(runtime, cid):
