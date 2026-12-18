@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -202,7 +203,7 @@ func nativeMode(mode int64) os.FileMode {
 }
 
 func main() {
-	if len(os.Args) != 3 || os.Args[1] != "/usr/bin/sleep" || os.Args[2] != "infinity" {
+	if len(os.Args) != 2 || os.Args[1] != "wait" {
 		fmt.Fprintln(os.Stderr, "invalid workspace bootstrap invocation")
 		os.Exit(2)
 	}
@@ -210,8 +211,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)
 	}
-	if err := syscall.Exec("/usr/bin/sleep", []string{"sleep", "infinity"}, os.Environ()); err != nil {
-		fmt.Fprintln(os.Stderr, "cannot start bounded workspace")
-		os.Exit(1)
-	}
+	// Remain PID 1 without depending on a dynamically linked binary in the
+	// reconstructed root. Explicit docker exec calls perform the offline
+	// package transaction; stopping the container ends this wait loop.
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, syscall.SIGINT, syscall.SIGTERM)
+	<-stopped
 }

@@ -52,7 +52,7 @@ def inspect_fixture(source):
 
 def installer_fixture(mirror, control, base, bootstrap):
     return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
-            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['/usr/bin/sleep','infinity'],
+            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['wait'],
             'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
                     'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
             'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,

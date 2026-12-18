@@ -472,7 +472,7 @@ def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap
              '--mount', f'type=bind,src={control_dir},dst=/input/control,readonly',
              '--mount', f'type=bind,src={base_dir},dst=/input/base,readonly',
              '--mount', f'type=bind,src={bootstrap},dst=/input/bootstrap,readonly',
-             '--entrypoint', '/input/bootstrap', image, '/usr/bin/sleep', 'infinity'], sources)
+             '--entrypoint', '/input/bootstrap', image, 'wait'], sources)
 
 
 def write_installer_control(directory, arch, sources):
@@ -512,7 +512,7 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
         'image': value['Image'] == image,
         'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
         'identity': c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
-                    c.get('Cmd') == ['/usr/bin/sleep', 'infinity'],
+                    c.get('Cmd') == ['wait'],
         'isolation': h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and
                      h.get('ReadonlyRootfs') is True and h.get('Privileged') is False and
                      h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']),
