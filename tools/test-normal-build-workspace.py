@@ -268,7 +268,10 @@ class Workspace(unittest.TestCase):
     def test_installer_error_class_reduces_package_diagnostics(self):
         classify=W['installer_error_class']
         cases=((b"E: The repository 'file:/private/input' does not have a Release file",'release-metadata'),
-               (b'NO_PUBKEY 0123456789ABCDEF','signature-verification'),
+               (b'NO_PUBKEY 0123456789ABCDEF','signature-key-unavailable'),
+               (b'EXPKEYSIG 0123456789ABCDEF','signature-key-expired'),
+               (b'BADSIG 0123456789ABCDEF','signature-invalid'),
+               (b"Signed file isn't valid, got 'NODATA'",'signed-release-missing'),
                (b'Hash Sum mismatch /private/file','index-hash'),
                (b'Could not resolve host','unexpected-network'),
                (b'Permission denied /private/input','file-permission'),

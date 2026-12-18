@@ -507,8 +507,15 @@ def installer_error_class(output):
     """Reduce package-manager text to fixed classes without exposing paths."""
     require(type(output) is bytes and len(output) <= 32*MIB, 'invalid installer error diagnostic')
     text=output.decode('utf-8',errors='replace').lower()
-    if any(term in text for term in ('no_pubkey','not signed','signature verification failed',
-                                     'signatures could not be verified')):
+    if 'no_pubkey' in text or 'public key is not available' in text:
+        return 'signature-key-unavailable'
+    if any(term in text for term in ('expkeysig','keyexpired','key expired')):
+        return 'signature-key-expired'
+    if 'badsig' in text or 'signature verification failed' in text:
+        return 'signature-invalid'
+    if 'nodata' in text:
+        return 'signed-release-missing'
+    if any(term in text for term in ('not signed','signatures could not be verified','signature')):
         return 'signature-verification'
     if any(term in text for term in ('does not have a release file','no release file',
                                      'release file is expired','release file is not valid yet')):
