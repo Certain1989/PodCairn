@@ -505,6 +505,8 @@ def write_installer_control(directory, arch, sources):
 def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, check_apparmor=True):
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
+    normalized_caps = [cap.upper().removeprefix('CAP_') for cap in caps
+                       if type(cap) is str and re.fullmatch(r'(?:CAP_)?[A-Za-z0-9_]+', cap)]
     mounts = value['Mounts']
     checks = {
         'image': value['Image'] == image,
@@ -514,8 +516,8 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
         'isolation': h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and
                      h.get('ReadonlyRootfs') is True and h.get('Privileged') is False and
                      h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']),
-        'capabilities': h.get('CapDrop') == ['ALL'] and set(caps) == set(INSTALL_CAPS) and
-                        len(caps) == len(INSTALL_CAPS),
+        'capabilities': h.get('CapDrop') == ['ALL'] and set(normalized_caps) == set(INSTALL_CAPS) and
+                        len(normalized_caps) == len(caps) == len(INSTALL_CAPS),
         'resources': h.get('PidsLimit') == 128 and h.get('Memory') == h.get('MemorySwap') == 4*1024*MIB and
                      h.get('NanoCpus') == 2_000_000_000 and not h.get('StorageOpt'),
         'namespace': not any(h.get(k) for k in ('PidMode','UTSMode','UsernsMode','Devices','DeviceRequests',

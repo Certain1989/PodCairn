@@ -278,6 +278,9 @@ class Workspace(unittest.TestCase):
             self.assertLessEqual(W['INSTALL_TMPFS_BYTES'],3*1024*MIB)
             fixture=installer_fixture(root/'mirror',control,base,bootstrap)
             W['inspect_installer'](fixture,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
+            prefixed=copy.deepcopy(fixture)
+            prefixed['HostConfig']['CapAdd']=['CAP_'+name.lower() for name in W['INSTALL_CAPS']]
+            W['inspect_installer'](prefixed,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
             created=copy.deepcopy(fixture); created['AppArmorProfile']=''
             W['inspect_installer'](created,IMAGE,root/'mirror',control,base,bootstrap,'amd64',check_apparmor=False)
             with self.assertRaises(ValueError):
