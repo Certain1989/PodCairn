@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = runpy.run_path(str(Path(__file__).with_name('native-build-root.py')))
-BASE = {'config': 'sha256:' + 'a'*64, 'diff_ids': ['sha256:' + 'b'*64]}
+BASE = {'config': 'sha256:' + 'a'*64, 'image': 'sha256:' + 'a'*64, 'diff_ids': ['sha256:' + 'b'*64]}
 PREPARED = 'sha256:' + 'c'*64
 PLAN = {'packages': [{'name': 'gcc', 'architecture': 'amd64', 'version': '4:14.2.0',
                       'source': 'gcc-defaults', 'source_version': '1.220'}]}
@@ -44,7 +44,7 @@ class Provisioning(unittest.TestCase):
                              'Labels': {ROOT['LABEL']: ROOT['ROLE']}}}
         verify = ROOT['prepared_identity']
         self.assertEqual(verify(record, BASE, 'amd64', PREPARED)['image'], PREPARED)
-        for variant in (dict(record, Id=BASE['config']), dict(record, Architecture='arm64'),
+        for variant in (dict(record, Id=BASE['image']), dict(record, Architecture='arm64'),
                         dict(record, RootFS={'Layers': BASE['diff_ids']}),
                         dict(record, Config=dict(record['Config'], Volumes={'/input': {}})),
                         dict(record, Config=dict(record['Config'], Env=[ROOT['PATH_ENV'], 'EXTRA=1'])),

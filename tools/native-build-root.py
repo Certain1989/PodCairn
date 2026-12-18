@@ -267,7 +267,7 @@ def prepared_identity(value, base, arch, image_id):
     c = value['Config']
     layers = value['RootFS']['Layers']
     original = base['diff_ids']
-    require(value['Id'] == image_id and image_id != base['config']
+    require(value['Id'] == image_id and image_id != base['image']
             and value['Architecture'] == arch and value['Os'] == 'linux'
             and layers[:-1] == original and DIGEST.fullmatch(layers[-1]) and layers[-1] not in original
             and c['User'] == '65534:65534' and c['WorkingDir'] == '/' and c['Env'] == [PATH_ENV]
@@ -281,7 +281,7 @@ def prepared_identity(value, base, arch, image_id):
 
 @contextlib.contextmanager
 def prepare(runtime, arch, base, mirror, plan, spec, suites, work, receipt, *, write_control):
-    image = base['config']
+    image = base['image']
     token = secrets.token_hex(12)
     name = 'podcairn-installer-' + token
     tag = 'podcairn-prepared:' + token

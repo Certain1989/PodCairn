@@ -165,7 +165,9 @@ class Workspace(unittest.TestCase):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp); expected, c, raw, _ = fixture(root/'input', arch)
                 report = W['base_load_archive'](root/'input', expected, arch, TAG, root/'load.tar')
-                self.assertEqual(report, {'manifest': expected, 'config': D(c), 'diff_ids': [D(raw)], 'expanded_bytes': len(raw)})
+                self.assertEqual(report, {'manifest': expected, 'config': D(c), 'diff_ids': [D(raw)], 'expanded_bytes': len(raw),
+                                          'runtime_config': {'Env': ['PATH=/usr/bin:/bin'], 'Cmd': ['bash'], 'Entrypoint': None,
+                                                             'User': None, 'WorkingDir': None}})
                 with tarfile.open(root/'load.tar') as tar:
                     self.assertEqual(set(tar.getnames()), {'manifest.json', D(c)[7:]+'.json', 'layer-0.tar'})
                     self.assertEqual(tar.extractfile('layer-0.tar').read(), raw)
@@ -506,5 +508,42 @@ class RefusalReason(unittest.TestCase):
         self.assertIsNone(reason(ValueError('x' * 401)))
         self.assertIsNone(reason(ValueError(b'bytes')))
         self.assertIsNone(reason(KeyError('token')))
+
+
+class ImageStore(unittest.TestCase):
+    RECEIPT = {'config': 'sha256:' + 'a' * 64, 'diff_ids': ['sha256:' + 'b' * 64],
+               'runtime_config': {'Env': ['PATH=/usr/bin:/bin'], 'Cmd': ['bash'], 'Entrypoint': None,
+                                  'User': None, 'WorkingDir': None}}
+    IMAGE = {'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': 'amd64',
+             'RootFS': {'Layers': ['sha256:' + 'b' * 64]},
+             'Config': {'Env': ['PATH=/usr/bin:/bin'], 'Cmd': ['bash'], 'User': '', 'WorkingDir': ''}}
+
+    def test_store_classification(self):
+        store = W['image_store']
+        self.assertEqual(store({'DriverStatus': [['driver-type', 'io.containerd.snapshotter.v1']]}), 'containerd')
+        self.assertEqual(store({'DriverStatus': [['Backing Filesystem', 'extfs']]}), 'classic')
+        self.assertEqual(store({}), 'classic')
+        with self.assertRaises(ValueError):
+            store({'DriverStatus': 'driver-type'})
+
+    def test_classic_store_binds_config_digest(self):
+        verify = W['loaded_base_identity']
+        self.assertEqual(verify(self.IMAGE, self.RECEIPT, 'amd64', 'classic'), self.IMAGE['Id'])
+        with self.assertRaises(ValueError):
+            verify(dict(self.IMAGE, Id='sha256:' + 'c' * 64), self.RECEIPT, 'amd64', 'classic')
+
+    def test_containerd_store_binds_exact_content(self):
+        verify = W['loaded_base_identity']
+        manifest = dict(self.IMAGE, Id='sha256:' + 'c' * 64)
+        self.assertEqual(verify(manifest, self.RECEIPT, 'amd64', 'containerd'), manifest['Id'])
+        for variant in (dict(manifest, Architecture='arm64'), dict(manifest, Os='windows'),
+                        dict(manifest, RootFS={'Layers': ['sha256:' + 'd' * 64]}),
+                        dict(manifest, Config=dict(manifest['Config'], Cmd=['sh'])),
+                        dict(manifest, Config=dict(manifest['Config'], Env=['PATH=/tmp'])),
+                        dict(manifest, Id='not-a-digest')):
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                verify(variant, self.RECEIPT, 'amd64', 'containerd')
+        with self.assertRaises(ValueError):
+            verify(manifest, self.RECEIPT, 'amd64', 'unknown')
 
 if __name__ == '__main__': unittest.main()
