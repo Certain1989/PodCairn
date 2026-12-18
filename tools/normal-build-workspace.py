@@ -534,6 +534,28 @@ def installer_error_class(output):
     if any(term in text for term in ('no space left on device','not enough free space',
                                      'cannot allocate memory')):
         return 'resource-exhausted'
+    if any(term in text for term in ('unable to locate package', 'no installation candidate',
+                                     'package has no installation candidate')):
+        return 'package-selection'
+    if any(term in text for term in ('failed to fetch', 'unable to fetch some archives',
+                                     'no downloadable file found')):
+        return 'package-download-failed'
+    if 'could not open lock file' in text or 'unable to acquire the dpkg frontend lock' in text:
+        return 'package-lock-failed'
+    if 'trying to overwrite' in text and 'which is also in package' in text:
+        return 'package-file-conflict'
+    if any(term in text for term in ('error processing archive', 'archive is not a debian format archive',
+                                     'unexpected end of file in archive')):
+        return 'package-archive-rejected'
+    if any(term in text for term in ('dependency problems - leaving unconfigured',
+                                     'unmet dependencies', 'unable to correct problems')):
+        return 'package-configuration-failed'
+    if any(term in text for term in ('sub-process /usr/bin/dpkg returned an error code',
+                                     'subprocess returned error exit status',
+                                     'errors were encountered while processing')):
+        return 'package-script-or-configuration-failed'
+    if 'internal error, no file name for' in text:
+        return 'package-archive-selection-failed'
     if any(line.startswith(('e:','err:','error:')) for line in text.splitlines()):
         return 'package-manager-rejected'
     return 'no-error-signal'

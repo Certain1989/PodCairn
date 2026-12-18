@@ -282,6 +282,13 @@ class Workspace(unittest.TestCase):
                (b'Could not resolve host','unexpected-network'),
                (b'Permission denied /private/input','file-permission'),
                (b'No space left on device','resource-exhausted'),
+               (b'Unable to locate package synthetic','package-selection'),
+               (b'Failed to fetch file:/private/package.deb','package-download-failed'),
+               (b'Could not open lock file /private/lock','package-lock-failed'),
+               (b"trying to overwrite '/usr/bin/synthetic', which is also in package fixture",'package-file-conflict'),
+               (b'E: Sub-process /usr/bin/dpkg returned an error code (1)','package-script-or-configuration-failed'),
+               (b'Errors were encountered while processing: synthetic','package-script-or-configuration-failed'),
+               (b'E: Internal error, No file name for synthetic:amd64','package-archive-selection-failed'),
                (b'ordinary apt output','no-error-signal'))
         for output,expected in cases:
             with self.subTest(expected=expected):
