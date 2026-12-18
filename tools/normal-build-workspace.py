@@ -506,7 +506,13 @@ def installer_failure_class(output):
 def installer_error_class(output):
     """Reduce package-manager text to fixed classes without exposing paths."""
     require(type(output) is bytes and len(output) <= 32*MIB, 'invalid installer error diagnostic')
-    text=output.decode('utf-8',errors='replace').lower()
+    lines = output.decode('utf-8',errors='replace').splitlines()
+    # Quiet APT emits one stable ``E:`` line for solver failures. Ignore phase
+    # markers and preceding progress output when deriving either exact classes
+    # or generic signals; otherwise e.g. the prior apt-download phase pollutes
+    # the signal set for a later install rejection.
+    errors = [line for line in lines if line.lower().startswith(('e:', 'err:', 'error:'))]
+    text='\n'.join(errors if errors else lines).lower()
     if 'no_pubkey' in text or 'public key is not available' in text:
         return 'signature-key-unavailable'
     if any(term in text for term in ('expkeysig','keyexpired','key expired')):
