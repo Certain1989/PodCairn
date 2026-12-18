@@ -49,6 +49,7 @@ done
     if [[ $arch == amd64 ]]; then printf '#include <asm/prctl.h>\n'; fi
 } | gcc -nostdinc -isystem "$(gcc -print-file-name=include)" -isystem "$work/headers" -E -x c - >/dev/null
 printf 'Verified native Linux UAPI header view for %s\n' "$multiarch"
+printf '%s\n' native-stage:recipient-source-extract
 dpkg-source -x "$dsc" "$work/glibc"
 # An additive, retained marker in the actual libc startup translation unit
 # makes replacement observable in the linked executable without changing ABI
@@ -61,16 +62,20 @@ C
 mkdir "$work/build" "$work/replacement"
 (
     cd "$work/build"
+    printf '%s\n' native-stage:recipient-libc-configure
     CFLAGS=-O2 "$work/glibc/configure" --prefix=/usr --disable-werror --with-headers="$work/headers"
+    printf '%s\n' native-stage:recipient-libc-build
     make -j"${BUILD_JOBS:-2}"
 )
 install -m 0444 "$work/build/libc.a" "$work/replacement/libc.a"
 # Run the real delivered source recipe from the corresponding-source directory,
 # not the producer's FFmpeg object tree. The replacement libc is explicit.
+printf '%s\n' native-stage:recipient-decoder-build
 sh "$material/tools/decoder/build.sh" "$material/ffmpeg-9.1.tar.xz" \
     "$material/ffmpeg-9.1.tar.xz.asc" "$material/ffmpeg-devel.asc" "$work/decoder" \
     --static-pie "$work/replacement"
 # Record and check the actual map rather than trusting a requested -L flag.
+printf '%s\n' native-stage:recipient-link-check
 map="$work/decoder/build/ffmpeg-link.map"
 awk -v expected="$work/replacement/libc.a" '
     /^LOAD / && $2 ~ /(^|\/)libc\.a$/ { if ($2 != expected) bad=1; else good++ }

@@ -13,7 +13,8 @@ ROOT = runpy.run_path(str(HERE/'native-build-root.py'))
 require = OUTPUT['require']
 MIB = 1024 * 1024
 MEMORY = 10 * 1024 * MIB
-SCRATCH = {'/work': 'rw,exec,nosuid,nodev,size=4096m,nr_inodes=131072,mode=0700,uid=65534,gid=65534'}
+SCRATCH = {'/work': 'rw,exec,nosuid,nodev,size=4096m,nr_inodes=131072,mode=0700,uid=65534,gid=65534',
+           '/tmp': 'rw,noexec,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777'}
 PROFILES = {'build': {'/repository', '/ffmpeg', '/modules', '/sdk'},
             'relink': {'/repository', '/material', '/debian-sources'}}
 BUILD_FILES = {
@@ -35,7 +36,13 @@ RELINK_FILES.update({name: (0o444, MIB) for name in ('libc-path', 'libc-sha256',
 OUTPUTS = {'build': BUILD_FILES, 'relink': RELINK_FILES}
 PHASES = {b'native-stage:' + name.encode(): name for name in (
     'go-module-verify', 'go-build', 'ffmpeg-build', 'linked-inventory',
-    'native-tests', 'recipient-relink', 'fixed-output')}
+    'native-tests', 'recipient-relink', 'recipient-source-extract', 'recipient-libc-configure',
+    'recipient-libc-build', 'recipient-decoder-build', 'recipient-link-check', 'fixed-output')}
+FAILURES = {b'Permission denied': 'EACCES', b'No space left on device': 'ENOSPC',
+            b'Operation not permitted': 'EPERM', b'Read-only file system': 'EROFS',
+            b'File size limit exceeded': 'EFBIG', b'cannot find -l': 'missing-link-library',
+            b'No rule to make target': 'missing-make-target', b'undefined reference': 'undefined-link-symbol',
+            b'configure: error:': 'configure-error', b'dpkg-source: error:': 'source-extraction-error'}
 
 CONTROLS = r"""set -euo pipefail
 [ "$(id -u):$(id -g)" = 65534:65534 ]
@@ -54,6 +61,7 @@ for field in CapEff CapPrm CapBnd CapAmb; do grep -Eq "^$field:[[:space:]]+0+$" 
 read -r block blocks inodes < <(stat -f -c '%S %b %c' /work)
 [ "$((block*blocks))" -eq 4294967296 ]
 [ "$inodes" -eq 131072 ]
+awk '$5=="/tmp" && $6 ~ /(^|,)noexec(,|$)/ && $6 ~ /(^|,)nosuid(,|$)/ && $6 ~ /(^|,)nodev(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo
 [ "$(ulimit -c)" = 0 ]
 [ "$(ulimit -n)" = 256 ]
 [ "$(ulimit -f)" = 262144 ]
@@ -118,10 +126,15 @@ def compile_outputs(runtime, arch, image, stage, inputs, destination, evidence):
     evidence.update(phase='create', teardown=False)
 
     def summarize_error(log):
+        findings = set()
         while line := log.readline(8192):
             phase = PHASES.get(line.rstrip(b'\n'))
             if phase:
                 evidence['phase'] = phase
+                findings.clear()
+            findings.update(value for marker, value in FAILURES.items() if marker in line)
+        if findings:
+            evidence['diagnostics'] = sorted(findings)
 
     try:
         cid = runtime.docker(*args, image, *command).decode().strip()
