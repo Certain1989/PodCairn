@@ -257,6 +257,17 @@ class LocalRuntime:
     def docker(self, *args, **kwargs):
         return self.command(['/usr/bin/docker', *args], **kwargs)[1]
 
+    def bounded_logs(self, container):
+        def bounds():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+        with tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as err:
+            subprocess.run(['/usr/bin/docker','logs',container],env=self.env,stdout=out,stderr=err,
+                           stdin=subprocess.DEVNULL,timeout=10,check=False,preexec_fn=bounds)
+            require(out.tell() + err.tell() <= 4096, 'bounded container logs exceeded limit')
+            out.seek(0); err.seek(0)
+            return out.read() + err.read()
+
     def inspect(self, kind, value):
         rows = decode(self.docker(kind, 'inspect', value))
         require(type(rows) is list and len(rows) == 1, 'ambiguous local runtime object')
@@ -743,7 +754,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
         if state.get('Status')!='running' or state.get('OOMKilled') or state.get('Error'):
-            logs=runtime.docker('logs',cid,check=False,timeout=10,limit=4096)
+            logs=runtime.bounded_logs(cid)
             status=state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
             code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
             detail=bootstrap_failure_class(logs)

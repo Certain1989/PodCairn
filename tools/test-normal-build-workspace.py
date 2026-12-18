@@ -243,6 +243,7 @@ class Workspace(unittest.TestCase):
         classify=W['bootstrap_failure_class']
         self.assertEqual(classify(b'unsafe pinned base link\n'),'unsafe pinned base link')
         self.assertEqual(classify(b'/private/path denied\n'),'unclassified')
+        self.assertEqual(classify(b'Docker daemon message\nunsafe pinned base link\n'), 'unsafe pinned base link')
         with self.assertRaises(ValueError): classify(b'x'*4097)
 
     def test_duplicate_json_rejected(self):
