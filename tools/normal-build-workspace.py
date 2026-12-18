@@ -242,6 +242,16 @@ def runtime_failure_category(args, stderr):
     return 'unclassified' if not signals else 'unclassified; signals=' + ','.join(signals)
 
 
+def refusal_reason(error):
+    """Return a bounded checked-refusal message, or None for other failures."""
+    if type(error) is not ValueError or not error.args or not isinstance(error.args[0], str):
+        return None
+    message = error.args[0]
+    if len(message) > 400 or not re.fullmatch(r'[A-Za-z0-9 ,.;:=()_+-]+', message):
+        return None
+    return message
+
+
 def maintained_runtime(observed):
     # The supported Docker Engine branch is tracked independently of the
     # hosted runner OS label. Reassess the exact tool scope on branch changes.
@@ -1442,7 +1452,13 @@ def main():
         # Keep bounded failure class, not arbitrary paths, command arguments,
         # tokens or daemon output. This remains a refused qualification.
         receipt['status'] = 'failed'; receipt['error_kind'] = type(e).__name__
-        raise SystemExit('Native workspace failed. See the bounded workspace receipt.') from None
+        # Checked refusals carry fixed literal messages and classified values,
+        # never paths, arguments or daemon output; surface them for diagnosis.
+        reason = refusal_reason(e)
+        if reason is not None:
+            receipt['refusal'] = reason
+        raise SystemExit('Native workspace failed' + (f': {reason}' if reason else '') +
+                         '. See the bounded workspace receipt.') from None
     finally:
         with a.output.open('xb') as f:
             f.write(canonical(receipt) + b'\n')

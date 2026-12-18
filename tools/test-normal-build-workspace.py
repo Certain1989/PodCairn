@@ -494,4 +494,17 @@ class Workspace(unittest.TestCase):
                     self.assertTrue(receipt['effective_controls'])
                 self.assertFalse(r.exists); self.assertTrue(receipt['teardown'])
 
+
+class RefusalReason(unittest.TestCase):
+    def test_only_bounded_checked_refusals_are_surfaced(self):
+        reason = W['refusal_reason']
+        self.assertEqual(reason(ValueError('unmaintained Docker Engine branch')), 'unmaintained Docker Engine branch')
+        self.assertEqual(reason(ValueError('offline package transaction failed (status=exited,exit=100)')),
+                         'offline package transaction failed (status=exited,exit=100)')
+        self.assertIsNone(reason(OSError('/home/runner/secret path')))
+        self.assertIsNone(reason(ValueError('bad /home/runner/path')))
+        self.assertIsNone(reason(ValueError('x' * 401)))
+        self.assertIsNone(reason(ValueError(b'bytes')))
+        self.assertIsNone(reason(KeyError('token')))
+
 if __name__ == '__main__': unittest.main()
