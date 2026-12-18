@@ -196,6 +196,20 @@ def runtime_failure_category(args, stderr):
     # return any portion of the daemon message.
     operation = args[1] if len(args) > 1 and args[0].endswith('/docker') else ''
     message = stderr.decode('utf-8', errors='replace').lower()
+    if operation == 'exec':
+        if 'is not running' in message or 'container is stopped' in message:
+            return 'container-not-running'
+        if 'no such file or directory' in message or 'executable file not found' in message:
+            return 'exec-process-missing'
+        if 'permission denied' in message:
+            return 'exec-permission-denied'
+        if 'operation not permitted' in message:
+            return 'exec-operation-not-permitted'
+        if any(term in message for term in ('resource temporarily unavailable', 'cannot allocate memory',
+                                             'no space left on device')):
+            return 'exec-resource-exhausted'
+        if 'unable to start container process' in message or 'oci runtime exec failed' in message:
+            return 'exec-runtime-start-failed'
     signals = []
     for label, terms in (() if operation != 'create' else (
             ('storage-option', ('storage-opt', 'storageopt')),
@@ -793,6 +807,12 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
             time.sleep(0.25)
         require(bootstrap_ready(logs),'bounded package filesystem bootstrap failed ('+
                 bootstrap_failure_class(logs)+')')
+        before_exec = runtime.inspect('container',cid)
+        state = before_exec.get('State',{})
+        status = state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
+        code = state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
+        require(status=='running' and not state.get('OOMKilled') and not state.get('Error'),
+                f'bounded package workspace stopped before transaction (status={status},exit={code},oom={state.get("OOMKilled") is True})')
         output=runtime.docker('exec',cid,'/bin/sh','-ec',script,timeout=1200,limit=16*MIB)
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)

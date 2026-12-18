@@ -262,6 +262,21 @@ class Workspace(unittest.TestCase):
         self.assertEqual(classify(b'workspace-phase-apt-install\n'), 'workspace-phase-apt-install')
         self.assertEqual(classify(b'/private/path denied\n'), 'unclassified')
 
+    def test_exec_failures_are_safe_allowlisted_classes(self):
+        classify=W['runtime_failure_category']
+        docker=['/usr/bin/docker','exec','a'*64,'/bin/sh']
+        cases=((b'container abc is not running','container-not-running'),
+               (b'OCI runtime exec failed: unable to start container process: stat /private/bin/sh: no such file or directory: unknown',
+                'exec-process-missing'),
+               (b'OCI runtime exec failed: permission denied at /private/path','exec-permission-denied'),
+               (b'OCI runtime exec failed: unable to start container process','exec-runtime-start-failed'),
+               (b'/private/daemon/detail failed','unclassified'))
+        for raw,expected in cases:
+            with self.subTest(expected=expected):
+                result=classify(docker,raw)
+                self.assertEqual(result,expected)
+                self.assertNotIn('/private',result)
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 
