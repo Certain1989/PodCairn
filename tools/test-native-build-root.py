@@ -95,6 +95,14 @@ class Provisioning(unittest.TestCase):
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=5)
 
+    def test_recursive_readonly_bind_requests_private_propagation(self):
+        make_bind = ROOT['readonly_bind']
+        self.assertEqual(make_bind(Path('/private/inputs'), '/input/control'),
+                         'type=bind,src=/private/inputs,dst=/input/control,readonly,'
+                         'bind-propagation=rprivate,bind-recursive=readonly')
+        with self.assertRaises(ValueError):
+            make_bind(Path('/invalid,path'), '/input/control')
+
     def test_installer_is_fixed_shell_with_one_offline_transaction(self):
         script = ROOT['installer_script']()
         subprocess.run(['/bin/bash', '-n'], input=script, text=True, check=True, timeout=5)

@@ -109,6 +109,11 @@ def installer_script():
     return PROVISION.replace('export APT_CONFIG=', cap_checks + 'export APT_CONFIG=', 1) + INVENTORY
 
 
+def readonly_bind(source, target):
+    require(source.is_absolute() and not re.search(r'[,\r\n]', str(source)), 'invalid readonly bind path')
+    return f'type=bind,src={source},dst={target},readonly,bind-propagation=rprivate,bind-recursive=readonly'
+
+
 def inspect_config(value, image, mirror, control, command, *, started):
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
@@ -311,10 +316,11 @@ def prepare(runtime, arch, base, mirror, plan, spec, suites, work, receipt, *, w
         for key, bound in ROOT_LIMITS.items():
             args.extend(('--ulimit', f'{key}={bound}:{bound}'))
         for path, target in ((mirror, '/input/mirror'), (control, '/input/control')):
-            require(path.is_absolute() and not re.search(r'[,\r\n]', str(path)), 'invalid vendor bind path')
-            args.extend(('--mount', f'type=bind,src={path},dst={target},readonly,bind-recursive=readonly'))
+            args.extend(('--mount', readonly_bind(path, target)))
+        receipt['phase'] = 'create-container'
         cid = runtime.docker(*args, image, *command).decode().strip()
         require(CONTAINER_ID.fullmatch(cid), 'invalid vendor container ID')
+        receipt['phase'] = 'inspect-container'
         inspect_config(runtime.inspect('container', cid), image, mirror, control, command, started=False)
         receipt['configured_controls'] = True
         sample_storage(runtime, cid, devices, stats, initial=True)

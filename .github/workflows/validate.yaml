@@ -1230,6 +1230,50 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Temporary preflight for the draft's provisioning rollout. It supplies
+  # no candidate artifact and cannot satisfy the normal qualification gate.
+  native-provisioning-proof:
+    needs: [classify]
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && needs.classify.outputs.mode == 'full'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ARCH: amd64
+      REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Authenticate exact signed Debian indexes
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-indexes"
+      - name: Prove signed vendor setup and nonroot native compiler
+        id: normal-workspace
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
+            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
+        with:
+          name: normal-workspace-${{ env.ARCH }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/normal-workspace.json
+            ${{ runner.temp }}/normal-native-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
   qualification:
     needs: [classify, source-security]
     permissions:
@@ -1407,36 +1451,6 @@ jobs:
         with:
           name: native-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-workspace.json
-          if-no-files-found: error
-          retention-days: 7
-      # The minimal provisioning proof emits only package/controls receipts.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && matrix.arch == 'amd64'
-        with:
-          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/normal-indexes
-          digest-mismatch: error
-      - name: Prove signed vendor setup and nonroot native compiler
-        id: normal-workspace
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && matrix.arch == 'amd64'
-        timeout-minutes: 55
-        env:
-          ARCH: ${{ matrix.arch }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
-          python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
-            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
-        with:
-          name: normal-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/normal-workspace.json
-            ${{ runner.temp }}/normal-native-plan.json
           if-no-files-found: error
           retention-days: 7
       # The complete native producer and direct fixed-file OCI path are not

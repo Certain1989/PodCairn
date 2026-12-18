@@ -294,15 +294,17 @@ class Admission(unittest.TestCase):
                 self.assertIn(path, guard)
         self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
         self.assertIn("runtime-host-inputs.py", qualification)
-        workspace = qualification.split("      - name: Prove signed vendor setup and nonroot native compiler\n", 1)[1]
-        workspace, hold = workspace.split("      - name: Refuse incomplete native candidate admission\n", 1)
-        self.assertIn("matrix.arch == 'amd64'", workspace)
+        workspace = workflow.split("  native-provisioning-proof:\n", 1)[1]
+        workspace = workspace.split("  qualification:\n", 1)[0]
+        self.assertIn("ARCH: amd64", workspace)
+        self.assertIn("github.event.pull_request.draft", workspace)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workspace)
         self.assertIn('--indexes "$RUNNER_TEMP/normal-indexes"', workspace)
         self.assertIn('--plan-output "$RUNNER_TEMP/normal-native-plan.json"', workspace)
         self.assertIn("${{ runner.temp }}/normal-workspace.json", workspace)
         self.assertNotIn(".tar", workspace)
-        self.assertIn("if: ${{ !cancelled() }}", hold.split("      - ", 1)[0])
+        self.assertNotIn("actions/download-artifact@", workspace)
+        self.assertIn("tools/debian-native-indexes.py", workspace)
 
     def test_native_experimental_refusal_is_event_independent(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -317,15 +319,8 @@ class Admission(unittest.TestCase):
                                         env=dict(os.environ, GITHUB_EVENT_NAME=event),
                                         capture_output=True, timeout=5)
                 self.assertNotEqual(result.returncode, 0)
-        # Signed public indexes are input metadata, not an admitted producer.
-        # Only this exact metadata transfer may precede the deliberate hold.
         pre, post = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)
-        downloads = pre.split("actions/download-artifact@")[1:]
-        for download in downloads:
-            step = download.split("\n      - ", 1)[0]
-            self.assertIn("name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}", step)
-            self.assertIn("digest-mismatch: error", step)
-            self.assertIn("matrix.arch == 'amd64'", step)
+        self.assertNotIn("actions/download-artifact@", pre)
         self.assertIn("actions/download-artifact@", post)
         self.assertLess(qualification.index("Refuse incomplete native candidate admission"),
                         qualification.index("qualify-native.sh"))
