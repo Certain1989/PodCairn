@@ -29,14 +29,17 @@ def require(ok, reason):
 
 
 def fetch_bytes(url):
-    for attempt in range(3):
+    # Public advisory endpoints occasionally return transient 503 responses.
+    # Keep recovery bounded while giving a short outage time to clear; all
+    # content identity and size checks still run on the successful response.
+    for attempt in range(5):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PodCairn-maintenance"}), timeout=15) as response:
                 data = response.read(LIMIT + 1)
             require(len(data) <= LIMIT, "upstream response too large")
             return data
         except OSError:
-            if attempt == 2:
+            if attempt == 4:
                 raise
             time.sleep(2 ** attempt)
 

@@ -26,6 +26,28 @@ db_age = load("check-db-age")
 
 
 class Maintenance(unittest.TestCase):
+    def test_advisory_fetch_retries_bounded_http_503(self):
+        attempts = 0
+        def retrieve(request, timeout):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 5:
+                raise report.urllib.error.HTTPError(request.full_url, 503, 'unavailable', {}, None)
+            return io.BytesIO(b'synthetic advisory bytes')
+        with patch.object(report.urllib.request, 'urlopen', side_effect=retrieve), \
+                patch.object(report.time, 'sleep') as sleep:
+            self.assertEqual(report.fetch_bytes('https://example.invalid/advisories'), b'synthetic advisory bytes')
+        self.assertEqual(attempts, 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8])
+
+    def test_advisory_fetch_stops_after_bounded_http_503_retries(self):
+        error = report.urllib.error.HTTPError('https://example.invalid/advisories', 503, 'unavailable', {}, None)
+        with patch.object(report.urllib.request, 'urlopen', side_effect=error) as retrieve, \
+                patch.object(report.time, 'sleep'):
+            with self.assertRaises(report.urllib.error.HTTPError):
+                report.fetch_bytes('https://example.invalid/advisories')
+        self.assertEqual(retrieve.call_count, 5)
+
     def test_runner_apt_update_failure_stops_provisioning(self):
         root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as tmp:
