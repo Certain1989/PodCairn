@@ -225,7 +225,18 @@ func main() {
 		"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/root",
 		"DEBIAN_FRONTEND=noninteractive", "APT_CONFIG=/input/control/apt.conf",
 	}); err != nil {
-		fmt.Fprintln(os.Stderr, "cannot start bounded package transaction")
+		category := "unclassified"
+		switch {
+		case errors.Is(err, syscall.EACCES):
+			category = "permission-denied"
+		case errors.Is(err, syscall.ENOENT):
+			category = "not-found"
+		case errors.Is(err, syscall.ENOEXEC):
+			category = "invalid-executable"
+		case errors.Is(err, syscall.ENOMEM):
+			category = "resource-exhausted"
+		}
+		fmt.Fprintf(os.Stderr, "cannot start bounded package transaction (%s)\n", category)
 		os.Exit(1)
 	}
 }

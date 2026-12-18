@@ -249,11 +249,14 @@ class Workspace(unittest.TestCase):
         self.assertEqual(classify(b'unsafe pinned base link\n'),'unsafe pinned base link')
         self.assertEqual(classify(b'/private/path denied\n'),'unclassified')
         self.assertEqual(classify(b'Docker daemon message\nunsafe pinned base link\n'), 'unsafe pinned base link')
+        self.assertEqual(classify(b'cannot start bounded package transaction (permission-denied)'),
+                         'cannot start bounded package transaction (permission-denied)')
         with self.assertRaises(ValueError): classify(b'x'*4097)
 
     def test_bootstrap_readiness_requires_one_exact_sentinel(self):
         ready=W['bootstrap_ready']
         self.assertTrue(ready(b'workspace-bootstrap-ready\n'))
+        self.assertTrue(ready(b'workspace-bootstrap-ready\n'+b'x'*5000))
         self.assertFalse(ready(b'workspace-bootstrap-ready\nworkspace-bootstrap-ready\n'))
         self.assertFalse(ready(b'other output\n'))
 

@@ -251,7 +251,7 @@ class LocalRuntime:
                     'DOCKER_CONFIG': str(home), 'DOCKER_HOST': 'unix:///var/run/docker.sock'}
         require(stat.S_ISSOCK(Path('/var/run/docker.sock').stat().st_mode), 'local Docker socket required')
 
-    def command(self, args, *, timeout=30, check=True, limit=META):
+    def command(self, args, *, timeout=30, check=True, limit=META, combined=False):
         def bounds():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
@@ -260,7 +260,8 @@ class LocalRuntime:
         with tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as err:
             result = subprocess.run(args, env=self.env, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
                                     timeout=timeout, preexec_fn=bounds)
-            require(out.tell() < limit and err.tell() < limit, 'runtime command output exceeded bound')
+            require(out.tell() < limit and err.tell() < limit and
+                    (not combined or out.tell() + err.tell() < limit), 'runtime command output exceeded bound')
             if check:
                 err.seek(0)
                 stderr=err.read()
@@ -271,7 +272,11 @@ class LocalRuntime:
                     category += ';phase=' + installer_failure_class(stdout + stderr)
                 require(result.returncode == 0, 'local runtime operation failed: ' + args[0].rsplit('/', 1)[-1] + ' ' + args[1] + ' (' + category + ')')
             out.seek(0)
-            return result.returncode, out.read()
+            stdout=out.read()
+            if combined:
+                err.seek(0)
+                stdout+=err.read()
+            return result.returncode, stdout
 
     def docker(self, *args, **kwargs):
         return self.command(['/usr/bin/docker', *args], **kwargs)[1]
@@ -613,7 +618,12 @@ BOOTSTRAP_ERRORS = frozenset((
     'cannot close pinned base archive', 'cannot restore pinned base hardlink',
     'cannot preserve pinned base directory owner', 'cannot preserve pinned base directory mode',
     'cannot prepare bounded temporary filesystem', 'cannot publish bounded workspace readiness',
-    'cannot start bounded workspace', 'cannot start bounded package transaction',
+    'cannot start bounded workspace',
+    'cannot start bounded package transaction (permission-denied)',
+    'cannot start bounded package transaction (not-found)',
+    'cannot start bounded package transaction (invalid-executable)',
+    'cannot start bounded package transaction (resource-exhausted)',
+    'cannot start bounded package transaction (unclassified)',
 ))
 
 
@@ -625,7 +635,7 @@ def bootstrap_failure_class(output):
 
 
 def bootstrap_ready(output):
-    require(type(output) is bytes and len(output) <= 4096, 'invalid bootstrap readiness diagnostic')
+    require(type(output) is bytes and len(output) <= 32*MIB, 'invalid bootstrap readiness diagnostic')
     return output.splitlines().count(b'workspace-bootstrap-ready') == 1
 
 
@@ -795,7 +805,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         require(ID.fullmatch(cid),'invalid package installer container ID')
         inspect_installer(runtime.inspect('container',cid),image,mirror,control,base,bootstrap,arch,check_apparmor=False)
         code,output=runtime.command(['/usr/bin/docker','start','--attach',cid],
-                                    check=False,timeout=1200,limit=16*MIB)
+                                    check=False,timeout=1200,limit=16*MIB,combined=True)
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
