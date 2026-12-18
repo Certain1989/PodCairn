@@ -286,7 +286,8 @@ class Admission(unittest.TestCase):
         inventory = qualification.split("      - name: Observe native provisioning and runtime test identities\n", 1)[1]
         guard = inventory.split("          echo 'requested=true'", 1)[0]
         for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",
-                     "tools/normal-native-inputs.py", "tools/debian-inputs.json"):
+                     "tools/normal-native-inputs.py", "tools/debian-native-packages.py",
+                     "tools/debian-inputs.json"):
             with self.subTest(path=path):
                 self.assertIn(path, guard)
         self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)

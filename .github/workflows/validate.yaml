@@ -1294,7 +1294,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
