@@ -13,6 +13,8 @@ ROOT = runpy.run_path(str(HERE/'native-build-root.py'))
 require = OUTPUT['require']
 MIB = 1024 * 1024
 MEMORY = 10 * 1024 * MIB
+# glibc's recursive iconvdata makefiles exhaust a limit of 256 descriptors.
+OPEN_FILES = {'build': 256, 'relink': 512}
 SCRATCH = {'/work': 'rw,exec,nosuid,nodev,size=4096m,nr_inodes=131072,mode=0700,uid=65534,gid=65534',
            '/tmp': 'rw,noexec,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777'}
 PROFILES = {'build': {'/repository', '/ffmpeg', '/modules', '/sdk'},
@@ -40,7 +42,7 @@ PHASES = {b'native-stage:' + name.encode(): name for name in (
     'recipient-libc-build', 'recipient-decoder-build', 'recipient-link-check', 'fixed-output')}
 FAILURES = {b'Permission denied': 'EACCES', b'No space left on device': 'ENOSPC',
             b'Operation not permitted': 'EPERM', b'Read-only file system': 'EROFS',
-            b'File size limit exceeded': 'EFBIG', b'cannot find -l': 'missing-link-library',
+            b'Too many open files': 'EMFILE', b'File size limit exceeded': 'EFBIG', b'cannot find -l': 'missing-link-library',
             b'No rule to make target': 'missing-make-target', b'undefined reference': 'undefined-link-symbol',
             b'configure: error:': 'configure-error', b'dpkg-source: error:': 'source-extraction-error'}
 
@@ -77,7 +79,7 @@ exec /bin/bash /repository/tools/native-compile.sh "$@"
 """
 
 
-def check(value, image, inputs, command, *, started):
+def check(value, image, inputs, command, open_files, *, started):
     h, c = value['HostConfig'], value['Config']
     require(value['Image'] == image and (not started or value['AppArmorProfile'] == 'docker-default')
             and c['User'] == '65534:65534' and c['WorkingDir'] == '/work'
@@ -94,6 +96,10 @@ def check(value, image, inputs, command, *, started):
                                             'DeviceCgroupRules', 'PortBindings', 'PublishAllPorts',
                                             'ExtraHosts', 'VolumesFrom', 'Binds', 'StorageOpt')),
             'unexpected native compiler container controls')
+    limits = h['Ulimits']
+    require(len(limits) == 3 and {row['Name']: (row['Soft'], row['Hard']) for row in limits}
+            == {'core': (0, 0), 'fsize': (256*MIB, 256*MIB), 'nofile': (open_files, open_files)},
+            'unexpected native compiler ulimits')
     mounts = value['Mounts']
     binds = [mount for mount in mounts if mount['Type'] == 'bind']
     require(len(binds) == len(inputs) and {(item['Destination'], item['Source']) for item in binds}
@@ -107,13 +113,14 @@ def compile_outputs(runtime, arch, image, stage, inputs, destination, evidence):
     require(stage in OUTPUTS and inputs.keys() == PROFILES[stage]
             and ROOT['DIGEST'].fullmatch(image) and arch in ('amd64', 'arm64'), 'invalid native compiler inputs')
     outputs = OUTPUTS[stage]
+    open_files = OPEN_FILES[stage]
     name = 'podcairn-compiler-' + secrets.token_hex(12)
     args = ['create', '--name', name, '--label', 'org.podcairn.workspace=native-compiler',
             '--platform', 'linux/'+arch, '--pull', 'never', '--network', 'none', '--ipc', 'private',
             '--read-only', '--user', '65534:65534', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '10g',
             '--memory-swap', '10g', '--cpus', '2', '--shm-size', '16m', '--log-driver', 'none',
-            '--ulimit', 'fsize=268435456:268435456', '--ulimit', 'core=0:0', '--ulimit', 'nofile=256:256',
+            '--ulimit', 'fsize=268435456:268435456', '--ulimit', 'core=0:0', '--ulimit', f'nofile={open_files}:{open_files}',
             '--workdir', '/work', '--env', ROOT['PATH_ENV'], '--entrypoint', '/bin/bash']
     for path, options in SCRATCH.items():
         args.extend(('--tmpfs', path+':'+options))
@@ -121,9 +128,9 @@ def compile_outputs(runtime, arch, image, stage, inputs, destination, evidence):
         require(path.is_absolute() and path.is_dir() and not path.is_symlink() and
                 not re.search(r'[,\r\n]', str(path)), 'invalid compiler bind path')
         args.extend(('--mount', ROOT['readonly_bind'](path, target)))
-    command = ['-ec', CONTROLS, 'native-compiler', '/', *sorted(inputs), '--', stage, *sorted(outputs)]
+    command = ['-ec', CONTROLS, 'native-compiler', str(open_files), '/', *sorted(inputs), '--', stage, *sorted(outputs)]
     cid = None
-    evidence.update(phase='create', teardown=False)
+    evidence.update(phase='create', teardown=False, open_files_limit=open_files)
 
     def summarize_error(log):
         findings = set()
@@ -140,13 +147,13 @@ def compile_outputs(runtime, arch, image, stage, inputs, destination, evidence):
         cid = runtime.docker(*args, image, *command).decode().strip()
         require(ROOT['CONTAINER_ID'].fullmatch(cid), 'invalid native compiler container ID')
         evidence['phase'] = 'inspect'
-        check(runtime.inspect('container', cid), image, inputs, command, started=False)
+        check(runtime.inspect('container', cid), image, inputs, command, open_files, started=False)
         evidence['phase'] = 'start'
         status, data = runtime.command(['/usr/bin/docker', 'start', '--attach', cid], check=False,
                                        timeout=3000 if stage == 'relink' else 1500, limit=OUTPUT['MAX_SIZE'],
                                        summarize_error=summarize_error)
         final = runtime.inspect('container', cid)
-        check(final, image, inputs, command, started=True)
+        check(final, image, inputs, command, open_files, started=True)
         state = final['State']
         evidence['exit_code'] = state['ExitCode']
         evidence['oom'] = state.get('OOMKilled') is True
