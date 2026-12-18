@@ -289,6 +289,11 @@ class Workspace(unittest.TestCase):
                (b'E: Sub-process /usr/bin/dpkg returned an error code (1)','package-script-or-configuration-failed'),
                (b'Errors were encountered while processing: synthetic','package-script-or-configuration-failed'),
                (b'E: Internal error, No file name for synthetic:amd64','package-archive-selection-failed'),
+               (b'E: Packages were downgraded and -y was used without --allow-downgrades.','package-downgrade-rejected'),
+               (b'E: Packages need to be removed but removal is disabled.','package-removal-required'),
+               (b'E: Unable to correct problems, you have held broken packages.','package-configuration-failed'),
+               (b'E: Package fixture but it is not installable','package-dependency-unavailable'),
+               (b"E: Version 'synthetic' for 'fixture' was not found",'package-version-unavailable'),
                (b'ordinary apt output','no-error-signal'))
         for output,expected in cases:
             with self.subTest(expected=expected):

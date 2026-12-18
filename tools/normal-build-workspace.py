@@ -556,6 +556,21 @@ def installer_error_class(output):
         return 'package-script-or-configuration-failed'
     if 'internal error, no file name for' in text:
         return 'package-archive-selection-failed'
+    # APT intentionally runs at quiet level two in the constrained installer,
+    # so it often emits only one ``E:`` diagnostic. Keep common solver and
+    # policy rejections distinct without copying package names or paths into
+    # the public receipt. This lets a failed offline transaction be diagnosed
+    # without retaining vendor script output.
+    if 'packages were downgraded' in text and 'without --allow-downgrades' in text:
+        return 'package-downgrade-rejected'
+    if 'packages need to be removed' in text and 'removal is disabled' in text:
+        return 'package-removal-required'
+    if 'held broken packages' in text:
+        return 'package-solver-conflict'
+    if 'but it is not installable' in text or 'but it is not going to be installed' in text:
+        return 'package-dependency-unavailable'
+    if 'version' in text and 'was not found' in text:
+        return 'package-version-unavailable'
     if any(line.startswith(('e:','err:','error:')) for line in text.splitlines()):
         return 'package-manager-rejected'
     return 'no-error-signal'
