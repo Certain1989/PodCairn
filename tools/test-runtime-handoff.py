@@ -217,6 +217,13 @@ class Handoff(unittest.TestCase):
         self.inputs=dest
         self.assertEqual(self.assemble()['producer_receipts'],self.control['producer_receipts'])
 
+    def test_live_run_may_still_queue_sibling_jobs(self):
+        # A wide matrix starting beside the assembler leaves the run itself queued.
+        run,jobs,artifacts,commit,paths=self.live_fixture(); dest=self.root/'downloaded'
+        H['materialize_producers'](self.authority,self.authority_pin,self.expected,dest,{**run,'status':'queued'},
+            jobs,artifacts,commit,lambda row,path:shutil.copyfile(paths[row['id']],path))
+        self.assertTrue(dest.exists())
+
     def test_live_identity_and_download_fail_closed(self):
         run,jobs,artifacts,commit,paths=self.live_fixture(); dest=self.root/'downloaded'
         def materialize(r=run,j=jobs,a=artifacts,c=commit,download=None):
@@ -233,8 +240,8 @@ class Handoff(unittest.TestCase):
         bad=copy.deepcopy(artifacts); bad['artifacts'].append({**bad['artifacts'][0],'id':999}); bad['total_count']+=1
         with self.assertRaises(ValueError): materialize(a=bad)
         with self.assertRaisesRegex(ValueError, r'differs: tree$'): materialize(c={**commit,'tree':{'sha':'0'*40}})
-        with self.assertRaisesRegex(ValueError, r'differs: head, status \(status queued\)$'):
-            materialize(r={**run,'status':'queued','head_sha':'0'*40})
+        with self.assertRaisesRegex(ValueError, r'differs: head, status \(status completed\)$'):
+            materialize(r={**run,'status':'completed','head_sha':'0'*40})
         with self.assertRaisesRegex(ValueError, r'differs: status$'): materialize(r={**run,'status':'secret value'})
         with self.assertRaises(ValueError): materialize(download=lambda row,path:path.write_bytes(b'wrong'))
         self.assertFalse(dest.exists())

@@ -130,7 +130,7 @@ def live_jobs(expected, run_record, job_payload, commit):
               'head_repository': run_record.get('head_repository',{}).get('id')==repo_id,
               'workflow': run_record.get('path')==Q['WORKFLOW'],
               'event': run_record.get('event') in ('push','pull_request','schedule','workflow_dispatch'),
-              'status': run_record.get('status')=='in_progress'}
+              'status': run_record.get('status') in ('queued', 'in_progress')}
     failed = sorted(name for name, ok in checks.items() if not ok)
     # Only fixed check names and a bounded Actions status enum reach the log.
     status = run_record.get('status')
