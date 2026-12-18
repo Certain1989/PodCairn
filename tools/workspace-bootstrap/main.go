@@ -216,6 +216,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(1)
 	}
+	fmt.Fprintln(os.Stdout, "workspace-bootstrap-ready")
 	// Remain PID 1 without depending on a dynamically linked binary in the
 	// reconstructed root. Explicit docker exec calls perform the offline
 	// package transaction; stopping the container ends this wait loop.

@@ -584,6 +584,11 @@ def bootstrap_failure_class(output):
     return matches[-1] if matches else 'unclassified'
 
 
+def bootstrap_ready(output):
+    require(type(output) is bytes and len(output) <= 4096, 'invalid bootstrap readiness diagnostic')
+    return output.splitlines().count(b'workspace-bootstrap-ready') == 1
+
+
 def build_workspace_bootstrap(work, arch):
     go = shutil.which('go')
     cache = work/'bootstrap-cache'; modules = work/'bootstrap-modules'; home = work/'bootstrap-home'
@@ -759,15 +764,14 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
             code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
             detail=bootstrap_failure_class(logs)
             require(False,f'bounded package workspace did not start (status={status},exit={code},oom={state.get("OOMKilled") is True},bootstrap={detail})')
-        ready=work/'bootstrap-ready'; ready.unlink(missing_ok=True)
+        logs=b''
         deadline=time.monotonic()+120
         while time.monotonic()<deadline:
-            code,_=runtime.command(['/usr/bin/docker','cp',cid+':/tmp/.podcairn-base-ready',str(ready)],
-                                   check=False,timeout=15,limit=1024)
-            if code==0 and ready.is_file(): break
-            ready.unlink(missing_ok=True)
+            logs=runtime.bounded_logs(cid)
+            if bootstrap_ready(logs): break
             time.sleep(0.25)
-        require(ready.is_file() and ready.read_bytes()==b'ready\n','bounded package filesystem bootstrap failed')
+        require(bootstrap_ready(logs),'bounded package filesystem bootstrap failed ('+
+                bootstrap_failure_class(logs)+')')
         output=runtime.docker('exec',cid,'/usr/bin/bash','-ec',script,timeout=1200,limit=16*MIB)
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)

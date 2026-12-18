@@ -246,6 +246,12 @@ class Workspace(unittest.TestCase):
         self.assertEqual(classify(b'Docker daemon message\nunsafe pinned base link\n'), 'unsafe pinned base link')
         with self.assertRaises(ValueError): classify(b'x'*4097)
 
+    def test_bootstrap_readiness_requires_one_exact_sentinel(self):
+        ready=W['bootstrap_ready']
+        self.assertTrue(ready(b'workspace-bootstrap-ready\n'))
+        self.assertFalse(ready(b'workspace-bootstrap-ready\nworkspace-bootstrap-ready\n'))
+        self.assertFalse(ready(b'other output\n'))
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 
