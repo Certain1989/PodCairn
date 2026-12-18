@@ -463,6 +463,7 @@ def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap
              '--user', '0:0', '--cap-drop', 'ALL', *[x for cap in INSTALL_CAPS for x in ('--cap-add', cap)],
              '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '4g',
              '--memory-swap', '4g', '--cpus', '2', '--read-only',
+             '--log-driver', 'json-file', '--log-opt', 'max-size=4k', '--log-opt', 'max-file=1',
              '--ulimit', 'fsize=1073741824:1073741824', '--ulimit', 'core=0:0', '--ulimit', 'nofile=256:256',
              *[x for path, flags in INSTALL_TMPFS.items() for x in ('--tmpfs', path + ':' + flags)],
              '--workdir', '/input/control',
@@ -524,6 +525,7 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
                                                 'DeviceCgroupRules','PortBindings','PublishAllPorts',
                                                 'ExtraHosts','VolumesFrom','Binds')),
         'tmpfs': h.get('Tmpfs') == INSTALL_TMPFS,
+        'logging': h.get('LogConfig') == {'Type':'json-file','Config':{'max-size':'4k','max-file':'1'}},
     }
     failed = sorted(name for name, valid in checks.items() if not valid)
     require(not failed, 'unexpected configured package installation controls: ' + ','.join(failed))

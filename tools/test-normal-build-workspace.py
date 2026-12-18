@@ -58,6 +58,7 @@ def installer_fixture(mirror, control, base, bootstrap):
             'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,
             'CapDrop':['ALL'],'CapAdd':list(W['INSTALL_CAPS']),'SecurityOpt':['no-new-privileges'],
             'PidsLimit':128,'Memory':4*1024*MIB,'MemorySwap':4*1024*MIB,'NanoCpus':2_000_000_000,
+            'LogConfig':{'Type':'json-file','Config':{'max-size':'4k','max-file':'1'}},
             'StorageOpt':{},'Tmpfs':copy.deepcopy(W['INSTALL_TMPFS']),'Ulimits':[
                 {'Name':n,'Soft':v,'Hard':v} for n,v in [('fsize',1024*MIB),('core',0),('nofile',256)]]},
             'Mounts':[{'Type':'bind','Source':str(mirror),'Destination':'/input/mirror','RW':False},
