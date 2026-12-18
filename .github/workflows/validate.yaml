@@ -253,6 +253,7 @@ jobs:
           python3 -B tools/test-runtime-oci.py
           python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-runtime-role-inventory.py
+          python3 -B tools/test-normal-build-workspace.py
           python3 -B tools/test-runtime-vendor-inputs.py
           python3 -B tools/test-runtime-host-inputs.py
           python3 -B tools/test-ubuntu-role-evidence.py
@@ -1391,6 +1392,30 @@ jobs:
         with:
           name: native-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-workspace.json
+          if-no-files-found: error
+          retention-days: 7
+      # Exercise only the supported ordinary workspace with an authenticated
+      # official base and fixed synthetic inputs. This is not qualification of
+      # a native producer, nor an independent experimental outer boundary.
+      - name: Verify ordinary local container workspace controls
+        id: normal-workspace
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 10
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/normal-build-workspace.py tools/debian-inputs.json; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+          python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
+        with:
+          name: normal-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/normal-workspace.json
           if-no-files-found: error
           retention-days: 7
       # The construction path is not yet admitted. No event may bypass this
