@@ -283,6 +283,8 @@ class Admission(unittest.TestCase):
     def test_normal_workspace_changes_refresh_actual_runtime_role_evidence(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        self.assertNotIn('git diff --quiet HEAD^ HEAD --', workflow)
+        self.assertGreaterEqual(workflow.count('git diff --quiet "$BASE" "$REVISION" --'), 9)
         inventory = qualification.split("      - name: Observe native provisioning and runtime test identities\n", 1)[1]
         guard = inventory.split("          echo 'requested=true'", 1)[0]
         for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",

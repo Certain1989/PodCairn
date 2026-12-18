@@ -276,11 +276,12 @@ jobs:
         timeout-minutes: 8
         continue-on-error: true
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py tools/normal-build-workspace.py tools/normal-native-inputs.py; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py tools/normal-build-workspace.py tools/normal-native-inputs.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
@@ -298,11 +299,12 @@ jobs:
         timeout-minutes: 10
         continue-on-error: true
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-plan.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-plan.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-plan.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
             "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
@@ -319,11 +321,12 @@ jobs:
         timeout-minutes: 12
         continue-on-error: true
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-packages.py; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-packages.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-packages.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
             "$RUNNER_TEMP/native-packages" "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
@@ -338,6 +341,9 @@ jobs:
       - name: Scan production source on both target architectures with pinned Go scanner
         id: source-go-scan
         timeout-minutes: 14
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           export GOBIN="$RUNNER_TEMP/scanner"
@@ -352,7 +358,7 @@ jobs:
           # Exact static amd64/arm64 builds and binary scans are qualified by
           # the candidate and native image jobs; do not rebuild host copies.
           git diff --exit-code
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- tools/runtime-host-inputs.py tools/ubuntu-role-evidence.py tools/runtime-role-inventory.py; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet "$BASE" "$REVISION" -- tools/runtime-host-inputs.py tools/ubuntu-role-evidence.py tools/runtime-role-inventory.py; then
             echo 'retain-advisory-input=true' >> "$GITHUB_OUTPUT"
           fi
       # Retain the already verified public advisory input for independent
@@ -1258,6 +1264,7 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
           GOPROXY: https://proxy.golang.org
           GOSUMDB: sum.golang.org
@@ -1266,7 +1273,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/buildkit-release-probe.py tools/go-vulndb.py; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/buildkit-release-probe.py tools/go-vulndb.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           export GOBIN="$RUNNER_TEMP/executor-scanner"
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -1290,11 +1297,12 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
@@ -1312,6 +1320,7 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -1320,7 +1329,7 @@ jobs:
           history=()
           # Historical recovery is a separate read-only diagnostic, not an
           # admission predicate. Do not repeat it for observation-only changes.
-          if git diff --quiet HEAD^ HEAD -- tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py; then
+          if git diff --quiet "$BASE" "$REVISION" -- tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py; then
             history=(--skip-history)
           fi
           python3 -B tools/runtime-host-inputs.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
@@ -1342,6 +1351,7 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
           GOPROXY: https://proxy.golang.org
           GOSUMDB: sum.golang.org
@@ -1350,7 +1360,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/runtime-vendor-inputs.py; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/runtime-vendor-inputs.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           export GOBIN="$RUNNER_TEMP/vendor-runtime-scanner"
           scanner="$GOBIN/govulncheck"
@@ -1382,11 +1392,12 @@ jobs:
         continue-on-error: true
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/outer-boundary-workspace.py; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- tools/outer-boundary-workspace.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/outer-boundary-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-workspace.json"
@@ -1423,6 +1434,7 @@ jobs:
         timeout-minutes: 65
         env:
           ARCH: ${{ matrix.arch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
