@@ -7,6 +7,7 @@ this probe. No candidate executable, maintainer script or host policy change.
 The provider/vendor runtime is a trust assumption, not an outer sandbox.
 """
 import argparse
+import base64
 import datetime as dt
 import gzip
 import hashlib
@@ -79,9 +80,16 @@ def file_identity(path, maximum, expected=None, size=None):
 
 def descriptor(value, media, maximum):
     require(type(value) is dict and {'mediaType', 'digest', 'size'} <= set(value) <=
-            {'mediaType', 'digest', 'size', 'annotations'} and value['mediaType'] in media and
+            {'mediaType', 'digest', 'size', 'annotations', 'data', 'platform', 'artifactType', 'urls'} and value['mediaType'] in media and
             type(value['digest']) is str and DIGEST.fullmatch(value['digest']) and
             type(value['size']) is int and 0 < value['size'] <= maximum, 'invalid base descriptor')
+    # OCI descriptors can carry optional embedded data and metadata. No
+    # alternate URL is used by this verifier, and the local blob is always
+    # authenticated against the original pinned descriptor.
+    if 'data' in value:
+        require(type(value['data']) is str and len(value['data']) <= 2 * maximum, 'invalid embedded descriptor data')
+        embedded = base64.b64decode(value['data'], validate=True)
+        require(len(embedded) == value['size'] and digest(embedded) == value['digest'], 'embedded descriptor identity mismatch')
     return value['digest'], value['size']
 
 
@@ -252,6 +260,10 @@ class LocalRuntime:
                       '--override-os', 'linux', '--override-arch', arch, 'docker://' + BASE + '@' + expected,
                       'dir:' + str(dest)], timeout=240, limit=LIMIT)
         archive = self.work / 'base.tar'
+        # Preserve the immutable public manifest for exact descriptor diagnosis,
+        # including a failure before any image is loaded.
+        file_identity(dest / 'manifest.json', META, expected)
+        observed['pinned_public_manifest'] = decode((dest / 'manifest.json').read_bytes())
         receipt = base_load_archive(dest, expected, arch, tag, archive)
         receipt['transport_version'] = version.decode().strip()
         observed['base'] = receipt  # retain identity before load, including failure
@@ -340,7 +352,19 @@ def inspect_probe(value, image, source):
     require(all(x.split('=', 1)[0] in ('PATH', 'HOME', 'LC_ALL') for x in c['Env']), 'unexpected workspace environment')
 
 
-def probe(runtime, arch, image, work, receipt):
+def read_base_status(runtime, cid):
+    require(ID.fullmatch(cid), 'invalid base status container')
+    raw = runtime.docker('cp', cid+':/var/lib/dpkg/status', '-', limit=10*MIB)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tar:
+        members=tar.getmembers()
+        require(len(members)==1 and members[0].name in ('status','./status') and members[0].isfile() and
+                0 < members[0].size <= 8*MIB, 'invalid base status archive')
+        data=tar.extractfile(members[0]).read(8*MIB+1)
+        require(len(data)==members[0].size, 'incomplete base status archive')
+    return data
+
+
+def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
     source = work / 'input'; source.mkdir(mode=0o755)
     marker = source / 'marker'; marker.write_bytes(b'synthetic-input\n'); marker.chmod(0o666)
     name = 'podcairn-workspace-' + secrets.token_hex(12)
@@ -357,6 +381,17 @@ def probe(runtime, arch, image, work, receipt):
                 not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
                 {p.name for p in source.iterdir()} == {'marker'}, 'synthetic control failure')
         receipt['effective_controls'] = True
+        if plan_inputs is not None:
+            indexes, output, context = plan_inputs
+            raw_status=read_base_status(runtime,cid)
+            native=runpy.run_path(str(HERE/'normal-native-inputs.py'))
+            plan_work=work/'native-plan'; plan_work.mkdir(mode=0o700)
+            plan, _, _, _=native['prepare'](indexes,raw_status,arch,context,plan_work)
+            plan['base']=receipt['base']
+            data=canonical(plan)+b'\n'
+            require(len(data)<=4*MIB,'native input plan exceeds limit')
+            with output.open('xb') as f: f.write(data)
+            receipt['native_plan_sha256']=digest(data)
     finally:
         # A failed create may have left a container. Resolve only our fresh
         # name and remove it only when its label and image match this probe.
@@ -375,7 +410,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('arch', choices=ARCHES); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run_id'); p.add_argument('run_attempt'); p.add_argument('output', type=Path)
+    p.add_argument('--indexes', type=Path); p.add_argument('--plan-output', type=Path)
     a = p.parse_args()
+    require((a.indexes is None)==(a.plan_output is None), 'incomplete native plan context')
+    if a.plan_output is not None: require(not a.plan_output.exists(), 'native plan output already exists')
     require(platform.system() == 'Linux' and platform.machine() == ARCHES[a.arch] and os.geteuid() != 0 and
             os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             os.environ.get('RUNNER_OS') == 'Linux' and os.environ.get('RUNNER_ARCH') == {'amd64':'X64','arm64':'ARM64'}[a.arch] and
@@ -400,7 +438,9 @@ def main():
             require(code != 0, 'unexpected preexisting workspace image')
             try:
                 runtime.acquire(a.arch, tag, receipt)
-                probe(runtime, a.arch, receipt['base']['config'], work, receipt)
+                context={k:getattr(a,k) for k in ('revision','tree','run_id','run_attempt')}
+                plan_inputs=None if a.indexes is None else (a.indexes,a.plan_output,context)
+                probe(runtime, a.arch, receipt['base']['config'], work, receipt, plan_inputs=plan_inputs)
             finally:
                 code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
                 if code == 0:

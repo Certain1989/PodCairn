@@ -254,6 +254,7 @@ jobs:
           python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-normal-build-workspace.py
+          python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-runtime-vendor-inputs.py
           python3 -B tools/test-runtime-host-inputs.py
           python3 -B tools/test-ubuntu-role-evidence.py
@@ -279,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py; then exit 0; fi
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py tools/normal-build-workspace.py tools/normal-native-inputs.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
@@ -301,10 +302,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/debian-native-plan.py tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-plan.py "$RUNNER_TEMP/native-indexes" "$RUNNER_TEMP/native-plan.json" \
             "$REVISION" "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.native-plan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-plan.outputs.requested == 'true' && steps.native-plan.outcome == 'success' }}
         with:
           name: native-package-plan-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-plan.json
@@ -312,7 +315,7 @@ jobs:
           retention-days: 7
       - name: Acquire the exact planned Debian archives without installation
         id: native-packages
-        if: ${{ !cancelled() && steps.native-plan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native-plan.outputs.requested == 'true' && steps.native-plan.outcome == 'success' }}
         timeout-minutes: 12
         continue-on-error: true
         env:
@@ -1397,25 +1400,43 @@ jobs:
       # Exercise only the supported ordinary workspace with an authenticated
       # official base and fixed synthetic inputs. This is not qualification of
       # a native producer, nor an independent experimental outer boundary.
+      - name: Select ordinary workspace input qualification
+        id: normal-workspace-selection
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          if git diff --quiet HEAD^ HEAD -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/debian-inputs.json; then exit 0; fi
+          echo 'requested=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.normal-workspace-selection.outputs.requested == 'true'
+        with:
+          name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/normal-indexes
+          digest-mismatch: error
       - name: Verify ordinary local container workspace controls
         id: normal-workspace
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        timeout-minutes: 10
+        if: steps.normal-workspace-selection.outputs.requested == 'true'
+        timeout-minutes: 18
         env:
           ARCH: ${{ matrix.arch }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet HEAD^ HEAD -- tools/normal-build-workspace.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json"
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
+            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
         with:
           name: normal-workspace-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/normal-workspace.json
+          path: |
+            ${{ runner.temp }}/normal-workspace.json
+            ${{ runner.temp }}/normal-native-plan.json
           if-no-files-found: error
           retention-days: 7
       # The construction path is not yet admitted. No event may bypass this

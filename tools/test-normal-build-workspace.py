@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic tests of the trusted workspace interface; no daemon is needed."""
 import copy
+import base64
 import gzip
 import io
 import json
@@ -82,6 +83,28 @@ class Workspace(unittest.TestCase):
             with self.subTest(field=field):
                 config={'architecture':'amd64','os':'linux','rootfs':{'type':'layers','diff_ids':[IMAGE]},'config':{field:value}}
                 with self.assertRaises(ValueError): W['base_config'](C(config),'amd64',1)
+
+    def test_oci_optional_descriptor_metadata(self):
+        raw=b'config'; value={'mediaType':'application/vnd.oci.image.config.v1+json','digest':D(raw),'size':len(raw),
+                            'data':base64.b64encode(raw).decode(),'platform':{'os':'linux','architecture':'amd64'}}
+        self.assertEqual(W['descriptor'](value,W['CONFIGS'],1024),(D(raw),len(raw)))
+        value['data']=base64.b64encode(b'wrong!').decode()
+        with self.assertRaises(ValueError): W['descriptor'](value,W['CONFIGS'],1024)
+
+    def test_checked_base_status_tar(self):
+        class Runtime:
+            def __init__(self, names): self.names=names
+            def docker(self,*args,**kwargs):
+                self.assertion=args==('cp','c'*64+':/var/lib/dpkg/status','-')
+                if not self.assertion: raise AssertionError(args)
+                stream=io.BytesIO()
+                with tarfile.open(fileobj=stream,mode='w') as t:
+                    for n in self.names:
+                        h=tarfile.TarInfo(n); h.size=1; t.addfile(h,io.BytesIO(b'a'))
+                return stream.getvalue()
+        self.assertEqual(W['read_base_status'](Runtime(['status']),'c'*64),b'a')
+        for names in (['../status'],['status','extra'],[]):
+            with self.assertRaises(ValueError): W['read_base_status'](Runtime(names),'c'*64)
 
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
