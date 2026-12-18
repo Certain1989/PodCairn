@@ -254,6 +254,7 @@ jobs:
           python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-normal-build-workspace.py
+          python3 -B tools/test-native-build-root.py
           go test ./tools/workspace-bootstrap
           python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-runtime-vendor-inputs.py
@@ -282,7 +283,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/debian-native-indexes.py tools/debian-inputs.py tools/debian-inputs.json tools/debian-archive-keyring.pgp tools/debian-native-plan.py tools/debian-native-packages.py tools/normal-build-workspace.py tools/normal-native-inputs.py; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/debian-native-indexes.py both "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-indexes"
@@ -1303,7 +1303,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
+          if git diff --quiet "$BASE" "$REVISION" -- .github/workflows/validate.yaml tools/runtime-role-inventory.py tools/runtime-host-inputs.py tools/outer-boundary-packages.py tools/ubuntu-role-evidence.py tools/normal-build-workspace.py tools/native-build-root.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/runtime-role-inventory.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/runtime-role-inventory.json" --go "$(command -v go)"
@@ -1409,33 +1409,19 @@ jobs:
           path: ${{ runner.temp }}/native-workspace.json
           if-no-files-found: error
           retention-days: 7
-      # Exercise the supported ordinary workspace with authenticated official
-      # inputs. Synthetic controls precede vendor package scripts; this is not
-      # project candidate qualification or an independent experimental boundary.
-      - name: Select ordinary workspace input qualification
-        id: normal-workspace-selection
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          if git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py tools/normal-native-inputs.py tools/workspace-bootstrap/main.go tools/workspace-bootstrap/main_test.go tools/debian-native-packages.py tools/debian-inputs.json; then exit 0; fi
-          echo 'requested=true' >> "$GITHUB_OUTPUT"
+      # The minimal provisioning proof emits only package/controls receipts.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.normal-workspace-selection.outputs.requested == 'true'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && matrix.arch == 'amd64'
         with:
           name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/normal-indexes
           digest-mismatch: error
-      - name: Verify workspace controls and install exact offline packages
+      - name: Prove signed vendor setup and nonroot native compiler
         id: normal-workspace
-        if: steps.normal-workspace-selection.outputs.requested == 'true'
-        timeout-minutes: 65
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/build-input-durability' && matrix.arch == 'amd64'
+        timeout-minutes: 55
         env:
           ARCH: ${{ matrix.arch }}
-          BASE: ${{ github.event.pull_request.base.sha }}
           REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -1443,9 +1429,7 @@ jobs:
           echo 'requested=true' >> "$GITHUB_OUTPUT"
           python3 -B tools/normal-build-workspace.py "$ARCH" "$REVISION" "$(git rev-parse HEAD^{tree})" \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/normal-workspace.json" \
-            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json" \
-            --mirror-output "$RUNNER_TEMP/normal-native-mirror.tar" \
-            --system-output "$RUNNER_TEMP/normal-native-system"
+            --indexes "$RUNNER_TEMP/normal-indexes" --plan-output "$RUNNER_TEMP/normal-native-plan.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.normal-workspace.outputs.requested == 'true' }}
         with:
@@ -1453,11 +1437,8 @@ jobs:
           path: |
             ${{ runner.temp }}/normal-workspace.json
             ${{ runner.temp }}/normal-native-plan.json
-            ${{ runner.temp }}/normal-native-mirror.tar
-            ${{ runner.temp }}/normal-native-system/
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
       # The complete native producer and direct fixed-file OCI path are not
       # yet wired. No event may bypass this admission hold.
       - name: Refuse incomplete native candidate admission

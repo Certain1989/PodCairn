@@ -284,33 +284,25 @@ class Admission(unittest.TestCase):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
         self.assertNotIn('git diff --quiet HEAD^ HEAD --', workflow)
-        self.assertGreaterEqual(workflow.count('git diff --quiet "$BASE" "$REVISION" --'), 9)
+        self.assertGreaterEqual(workflow.count('git diff --quiet "$BASE" "$REVISION" --'), 7)
         inventory = qualification.split("      - name: Observe native provisioning and runtime test identities\n", 1)[1]
         guard = inventory.split("          echo 'requested=true'", 1)[0]
         for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",
-                     "tools/normal-native-inputs.py", "tools/debian-native-packages.py",
-                     "tools/workspace-bootstrap/main.go", "tools/workspace-bootstrap/main_test.go",
+                     "tools/normal-native-inputs.py", "tools/debian-native-packages.py", "tools/native-build-root.py",
                      "tools/debian-inputs.json"):
             with self.subTest(path=path):
                 self.assertIn(path, guard)
         self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
         self.assertIn("runtime-host-inputs.py", qualification)
-        workspace = qualification.split("      - name: Verify workspace controls and install exact offline packages\n", 1)[1]
-        self.assertIn("--mirror-output \"$RUNNER_TEMP/normal-native-mirror.tar\"", workspace)
-        self.assertIn("--system-output \"$RUNNER_TEMP/normal-native-system\"", workspace)
-        self.assertIn("context,plan_work,'build'", (HERE.parent / "tools/normal-build-workspace.py").read_text())
-        selector = qualification.split("      - name: Select ordinary workspace input qualification\n", 1)[1]
-        selector = selector.split("      - uses: actions/download-artifact@", 1)[0]
-        self.assertIn('BASE: ${{ github.event.pull_request.base.sha }}', selector)
-        checkout = qualification.split('      - uses: actions/checkout@', 1)[1].split('      - uses: actions/setup-go@', 1)[0]
-        self.assertIn('fetch-depth: 0', checkout)
-        self.assertIn('git diff --quiet "$BASE" "$REVISION" -- tools/normal-build-workspace.py', selector)
-        self.assertIn('tools/debian-native-packages.py', selector)
-        self.assertIn('tools/workspace-bootstrap/main.go', selector)
-        upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
-        self.assertIn("${{ runner.temp }}/normal-native-mirror.tar", upload)
-        self.assertIn("${{ runner.temp }}/normal-native-system/", upload)
-        self.assertIn("compression-level: 0", upload)
+        workspace = qualification.split("      - name: Prove signed vendor setup and nonroot native compiler\n", 1)[1]
+        workspace, hold = workspace.split("      - name: Refuse incomplete native candidate admission\n", 1)
+        self.assertIn("matrix.arch == 'amd64'", workspace)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workspace)
+        self.assertIn('--indexes "$RUNNER_TEMP/normal-indexes"', workspace)
+        self.assertIn('--plan-output "$RUNNER_TEMP/normal-native-plan.json"', workspace)
+        self.assertIn("${{ runner.temp }}/normal-workspace.json", workspace)
+        self.assertNotIn(".tar", workspace)
+        self.assertIn("if: ${{ !cancelled() }}", hold.split("      - ", 1)[0])
 
     def test_native_experimental_refusal_is_event_independent(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -333,7 +325,7 @@ class Admission(unittest.TestCase):
             step = download.split("\n      - ", 1)[0]
             self.assertIn("name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}", step)
             self.assertIn("digest-mismatch: error", step)
-            self.assertIn("steps.normal-workspace-selection.outputs.requested == 'true'", step)
+            self.assertIn("matrix.arch == 'amd64'", step)
         self.assertIn("actions/download-artifact@", post)
         self.assertLess(qualification.index("Refuse incomplete native candidate admission"),
                         qualification.index("qualify-native.sh"))

@@ -32,6 +32,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 INPUT = runpy.run_path(str(HERE / 'debian-inputs.py'))
+NATIVE_ROOT = runpy.run_path(str(HERE / 'native-build-root.py'))
 require = INPUT['require']
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
@@ -1024,7 +1025,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         require(code!=0,'package installer container teardown failed')
 
 
-def probe_args(image, arch, name, source):
+def probe_args(image, arch, name, source, script=PROBE):
     require(DIGEST.fullmatch(image) and arch in ARCHES and re.fullmatch(r'podcairn-workspace-[0-9a-f]{24}', name) and
             source.is_absolute() and not any(x in str(source) for x in ',\n\r'), 'invalid synthetic workspace inputs')
     return ['create', '--name', name, '--label', 'org.podcairn.workspace=synthetic', '--platform', 'linux/' + arch,
@@ -1035,17 +1036,17 @@ def probe_args(image, arch, name, source):
             '--stop-timeout', '5', '--workdir', '/work', '--env', 'HOME=/work', '--env', 'LC_ALL=C',
             '--mount', f'type=bind,src={source},dst=/input,readonly',
             *[x for p, flags in TMPFS.items() for x in ('--tmpfs', p + ':' + flags)],
-            '--entrypoint', '/bin/bash', image, '-ec', PROBE]
+            '--entrypoint', '/bin/bash', image, '-ec', script]
 
 
-def inspect_probe(value, image, source, *, check_apparmor=True):
+def inspect_probe(value, image, source, *, check_apparmor=True, script=PROBE):
     h, c = value.get('HostConfig') or {}, value.get('Config') or {}
     checks = {
         'image': value.get('Image') == image,
         'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
         'user': c.get('User') == '65534:65534',
         'entrypoint': c.get('Entrypoint') == ['/bin/bash'],
-        'command': c.get('Cmd') == ['-ec', PROBE],
+        'command': c.get('Cmd') == ['-ec', script],
         'workdir': c.get('WorkingDir') == '/work',
         'network': h.get('NetworkMode') == 'none',
         'ipc': h.get('IpcMode') == 'private',
@@ -1229,6 +1230,60 @@ def verify_mirror_archive(archive, expected, output):
         raise
 
 
+def probe_prepared(runtime, arch, image, work, plan, installation):
+    source = work / 'compiler-probe'
+    source.mkdir(mode=0o755)
+    marker = source / 'marker'
+    marker.write_bytes(b'synthetic-input\n')
+    marker.chmod(0o666)
+    # The probe source is fixed and its binary stays in bounded container
+    # tmpfs. Even a passing probe cannot become a native output artifact.
+    program = source / 'probe.c'
+    program.write_text('#include <stdio.h>\nint main(void) { return puts("native-c-probe") < 0; }\n',
+                       encoding='ascii')
+    program.chmod(0o444)
+    machine = {'amd64': 'Advanced Micro Devices X86-64', 'arm64': 'AArch64'}[arch]
+    script = PROBE + f"""
+/usr/bin/gcc -O2 -Wall -Wextra -Werror /input/probe.c -o /work/probe
+[ "$(/usr/bin/readelf -h /work/probe | awk -F: '/Machine:/ {{sub(/^[ ]+/, "", $2); print $2}}')" = '{machine}' ]
+[ "$(/work/probe)" = native-c-probe ]
+printf 'native-binary-sha256=%s\\n' "$(sha256sum /work/probe | cut -d' ' -f1)"
+""" + NATIVE_ROOT['INVENTORY']
+    name = 'podcairn-workspace-' + secrets.token_hex(12)
+    cid = None
+    try:
+        cid = runtime.docker(*probe_args(image, arch, name, source, script)).decode().strip()
+        require(ID.fullmatch(cid), 'invalid prepared-root probe ID')
+        inspect_probe(runtime.inspect('container', cid), image, source, check_apparmor=False, script=script)
+        output = runtime.docker('start', '--attach', cid, timeout=60, limit=4*MIB)
+        final = runtime.inspect('container', cid)
+        inspect_probe(final, image, source, script=script)
+        state = final['State']
+        require(state['Status'] == 'exited' and state['ExitCode'] == 0 and not state['OOMKilled'] and
+                not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
+                {p.name for p in source.iterdir()} == {'marker', 'probe.c'}, 'prepared-root controls failed')
+        result = re.match(rb'normal-workspace-controls-ok\nnative-binary-sha256=([0-9a-f]{64})\n', output)
+        require(result and NATIVE_ROOT['inventory'](output, plan) == installation['inventory_sha256'],
+                'prepared-root inventory or compiler proof differs')
+        return {'architecture': arch, 'binary_sha256': result[1].decode(),
+                'inventory_sha256': installation['inventory_sha256'], 'behavior': 'passed'}
+    finally:
+        remove_probe(runtime, name, cid, image)
+
+
+def remove_probe(runtime, name, cid, image):
+    # A failed create may have left a container. Verify provenance before
+    # deleting it and distinguish a failed lookup from confirmed absence.
+    code, raw = runtime.command(['/usr/bin/docker', 'container', 'inspect', name], check=False)
+    if code == 0:
+        actual = decode(raw)[0]
+        require(actual['Image'] == image and actual['Config']['Labels'].get('org.podcairn.workspace') == 'synthetic' and
+                (not ID.fullmatch(cid or '') or actual['Id'] == cid), 'refuse cleanup of unrelated container')
+        runtime.docker('rm', '-f', actual['Id'])
+    require(not runtime.docker('container', 'ls', '-a', '--filter', 'name=^/'+name+'$',
+                               '--format', '{{.ID}}').strip(), 'workspace teardown failed')
+
+
 def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
     source = work / 'input'; source.mkdir(mode=0o755)
     marker = source / 'marker'; marker.write_bytes(b'synthetic-input\n'); marker.chmod(0o666)
@@ -1249,46 +1304,28 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
                 {p.name for p in source.iterdir()} == {'marker'}, 'synthetic control failure')
         receipt['effective_controls'] = True
         if plan_inputs is not None:
-            indexes, output, context, archive_output, system_output = plan_inputs
-            raw_status=read_base_status(runtime,cid)
-            native=runpy.run_path(str(HERE/'normal-native-inputs.py'))
-            plan_work=work/'native-plan'; plan_work.mkdir(mode=0o700)
-            plan, config, verified, spec=native['prepare'](indexes,raw_status,arch,context,plan_work,'build')
-            plan['base']=receipt['base']
-            # Acquire only the real transaction against the verified base.
-            mirror, acquisition=native['acquire_transaction'](plan,config,verified,spec,plan_work)
-            plan['acquisition']=acquisition
-            plan['verified_mirror']=archive_verified_mirror(mirror, archive_output)
-            data=canonical(plan)+b'\n'
-            require(len(data)<=4*MIB,'native input plan exceeds limit')
-            with output.open('xb') as f: f.write(data)
-            receipt['native_plan_sha256']=digest(data)
-            try:
-                installed=install_packages(runtime,arch,image,mirror,plan,spec,work,system_output)
-            except BaseException as error:
-                receipt['installation']={'kind':'ordinary-offline-signed-package-installation',
-                    'status':'failed','error_kind':type(error).__name__,'teardown':False,
-                    'candidate_execution':'not-run'}
-                raise
-            receipt['installation']={'kind':'ordinary-offline-signed-package-installation',
-                'status':'completed','package_count':installed['package_count'],
-                'inventory':installed['inventory'],
-                'inventory_sha256':installed['inventory_sha256'],
-                'base_tree':installed['base_tree'],'installed_tree':installed['installed_tree'],
-                'configured_controls':installed['configured_controls'],
-                'effective_controls':installed['effective_controls'],
-                'teardown':installed['teardown'],'candidate_execution':'not-run'}
+            indexes, output, context = plan_inputs
+            raw_status = read_base_status(runtime, cid)
+            native = runpy.run_path(str(HERE/'normal-native-inputs.py'))
+            plan_work = work/'native-plan'
+            plan_work.mkdir(mode=0o700)
+            plan, config, verified, spec = native['prepare'](indexes, raw_status, arch, context, plan_work, 'build')
+            plan['base'] = receipt['base']
+            mirror, plan['acquisition'] = native['acquire_transaction'](plan, config, verified, spec, plan_work)
+            data = canonical(plan) + b'\n'
+            require(len(data) <= 4*MIB, 'native input plan exceeds limit')
+            with output.open('xb') as f:
+                f.write(data)
+            receipt['native_plan_sha256'] = digest(data)
+            installation = {'status': 'failed', 'runtime_driver': receipt['runtime']['driver'],
+                            'snapshot_cleanup': False}
+            receipt['installation'] = installation
+            with NATIVE_ROOT['prepare'](runtime, arch, receipt['base'], mirror, plan, spec, INPUT['SUITES'],
+                                        work, installation, write_control=write_installer_control) as prepared:
+                installation['compiler_probe'] = probe_prepared(runtime, arch, prepared, work, plan, installation)
+            installation['status'] = 'completed'
     finally:
-        # A failed create may have left a container. Resolve only our fresh
-        # name and remove it only when its label and image match this probe.
-        code, raw = runtime.command(['/usr/bin/docker', 'container', 'inspect', name], check=False)
-        if code == 0:
-            actual = decode(raw)[0]
-            require(actual['Image'] == image and actual['Config']['Labels'].get('org.podcairn.workspace') == 'synthetic' and
-                    (cid is None or actual['Id'] == cid), 'refuse cleanup of unrelated container')
-            runtime.docker('rm', '-f', actual['Id'])
-        code, _ = runtime.command(['/usr/bin/docker', 'container', 'inspect', name], check=False)
-        require(code != 0 and not runtime.docker('container', 'ls', '-a', '--filter', 'name=^/'+name+'$', '--format', '{{.ID}}').strip(), 'synthetic workspace teardown failed')
+        remove_probe(runtime, name, cid, image)
         receipt['teardown'] = True
 
 
@@ -1297,16 +1334,10 @@ def main():
     p.add_argument('arch', choices=ARCHES); p.add_argument('revision'); p.add_argument('tree')
     p.add_argument('run_id'); p.add_argument('run_attempt'); p.add_argument('output', type=Path)
     p.add_argument('--indexes', type=Path); p.add_argument('--plan-output', type=Path)
-    p.add_argument('--mirror-output', type=Path); p.add_argument('--system-output', type=Path)
     a = p.parse_args()
-    require((a.indexes is None)==(a.plan_output is None)==(a.mirror_output is None)==(a.system_output is None),
-            'incomplete native plan context')
-    if a.plan_output is not None: require(not a.plan_output.exists(), 'native plan output already exists')
-    if a.mirror_output is not None: require(not a.mirror_output.exists(), 'native mirror output already exists')
-    if a.system_output is not None:
-        runner_temp=Path(os.environ['RUNNER_TEMP']).resolve()
-        require(a.system_output.is_absolute() and a.system_output.parent.resolve().is_relative_to(runner_temp) and
-                not a.system_output.exists(), 'invalid or existing installed system output')
+    require((a.indexes is None) == (a.plan_output is None), 'incomplete native plan context')
+    if a.plan_output is not None:
+        require(not a.plan_output.exists(), 'native plan output already exists')
     require(platform.system() == 'Linux' and platform.machine() == ARCHES[a.arch] and os.geteuid() != 0 and
             os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
             os.environ.get('RUNNER_OS') == 'Linux' and os.environ.get('RUNNER_ARCH') == {'amd64':'X64','arm64':'ARM64'}[a.arch] and
@@ -1332,7 +1363,7 @@ def main():
             try:
                 runtime.acquire(a.arch, tag, receipt)
                 context={k:getattr(a,k) for k in ('revision','tree','run_id','run_attempt')}
-                plan_inputs=None if a.indexes is None else (a.indexes,a.plan_output,context,a.mirror_output,a.system_output)
+                plan_inputs=None if a.indexes is None else (a.indexes, a.plan_output, context)
                 probe(runtime, a.arch, receipt['base']['config'], work, receipt, plan_inputs=plan_inputs)
             finally:
                 code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
@@ -1346,7 +1377,7 @@ def main():
         # Keep bounded failure class, not arbitrary paths, command arguments,
         # tokens or daemon output. This remains a refused qualification.
         receipt['status'] = 'failed'; receipt['error_kind'] = type(e).__name__
-        raise
+        raise SystemExit('Native workspace failed. See the bounded workspace receipt.') from None
     finally:
         with a.output.open('xb') as f:
             f.write(canonical(receipt) + b'\n')
