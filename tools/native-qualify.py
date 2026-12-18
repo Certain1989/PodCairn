@@ -67,27 +67,20 @@ def local_runtime(root, pins, arch, context, workspace):
     loaded = None
     try:
         runtime.docker('load', '--input', str(wrapper), timeout=120)
-        actual = runtime.inspect('image', tag)
-        loaded = actual.get('Id')
         wanted = R['image_config']({**context, 'version': version}, arch, layer)
-        # The classic store reports the config digest; the containerd image
-        # store reports its recorded manifest. Either way bind exact content.
-        require(W['DIGEST'].fullmatch(str(loaded)) and (loaded == image_id if store == 'classic' else store == 'containerd')
-                and actual['Architecture'] == arch and actual['Os'] == 'linux'
-                and actual['RootFS']['Layers'] == [layer['diff_id']]
-                and all(actual['Config'].get(key) == value for key, value in wanted['config'].items()),
-                'loaded scratch image differs from the verified native bytes')
+        # Bind platform, layers and the complete config under either image store;
+        # every later container and scan uses only the immutable bound ID.
+        try:
+            loaded = W['LOADED']['bind'](runtime.inspect('image', tag), image_id, wanted, arch, store)
+        except ValueError as error:
+            raise ValueError(f'loaded scratch image differs from the verified native bytes ({error})') from None
         result = runtime.docker('run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
                                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', loaded, '--version',
                                 timeout=25)
         require(result.decode('ascii').strip() == 'PodCairn ' + version, 'native application version smoke failed')
         yield runtime, tag, image_id, loaded, layer
     finally:
-        code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
-        if code == 0:
-            require(loaded is not None and runtime.inspect('image', tag)['Id'] == loaded,
-                    'refuse cleanup of unrelated native image')
-            runtime.docker('image', 'rm', tag)
+        W['remove_own_tag'](runtime, tag, loaded)
         require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(),
                 'native smoke image cleanup failed')
 

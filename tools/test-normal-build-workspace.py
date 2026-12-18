@@ -166,8 +166,7 @@ class Workspace(unittest.TestCase):
                 root = Path(temp); expected, c, raw, _ = fixture(root/'input', arch)
                 report = W['base_load_archive'](root/'input', expected, arch, TAG, root/'load.tar')
                 self.assertEqual(report, {'manifest': expected, 'config': D(c), 'diff_ids': [D(raw)], 'expanded_bytes': len(raw),
-                                          'runtime_config': {'Env': ['PATH=/usr/bin:/bin'], 'Cmd': ['bash'], 'Entrypoint': None,
-                                                             'User': None, 'WorkingDir': None}})
+                                          'runtime_config': {'Env': ['PATH=/usr/bin:/bin'], 'Cmd': ['bash']}})
                 with tarfile.open(root/'load.tar') as tar:
                     self.assertEqual(set(tar.getnames()), {'manifest.json', D(c)[7:]+'.json', 'layer-0.tar'})
                     self.assertEqual(tar.extractfile('layer-0.tar').read(), raw)
@@ -527,11 +526,12 @@ class ImageStore(unittest.TestCase):
 
     def test_store_classification(self):
         store = W['image_store']
-        self.assertEqual(store({'DriverStatus': [['driver-type', 'io.containerd.snapshotter.v1']]}), 'containerd')
-        self.assertEqual(store({'DriverStatus': [['Backing Filesystem', 'extfs']]}), 'classic')
-        self.assertEqual(store({}), 'classic')
-        with self.assertRaises(ValueError):
-            store({'DriverStatus': 'driver-type'})
+        self.assertEqual(store({'Driver': 'overlayfs',
+                                'DriverStatus': [['driver-type', 'io.containerd.snapshotter.v1']]}), 'containerd')
+        self.assertEqual(store({'Driver': 'overlay2', 'DriverStatus': [['Backing Filesystem', 'extfs']]}), 'classic')
+        for info in ({}, {'Driver': 'overlay2', 'DriverStatus': 'driver-type'}, {'Driver': 'btrfs'}):
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                store(info)
 
     def test_classic_store_binds_config_digest(self):
         verify = W['loaded_base_identity']
@@ -552,5 +552,14 @@ class ImageStore(unittest.TestCase):
                 verify(variant, self.RECEIPT, 'amd64', 'containerd')
         with self.assertRaises(ValueError):
             verify(manifest, self.RECEIPT, 'amd64', 'unknown')
+
+    def test_unset_base_fields_cannot_be_injected(self):
+        verify = W['loaded_base_identity']
+        for store, image in (('classic', self.IMAGE), ('containerd', dict(self.IMAGE, Id='sha256:' + 'c' * 64))):
+            for key, value in (('User', 'root'), ('Entrypoint', ['/bin/sh']), ('Healthcheck', {'Test': ['CMD']}),
+                               ('Volumes', {'/v': {}})):
+                with self.subTest(store=store, key=key), self.assertRaises(ValueError) as caught:
+                    verify(dict(image, Config=dict(image['Config'], **{key: value})), self.RECEIPT, 'amd64', store)
+                self.assertEqual(W['refusal_reason'](caught.exception), 'loaded base config differs: ' + key)
 
 if __name__ == '__main__': unittest.main()

@@ -13,7 +13,7 @@ chmod 0555 "$tmp/sandbox-test" "$tmp/descriptor-test"
 run_fixture() {
   local fixture=$1 harness=$2 expected=$3 before status=0 after
   before=$(sha256sum "$fixture")
-  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "type=bind,src=$harness,dst=/native-test,readonly" \
     --entrypoint /native-test "$image" /fixture || status=$?

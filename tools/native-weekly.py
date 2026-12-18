@@ -96,6 +96,8 @@ def compare_vendor(old, current, previous, revision, now):
 def scan_platform(work, image, index, revision, arch, runtime, scanner, database, expected):
     inspect = runpy.run_path(str(HERE/'inspect-oci.py'))['inspect']
     tag = 'podcairn:qualification-'+secrets.token_hex(4)
+    code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
+    require(code != 0, 'unexpected existing weekly scan tag')
     wrapper = work/f'{arch}-load.tar'
     inspect(image, index, revision, HERE.parent, arch=arch, output=wrapper,
             origin='https://github.com/'+Q['REPO'], load_tag=tag)
@@ -116,24 +118,20 @@ def scan_platform(work, image, index, revision, arch, runtime, scanner, database
     with tarfile.open(wrapper) as envelope, envelope.extractfile('layer-0.tar') as layer:
         diff_id = 'sha256:' + hashlib.file_digest(layer, 'sha256').hexdigest()
     store = W['image_store'](W['decode'](runtime.docker('info', '--format', '{{json .}}')))
+    config_digest, config = W['LOADED']['archive_config'](wrapper)
+    require(config_digest == expected['runtime_config'] and config.get('rootfs', {}).get('diff_ids') == [diff_id],
+            'weekly image scan config differs')
     loaded = None
     try:
         runtime.docker('load', '--input', str(wrapper), timeout=120)
-        image = runtime.inspect('image', tag)
-        loaded = image.get('Id')
-        # The containerd image store reports its recorded manifest, not the
-        # config digest; then bind the exact single layer and platform.
-        require(W['DIGEST'].fullmatch(str(loaded)) and image.get('Os') == 'linux' and
-                image.get('RootFS', {}).get('Layers') == [diff_id] and
-                (loaded == expected['runtime_config'] if store == 'classic' else store == 'containerd'),
-                'weekly image scan config differs')
+        try:
+            loaded = W['LOADED']['bind'](runtime.inspect('image', tag), config_digest, config, arch, store)
+        except ValueError:
+            raise ValueError('weekly image scan config differs') from None
         subprocess.run(['bash', 'tools/native-trivy.sh', 'amd64', tag, loaded, str(binary),
                         str(work/f'{arch}-scan')], env=env, check=True, timeout=720)
     finally:
-        code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
-        if code == 0:
-            require(loaded is not None and runtime.inspect('image', tag)['Id'] == loaded, 'refuse cleanup of unrelated image')
-            runtime.docker('image', 'rm', tag)
+        W['remove_own_tag'](runtime, tag, loaded)
 
 
 def refresh(revision, work, current_source, current_vendor, scanner):

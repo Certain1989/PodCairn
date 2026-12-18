@@ -33,6 +33,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 INPUT = runpy.run_path(str(HERE / 'debian-inputs.py'))
+LOADED = runpy.run_path(str(HERE / 'loaded-image.py'))
 NATIVE_ROOT = runpy.run_path(str(HERE / 'native-build-root.py'))
 require = INPUT['require']
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
@@ -119,34 +120,39 @@ def base_config(raw, arch, layers):
 
 
 def base_runtime_config(raw):
-    """Fields the daemon reports for a loaded image, from the verified config."""
-    config = decode(raw)['config']
-    return {key: config.get(key) for key in ('Env', 'Cmd', 'Entrypoint', 'User', 'WorkingDir')}
+    """The complete execution config from the verified base config."""
+    return dict(decode(raw).get('config') or {})
 
 
-def image_store(info):
-    """Classify the daemon image store; containerd stores report manifest IDs."""
-    status = info.get('DriverStatus') or []
-    require(type(status) is list and all(type(row) is list and len(row) == 2 for row in status),
-            'invalid storage driver status')
-    return 'containerd' if ['driver-type', 'io.containerd.snapshotter.v1'] in status else 'classic'
+image_store = LOADED['image_store']
 
 
 def loaded_base_identity(image, receipt, arch, store):
-    """Verify a loaded base by its verified content, whichever store holds it.
+    """Verify a loaded base by its verified content, whichever store holds it."""
+    config = {'os': 'linux', 'architecture': arch, 'rootfs': {'diff_ids': receipt['diff_ids']},
+              'config': receipt['runtime_config']}
+    try:
+        return LOADED['bind'](image, receipt['config'], config, arch, store)
+    except ValueError:
+        differ = LOADED['config_differences'](image.get('Config') or {}, receipt['runtime_config'])
+        if differ:
+            raise ValueError('loaded base config differs: ' + ','.join(differ)) from None
+        raise ValueError('loaded base differs from verified image') from None
 
-    The classic store identifies an image by its config digest. The containerd
-    image store (the Docker 29 default) reports the digest of the manifest it
-    records instead, so bind the exact DiffIDs, platform and runtime config.
+
+def remove_own_tag(runtime, tag, bound):
+    """Remove a random tag this run checked absent before loading.
+
+    Only that name is dropped. If the tag no longer names the bound image, the
+    content stays with any other names and parents (no pruning). Returns
+    whether the tag named the bound image, or None if the tag is absent.
     """
-    config = image.get('Config') or {}
-    require(DIGEST.fullmatch(str(image.get('Id'))) and image.get('Os') == 'linux' and
-            image.get('Architecture') == arch and image.get('RootFS', {}).get('Layers') == receipt['diff_ids'] and
-            all(config.get(key) == value for key, value in receipt['runtime_config'].items()
-                if value not in (None, '', [])) and
-            (image['Id'] == receipt['config'] if store == 'classic' else store == 'containerd'),
-            'loaded base differs from verified image')
-    return image['Id']
+    code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
+    if code != 0:
+        return None
+    verified = bound is not None and decode(raw)[0].get('Id') == bound
+    runtime.docker('image', 'rm', *(() if verified else ('--no-prune',)), tag)
+    return verified
 
 
 def tar_add(tar, name, data):
@@ -454,9 +460,8 @@ class LocalRuntime:
         receipt['transport_version'] = version.decode().strip()
         observed['base'] = receipt  # retain identity before load, including failure
         self.docker('load', '--input', str(archive), timeout=120)
-        image = self.inspect('image', tag)
-        receipt['loaded'] = image.get('Id')  # our own random tag; permits cleanup on refusal
-        receipt['image'] = loaded_base_identity(image, receipt, arch, observed['runtime']['image_store'])
+        receipt['image'] = loaded_base_identity(self.inspect('image', tag), receipt, arch,
+                                                observed['runtime']['image_store'])
         return receipt
 
 
@@ -1512,10 +1517,9 @@ def main():
                 plan_inputs=None if a.indexes is None else (a.indexes, a.plan_output, context)
                 probe(runtime, a.arch, receipt['base']['image'], work, receipt, plan_inputs=plan_inputs, build=build)
             finally:
-                code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
-                if code == 0:
-                    require('base' in receipt and decode(raw)[0]['Id'] == receipt['base'].get('loaded'), 'refuse cleanup of unrelated image')
-                    runtime.docker('image', 'rm', tag)
+                verified = remove_own_tag(runtime, tag, receipt.get('base', {}).get('image'))
+                if verified is not None:
+                    receipt['image_cleanup_verified'] = verified
                 require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(), 'workspace image tag cleanup failed')
                 receipt['image_cleanup'] = True
         receipt['status'] = 'observed'
