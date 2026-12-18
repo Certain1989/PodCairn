@@ -292,9 +292,13 @@ class Workspace(unittest.TestCase):
                (b'workspace-phase-apt-update\nsystemctl warning\nworkspace-phase-apt-install\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
                 'package-script-or-configuration-failed'),
                (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): post-installation script subprocess returned error exit status 1\nsetcap: failed to set capabilities: Operation not permitted\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=postinst,operation-not-permitted,capability-operation,execution-restriction'),
+                'package-script-or-configuration-failed;signals=postinst,operation-not-permitted,capability-operation'),
                (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): pre-installation script subprocess returned error exit status 1\nchown: changing ownership: Operation not permitted\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=preinst,operation-not-permitted,execution-restriction,ownership-operation'),
+                'package-script-or-configuration-failed;signals=preinst,operation-not-permitted,ownership-operation'),
+               (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): pre-installation script subprocess returned error exit status 1\nPermission denied /tmp/synthetic\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
+                'package-script-or-configuration-failed;signals=preinst,permission-denied,temporary-path-reference'),
+               (b'workspace-phase-apt-install\nCannot execute /tmp/synthetic: Permission denied\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
+                'package-script-or-configuration-failed;signals=permission-denied,execution-restriction,temporary-path-reference'),
                (b'Errors were encountered while processing: synthetic','package-script-or-configuration-failed'),
                (b'E: Internal error, No file name for synthetic:amd64','package-archive-selection-failed'),
                (b'E: Packages were downgraded and -y was used without --allow-downgrades.','package-downgrade-rejected'),
@@ -362,9 +366,7 @@ class Workspace(unittest.TestCase):
         self.assertIn('NoNewPrivs',command)
         self.assertIn('CapBnd',command)
         self.assertIn("path=/usr",command)
-        self.assertIn('chmod 1777 /var/tmp',command)
-        self.assertIn('export TMPDIR=/var/tmp',command)
-        self.assertIn('/var/tmp/*',command)
+        self.assertNotIn('TMPDIR=/var/tmp',command)
         self.assertIn('rw,exec,nosuid,nodev',W['INSTALL_TMPFS']['/usr'])
         self.assertIn('noexec',W['INSTALL_TMPFS']['/tmp'])
         self.assertNotIn('noexec',W['INSTALL_TMPFS']['/var'])

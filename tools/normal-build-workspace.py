@@ -474,12 +474,6 @@ def installer_script(arch, packages, imports):
         "awk -v path=/usr '$5==path && $6 ~ /(^|,)rw(,|$)/ && $6 !~ /(^|,)noexec(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
-        # Keep the system /tmp mount noexec. Debian maintainer scripts use
-        # TMPDIR for temporary executables; the private bounded /var tmpfs is
-        # writable and exec-capable while remaining nosuid,nodev.
-        'mkdir -p /var/tmp',
-        'chmod 1777 /var/tmp',
-        'export TMPDIR=/var/tmp',
         "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
         "printf '%s\\n' workspace-phase-apt-install",
@@ -489,7 +483,7 @@ def installer_script(arch, packages, imports):
         '/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
-        'rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /var/tmp/.[!.]* /var/tmp/..?*',
+        'rm -rf /var/lib/apt/lists/* /tmp/*',
         'test -z "$(dpkg --print-foreign-architectures)"',
         "printf '%s\\n' workspace-phase-inventory",
         "printf '%s\\n' package-inventory-begin",
@@ -569,9 +563,11 @@ def installer_error_class(output):
         # APT's final error line often gives only dpkg's exit status. Inspect
         # the failed install phase for a small fixed vocabulary of script and
         # environment indicators; never copy package names, paths, or output.
-        install_text='\n'.join(lines).lower()
-        if 'workspace-phase-apt-install' in install_text:
-            install_text=install_text.rsplit('workspace-phase-apt-install',1)[1]
+        install_lines=lines
+        if 'workspace-phase-apt-install' in install_lines:
+            install_lines=install_lines[install_lines.index('workspace-phase-apt-install')+1:]
+        install_text='\n'.join(line for line in install_lines
+                               if not line.lower().startswith(('e:', 'err:', 'error:'))).lower()
         signals=[]
         for label, terms in (
                 ('preinst', ('pre-installation script', 'preinst')),
@@ -584,7 +580,11 @@ def installer_error_class(output):
                 ('permission-denied', ('permission denied', 'access denied')),
                 ('operation-not-permitted', ('operation not permitted',)),
                 ('capability-operation', ('setcap', 'cap_set_file', 'capability operation')),
-                ('execution-restriction', ('permission denied', 'operation not permitted', 'exec format error')),
+                ('execution-restriction', ('cannot execute', "can't execute", 'not executable', 'exec format error', 'noexec')),
+                ('temporary-path-reference', ('/tmp/', '/var/tmp/')),
+                ('system-path-reference', ('/usr/', '/etc/')),
+                ('state-path-reference', ('/var/', '/run/')),
+                ('kernel-path-reference', ('/proc/', '/sys/')),
                 ('network', ('network is unreachable', 'could not resolve', 'failed to connect', 'connection timed out')),
                 ('filesystem-resource', ('no space left on device', 'read-only file system', 'input/output error')),
                 ('resource', ('cannot allocate memory', 'resource temporarily unavailable', 'fork: resource')),
