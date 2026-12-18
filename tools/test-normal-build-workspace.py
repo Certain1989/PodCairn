@@ -238,6 +238,12 @@ class Workspace(unittest.TestCase):
     def test_workspace_bootstrap_build_uses_repository_root(self):
         self.assertEqual(W['ROOT'], Path(__file__).resolve().parents[1])
 
+    def test_bootstrap_failure_class_is_allowlisted(self):
+        classify=W['bootstrap_failure_class']
+        self.assertEqual(classify(b'unsafe pinned base link\n'),'unsafe pinned base link')
+        self.assertEqual(classify(b'/private/path denied\n'),'unclassified')
+        with self.assertRaises(ValueError): classify(b'x'*4097)
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 

@@ -548,6 +548,29 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
             'unexpected package installation mounts or limits')
 
 
+BOOTSTRAP_ERRORS = frozenset((
+    'invalid workspace bootstrap invocation', 'cannot prepare bounded package filesystem',
+    'cannot open pinned base archive', 'invalid pinned base archive', 'invalid pinned base archive root',
+    'unsafe pinned base archive path', 'pinned base archive exceeds limit',
+    'pinned base archive has a non-directory parent', 'invalid pinned base metadata',
+    'cannot create bounded package directory', 'cannot prepare bounded package directory',
+    'cannot write bounded package file', 'incomplete pinned base file', 'unsafe pinned base link',
+    'cannot create pinned base link', 'cannot preserve pinned base link owner',
+    'unsafe pinned base hardlink', 'unsupported pinned base archive entry',
+    'cannot close pinned base archive', 'cannot restore pinned base hardlink',
+    'cannot preserve pinned base directory owner', 'cannot preserve pinned base directory mode',
+    'cannot prepare bounded temporary filesystem', 'cannot publish bounded workspace readiness',
+    'cannot start bounded workspace',
+))
+
+
+def bootstrap_failure_class(output):
+    require(type(output) is bytes and len(output) <= 4096, 'invalid bootstrap diagnostic')
+    lines = output.decode('utf-8', errors='replace').splitlines()
+    matches = [line for line in lines if line in BOOTSTRAP_ERRORS]
+    return matches[-1] if matches else 'unclassified'
+
+
 def build_workspace_bootstrap(work, arch):
     go = shutil.which('go')
     cache = work/'bootstrap-cache'; modules = work/'bootstrap-modules'; home = work/'bootstrap-home'
@@ -717,8 +740,12 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         running=runtime.inspect('container',cid)
         inspect_installer(running,image,mirror,control,base,bootstrap,arch,check_apparmor=True)
         state=running['State']
-        require(state.get('Status')=='running' and not state.get('OOMKilled') and not state.get('Error'),
-                'bounded package workspace did not start')
+        if state.get('Status')!='running' or state.get('OOMKilled') or state.get('Error'):
+            logs=runtime.docker('logs',cid,check=False,timeout=10,limit=4096)
+            status=state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
+            code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
+            detail=bootstrap_failure_class(logs)
+            require(False,f'bounded package workspace did not start (status={status},exit={code},oom={state.get("OOMKilled") is True},bootstrap={detail})')
         ready=work/'bootstrap-ready'; ready.unlink(missing_ok=True)
         deadline=time.monotonic()+120
         while time.monotonic()<deadline:
