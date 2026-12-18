@@ -474,6 +474,12 @@ def installer_script(arch, packages, imports):
         "awk -v path=/usr '$5==path && $6 ~ /(^|,)rw(,|$)/ && $6 !~ /(^|,)noexec(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
+        # Keep the system /tmp mount noexec. Debian maintainer scripts use
+        # TMPDIR for temporary executables; the private bounded /var tmpfs is
+        # writable and exec-capable while remaining nosuid,nodev.
+        'mkdir -p /var/tmp',
+        'chmod 1777 /var/tmp',
+        'export TMPDIR=/var/tmp',
         "printf '%s\\n' workspace-phase-apt-update",
         '/usr/bin/apt-get -qq update',
         "printf '%s\\n' workspace-phase-apt-install",
@@ -483,7 +489,7 @@ def installer_script(arch, packages, imports):
         '/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install ' + ' '.join(debs),
         "printf '%s\\n' workspace-phase-apt-clean",
         '/usr/bin/apt-get -qq clean',
-        'rm -rf /var/lib/apt/lists/* /tmp/*',
+        'rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /var/tmp/.[!.]* /var/tmp/..?*',
         'test -z "$(dpkg --print-foreign-architectures)"',
         "printf '%s\\n' workspace-phase-inventory",
         "printf '%s\\n' package-inventory-begin",
