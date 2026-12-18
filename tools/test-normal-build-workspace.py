@@ -53,7 +53,7 @@ def inspect_fixture(source):
 
 def installer_fixture(mirror, control, base, bootstrap):
     return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
-            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['wait'],
+            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['wait'], 'WorkingDir': '/',
             'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
                     'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
             'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,
@@ -330,6 +330,7 @@ class Workspace(unittest.TestCase):
                                      root/'mirror',control,base,bootstrap,{'packages':packages},imports)
             self.assertIn('--network',args); self.assertIn('none',args)
             self.assertIn('--read-only',args); self.assertNotIn('--storage-opt',args)
+            self.assertEqual(args[args.index('--workdir')+1], '/')
             self.assertEqual(W['INSTALL_TMPFS_BYTES'], sum(int(re.search(r'size=(\d+)m',x).group(1))*MIB
                                                             for x in W['INSTALL_TMPFS'].values()))
             self.assertLessEqual(W['INSTALL_TMPFS_BYTES'],3*1024*MIB)

@@ -525,7 +525,7 @@ def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap
              '--log-driver', 'json-file', '--log-opt', 'max-size=4k', '--log-opt', 'max-file=1',
              '--ulimit', 'fsize=1073741824:1073741824', '--ulimit', 'core=0:0', '--ulimit', 'nofile=256:256',
              *[x for path, flags in INSTALL_TMPFS.items() for x in ('--tmpfs', path + ':' + flags)],
-             '--workdir', '/input/control',
+             '--workdir', '/',
              '--env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', '--env', 'LC_ALL=C', '--env', 'HOME=/root',
              '--env', 'DEBIAN_FRONTEND=noninteractive', '--env', 'APT_CONFIG=/input/control/apt.conf',
              '--mount', f'type=bind,src={mirror_dir},dst=/input/mirror,readonly',
@@ -573,6 +573,7 @@ def inspect_installer(value, image, mirror, control, base, bootstrap, arch, *, c
         'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
         'identity': c.get('User') == '0:0' and c.get('Entrypoint') == ['/input/bootstrap'] and
                     c.get('Cmd') == ['wait'],
+        'working-directory': c.get('WorkingDir') == '/',
         'isolation': h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and
                      h.get('ReadonlyRootfs') is True and h.get('Privileged') is False and
                      h.get('SecurityOpt') in (['no-new-privileges'], ['no-new-privileges:true']),
