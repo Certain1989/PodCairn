@@ -292,8 +292,13 @@ class Workspace(unittest.TestCase):
                (b'E: Packages were downgraded and -y was used without --allow-downgrades.','package-downgrade-rejected'),
                (b'E: Packages need to be removed but removal is disabled.','package-removal-required'),
                (b'E: Unable to correct problems, you have held broken packages.','package-configuration-failed'),
+               (b'E: Error, pkgProblemResolver::Resolve generated breaks', 'package-solver-conflict'),
+               (b'E: Some packages could not be installed', 'package-configuration-failed'),
+               (b'E: Dependency constraints could not install fixture', 'package-configuration-failed'),
                (b'E: Package fixture but it is not installable','package-dependency-unavailable'),
                (b"E: Version 'synthetic' for 'fixture' was not found",'package-version-unavailable'),
+               (b'E: Cannot process archive /private/runner/path while staging fixture',
+                'package-manager-rejected;signals=archive'),
                (b'ordinary apt output','no-error-signal'))
         for output,expected in cases:
             with self.subTest(expected=expected):

@@ -567,11 +567,39 @@ def installer_error_class(output):
         return 'package-removal-required'
     if 'held broken packages' in text:
         return 'package-solver-conflict'
+    if 'pkgproblemresolver' in text or 'generated breaks' in text or 'conflicts with' in text:
+        return 'package-solver-conflict'
+    if any(term in text for term in ('some packages could not be installed',
+                                    'unable to satisfy dependencies', 'could not satisfy dependencies',
+                                    'packages have unmet dependencies')):
+        return 'package-configuration-failed'
     if 'but it is not installable' in text or 'but it is not going to be installed' in text:
         return 'package-dependency-unavailable'
+    if 'depend' in text and any(term in text for term in ('unmet', 'broken', 'cannot be installed',
+                                                          'could not install', 'unable to install')):
+        return 'package-configuration-failed'
     if 'version' in text and 'was not found' in text:
         return 'package-version-unavailable'
     if any(line.startswith(('e:','err:','error:')) for line in text.splitlines()):
+        # Preserve only a fixed vocabulary of diagnostic signals when a new
+        # APT rejection has no exact class yet. This is intentionally lossy:
+        # package names, versions, URLs and runner paths never enter receipts.
+        signals = []
+        for label, terms in (
+                ('dependency', ('depend', 'unmet', 'broken', 'held')),
+                ('archive', ('archive', 'file')),
+                ('conflict', ('conflict', 'overwrit')),
+                ('download', ('download', 'fetch', 'connect')),
+                ('lock', ('lock',)),
+                ('permission', ('permission', 'denied')),
+                ('policy', ('remove', 'downgrad', 'allow')),
+                ('resource', ('space', 'memory', 'resource')),
+                ('script', ('dpkg', 'script', 'configure')),
+                ('version', ('version', 'candidate'))):
+            if any(term in text for term in terms):
+                signals.append(label)
+        if signals:
+            return 'package-manager-rejected;signals=' + ','.join(signals)
         return 'package-manager-rejected'
     return 'no-error-signal'
 
