@@ -296,7 +296,8 @@ class Admission(unittest.TestCase):
         self.assertIn("runtime-host-inputs.py", qualification)
         workspace = workflow.split("  native-provisioning-proof:\n", 1)[1]
         workspace = workspace.split("  qualification:\n", 1)[0]
-        self.assertIn("ARCH: amd64", workspace)
+        self.assertIn("runs-on: ubuntu-24.04-arm", workspace)
+        self.assertIn("ARCH: arm64", workspace)
         self.assertIn("github.event.pull_request.draft", workspace)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workspace)
         self.assertIn('--indexes "$RUNNER_TEMP/normal-indexes"', workspace)
