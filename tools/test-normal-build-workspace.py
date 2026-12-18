@@ -64,6 +64,17 @@ def installer_fixture(mirror, control, command):
 
 
 class Workspace(unittest.TestCase):
+    def test_runtime_failure_classifier_reports_only_allowlisted_categories(self):
+        classify = W['runtime_failure_category']
+        docker = ['/usr/bin/docker', 'create', '--storage-opt', 'size=3G']
+        self.assertEqual(classify(docker, b'Error response: storage-opt is not supported'),
+                         'storage-limit-unsupported')
+        self.assertEqual(classify(docker, b'Error response for /private/runner/path: denied'),
+                         'unclassified')
+        self.assertEqual(classify(['/usr/bin/docker', 'start'], b'storage-opt unsupported'),
+                         'unclassified')
+        self.assertNotIn(b'/private/runner/path', classify(docker, b'/private/runner/path denied').encode())
+
     def test_host_runtime_requires_enforced_security_facilities(self):
         valid = ['name=seccomp,profile=builtin', 'name=apparmor', 'name=cgroupns']
         self.assertEqual(W['host_security_options'](valid), valid)

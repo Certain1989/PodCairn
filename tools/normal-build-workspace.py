@@ -188,6 +188,23 @@ def host_security_options(value):
     return value
 
 
+def runtime_failure_category(args, stderr):
+    # Daemon errors can contain host paths, mount sources, or other private
+    # runner details. Match only a few known incompatibility shapes and never
+    # return any portion of the daemon message.
+    operation = args[1] if len(args) > 1 and args[0].endswith('/docker') else ''
+    message = stderr.decode('utf-8', errors='replace').lower()
+    if operation == 'create':
+        if ('storage-opt' in message or 'storage option' in message or
+                'storage size' in message) and any(word in message for word in ('unsupported', 'not supported', 'not available')):
+            return 'storage-limit-unsupported'
+        if ('mount' in message or 'bind source' in message) and any(word in message for word in ('invalid', 'not found', 'permission denied')):
+            return 'mount-configuration-rejected'
+        if any(word in message for word in ('pids-limit', 'memory-swap', 'cpus', 'ulimit')) and 'unsupported' in message:
+            return 'resource-limit-unsupported'
+    return 'unclassified'
+
+
 class LocalRuntime:
     def __init__(self, work):
         # Do not forward the Actions environment, Docker contexts, registry
@@ -209,7 +226,9 @@ class LocalRuntime:
                                     timeout=timeout, preexec_fn=bounds)
             require(out.tell() < limit and err.tell() < limit, 'runtime command output exceeded bound')
             if check:
-                require(result.returncode == 0, 'local runtime operation failed: ' + args[0].rsplit('/', 1)[-1] + ' ' + args[1])
+                err.seek(0)
+                category = runtime_failure_category(args, err.read())
+                require(result.returncode == 0, 'local runtime operation failed: ' + args[0].rsplit('/', 1)[-1] + ' ' + args[1] + ' (' + category + ')')
             out.seek(0)
             return result.returncode, out.read()
 
