@@ -178,7 +178,39 @@ def verify_linked(arch, revision, build, native_receipt, runtime_file, tracker_d
              'debian_advisory_scope': digest_record(report['components']), 'ffmpeg': ffmpeg,
              'sbom': native_sbom(arch, decoder_sha, source_sha, linked, R['OCI']['decode'](closure))}
     H['write_receipt'](output, value)
+    if reviewed['unresolved'] or ffmpeg['unresolved']:
+        review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg['unresolved'])
     require(reviewed['unresolved'] == 0 and not ffmpeg['unresolved'], 'unresolved shipped native advisories')
+
+
+# Archive members whose absence the recorded linked reviews rely on.
+REVIEW_MEMBERS = ('libstdc++', 'libsupc++', '(glob.o)', '(glob64.o)', '(regex.o)', '(catgets.o)',
+                  '(open_catalog.o)', '(res-noaaaa.o)', 'CP1255', 'CP1258')
+
+
+def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved):
+    """Print public review evidence for exact re-review; never resolves anything.
+
+    Values are digests of public build outputs, public advisory identifiers and
+    presence of named archive members in the exact link map.
+    """
+    link_map = (source/'ffmpeg-link.map').read_text(encoding='utf-8', errors='replace')
+    groups = [{'source': component['source'], 'version': component['version'], 'id': issue['id'],
+               'vendor': issue, 'findings': []} for component in report['components']
+              for issue in component['issues'] if issue['status'] == 'unresolved']
+    disputes = {group['id']: DEBIAN['dispute_group_digest'](group) for group in groups
+                if (group['source'], group['version']) == ('glibc', DEBIAN['GLIBC_DISPUTE_VERSION'])
+                and group['id'] in DEBIAN['GLIBC_DISPUTES']}
+    print('native-review-diagnostic ' + DEBIAN['json'].dumps({
+        'architecture': arch, 'linked_evidence': reviewed['evidence'],
+        'reviewed_identity_matches': reviewed['reviewed_identity_matches'],
+        'glibc_linked_identity': DEBIAN['linked_dispute_identity'](reviewed['evidence'], runtime['inventory'], REPO),
+        'glibc_linked_groups': disputes,
+        'unresolved': sorted(f"{row['source']}={row['version']}:{row['id']}" for row in reviewed['issues']
+                             if row['status'] == 'unresolved'),
+        'ffmpeg_unresolved': ffmpeg_unresolved,
+        'link_map_members_present': {name: name in link_map for name in REVIEW_MEMBERS}},
+        sort_keys=True), flush=True)
 
 
 def digest_record(value):

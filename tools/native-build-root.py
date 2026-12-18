@@ -207,16 +207,33 @@ def storage_devices(runtime, driver):
     return devices
 
 
+TELEMETRY_MISSES = 3
+
+
 def sample_storage(runtime, cid, devices, stats, *, initial=False):
     try:
-        layer_text = runtime.docker('container', 'inspect', '--size', '--format', '{{.SizeRw}}',
-                                    cid, timeout=8).decode().strip()
-        require(re.fullmatch(r'[0-9]{1,15}', layer_text), 'missing writable-layer size')
         free = {name: shutil.disk_usage(path).free for name, path in devices.items()}
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except OSError:
         stats['failure'] = 'telemetry-unavailable'
         raise ValueError('unavailable provisioning storage telemetry') from None
-    record_sample(stats, int(layer_text), free, initial=initial)
+    try:
+        # Size accounting can be slow under the containerd image store. Device
+        # reserves are still enforced on every sample; tolerate only a short run
+        # of missed writable-layer measurements, never the initial one.
+        layer_text = runtime.docker('container', 'inspect', '--size', '--format', '{{.SizeRw}}',
+                                    cid, timeout=20).decode().strip()
+        require(re.fullmatch(r'[0-9]{1,15}', layer_text), 'missing writable-layer size')
+        layer = int(layer_text)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        stats['telemetry_misses'] = stats.get('telemetry_misses', 0) + 1
+        stats['consecutive_misses'] = stats.get('consecutive_misses', 0) + 1
+        if initial or stats['consecutive_misses'] >= TELEMETRY_MISSES:
+            stats['failure'] = 'telemetry-unavailable'
+            raise ValueError('unavailable provisioning storage telemetry') from None
+        layer = stats['last']['layer_bytes']
+    else:
+        stats['consecutive_misses'] = 0
+    record_sample(stats, layer, free, initial=initial)
 
 
 def public_failure(output, plan):

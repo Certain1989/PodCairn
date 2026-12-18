@@ -275,7 +275,7 @@ jobs:
             test-release-ci test-release-preparation test-release-sources test-release-sbom \
             test-build-context test-publish-oci test-qualification-mode test-check-documentation \
             test-generate-media-fixtures test-race-shard test-maintenance test-go-vulndb \
-            test-trivy-report test-trivy-evidence; do
+            test-trivy-report test-trivy-evidence test-loaded-image; do
             python3 -B "tools/$script.py"
           done
           python3 -B tools/decoder/test-native-handoff.py
@@ -785,7 +785,8 @@ jobs:
           expected=$(awk '/^expected loaded config / {print $4}' "$RUNNER_TEMP/inspection.txt")
           docker load -i "$RUNNER_TEMP/platform.tar"
           docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podcairn:candidate
-          test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$expected"
+          python3 -B tools/loaded-image.py "$RUNNER_TEMP/platform.tar" podcairn:candidate "$ARCH" "$expected" \
+            > "$RUNNER_TEMP/loaded-reference"
           test "$(docker image inspect --format '{{.Architecture}}' podcairn:candidate)" = "$ARCH"
           test "$(docker image inspect --format '{{.Config.User}}' podcairn:candidate)" = nobody
           version=$(cat pkg/podcairn/VERSION)
@@ -1052,7 +1053,10 @@ jobs:
         run: |
           set -euo pipefail
           image=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
-          bash tools/native-trivy.sh "$ARCH" podcairn:candidate "$image" \
+          python3 -B tools/loaded-image.py "$RUNNER_TEMP/platform.tar" podcairn:candidate "$ARCH" "$image" \
+            > "$RUNNER_TEMP/scan-reference"
+          cmp "$RUNNER_TEMP/loaded-reference" "$RUNNER_TEMP/scan-reference"
+          bash tools/native-trivy.sh "$ARCH" podcairn:candidate "$(cat "$RUNNER_TEMP/scan-reference")" \
             "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/image-scan"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

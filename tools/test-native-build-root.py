@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Tests of ephemeral provisioning admission and public evidence."""
 import subprocess
+import tempfile
 from pathlib import Path
 import runpy
 import unittest
@@ -111,6 +112,46 @@ class Provisioning(unittest.TestCase):
         self.assertNotIn('--allow-unauthenticated', script)
         self.assertNotIn('--allow-downgrades', script)
 
+
+
+class Telemetry(unittest.TestCase):
+    class Runtime:
+        def __init__(self, results):
+            self.results = list(results)
+
+        def docker(self, *args, timeout=None):
+            value = self.results.pop(0)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+    def devices(self, temp):
+        return {'docker': Path(temp)}
+
+    def test_brief_layer_misses_are_tolerated_but_bounded(self):
+        sample = ROOT['sample_storage']
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            runtime = self.Runtime([b'10\n', subprocess.TimeoutExpired('docker', 20), b'20\n',
+                                    subprocess.TimeoutExpired('docker', 20), subprocess.TimeoutExpired('docker', 20),
+                                    subprocess.TimeoutExpired('docker', 20)])
+            with patch.object(ROOT['shutil'], 'disk_usage', return_value=type('U', (), {'free': 10**15})()):
+                sample(runtime, 'c', self.devices(temp), stats, initial=True)
+                sample(runtime, 'c', self.devices(temp), stats)
+                self.assertEqual(stats['last']['layer_bytes'], 10)
+                sample(runtime, 'c', self.devices(temp), stats)
+                self.assertEqual((stats['peak_layer_bytes'], stats['consecutive_misses']), (20, 0))
+                sample(runtime, 'c', self.devices(temp), stats)
+                sample(runtime, 'c', self.devices(temp), stats)
+                with self.assertRaisesRegex(ValueError, 'unavailable provisioning storage telemetry'):
+                    sample(runtime, 'c', self.devices(temp), stats)
+            self.assertEqual(stats['telemetry_misses'], 4)
+
+    def test_initial_layer_measurement_is_required(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = self.Runtime([subprocess.TimeoutExpired('docker', 20)])
+            with self.assertRaisesRegex(ValueError, 'unavailable provisioning storage telemetry'):
+                ROOT['sample_storage'](runtime, 'c', self.devices(temp), {}, initial=True)
 
 if __name__ == '__main__':
     unittest.main()
