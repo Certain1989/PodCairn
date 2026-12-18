@@ -368,7 +368,7 @@ class GlibcDisputes(unittest.TestCase):
         link = dict.fromkeys(('link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'), 'b'*64)
         review = {'format': 2, 'source': 'glibc', 'version': version,
                   'reviewed_at': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
-                  'advisories': {ident: {'record_sha256': security['canonical_digest'](record), 'reason': 'synthetic'}
+                  'advisories': {ident: {'record_sha256': security['advisory_fingerprint'](record), 'reason': 'synthetic'}
                                  for ident, record in tracker['glibc'].items()}, 'architectures': {}}
         for arch in ('amd64', 'arm64'):
             review['architectures'][arch] = {scope: {'identity': dict(identity if scope != 'linked' else link),
@@ -385,6 +385,13 @@ class GlibcDisputes(unittest.TestCase):
             self.assertEqual(evaluate(review, actual, groups, tracker, arch, role), [])
         changed = copy.deepcopy(tracker)
         changed['glibc']['CVE-2019-1010022']['description'] = 'changed'
+        self.assertEqual(len(evaluate(review, identity, groups, changed, 'amd64', 'native')), 2)
+        # Other releases' repository versions move independently of this one.
+        changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2019-1010022']['releases']['sid'] = {'status': 'open', 'repositories': {'sid': '9.99-1'}}
+        changed['glibc']['CVE-2019-1010022']['releases'][security['SUITE']]['repositories'] = {'trixie': 'other'}
+        self.assertEqual(len(evaluate(review, identity, groups, changed, 'amd64', 'native')), 3)
+        changed['glibc']['CVE-2019-1010022']['releases'][security['SUITE']]['urgency'] = 'high'
         self.assertEqual(len(evaluate(review, identity, groups, changed, 'amd64', 'native')), 2)
         changed = copy.deepcopy(groups)
         changed[0]['findings'][0]['target'] = 'another-temporary-tag'

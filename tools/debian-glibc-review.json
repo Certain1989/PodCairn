@@ -2,19 +2,19 @@
   "advisories": {
     "CVE-2019-1010022": {
       "reason": "Stack guard corruption assumes an existing memory corruption defect. The guard remains an important mitigation; a loss of mitigation strength is not an independent memory-corruption defect.",
-      "record_sha256": "64c7cfd59b8788a10ac99b58ed1f4b73bc41121a6823f103d8688168da124851"
+      "record_sha256": "b28fab89f264d455558c7ba86514f0abd4dbc7972e62c75c059fd4ed58b4e7fd"
     },
     "CVE-2019-1010023": {
       "reason": "The ldd execution hazard is real for untrusted ELF inputs. The examined static decoder is launched with a fixed media-only argument and environment contract in a scratch service; this disposition does not cover construction tools, arbitrary ELF inspection, or the absence of loader code.",
-      "record_sha256": "47859249bb905e448c54c87a0686d2c2e4e36304a6109b7a897af4db823fcd33"
+      "record_sha256": "f023e2d492f457f35677c70a68c299b3b7cfe4c0d092c91c9eccee1477bfc45a"
     },
     "CVE-2019-1010024": {
       "reason": "Reuse of memory regions may make addresses more predictable following an independent memory safety failure. The cached-stack and heap mechanisms are not assumed absent or to provide full entropy.",
-      "record_sha256": "bb6e6ac6ee902a34e1c7e890905bc86e922e1e4fec273f8fc587fb8cc3de1b3b"
+      "record_sha256": "59820724334dc5680ae87f078d7fb75949d3328af776436cab5666ff8e5d5433"
     },
     "CVE-2019-1010025": {
       "reason": "Arena alignment reduces randomization granularity, but exploitation depends on a separate memory corruption defect. The linked allocator is retained, not claimed fixed or absent.",
-      "record_sha256": "5a1bf8b672dcb4330e675d1c1c862f8e75cbe4fa69d67d894bf26c65329afc93"
+      "record_sha256": "df6fd9824fa828fca154fce4e0c973fb14001606a48b7bebeb4e9b9e111dbd90"
     }
   },
   "architectures": {

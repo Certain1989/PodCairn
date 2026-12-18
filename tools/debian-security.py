@@ -32,7 +32,7 @@ VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
 GLIBC_DISPUTE_REVIEW = Path(__file__).with_name('debian-glibc-review.json')
 # Exact separately reviewed source record; changes require a new review.
-GLIBC_DISPUTE_REVIEW_SHA256 = 'ac2bf965545f3be444b2018ac4a68e6b697823bf3750f56f928f28eb5f05544b'
+GLIBC_DISPUTE_REVIEW_SHA256 = '271e7e6323d1efc305bec52ccca17ecba21e4bcf601040b90bc12e81643d49df'
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -733,7 +733,7 @@ def review_glibc_disputes(review, actual, groups, tracker, arch, scope, now=None
             # separately from the verified current closure/runtime and reports.
             observed = {'source': key[0], 'version': key[1], 'advisory': ident, 'aliases': [],
                         'architecture': arch, 'role': scope, 'identity': actual,
-                        'record_sha256': canonical_digest(current),
+                        'record_sha256': advisory_fingerprint(current),
                         'observation_sha256': dispute_group_digest(group)}
             expected = dict(observed, identity=selected['identity'],
                             record_sha256=advisory['record_sha256'],
