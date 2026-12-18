@@ -614,7 +614,11 @@ def validate_tree(root, maximum):
                     kinds[name] = 'symlink'
                     link = member.linkname
                     resolved = os.path.normpath(os.path.join(str(pure.parent), link))
-                    absolute_safe = os.path.isabs(link) and '\\' not in link and '..' not in Path(link).parts
+                    # Absolute symlinks are resolved from the container root;
+                    # Linux clamps leading parent components at that root.
+                    # Normalize them instead of rejecting harmless /a/../b
+                    # targets found in official Debian base archives.
+                    absolute_safe = os.path.isabs(link) and '\\' not in link and os.path.normpath(link).startswith(os.sep)
                     relative_safe = not os.path.isabs(link) and resolved != '..' and not resolved.startswith('..'+os.sep)
                     require('\\' not in link and (absolute_safe or relative_safe), 'unsafe copied base link')
                 elif member.islnk():

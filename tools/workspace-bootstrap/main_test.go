@@ -106,6 +106,21 @@ func TestCopyRootAllowsPinnedAbsoluteContainerLink(t *testing.T) {
 	}
 }
 
+func TestCopyRootAllowsNormalizedAbsoluteContainerLink(t *testing.T) {
+	root, target := baseArchives(t)
+	archive(t, root, "usr", []tar.Header{
+		{Name: "lib", Typeflag: tar.TypeDir, Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()},
+		{Name: "lib/tool", Typeflag: tar.TypeSymlink, Mode: 0o777, Uid: os.Getuid(), Gid: os.Getgid(), Linkname: "/usr/lib/../bin/tool"},
+	})
+	if err := copyRoot(root, target); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Readlink(filepath.Join(target, "usr", "lib", "tool"))
+	if err != nil || link != "/usr/lib/../bin/tool" {
+		t.Fatalf("absolute container link = %q, err=%v", link, err)
+	}
+}
+
 func TestCopyRootRejectsTraversalAndSpecialEntries(t *testing.T) {
 	for _, h := range []tar.Header{
 		{Name: "../outside", Typeflag: tar.TypeReg, Mode: 0o644, Size: 9},

@@ -214,6 +214,10 @@ class Workspace(unittest.TestCase):
             self.assertEqual(receipt['bytes'],9)
             self.assertEqual(set(receipt['archives']),{name+'.tar' for name in W['BASE_ROOT_DIRS']})
             with tarfile.open(base/'usr.tar','w') as archive:
+                link=tarfile.TarInfo('lib/tool'); link.type=tarfile.SYMTYPE; link.linkname='/usr/lib/../bin/tool'
+                archive.addfile(link)
+            self.assertEqual(W['validate_tree'](base,1024*1024)['entries'],1)
+            with tarfile.open(base/'usr.tar','w') as archive:
                 link=tarfile.TarInfo('alias'); link.type=tarfile.SYMTYPE; link.linkname='/tmp'
                 archive.addfile(link)
                 bad=tarfile.TarInfo('alias/marker'); bad.size=1

@@ -118,7 +118,9 @@ func copyRoot(source, destination string) error {
 			case tar.TypeSymlink:
 				link := header.Linkname
 				resolved := filepath.Clean(filepath.Join(filepath.Dir(rel), link))
-				absoluteSafe := filepath.IsAbs(link) && !strings.Contains(link, "\\") && !hasParent(link)
+				// An absolute symlink is rooted at the container filesystem.
+				// filepath.Clean models Linux's root-clamped /.. resolution.
+				absoluteSafe := filepath.IsAbs(link) && !strings.Contains(link, "\\") && filepath.IsAbs(filepath.Clean(link))
 				relativeSafe := !filepath.IsAbs(link) && resolved != ".." && !strings.HasPrefix(resolved, ".."+string(filepath.Separator))
 				if !absoluteSafe && !relativeSafe {
 					file.Close()
@@ -194,15 +196,6 @@ func nativeMode(mode int64) os.FileMode {
 		result |= os.ModeSticky
 	}
 	return result
-}
-
-func hasParent(path string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
-		if part == ".." {
-			return true
-		}
-	}
-	return false
 }
 
 func main() {
