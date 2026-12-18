@@ -348,6 +348,7 @@ jobs:
 
       - name: Record published normal build runtime advisory identities
         env:
+          GH_TOKEN: ${{ github.token }}
           REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 -B tools/native-role-advisories.py "$REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \

@@ -3,11 +3,14 @@
 """Capture stable fingerprints of the normal build runtime's vendor advisories."""
 from datetime import datetime, timezone
 import hashlib
+import os
 import json
 from pathlib import Path
 import re
 import sys
+import time
 import urllib.request
+import urllib.error
 
 REPOS = ('moby/moby', 'moby/go-archive', 'containerd/containerd', 'opencontainers/runc',
          'distribution/distribution', 'podman-container-tools/skopeo')
@@ -34,15 +37,26 @@ def projection(rows):
     return result
 
 
-def fetch(repo):
+def fetch(repo, *, attempts=2, pause=10):
     url = f'https://api.github.com/repos/{repo}/security-advisories?state=published&per_page=100'
-    request = urllib.request.Request(url, headers={'User-Agent': 'PodCairn-maintenance',
-                                                  'Accept': 'application/vnd.github+json',
-                                                  'X-GitHub-Api-Version': '2026-03-10'})
-    with urllib.request.urlopen(request, timeout=25) as response:
-        require(response.geturl() == url and 'rel="next"' not in response.headers.get('Link', ''),
-                'unexpected vendor advisory redirect or additional page')
-        data = response.read(LIMIT+1)
+    headers = {'User-Agent': 'PodCairn-maintenance', 'Accept': 'application/vnd.github+json',
+               'X-GitHub-Api-Version': '2026-03-10'}
+    # Shared hosted runner addresses quickly exhaust the anonymous API limit.
+    # The job's read-only token only raises that limit for public advisories.
+    token = os.environ.get('GH_TOKEN')
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
+                require(response.geturl() == url and 'rel="next"' not in response.headers.get('Link', ''),
+                        'unexpected vendor advisory redirect or additional page')
+                data = response.read(LIMIT+1)
+            break
+        except urllib.error.HTTPError as exc:
+            if attempt + 1 == attempts or exc.code not in (403, 429, 500, 502, 503, 504):
+                raise SystemExit(f'Build runtime advisory acquisition failed (HTTP {exc.code})') from None
+            time.sleep(pause)
     require(len(data) <= LIMIT, 'oversize vendor advisory source')
     return json.loads(data)
 
