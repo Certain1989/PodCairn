@@ -207,14 +207,16 @@ def runtime_failure_category(args, stderr):
             ('cgroup', ('cgroup',)),
             ('runtime', ('runc', 'containerd', 'shim')),
             ('permission', ('permission denied', 'operation not permitted')),
-            ('unsupported', ('unsupported', 'not supported', 'only supports', 'not available', 'does not support')),
+            ('unsupported', ('unsupported', 'not supported', 'only supports', 'only supported',
+                             'supported only', 'not available', 'does not support')),
             ('invalid', ('invalid argument', 'invalid option')))):
         if any(term in message for term in terms):
             signals.append(label)
     if operation == 'create':
-        if ('storage-opt' in message or 'storage option' in message or
-                'storage size' in message) and any(word in message for word in
-                ('unsupported', 'not supported', 'not available', 'only supports', 'does not support')):
+        if ('storage-opt' in message or 'storage option' in message or 'storage size' in message or
+                'overlay2' in message or 'overlayfs' in message) and any(word in message for word in
+                ('unsupported', 'not supported', 'not available', 'only supports', 'only supported',
+                 'supported only', 'does not support')):
             return 'storage-limit-unsupported'
         if ('mount' in message or 'bind source' in message) and any(word in message for word in ('invalid', 'not found', 'permission denied')):
             return 'mount-configuration-rejected'
