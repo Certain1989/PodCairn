@@ -8,6 +8,7 @@ host policy change is executed. The provider/vendor runtime is a trust
 assumption, not an independent outer sandbox.
 """
 import argparse
+import ast
 import base64
 import datetime as dt
 import gzip
@@ -274,12 +275,50 @@ def runtime_failure_category(args, stderr):
     return 'unclassified' if not signals else 'unclassified; signals=' + ','.join(signals)
 
 
+SLOT = r'[A-Za-z0-9_]{1,40}'
+LIST_SLOT = r'[A-Za-z0-9_]{1,40}(?:,[A-Za-z0-9_]{1,40}){0,15}'
+
+
+def _refusal_pattern(node):
+    """Return a regex for a refusal message expression built in this file."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return re.escape(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return ''.join(_refusal_pattern(part) if isinstance(part, ast.Constant) else SLOT
+                       for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _refusal_pattern(node.left) + _refusal_pattern(node.right)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'join':
+        return LIST_SLOT
+    return SLOT
+
+
+def _refusal_patterns(source):
+    patterns = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, 'id', None) or getattr(node.func, 'attr', None)
+        message = (node.args[1] if name == 'require' and len(node.args) > 1 else
+                   node.args[0] if name == 'ValueError' and node.args else None)
+        # A message must carry written text; a bare computed value is never surfaced.
+        if message is not None and any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+                                       and part.value.strip() for part in ast.walk(message)):
+            patterns.add(_refusal_pattern(message))
+    return tuple(re.compile(pattern) for pattern in sorted(patterns))
+
+
+# Only refusals written in this file are surfaced: the exact literal text, with
+# computed parts limited to short identifier-like slots.
+REFUSALS = _refusal_patterns(Path(__file__).read_text(encoding='utf-8'))
+
+
 def refusal_reason(error):
-    """Return a bounded checked-refusal message, or None for other failures."""
-    if type(error) is not ValueError or not error.args or not isinstance(error.args[0], str):
+    """Return a checked refusal written in this file, or None for other failures."""
+    if type(error) is not ValueError or len(error.args) != 1 or not isinstance(error.args[0], str):
         return None
     message = error.args[0]
-    if len(message) > 400 or not re.fullmatch(r'[A-Za-z0-9 ,.;:=()_+-]+', message):
+    if len(message) > 400 or not any(pattern.fullmatch(message) for pattern in REFUSALS):
         return None
     return message
 

@@ -11,7 +11,6 @@ import argparse
 from contextlib import contextmanager, ExitStack
 import hashlib
 import os
-import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -118,6 +117,9 @@ def authorize(control, authority, authority_digest, expected):
             'native control differs from authenticated controller attempt')
 
 
+RUN_STATUSES = frozenset({'requested', 'queued', 'pending', 'waiting', 'in_progress', 'completed'})
+
+
 def live_jobs(expected, run_record, job_payload, commit):
     run, attempt = int(expected['run_id']), int(expected['run_attempt'])
     revision = expected['revision']
@@ -132,10 +134,11 @@ def live_jobs(expected, run_record, job_payload, commit):
               'event': run_record.get('event') in ('push','pull_request','schedule','workflow_dispatch'),
               'status': run_record.get('status') in ('queued', 'in_progress')}
     failed = sorted(name for name, ok in checks.items() if not ok)
-    # Only fixed check names and a bounded Actions status enum reach the log.
+    # Only fixed check names and a documented Actions status value reach the log.
     status = run_record.get('status')
-    observed = f" (status {status})" if 'status' in failed and isinstance(status, str) and \
-        re.fullmatch(r'[a-z_]{1,20}', status) else ''
+    if status not in RUN_STATUSES:
+        status = 'unrecognised'
+    observed = f" (status {status})" if 'status' in failed else ''
     require(not failed, f"native controller workflow identity differs: {', '.join(failed)}{observed}")
     jobs=job_payload['jobs']
     require(job_payload['total_count']==len(jobs) and 0<len(jobs)<=100 and

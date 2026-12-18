@@ -72,6 +72,7 @@ class Provisioning(unittest.TestCase):
         sample = Mock()
         self.assertEqual(ROOT['monitor'](process, sample, 60), 0)
         self.assertEqual(sample.call_count, 3)
+        self.assertEqual(sample.call_args_list[-1].kwargs, {'terminal': True})
 
     def test_monitor_fails_on_missing_telemetry_and_deadline(self):
         process = Mock()
@@ -146,6 +147,53 @@ class Telemetry(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unavailable provisioning storage telemetry'):
                     sample(runtime, 'c', self.devices(temp), stats)
             self.assertEqual(stats['telemetry_misses'], 4)
+
+    def usage(self, *values):
+        return patch.object(ROOT['shutil'], 'disk_usage',
+                            side_effect=[type('U', (), {'free': v})() for v in values])
+
+    def test_stale_layer_is_marked_and_terminal_must_measure(self):
+        sample = ROOT['sample_storage']
+        big = 10**15
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            timeout = subprocess.TimeoutExpired('docker', 20)
+            runtime = self.Runtime([b'10\n', timeout, timeout, timeout, timeout])
+            with self.usage(*[big] * 6):
+                sample(runtime, 'c', self.devices(temp), stats, initial=True)
+                sample(runtime, 'c', self.devices(temp), stats)
+                self.assertFalse(stats['last']['measured'])
+                with self.assertRaisesRegex(ValueError, 'unavailable provisioning storage telemetry'):
+                    sample(runtime, 'c', self.devices(temp), stats, terminal=True)
+            self.assertEqual((stats['samples'], stats['measured_samples'], stats['telemetry_misses']), (2, 1, 4))
+
+    def test_terminal_measurement_retries_within_bound(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            runtime = self.Runtime([b'10\n', subprocess.TimeoutExpired('docker', 20), b'30\n'])
+            with self.usage(*[10**15] * 4):
+                ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats, initial=True)
+                ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats, terminal=True)
+            self.assertEqual((stats['last']['layer_bytes'], stats['last']['measured']), (30, True))
+
+    def test_reserve_drop_during_slow_query_refuses(self):
+        reserve = ROOT['FREE_RESERVE']
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            runtime = self.Runtime([b'10\n', b'20\n'])
+            with self.usage(10**15, 10**15, 10**15, reserve - 1):
+                ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats, initial=True)
+                with self.assertRaisesRegex(ValueError, 'device reserve'):
+                    ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats)
+
+    def test_true_layer_over_budget_refuses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stats = {}
+            runtime = self.Runtime([b'10\n', str(ROOT['LAYER_LIMIT']).encode()])
+            with self.usage(*[10**15] * 4):
+                ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats, initial=True)
+                with self.assertRaisesRegex(ValueError, 'writable-layer threshold'):
+                    ROOT['sample_storage'](runtime, 'c', self.devices(temp), stats, terminal=True)
 
     def test_initial_layer_measurement_is_required(self):
         with tempfile.TemporaryDirectory() as temp:

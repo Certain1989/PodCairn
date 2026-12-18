@@ -146,15 +146,16 @@ def inspect_config(value, image, mirror, control, command, *, started):
                     for m in mounts), 'unexpected vendor container mounts')
 
 
-def record_sample(stats, layer, devices, *, initial=False):
+def record_sample(stats, layer, devices, *, initial=False, measured=True):
     require(type(layer) is int and layer >= 0 and devices
             and all(type(free) is int and free >= 0 for free in devices.values()),
             'missing provisioning storage telemetry')
     stats['samples'] = stats.get('samples', 0) + 1
+    stats['measured_samples'] = stats.get('measured_samples', 0) + (1 if measured else 0)
     stats['peak_layer_bytes'] = max(stats.get('peak_layer_bytes', 0), layer)
     minimum = min(devices.values())
     stats['min_free_bytes'] = min(stats.get('min_free_bytes', minimum), minimum)
-    stats['last'] = {'layer_bytes': layer, 'devices_free_bytes': devices}
+    stats['last'] = {'layer_bytes': layer, 'devices_free_bytes': devices, 'measured': measured}
     if initial:
         stats['initial'] = stats['last']
     if layer >= LAYER_LIMIT:
@@ -174,7 +175,7 @@ def monitor(process, sample, timeout):
         except subprocess.TimeoutExpired:
             sample()
         else:
-            sample()
+            sample(terminal=True)
             return status
     raise ValueError('provisioning process deadline exceeded')
 
@@ -208,31 +209,47 @@ def storage_devices(runtime, driver):
 
 
 TELEMETRY_MISSES = 3
+TERMINAL_ATTEMPTS = 3
 
 
-def sample_storage(runtime, cid, devices, stats, *, initial=False):
+def device_free(devices, stats):
     try:
-        free = {name: shutil.disk_usage(path).free for name, path in devices.items()}
+        return {name: shutil.disk_usage(path).free for name, path in devices.items()}
     except OSError:
         stats['failure'] = 'telemetry-unavailable'
         raise ValueError('unavailable provisioning storage telemetry') from None
-    try:
-        # Size accounting can be slow under the containerd image store. Device
-        # reserves are still enforced on every sample; tolerate only a short run
-        # of missed writable-layer measurements, never the initial one.
-        layer_text = runtime.docker('container', 'inspect', '--size', '--format', '{{.SizeRw}}',
-                                    cid, timeout=20).decode().strip()
-        require(re.fullmatch(r'[0-9]{1,15}', layer_text), 'missing writable-layer size')
-        layer = int(layer_text)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        stats['telemetry_misses'] = stats.get('telemetry_misses', 0) + 1
+
+
+def sample_storage(runtime, cid, devices, stats, *, initial=False, terminal=False):
+    """Record one storage sample.
+
+    Device reserves are measured on every sample, before and after the slow
+    writable-layer query. While the process runs, a short run of missed layer
+    measurements is tolerated; the initial and terminal samples must measure.
+    """
+    before = device_free(devices, stats)
+    layer = None
+    for _ in range(TERMINAL_ATTEMPTS if terminal else 1):
+        try:
+            # Size accounting can be slow under the containerd image store.
+            layer_text = runtime.docker('container', 'inspect', '--size', '--format', '{{.SizeRw}}',
+                                        cid, timeout=20).decode().strip()
+            require(re.fullmatch(r'[0-9]{1,15}', layer_text), 'missing writable-layer size')
+            layer = int(layer_text)
+            break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            stats['telemetry_misses'] = stats.get('telemetry_misses', 0) + 1
+    after = device_free(devices, stats)
+    free = {name: min(before[name], after[name]) for name in before}
+    if layer is None:
         stats['consecutive_misses'] = stats.get('consecutive_misses', 0) + 1
-        if initial or stats['consecutive_misses'] >= TELEMETRY_MISSES:
+        if initial or terminal or stats['consecutive_misses'] >= TELEMETRY_MISSES:
             stats['failure'] = 'telemetry-unavailable'
-            raise ValueError('unavailable provisioning storage telemetry') from None
-        layer = stats['last']['layer_bytes']
-    else:
-        stats['consecutive_misses'] = 0
+            raise ValueError('unavailable provisioning storage telemetry')
+        # Enforce the reserve now; the stale layer size is never a final measurement.
+        record_sample(stats, stats['last']['layer_bytes'], free, measured=False)
+        return
+    stats['consecutive_misses'] = 0
     record_sample(stats, layer, free, initial=initial)
 
 
@@ -342,8 +359,8 @@ def prepare(runtime, arch, base, mirror, plan, spec, suites, work, receipt, *, w
         receipt['configured_controls'] = True
         sample_storage(runtime, cid, devices, stats, initial=True)
 
-        def sample():
-            sample_storage(runtime, cid, devices, stats)
+        def sample(*, terminal=False):
+            sample_storage(runtime, cid, devices, stats, terminal=terminal)
 
         receipt['phase'] = 'vendor-install'
         status, output = run_monitored(runtime, ['start', '--attach', cid], sample, 1200)
@@ -359,7 +376,7 @@ def prepare(runtime, arch, base, mirror, plan, spec, suites, work, receipt, *, w
         receipt['effective_controls'] = True
         receipt['inventory_sha256'] = inventory(output, plan)
         receipt['package_count'] = len(package_args)
-        require(min(stats['last']['devices_free_bytes'].values()) >=
+        require(stats['last']['measured'] and min(stats['last']['devices_free_bytes'].values()) >=
                 FREE_RESERVE + stats['last']['layer_bytes'] + 256 * MIB, 'insufficient snapshot headroom')
         receipt['phase'] = 'snapshot'
         status, output = run_monitored(runtime, [

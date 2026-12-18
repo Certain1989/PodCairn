@@ -37,8 +37,21 @@ def projection(rows):
     return result
 
 
-def fetch(repo, *, attempts=2, pause=10):
-    url = f'https://api.github.com/repos/{repo}/security-advisories?state=published&per_page=100'
+API = 'https://api.github.com'
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect so the token never reaches another location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'refused advisory redirect', headers, fp)
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def fetch(repo, *, attempts=2, pause=10, api=API, opener=OPENER):
+    url = f'{api}/repos/{repo}/security-advisories?state=published&per_page=100'
     headers = {'User-Agent': 'PodCairn-maintenance', 'Accept': 'application/vnd.github+json',
                'X-GitHub-Api-Version': '2026-03-10'}
     # Shared hosted runner addresses quickly exhaust the anonymous API limit.
@@ -48,13 +61,13 @@ def fetch(repo, *, attempts=2, pause=10):
         headers['Authorization'] = 'Bearer ' + token
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=25) as response:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=25) as response:
                 require(response.geturl() == url and 'rel="next"' not in response.headers.get('Link', ''),
                         'unexpected vendor advisory redirect or additional page')
                 data = response.read(LIMIT+1)
             break
         except urllib.error.HTTPError as exc:
-            if attempt + 1 == attempts or exc.code not in (403, 429, 500, 502, 503, 504):
+            if 300 <= exc.code < 400 or attempt + 1 == attempts or exc.code not in (403, 429, 500, 502, 503, 504):
                 raise SystemExit(f'Build runtime advisory acquisition failed (HTTP {exc.code})') from None
             time.sleep(pause)
     require(len(data) <= LIMIT, 'oversize vendor advisory source')

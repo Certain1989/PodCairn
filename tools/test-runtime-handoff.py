@@ -242,7 +242,10 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'differs: tree$'): materialize(c={**commit,'tree':{'sha':'0'*40}})
         with self.assertRaisesRegex(ValueError, r'differs: head, status \(status completed\)$'):
             materialize(r={**run,'status':'completed','head_sha':'0'*40})
-        with self.assertRaisesRegex(ValueError, r'differs: status$'): materialize(r={**run,'status':'secret value'})
+        with self.assertRaisesRegex(ValueError, r'differs: status \(status unrecognised\)$'):
+            materialize(r={**run,'status':'unexpected'})
+        with self.assertRaisesRegex(ValueError, r'differs: status \(status unrecognised\)$'):
+            materialize(r={**run,'status':'secret value'})
         with self.assertRaises(ValueError): materialize(download=lambda row,path:path.write_bytes(b'wrong'))
         self.assertFalse(dest.exists())
 

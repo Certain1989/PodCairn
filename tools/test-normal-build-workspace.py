@@ -501,13 +501,20 @@ class RefusalReason(unittest.TestCase):
     def test_only_bounded_checked_refusals_are_surfaced(self):
         reason = W['refusal_reason']
         self.assertEqual(reason(ValueError('unmaintained Docker Engine branch')), 'unmaintained Docker Engine branch')
-        self.assertEqual(reason(ValueError('offline package transaction failed (status=exited,exit=100)')),
-                         'offline package transaction failed (status=exited,exit=100)')
+        self.assertEqual(reason(ValueError('offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')),
+                         'offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')
         self.assertIsNone(reason(OSError('/home/runner/secret path')))
         self.assertIsNone(reason(ValueError('bad /home/runner/path')))
         self.assertIsNone(reason(ValueError('x' * 401)))
         self.assertIsNone(reason(ValueError(b'bytes')))
         self.assertIsNone(reason(KeyError('token')))
+        # Allowed characters alone are not enough: the text must be written in the tool.
+        self.assertIsNone(reason(ValueError('SYNTHETICtoken123')))
+        self.assertIsNone(reason(ValueError('unmaintained Docker Engine branch SYNTHETICtoken123')))
+        self.assertIsNone(reason(ValueError('unexpected actual workspace configuration: a b')))
+        self.assertEqual(reason(ValueError('unexpected actual workspace configuration: user,cmd')),
+                         'unexpected actual workspace configuration: user,cmd')
+        self.assertTrue(all(p.pattern not in (W['SLOT'], W['LIST_SLOT']) for p in W['REFUSALS']))
 
 
 class ImageStore(unittest.TestCase):
