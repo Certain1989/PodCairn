@@ -613,7 +613,10 @@ def validate_tree(root, maximum):
                 elif member.issym():
                     kinds[name] = 'symlink'
                     link = member.linkname
-                    resolved = os.path.normpath(os.path.join(str(pure.parent), link))
+                    # The archives are separate exports of subdirectories of
+                    # one filesystem root. Resolve links from that combined
+                    # root so /usr/bin links to /bin remain in-bounds.
+                    resolved = os.path.normpath(os.path.join(path.stem, str(pure.parent), link))
                     # Absolute symlinks are resolved from the container root;
                     # Linux clamps leading parent components at that root.
                     # Normalize them instead of rejecting harmless /a/../b

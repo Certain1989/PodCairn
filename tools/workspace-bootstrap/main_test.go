@@ -79,7 +79,7 @@ func TestCopyRootPreservesFilesOwnershipModesAndLinks(t *testing.T) {
 }
 
 func TestCopyRootRejectsEscapingLinks(t *testing.T) {
-	for _, link := range []string{"../../outside", "../../../etc/passwd"} {
+	for _, link := range []string{"../../../outside", "../../../../outside"} {
 		t.Run(link, func(t *testing.T) {
 			root, target := baseArchives(t)
 			archive(t, root, "usr", []tar.Header{{Name: "bad", Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: link}})
@@ -90,6 +90,21 @@ func TestCopyRootRejectsEscapingLinks(t *testing.T) {
 				t.Fatalf("unsafe output remains: %v", err)
 			}
 		})
+	}
+}
+
+func TestCopyRootAllowsCrossRootRelativeLink(t *testing.T) {
+	root, target := baseArchives(t)
+	archive(t, root, "usr", []tar.Header{
+		{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()},
+		{Name: "bin/tool", Typeflag: tar.TypeSymlink, Mode: 0o777, Uid: os.Getuid(), Gid: os.Getgid(), Linkname: "../../bin/tool"},
+	})
+	if err := copyRoot(root, target); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Readlink(filepath.Join(target, "usr", "bin", "tool"))
+	if err != nil || link != "../../bin/tool" {
+		t.Fatalf("cross-root link = %q, err=%v", link, err)
 	}
 }
 

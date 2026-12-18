@@ -117,7 +117,10 @@ func copyRoot(source, destination string) error {
 				archiveSeen[rel] = tar.TypeReg
 			case tar.TypeSymlink:
 				link := header.Linkname
-				resolved := filepath.Clean(filepath.Join(filepath.Dir(rel), link))
+				// These archives are separate directory exports of one root.
+				// Resolve relative links against that combined root so links
+				// from /usr into /bin remain in-bounds.
+				resolved := filepath.Clean(filepath.Join(rootName, filepath.Dir(rel), link))
 				// An absolute symlink is rooted at the container filesystem.
 				// filepath.Clean models Linux's root-clamped /.. resolution.
 				absoluteSafe := filepath.IsAbs(link) && !strings.Contains(link, "\\") && filepath.IsAbs(filepath.Clean(link))
