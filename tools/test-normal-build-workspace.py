@@ -276,6 +276,10 @@ class Workspace(unittest.TestCase):
                 result=classify(docker,raw)
                 self.assertEqual(result,expected)
                 self.assertNotIn('/private',result)
+        # Docker/OCI frontends have emitted the same fixed errors on either
+        # stream; classification accepts the already bounded combined bytes.
+        self.assertEqual(classify(docker,b'OCI runtime exec failed: unable to start container process'),
+                         'exec-runtime-start-failed')
 
     def test_failed_exec_state_is_reduced_to_safe_labels(self):
         classify=W['failed_exec_state']

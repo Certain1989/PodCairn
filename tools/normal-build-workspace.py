@@ -264,10 +264,11 @@ class LocalRuntime:
             if check:
                 err.seek(0)
                 stderr=err.read()
-                category = runtime_failure_category(args, stderr)
+                out.seek(0)
+                stdout=out.read()
+                category = runtime_failure_category(args, stdout + stderr)
                 if len(args) > 1 and args[1] == 'exec':
-                    out.seek(0)
-                    category += ';phase=' + installer_failure_class(out.read() + stderr)
+                    category += ';phase=' + installer_failure_class(stdout + stderr)
                 require(result.returncode == 0, 'local runtime operation failed: ' + args[0].rsplit('/', 1)[-1] + ' ' + args[1] + ' (' + category + ')')
             out.seek(0)
             return result.returncode, out.read()
