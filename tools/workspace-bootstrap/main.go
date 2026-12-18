@@ -15,6 +15,8 @@ import (
 
 var roots = []string{"usr", "etc", "var", "root", "run", "opt", "home", "boot"}
 
+const maxRootBytes = 2048 * 1024 * 1024
+
 func copyRoot(source, destination string) error {
 	root, err := filepath.Abs(source)
 	if err != nil {
@@ -23,17 +25,18 @@ func copyRoot(source, destination string) error {
 	var dirs []directoryMode
 	var links []hardLink
 	seen := make(map[string]bool)
-	for _, name := range roots {
-		if err := os.MkdirAll(filepath.Join(destination, name), 0o755); err != nil {
+	for _, rootName := range roots {
+		if err := os.MkdirAll(filepath.Join(destination, rootName), 0o755); err != nil {
 			return errors.New("cannot prepare bounded package filesystem")
 		}
-		file, err := os.Open(filepath.Join(root, name+".tar"))
+		file, err := os.Open(filepath.Join(root, rootName+".tar"))
 		if err != nil {
 			return errors.New("cannot open pinned base archive")
 		}
 		reader := tar.NewReader(file)
 		archiveSeen := make(map[string]byte)
 		var entries, bytes int64
+		rootSeen := false
 		for {
 			header, err := reader.Next()
 			if err == io.EOF {
@@ -43,22 +46,40 @@ func copyRoot(source, destination string) error {
 				file.Close()
 				return errors.New("invalid pinned base archive")
 			}
-			rel := filepath.Clean(filepath.FromSlash(header.Name))
+			memberName := header.Name
+			if strings.HasPrefix(memberName, "./") {
+				memberName = strings.TrimPrefix(memberName, "./")
+			}
+			if memberName == "" || memberName == "." {
+				if rootSeen || header.Typeflag != tar.TypeDir || header.Size != 0 || header.Uid < 0 || header.Gid < 0 || header.Mode < 0 || header.Mode > 0o7777 {
+					file.Close()
+					return errors.New("invalid pinned base archive root")
+				}
+				rootSeen = true
+				continue
+			}
+			rel := filepath.Clean(filepath.FromSlash(memberName))
 			entries++
 			bytes += header.Size
-			if header.Name == "" || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.ToSlash(rel) != header.Name || seen[name+"/"+rel] {
+			if filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.ToSlash(rel) != memberName || seen[rootName+"/"+rel] {
 				file.Close()
 				return errors.New("unsafe pinned base archive path")
 			}
-			if entries > 250000 || bytes > 512*1024*1024 {
+			if entries > 250000 || bytes > maxRootBytes {
 				file.Close()
 				return errors.New("pinned base archive exceeds limit")
 			}
-			seen[name+"/"+rel] = true
-			if name == "etc" && (rel == "hosts" || rel == "hostname" || rel == "resolv.conf") {
+			seen[rootName+"/"+rel] = true
+			if rootName == "etc" && (rel == "hosts" || rel == "hostname" || rel == "resolv.conf") {
 				continue
 			}
-			target := filepath.Join(destination, name, rel)
+			for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
+				if kind, exists := archiveSeen[parent]; exists && kind != tar.TypeDir {
+					file.Close()
+					return errors.New("pinned base archive has a non-directory parent")
+				}
+			}
+			target := filepath.Join(destination, rootName, rel)
 			if header.Uid < 0 || header.Gid < 0 || header.Size < 0 || header.Size > 1<<30 || header.Mode < 0 || header.Mode > 0o7777 {
 				file.Close()
 				return errors.New("invalid pinned base metadata")
@@ -118,7 +139,7 @@ func copyRoot(source, destination string) error {
 					file.Close()
 					return errors.New("unsafe pinned base hardlink")
 				}
-				links = append(links, hardLink{filepath.Join(destination, name, link), target})
+				links = append(links, hardLink{filepath.Join(destination, rootName, link), target})
 				archiveSeen[rel] = tar.TypeReg
 			default:
 				file.Close()

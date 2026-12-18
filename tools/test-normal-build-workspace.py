@@ -201,7 +201,9 @@ class Workspace(unittest.TestCase):
             for name in W['BASE_ROOT_DIRS']:
                 with tarfile.open(base/(name+'.tar'),'w') as archive:
                     if name=='usr':
-                        directory=tarfile.TarInfo('bin'); directory.type=tarfile.DIRTYPE; directory.mode=0o755
+                        root_member=tarfile.TarInfo('./'); root_member.type=tarfile.DIRTYPE; root_member.mode=0o755
+                        archive.addfile(root_member)
+                        directory=tarfile.TarInfo('./bin'); directory.type=tarfile.DIRTYPE; directory.mode=0o755
                         archive.addfile(directory)
                         file=tarfile.TarInfo('bin/tool'); file.mode=0o4755; file.size=9; file.uid=120; file.gid=121
                         archive.addfile(file,io.BytesIO(b'synthetic'))
@@ -212,7 +214,9 @@ class Workspace(unittest.TestCase):
             self.assertEqual(receipt['bytes'],9)
             self.assertEqual(set(receipt['archives']),{name+'.tar' for name in W['BASE_ROOT_DIRS']})
             with tarfile.open(base/'usr.tar','w') as archive:
-                bad=tarfile.TarInfo('../outside'); bad.size=1
+                link=tarfile.TarInfo('alias'); link.type=tarfile.SYMTYPE; link.linkname='/tmp'
+                archive.addfile(link)
+                bad=tarfile.TarInfo('alias/marker'); bad.size=1
                 archive.addfile(bad,io.BytesIO(b'x'))
             with self.assertRaises(ValueError): W['validate_tree'](base,1024*1024)
 

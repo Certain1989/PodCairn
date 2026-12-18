@@ -582,8 +582,17 @@ def validate_tree(root, maximum):
             members = archive.getmembers()
             require(len(members) <= 250_000, 'invalid copied base archive entries')
             seen = set()
+            kinds = {}
+            root_seen = False
             for member in members:
-                name = member.name
+                name = member.name[2:] if member.name.startswith('./') else member.name
+                if name in ('', '.'):
+                    require(not root_seen and member.isdir() and member.size == 0,
+                            'invalid copied base archive root')
+                    require(0 <= member.uid <= 2**31-1 and 0 <= member.gid <= 2**31-1 and
+                            0 <= member.mode <= 0o7777, 'invalid copied base archive root metadata')
+                    root_seen = True
+                    continue
                 pure = Path(name)
                 require(name and not pure.is_absolute() and '\\' not in name and
                         all(part not in ('', '.', '..') for part in pure.parts) and
@@ -594,23 +603,32 @@ def validate_tree(root, maximum):
                 seen.add(name); count += 1
                 require(count <= 250_000, 'copied base archive entry count exceeds bound')
                 if member.isfile():
+                    kinds[name] = 'file'
                     require(0 <= member.size <= maximum, 'invalid copied base archive file')
                     total += member.size
                     require(total <= maximum, 'copied base archive exceeds bound')
                 elif member.isdir():
+                    kinds[name] = 'directory'
                     require(member.size == 0, 'invalid copied base directory')
                 elif member.issym():
+                    kinds[name] = 'symlink'
                     link = member.linkname
                     resolved = os.path.normpath(os.path.join(str(pure.parent), link))
                     absolute_safe = os.path.isabs(link) and '\\' not in link and '..' not in Path(link).parts
                     relative_safe = not os.path.isabs(link) and resolved != '..' and not resolved.startswith('..'+os.sep)
                     require('\\' not in link and (absolute_safe or relative_safe), 'unsafe copied base link')
                 elif member.islnk():
+                    kinds[name] = 'hardlink'
                     target = Path(member.linkname)
                     require(not target.is_absolute() and all(x not in ('', '.', '..') for x in target.parts) and
-                            target.as_posix() in seen, 'invalid copied base hardlink')
+                            kinds.get(target.as_posix()) == 'file', 'invalid copied base hardlink')
                 else:
                     require(False, 'unsupported copied base archive entry')
+            for name in seen:
+                for parent in Path(name).parents:
+                    if parent == Path('.'): break
+                    require(kinds.get(parent.as_posix(), 'directory') == 'directory',
+                            'copied base member descends through a non-directory')
         archive_bytes += path.stat().st_size
         require(archive_bytes <= maximum, 'copied base archive set exceeds byte bound')
     return {'bytes': total, 'entries': count,

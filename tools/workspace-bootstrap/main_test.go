@@ -50,8 +50,9 @@ func baseArchives(t *testing.T) (string, string) {
 func TestCopyRootPreservesFilesOwnershipModesAndLinks(t *testing.T) {
 	root, target := baseArchives(t)
 	archive(t, root, "usr", []tar.Header{
-		{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()},
-		{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o4755, Uid: os.Getuid(), Gid: os.Getgid(), Size: 9},
+		{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()},
+		{Name: "./bin", Typeflag: tar.TypeDir, Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()},
+		{Name: "./bin/tool", Typeflag: tar.TypeReg, Mode: 0o4755, Uid: os.Getuid(), Gid: os.Getgid(), Size: 9},
 		{Name: "tool", Typeflag: tar.TypeSymlink, Mode: 0o777, Uid: os.Getuid(), Gid: os.Getgid(), Linkname: "bin/tool"},
 	})
 	archive(t, root, "etc", []tar.Header{
@@ -115,5 +116,13 @@ func TestCopyRootRejectsTraversalAndSpecialEntries(t *testing.T) {
 		if err := copyRoot(root, target); err == nil {
 			t.Fatalf("unsafe entry accepted: %+v", h)
 		}
+	}
+	root, target := baseArchives(t)
+	archive(t, root, "usr", []tar.Header{
+		{Name: "alias", Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: "/tmp"},
+		{Name: "alias/marker", Typeflag: tar.TypeReg, Mode: 0o644, Size: 9},
+	})
+	if err := copyRoot(root, target); err == nil {
+		t.Fatal("archive child through symlink accepted")
 	}
 }
