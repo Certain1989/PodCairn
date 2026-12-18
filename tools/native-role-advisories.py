@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Capture stable fingerprints of the normal build runtime's vendor advisories."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 import json
@@ -74,10 +74,43 @@ def fetch(repo, *, attempts=2, pause=10, api=API, opener=OPENER):
     return json.loads(data)
 
 
-def collect(revision, run, attempt, output, get=fetch):
-    record = {'revision': revision, 'run_id': run, 'run_attempt': attempt,
-              'retrieved': datetime.now(timezone.utc).isoformat(),
-              'vendors': {repo: projection(get(repo)) for repo in REPOS}}
+REVIEW = Path(__file__).with_name('build-runtime-review.json')
+REVIEW_DAYS = 90
+
+
+def unreviewed(vendors, review):
+    """Name every observed advisory whose content the role review does not cover.
+
+    A new, changed or withdrawn advisory is never folded into a new baseline
+    by a green run; it needs a recorded build-only role assessment first.
+    """
+    reviewed = {repo: entry.get('advisories', {}) for repo, entry in review.get('vendors', {}).items()}
+    require(set(reviewed) == set(REPOS) == set(vendors), 'build runtime review vendor scope differs')
+    return sorted((repo, ident) for repo in REPOS
+                  for ident in set(vendors[repo]) | set(reviewed[repo])
+                  if vendors[repo].get(ident) != reviewed[repo].get(ident))
+
+
+def check_review(vendors, review, now, rows=None):
+    reviewed = datetime.fromisoformat(review['reviewed'])
+    require(reviewed.tzinfo is not None and timedelta(0) <= now - reviewed <= timedelta(days=REVIEW_DAYS),
+            'build runtime role review expired')
+    changed = unreviewed(vendors, review)
+    if changed:
+        details = {(repo, row['ghsa_id']): row for repo in REPOS for row in (rows or {}).get(repo, [])}
+        for repo, ident in changed:
+            row = details.get((repo, ident), {})
+            fields = [str(row.get(key) or '-') for key in ('cve_id', 'severity', 'updated_at')]
+            print('unreviewed-build-runtime-advisory:', repo, ident, vendors[repo].get(ident, 'withdrawn'), *fields)
+        raise ValueError('build runtime advisories changed since the recorded role review')
+
+
+def collect(revision, run, attempt, output, get=fetch, review=None):
+    rows = {repo: get(repo) for repo in REPOS}
+    now = datetime.now(timezone.utc)
+    record = {'revision': revision, 'run_id': run, 'run_attempt': attempt, 'retrieved': now.isoformat(),
+              'vendors': {repo: projection(rows[repo]) for repo in REPOS}}
+    check_review(record['vendors'], review if review is not None else json.loads(REVIEW.read_bytes()), now, rows)
     with output.open('x') as out:
         json.dump(record, out, sort_keys=True)
 
@@ -88,5 +121,7 @@ if __name__ == '__main__':
         require(re.fullmatch(r'[0-9a-f]{40}', revision) and all(re.fullmatch(r'[1-9][0-9]{0,19}', value)
                 for value in (run, attempt)), 'invalid advisory observation context')
         collect(revision, run, attempt, Path(destination))
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except ValueError as exc:
+        raise SystemExit(f'Build runtime advisory acquisition refused: {exc}') from None
+    except (KeyError, TypeError, OSError) as exc:
         raise SystemExit(f'Build runtime advisory acquisition failed ({type(exc).__name__})') from None

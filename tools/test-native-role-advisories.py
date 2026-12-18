@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic local checks for build runtime advisory acquisition."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import runpy
@@ -69,6 +70,46 @@ class Fetch(unittest.TestCase):
 
     def test_default_endpoint_is_fixed(self):
         self.assertEqual(A['API'], 'https://api.github.com')
+
+
+class Review(unittest.TestCase):
+    NOW = A['datetime'](2026, 12, 20, tzinfo=A['timezone'].utc)
+
+    def review(self, advisories=None, reviewed='2026-12-18T00:00:00+00:00'):
+        vendors = {repo: {'rationale': 'synthetic', 'advisories': {}} for repo in A['REPOS']}
+        for repo, values in (advisories or {}).items():
+            vendors[repo]['advisories'] = dict(values)
+        return {'reviewed': reviewed, 'vendors': vendors}
+
+    def observed(self, **extra):
+        vendors = {repo: {} for repo in A['REPOS']}
+        vendors.update(extra)
+        return vendors
+
+    def test_reviewed_observations_pass(self):
+        moby = {'GHSA-aaaa-bbbb-cccc': '1' * 64}
+        A['check_review'](self.observed(**{'moby/moby': moby}), self.review({'moby/moby': moby}), self.NOW)
+
+    def test_new_changed_and_withdrawn_advisories_hold(self):
+        base = {'GHSA-aaaa-bbbb-cccc': '1' * 64}
+        for observed in ({**base, 'GHSA-dddd-eeee-ffff': '2' * 64}, {'GHSA-aaaa-bbbb-cccc': '3' * 64}, {}):
+            with self.subTest(observed=observed), self.assertRaisesRegex(ValueError, 'changed since the recorded role review'):
+                A['check_review'](self.observed(**{'moby/moby': observed}), self.review({'moby/moby': base}), self.NOW)
+
+    def test_expired_review_and_vendor_scope_hold(self):
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            A['check_review'](self.observed(), self.review(reviewed='2026-09-01T00:00:00+00:00'), self.NOW)
+        partial = self.review(); partial['vendors'].pop('moby/moby')
+        with self.assertRaisesRegex(ValueError, 'vendor scope'):
+            A['check_review'](self.observed(), partial, self.NOW)
+
+    def test_tracked_review_is_complete(self):
+        review = json.loads(A['REVIEW'].read_bytes())
+        self.assertEqual(review['classification'], 'build-only monitored')
+        self.assertEqual(set(review['vendors']), set(A['REPOS']))
+        for entry in review['vendors'].values():
+            self.assertTrue(entry['rationale'])
+        self.assertTrue(review['role'] and review['controls'] and review['triggers'])
 
 
 if __name__ == '__main__':

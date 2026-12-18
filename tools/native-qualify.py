@@ -97,6 +97,8 @@ def test_runtime(arch, revision, build, native_receipt, target, scans):
             env.update(GOTOOLCHAIN='local', GOWORK='off', GOFLAGS='-mod=readonly', LC_ALL='C')
             subprocess.run(['bash', 'tools/decoder/qualify-decoder.sh', ref, str(build/'compiled')],
                            env=env, cwd=REPO, check=True, timeout=600)
+            subprocess.run(['bash', 'tools/decoder/qualify-recipient.sh', str(build/'compiled')],
+                           env=env, cwd=REPO, check=True, timeout=300)
             subprocess.run(['bash', 'tools/native-trivy.sh', arch, tag, ref, str(build/'root/podcairn'),
                             str(scans)], env=env, cwd=REPO, check=True, timeout=600)
             cid = runtime.docker('create', '--pull', 'never', '--network', 'none', '--read-only',

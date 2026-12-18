@@ -91,6 +91,7 @@ def compare_vendor(old, current, previous, revision, now):
     require(timedelta(0) <= now-retrieved <= timedelta(hours=24)
             and old['vendors'].keys() == current['vendors'].keys() == set(A['REPOS'])
             and old['vendors'] == current['vendors'], 'build runtime vendor scope changed or missing; require triage')
+    A['check_review'](current['vendors'], json.loads(A['REVIEW'].read_bytes()), now)
 
 
 def scan_platform(work, image, index, revision, arch, runtime, scanner, database, expected):
