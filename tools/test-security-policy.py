@@ -116,5 +116,47 @@ class Decisions(unittest.TestCase):
         with self.assertRaises(ValueError): policy.current_sources(bad, {'vendor'}, NOW, release=True, previous=old)
 
 
+
+class MonitoredBuildOnly(unittest.TestCase):
+    def setUp(self):
+        self.item = {'scope':scope(),'classification':'build-only-monitored','finding_state':'affected',
+                     'reviewed_at':stamp(-2),'rationale':'Synthetic fixed authenticated build inputs; no reachable material risk',
+                     'origin':'Synthetic supported vendor','controls_sha256':'e'*64,'impact':'limited',
+                     'update_trigger':'Recheck weekly and on version, controls or advisory change'}
+
+    def evaluate(self, item=None, actual=None, **kw):
+        item=self.item if item is None else item
+        facts=dict(assessed={policy.fingerprint(item)},supported=True,origin_verified=True,build_only=True,
+                   controls_verified=True,material_risk=False)
+        facts.update(kw)
+        return policy.build_only_current(item,scope() if actual is None else actual,KEYS,NOW,**facts)
+
+    def test_scoped_monitored_decision(self):
+        self.assertTrue(self.evaluate())
+        self.assertTrue(self.evaluate(dict(self.item,finding_state='unconfirmed')))
+        for k in ('supported','origin_verified','build_only','controls_verified'):
+            self.assertFalse(self.evaluate(**{k:False}))
+        for k in ('material_risk','safe_fix_available'):
+            self.assertFalse(self.evaluate(**{k:True}))
+        self.assertFalse(self.evaluate(assessed=set()))
+        self.assertFalse(self.evaluate(invalidated={policy.fingerprint(self.item)}))
+
+    def test_no_deployed_admission(self):
+        for role in ('linked','runtime','application'):
+            actual=dict(scope(),role=role)
+            self.assertFalse(self.evaluate(dict(self.item,scope=actual),actual))
+        with self.assertRaises(ValueError):
+            policy.decision_current(self.item,scope(),KEYS,NOW,reviewed={policy.fingerprint(self.item)})
+
+    def test_material_stale_or_changed(self):
+        for impact in ('material','unknown'):
+            self.assertFalse(self.evaluate(dict(self.item,impact=impact)))
+        for days in (-8,1): self.assertFalse(self.evaluate(dict(self.item,reviewed_at=stamp(days))))
+        self.assertFalse(self.evaluate(actual=dict(scope(),version='1.0-2')))
+        self.assertFalse(self.evaluate(actual=dict(scope(),record_sha256='1'*64)))
+        with self.assertRaises(ValueError): self.evaluate(dict(self.item,classification='fixed'))
+        with self.assertRaises(ValueError): self.evaluate(dict(self.item,update_trigger=''))
+        with self.assertRaises(ValueError): self.evaluate(material_risk=None)
+
 if __name__ == '__main__':
     unittest.main()

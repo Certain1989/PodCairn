@@ -386,8 +386,12 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
             raw_status=read_base_status(runtime,cid)
             native=runpy.run_path(str(HERE/'normal-native-inputs.py'))
             plan_work=work/'native-plan'; plan_work.mkdir(mode=0o700)
-            plan, _, _, _=native['prepare'](indexes,raw_status,arch,context,plan_work)
+            plan, config, verified, spec=native['prepare'](indexes,raw_status,arch,context,plan_work)
             plan['base']=receipt['base']
+            # Acquire only this real transaction, not the previous empty-base
+            # diagnostic selection. No package code is executed here.
+            _, acquisition=native['acquire_transaction'](plan,config,verified,spec,plan_work)
+            plan['acquisition']=acquisition
             data=canonical(plan)+b'\n'
             require(len(data)<=4*MIB,'native input plan exceeds limit')
             with output.open('xb') as f: f.write(data)

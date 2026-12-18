@@ -293,8 +293,16 @@ class Admission(unittest.TestCase):
                                         env=dict(os.environ, GITHUB_EVENT_NAME=event),
                                         capture_output=True, timeout=5)
                 self.assertNotEqual(result.returncode, 0)
-        self.assertLess(qualification.index("Refuse experimental application admission"),
-                        qualification.index("actions/download-artifact@"))
+        # Signed public indexes are input metadata, not an admitted producer.
+        # Only this exact metadata transfer may precede the deliberate hold.
+        pre, post = qualification.split("      - name: Refuse experimental application admission\n", 1)
+        downloads = pre.split("actions/download-artifact@")[1:]
+        for download in downloads:
+            step = download.split("\n      - ", 1)[0]
+            self.assertIn("name: native-indexes-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}", step)
+            self.assertIn("digest-mismatch: error", step)
+            self.assertIn("steps.normal-workspace-selection.outputs.requested == 'true'", step)
+        self.assertIn("actions/download-artifact@", post)
         self.assertLess(qualification.index("Refuse experimental application admission"),
                         qualification.index("qualify-native.sh"))
 

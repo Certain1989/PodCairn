@@ -187,3 +187,45 @@ def decision_current(decision, actual, required_identity, now, *, reviewed,
                 'invalid initial residual acceptance')
     return (decision['impact'] == 'limited' and ident in owner_approved and not safe_fix_available and
             now < expires and now - checked <= dt.timedelta(days=7))
+
+
+# The maintained build-only baseline is an explicit supply-chain trust
+# assumption. Its monitored decisions are intentionally not members of
+# CLASSES, and never enter decision_current's deployed/release decision lane.
+BUILD_ONLY_ROLES = {'native', 'go', 'builder', 'executor', 'host'}
+MONITORED_FIELDS = {'scope', 'classification', 'finding_state', 'reviewed_at',
+                    'rationale', 'origin', 'controls_sha256', 'impact', 'update_trigger'}
+
+
+def build_only_current(decision, actual, required_identity, now, *, assessed,
+                       supported, origin_verified, build_only, controls_verified,
+                       material_risk, safe_fix_available=False, invalidated=frozenset()):
+    """Check a maintained, assessed normal build-only observation.
+
+    This is not a fixed/not-affected classification or residual-risk waiver.
+    The trusted caller establishes actual role, origin, findings, controls and
+    material exposure from current evidence. A project-selected input with
+    missing authenticity, any uncertain material impact, or deployed/linked
+    component cannot be admitted by this function. Independent final review
+    remains separate; no per-observation owner approval is inferred or needed.
+    """
+    clock(now)
+    validate_scope(actual, required_identity)
+    require(type(decision) is dict and set(decision) == MONITORED_FIELDS and
+            decision['classification'] == 'build-only-monitored' and
+            decision['finding_state'] in {'affected', 'unconfirmed'} and
+            text(decision['rationale']) and text(decision['origin']) and
+            digest(decision['controls_sha256']) and text(decision['update_trigger']) and
+            decision['impact'] in {'none', 'limited', 'material', 'unknown'},
+            'invalid monitored build-only decision')
+    validate_scope(decision['scope'], required_identity)
+    require(all(type(x) is bool for x in (supported, origin_verified, build_only, controls_verified,
+                                          material_risk, safe_fix_available)),
+            'incomplete verified build-only facts')
+    timestamp(decision['reviewed_at'])
+    ident = fingerprint(decision)
+    return (actual['role'] in BUILD_ONLY_ROLES and decision['scope'] == actual and
+            ident in assessed and ident not in invalidated and
+            age_at_most(decision['reviewed_at'], now, 7) and supported and origin_verified and
+            build_only and controls_verified and not material_risk and not safe_fix_available and
+            decision['impact'] in {'none', 'limited'})
