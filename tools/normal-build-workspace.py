@@ -575,13 +575,19 @@ def installer_error_class(output):
                 ('triggers', ('trigger processing', 'triggers-pending', 'trigger ')),
                 ('service-manager', ('invoke-rc.d', 'update-rc.d', 'systemctl', 'service ')),
                 ('missing-input', ('no such file or directory', 'file not found', 'not found')),
-                ('permission', ('permission denied', 'operation not permitted', 'access denied')),
+                ('permission-denied', ('permission denied', 'access denied')),
+                ('operation-not-permitted', ('operation not permitted',)),
+                ('capability-operation', ('setcap', 'cap_set_file', 'capability operation')),
+                ('execution-restriction', ('permission denied', 'operation not permitted', 'exec format error')),
                 ('network', ('network is unreachable', 'could not resolve', 'failed to connect', 'connection timed out')),
                 ('filesystem-resource', ('no space left on device', 'read-only file system', 'input/output error')),
                 ('resource', ('cannot allocate memory', 'resource temporarily unavailable', 'fork: resource')),
                 ('signal', ('signal terminated', 'killed by signal', 'oom-kill'))):
             if any(term in install_text for term in terms):
                 signals.append(label)
+        if ('operation not permitted' in install_text and
+                any(term in install_text for term in ('chown:', 'chgrp:'))):
+            signals.append('ownership-operation')
         return 'package-script-or-configuration-failed' + (';signals='+','.join(signals) if signals else '')
     if 'internal error, no file name for' in text:
         return 'package-archive-selection-failed'
