@@ -607,7 +607,12 @@ def installer_error_class(output):
                 ('script', ('dpkg', 'script', 'configure')),
                 ('version', ('version',)),
                 ('package', ('package', 'pkg')),
-                ('operation', ('unable', 'cannot', 'could not', 'failed', 'invalid', 'error'))):
+                ('operation-unable', ('unable',)),
+                ('operation-cannot', ('cannot', "can't", 'can not')),
+                ('operation-could-not', ('could not', "couldn't")),
+                ('operation-failed', ('failed', 'failure')),
+                ('operation-invalid', ('invalid', 'unsupported', 'not supported')),
+                ('operation-error', ('error',))):
             if any(term in text for term in terms):
                 signals.append(label)
         if signals:
