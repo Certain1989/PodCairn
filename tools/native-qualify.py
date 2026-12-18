@@ -178,7 +178,7 @@ def verify_linked(arch, revision, build, native_receipt, runtime_file, tracker_d
              'debian_advisory_scope': digest_record(report['components']), 'ffmpeg': ffmpeg,
              'sbom': native_sbom(arch, decoder_sha, source_sha, linked, R['OCI']['decode'](closure))}
     H['write_receipt'](output, value)
-    review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg['unresolved'])
+    review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg['unresolved'], tracker)
     require(reviewed['unresolved'] == 0 and not ffmpeg['unresolved'], 'unresolved shipped native advisories')
 
 
@@ -187,7 +187,7 @@ REVIEW_MEMBERS = ('libstdc++', 'libsupc++', '(glob.o)', '(glob64.o)', '(regex.o)
                   '(open_catalog.o)', '(res-noaaaa.o)', 'CP1255', 'CP1258')
 
 
-def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved):
+def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved, tracker):
     """Print public review evidence for exact re-review; never resolves anything.
 
     Values are digests of public build outputs, public advisory identifiers and
@@ -208,6 +208,10 @@ def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved
         'unresolved': sorted(f"{row['source']}={row['version']}:{row['id']}" for row in reviewed['issues']
                              if row['status'] == 'unresolved'),
         'ffmpeg_unresolved': ffmpeg_unresolved,
+        # Public Debian tracker content bound by the glibc dispute reviews.
+        'glibc_dispute_records': {ident: {'sha256': DEBIAN['canonical_digest'](tracker.get('glibc', {}).get(ident, {})),
+                                          'record': tracker.get('glibc', {}).get(ident)}
+                                  for ident in sorted(DEBIAN['GLIBC_DISPUTES'])},
         'link_map_members_present': {name: name in link_map for name in REVIEW_MEMBERS},
         # Positive control: archive members are recorded in this map form.
         'link_map_libc_members_recorded': 'libc.a(' in link_map},
