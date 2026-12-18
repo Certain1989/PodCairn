@@ -265,6 +265,21 @@ class Workspace(unittest.TestCase):
         self.assertEqual(classify(b'workspace-phase-apt-install\n'), 'workspace-phase-apt-install')
         self.assertEqual(classify(b'/private/path denied\n'), 'unclassified')
 
+    def test_installer_error_class_reduces_package_diagnostics(self):
+        classify=W['installer_error_class']
+        cases=((b"E: The repository 'file:/private/input' does not have a Release file",'release-metadata'),
+               (b'NO_PUBKEY 0123456789ABCDEF','signature-verification'),
+               (b'Hash Sum mismatch /private/file','index-hash'),
+               (b'Could not resolve host','unexpected-network'),
+               (b'Permission denied /private/input','file-permission'),
+               (b'No space left on device','resource-exhausted'),
+               (b'ordinary apt output','no-error-signal'))
+        for output,expected in cases:
+            with self.subTest(expected=expected):
+                result=classify(output)
+                self.assertEqual(result,expected)
+                self.assertNotIn('/private',result)
+
     def test_exec_failures_are_safe_allowlisted_classes(self):
         classify=W['runtime_failure_category']
         docker=['/usr/bin/docker','exec','a'*64,'/bin/sh']

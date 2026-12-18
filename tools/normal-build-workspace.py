@@ -503,6 +503,31 @@ def installer_failure_class(output):
     return phases[-1] if phases else 'unclassified'
 
 
+def installer_error_class(output):
+    """Reduce package-manager text to fixed classes without exposing paths."""
+    require(type(output) is bytes and len(output) <= 32*MIB, 'invalid installer error diagnostic')
+    text=output.decode('utf-8',errors='replace').lower()
+    if any(term in text for term in ('no_pubkey','not signed','signature verification failed',
+                                     'signatures could not be verified')):
+        return 'signature-verification'
+    if any(term in text for term in ('does not have a release file','no release file',
+                                     'release file is expired','release file is not valid yet')):
+        return 'release-metadata'
+    if 'hash sum mismatch' in text or 'hash mismatch' in text:
+        return 'index-hash'
+    if any(term in text for term in ('could not resolve','failed to connect','network is unreachable',
+                                     'connection timed out')):
+        return 'unexpected-network'
+    if 'permission denied' in text:
+        return 'file-permission'
+    if any(term in text for term in ('no space left on device','not enough free space',
+                                     'cannot allocate memory')):
+        return 'resource-exhausted'
+    if any(line.startswith(('e:','err:','error:')) for line in text.splitlines()):
+        return 'package-manager-rejected'
+    return 'no-error-signal'
+
+
 def install_args(image, arch, name, mirror_dir, control_dir, base_dir, bootstrap, plan, imports):
     require(DIGEST.fullmatch(image) and arch in ARCHES and
             re.fullmatch(r'podcairn-installer-[0-9a-f]{24}', name) and
@@ -815,7 +840,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         status=state.get('Status') if state.get('Status') in ('created','running','restarting','exited','paused','dead') else 'unknown'
         exit_code=state.get('ExitCode') if type(state.get('ExitCode')) is int and -1 <= state['ExitCode'] <= 255 else 'unknown'
         if code!=0 or status!='exited' or exit_code!=0 or state.get('OOMKilled') or state.get('Error'):
-            require(False,f'offline package transaction failed (status={status},exit={exit_code},oom={state.get("OOMKilled") is True},bootstrap={bootstrap_failure_class(output[:4096])},phase={installer_failure_class(output)})')
+            require(False,f'offline package transaction failed (status={status},exit={exit_code},oom={state.get("OOMKilled") is True},bootstrap={bootstrap_failure_class(output[:4096])},phase={installer_failure_class(output)},diagnostic={installer_error_class(output)})')
         require(bootstrap_ready(output),'bounded package filesystem bootstrap failed ('+
                 bootstrap_failure_class(output)+')')
         marker='package-inventory-begin\n'; end='\npackage-inventory-end\n'
