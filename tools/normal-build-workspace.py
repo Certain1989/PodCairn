@@ -405,7 +405,9 @@ TMPFS = {'/work': 'rw,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777',
 RUNTIME_MOUNTS = {'/etc/hosts', '/etc/hostname', '/etc/resolv.conf'}
 INSTALL_CAPS = ('CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID')
 INSTALL_TMPFS = {
-    '/usr': 'rw,nosuid,nodev,size=2048m,nr_inodes=524288,mode=755',
+    # Debian package binaries and the compiler run from this private tmpfs.
+    # Explicitly permit execution here while retaining noexec on scratch paths.
+    '/usr': 'rw,exec,nosuid,nodev,size=2048m,nr_inodes=524288,mode=755',
     '/var': 'rw,nosuid,nodev,size=384m,nr_inodes=131072,mode=755',
     '/etc': 'rw,nosuid,nodev,size=128m,nr_inodes=32768,mode=755',
     '/tmp': 'rw,nosuid,nodev,noexec,size=256m,nr_inodes=65536,mode=1777',
@@ -469,6 +471,7 @@ def installer_script(arch, packages, imports):
         *[f"test \"$(stat -f -c %T {path})\" = tmpfs" for path in INSTALL_TMPFS],
         *[f"awk -v path={path} '$5==path && $6 ~ /(^|,)rw(,|$)/ {{ok=1}} END {{exit !ok}}' /proc/self/mountinfo"
           for path in INSTALL_TMPFS],
+        "awk -v path=/usr '$5==path && $6 ~ /(^|,)rw(,|$)/ && $6 !~ /(^|,)noexec(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo",
         'ulimit -c 0',
         'export DEBIAN_FRONTEND=noninteractive LC_ALL=C HOME=/root',
         "printf '%s\\n' workspace-phase-apt-update",
