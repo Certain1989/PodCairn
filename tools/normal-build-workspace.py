@@ -1242,33 +1242,56 @@ def probe_prepared(runtime, arch, image, work, plan, installation):
     program.write_text('#include <stdio.h>\nint main(void) { return puts("native-c-probe") < 0; }\n',
                        encoding='ascii')
     program.chmod(0o444)
-    machine = {'amd64': 'Advanced Micro Devices X86-64', 'arm64': 'AArch64'}[arch]
-    script = PROBE + f"""
+    machine = {'amd64': 62, 'arm64': 183}[arch]
+    script = PROBE + NATIVE_ROOT['INVENTORY'] + f"""
+printf '%s\\n' compiler-phase:compile
 /usr/bin/gcc -O2 -Wall -Wextra -Werror /input/probe.c -o /work/probe
-[ "$(/usr/bin/readelf -h /work/probe | awk -F: '/Machine:/ {{sub(/^[ ]+/, "", $2); print $2}}')" = '{machine}' ]
+printf '%s\\n' compiler-phase:elf
+read -r low high < <(od -An -tu1 -j18 -N2 /work/probe)
+[ "$low:$high" = '{machine}:0' ]
+printf '%s\\n' compiler-phase:execute
 [ "$(/work/probe)" = native-c-probe ]
 printf 'native-binary-sha256=%s\\n' "$(sha256sum /work/probe | cut -d' ' -f1)"
-""" + NATIVE_ROOT['INVENTORY']
+"""
     name = 'podcairn-workspace-' + secrets.token_hex(12)
     cid = None
+    outcome = {'architecture': arch, 'phase': 'create', 'teardown': False}
+    installation['compiler_probe'] = outcome
     try:
         cid = runtime.docker(*probe_args(image, arch, name, source, script)).decode().strip()
         require(ID.fullmatch(cid), 'invalid prepared-root probe ID')
+        outcome['phase'] = 'inspect'
         inspect_probe(runtime.inspect('container', cid), image, source, check_apparmor=False, script=script)
-        output = runtime.docker('start', '--attach', cid, timeout=60, limit=4*MIB)
+        outcome['phase'] = 'start'
+        code, output = runtime.command(['/usr/bin/docker', 'start', '--attach', cid],
+                                       timeout=60, limit=4*MIB, check=False)
         final = runtime.inspect('container', cid)
-        inspect_probe(final, image, source, script=script)
         state = final['State']
-        require(state['Status'] == 'exited' and state['ExitCode'] == 0 and not state['OOMKilled'] and
-                not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
-                {p.name for p in source.iterdir()} == {'marker', 'probe.c'}, 'prepared-root controls failed')
-        result = re.match(rb'normal-workspace-controls-ok\nnative-binary-sha256=([0-9a-f]{64})\n', output)
-        require(result and NATIVE_ROOT['inventory'](output, plan) == installation['inventory_sha256'],
-                'prepared-root inventory or compiler proof differs')
-        return {'architecture': arch, 'binary_sha256': result[1].decode(),
-                'inventory_sha256': installation['inventory_sha256'], 'behavior': 'passed'}
+        require(type(state['ExitCode']) is int and 0 <= state['ExitCode'] <= 255, 'invalid compiler exit status')
+        outcome['exit_code'] = state['ExitCode']
+        synthetic, start, remainder = output.partition(b'package-inventory-begin\n')
+        if synthetic == b'normal-workspace-controls-ok\n':
+            outcome['phase'] = 'inventory'
+            body, end, steps = remainder.partition(b'package-inventory-end\n')
+            if start and end:
+                measured = NATIVE_ROOT['inventory'](start + body + end, plan)
+                require(measured == installation['inventory_sha256'], 'prepared-root inventory differs')
+                outcome['inventory_sha256'] = measured
+                for phase in ('compile', 'elf', 'execute'):
+                    if (f'compiler-phase:{phase}\n').encode() in steps.splitlines(keepends=True):
+                        outcome['phase'] = phase
+        require(code == 0 and state['Status'] == 'exited' and outcome['exit_code'] == 0 and not state['OOMKilled']
+                and not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
+                {p.name for p in source.iterdir()} == {'marker', 'probe.c'}, 'prepared-root controls or compiler failed')
+        inspect_probe(final, image, source, script=script)
+        match = re.fullmatch(rb'compiler-phase:compile\ncompiler-phase:elf\ncompiler-phase:execute\n'
+                             rb'native-binary-sha256=([0-9a-f]{64})\n', steps) if 'inventory_sha256' in outcome else None
+        require(match, 'invalid native compiler proof output')
+        outcome.update(binary_sha256=match[1].decode(), behavior='passed', phase='completed')
+        return outcome
     finally:
         remove_probe(runtime, name, cid, image)
+        outcome['teardown'] = True
 
 
 def remove_probe(runtime, name, cid, image):
