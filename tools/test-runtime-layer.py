@@ -47,7 +47,11 @@ class RuntimeLayer(unittest.TestCase):
         self.dest.mkdir(mode=0o700)
         self.data = synthetic(62)
         for name in L['DIRS']:
-            (self.root / name).mkdir(mode=0o755, parents=True, exist_ok=True)
+            path = self.root / name
+            path.mkdir(mode=0o755, parents=True, exist_ok=True)
+            # Parents created implicitly by pathlib inherit the process umask;
+            # synthetic fixtures must model the exact private runtime modes.
+            path.chmod(0o755)
         for name, data in self.data.items():
             target = self.root / name
             target.write_bytes(data)

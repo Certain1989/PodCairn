@@ -43,7 +43,10 @@ class RuntimeOCI(unittest.TestCase):
             root.mkdir(mode=0o700)
             dest.mkdir(mode=0o700)
             for name in L['DIRS']:
-                (root / name).mkdir(mode=0o755, parents=True, exist_ok=True)
+                path = root / name
+                path.mkdir(mode=0o755, parents=True, exist_ok=True)
+                # Normalize implicit parents independently of the caller's umask.
+                path.chmod(0o755)
             for name, payload in data.items():
                 path = root / name
                 path.write_bytes(payload)
