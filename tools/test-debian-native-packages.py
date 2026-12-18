@@ -137,17 +137,22 @@ class Acquisition(unittest.TestCase):
         data=b'archive'; metadata=b'signed metadata'; index=b'index'
         signed=self.root/'verified/trixie/InRelease'; signed.parent.mkdir(parents=True);signed.write_bytes(metadata)
         idx=signed.parent/'main/binary-amd64/Packages.xz';idx.parent.mkdir(parents=True);idx.write_bytes(index)
+        keyring=self.root/'verified/keyring.gpg';keyring.write_bytes(b'keyring')
+        receipt=self.root/'verified/receipt.json';receipt.write_bytes(b'{"kind":"synthetic"}\n')
         identity=lambda b:{'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()}
         spec={'imports':{'debian':'20261215T204305Z'},'releases':{'trixie':{**identity(metadata),
-              'indexes':{'main/binary-amd64/Packages.xz':identity(index)}}}}
+              'indexes':{'main/binary-amd64/Packages.xz':identity(index)}}},
+              'keyring':{'sha256':hashlib.sha256(b'keyring').hexdigest()}}
         archive=self.root/'archive.deb';archive.write_bytes(data)
         r=row('compiler','amd64',data);filename='pool/main/c/compiler/compiler_1.0-1_amd64.deb'
         r.update(archive_path='/archive/debian/20261215T204305Z/'+filename,filenames=[filename])
         actual={r['sha256']:archive}; groups={'amd64':{'compiler':r}}
         mirror=self.root/'mirror';files=A['local_mirror'](spec,self.root/'verified',groups,actual,mirror)
-        self.assertEqual(len(files),3)
+        self.assertEqual(len(files),5)
         self.assertEqual((mirror/r['archive_path'].lstrip('/')).read_bytes(),data)
         self.assertEqual((mirror/'archive/debian/20261215T204305Z/dists/trixie/InRelease').read_bytes(),metadata)
+        self.assertEqual((mirror/'archive-keyring.gpg').read_bytes(),b'keyring')
+        self.assertEqual((mirror/'receipt.json').read_bytes(),b'{"kind":"synthetic"}\n')
         with self.assertRaises(FileExistsError):A['local_mirror'](spec,self.root/'verified',groups,actual,mirror)
         for path in ('/archive/debian/other/'+filename,'/archive/debian/20261215T204305Z/../escape.deb'):
             bad={**r,'archive_path':path}

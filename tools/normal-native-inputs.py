@@ -99,6 +99,8 @@ def prepare(indexes, raw_status, arch, context, work, profile='recipient'):
     before = base_inventory(raw_status,arch)
     verified = work/'verified'; verified.mkdir(mode=0o700)
     spec,index_receipt = P['authenticate'](indexes,verified,context)
+    receipt_bytes = P['checked'](indexes/'receipt.json',P['MAX_PLAN'])
+    (verified/'receipt.json').write_bytes(receipt_bytes)
     state = work/'apt'; state.mkdir(mode=0o700)
     config,binaries = P['prepare_apt'](spec,verified,state,arch)
     (state/'status').write_bytes(raw_status)

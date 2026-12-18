@@ -291,11 +291,17 @@ class Admission(unittest.TestCase):
                 self.assertIn(path, guard)
         self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
         self.assertIn("runtime-host-inputs.py", qualification)
+        workspace = qualification.split("      - name: Verify workspace controls and install exact offline packages\n", 1)[1]
+        self.assertIn("--mirror-output \"$RUNNER_TEMP/normal-native-mirror.tar\"", workspace)
+        self.assertIn("context,plan_work,'build'", (HERE.parent / "tools/normal-build-workspace.py").read_text())
+        upload = workspace.split("      - uses: actions/upload-artifact@", 1)[1]
+        self.assertIn("${{ runner.temp }}/normal-native-mirror.tar", upload)
+        self.assertIn("compression-level: 0", upload)
 
     def test_native_experimental_refusal_is_event_independent(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
-        hold = qualification.split("      - name: Refuse experimental application admission\n", 1)[1]
+        hold = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)[1]
         condition, script = hold.split("        run: |\n", 1)
         self.assertEqual(condition.strip(), "if: ${{ !cancelled() }}")
         script = textwrap.dedent(script.split("      - ", 1)[0])
@@ -307,7 +313,7 @@ class Admission(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
         # Signed public indexes are input metadata, not an admitted producer.
         # Only this exact metadata transfer may precede the deliberate hold.
-        pre, post = qualification.split("      - name: Refuse experimental application admission\n", 1)
+        pre, post = qualification.split("      - name: Refuse incomplete native candidate admission\n", 1)
         downloads = pre.split("actions/download-artifact@")[1:]
         for download in downloads:
             step = download.split("\n      - ", 1)[0]
@@ -315,7 +321,7 @@ class Admission(unittest.TestCase):
             self.assertIn("digest-mismatch: error", step)
             self.assertIn("steps.normal-workspace-selection.outputs.requested == 'true'", step)
         self.assertIn("actions/download-artifact@", post)
-        self.assertLess(qualification.index("Refuse experimental application admission"),
+        self.assertLess(qualification.index("Refuse incomplete native candidate admission"),
                         qualification.index("qualify-native.sh"))
 
     def test_native_pipeline_has_one_same_run_construction_route(self):

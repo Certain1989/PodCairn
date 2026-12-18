@@ -162,6 +162,15 @@ def local_mirror(spec, verified, groups, actual, root):
         copy(prefix+'InRelease',signed,release['sha256'],signed.stat().st_size)
         for path,identity in release['indexes'].items():
             copy(prefix+path,verified/suite/path,identity['sha256'],identity['bytes'])
+    keyring = verified/'keyring.gpg'
+    receipt = verified/'receipt.json'
+    if receipt.exists():
+        require(keyring.is_file() and not keyring.is_symlink() and receipt.is_file() and not receipt.is_symlink(),
+                'incomplete authenticated mirror identity')
+        ring_bytes=P['checked'](keyring,P['MAX_PLAN'],spec['keyring']['sha256'])
+        receipt_bytes=P['checked'](receipt,P['MAX_PLAN'])
+        copy('archive-keyring.gpg',keyring,I['sha'](ring_bytes),len(ring_bytes))
+        copy('receipt.json',receipt,I['sha'](receipt_bytes),len(receipt_bytes))
     for rows in groups.values():
         for row in rows.values():
             path=row['archive_path']; require(path.startswith('/archive/'),'invalid selected archive path')

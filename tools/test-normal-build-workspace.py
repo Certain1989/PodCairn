@@ -48,7 +48,66 @@ def inspect_fixture(source):
             'Mounts': [{'Type': 'bind', 'Source': str(source), 'Destination': '/input', 'RW': False}]}
 
 
+def installer_fixture(mirror, control, command):
+    return {'Image': IMAGE, 'Config': {'User': '0:0', 'Entrypoint': ['/bin/bash'], 'Cmd': ['-ec', command],
+            'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
+                    'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
+            'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':False,'Privileged':False,
+            'CapDrop':['ALL'],'CapAdd':list(W['INSTALL_CAPS']),'SecurityOpt':['no-new-privileges'],
+            'PidsLimit':128,'Memory':4*1024*MIB,'MemorySwap':4*1024*MIB,'NanoCpus':2_000_000_000,
+            'StorageOpt':{'size':'3G'},'Tmpfs':copy.deepcopy(W['INSTALL_TMPFS']),'Ulimits':[
+                {'Name':n,'Soft':v,'Hard':v} for n,v in [('fsize',1024*MIB),('core',0),('nofile',256)]]},
+            'Mounts':[{'Type':'bind','Source':str(mirror),'Destination':'/input/mirror','RW':False},
+                      {'Type':'bind','Source':str(control),'Destination':'/input/control','RW':False}]}
+
+
 class Workspace(unittest.TestCase):
+    def test_verified_mirror_archive_is_relative_bounded_and_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
+            (mirror/'dists').mkdir(); (mirror/'dists'/'InRelease').write_bytes(b'signed')
+            (mirror/'pool').mkdir(); (mirror/'pool'/'package.deb').write_bytes(b'package')
+            output=root/'mirror.tar'
+            receipt=W['archive_verified_mirror'](mirror,output)
+            self.assertEqual(receipt['sha256'], W['digest'](output.read_bytes()).removeprefix('sha256:'))
+            with tarfile.open(output) as tar:
+                self.assertEqual(tar.getnames(), ['dists/InRelease','pool/package.deb'])
+                self.assertEqual(tar.extractfile('dists/InRelease').read(), b'signed')
+                self.assertEqual(tar.extractfile('pool/package.deb').read(), b'package')
+            extracted=root/'verified-mirror'
+            self.assertEqual(W['verify_mirror_archive'](output,receipt,extracted), 'sha256:'+receipt['sha256'])
+            self.assertEqual((extracted/'pool/package.deb').read_bytes(), b'package')
+            with self.assertRaises(ValueError): W['verify_mirror_archive'](output,receipt,extracted)
+
+    def test_verified_mirror_archive_rejects_unexpected_files_and_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
+            (mirror/'unexpected.txt').write_text('synthetic')
+            with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
+            (mirror/'unexpected.txt').unlink()
+            (mirror/'alias.deb').symlink_to('/etc/passwd')
+            with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
+
+    def test_verified_mirror_archive_enforces_byte_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
+            (mirror/'package.deb').write_bytes(b'package')
+            with patch.dict(W['archive_verified_mirror'].__globals__, {'MIRROR_LIMIT': 1}):
+                with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
+            self.assertFalse((root/'out.tar').exists())
+
+    def test_verified_mirror_rejects_tampered_receipt_and_traversal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
+            (mirror/'package.deb').write_bytes(b'package')
+            archive=root/'mirror.tar'; receipt=W['archive_verified_mirror'](mirror,archive)
+            altered=copy.deepcopy(receipt); altered['files'][0]['sha256']='0'*64
+            with self.assertRaises(ValueError): W['verify_mirror_archive'](archive,altered,root/'bad-content')
+            traversal=copy.deepcopy(receipt); traversal['files'][0]['path']='../package.deb'
+            with self.assertRaises(ValueError): W['verify_mirror_archive'](archive,traversal,root/'bad-path')
+            self.assertFalse((root/'bad-content').exists())
+            self.assertFalse((root/'bad-path').exists())
+
     def test_exact_base_wrapper_both_architectures(self):
         for arch in W['ARCHES']:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temp:
@@ -115,6 +174,37 @@ class Workspace(unittest.TestCase):
         self.assertNotIn('--privileged',args); self.assertNotIn('--cap-add',args)
         self.assertEqual(args[-3:], [IMAGE,'-ec',W['PROBE']])
         with self.assertRaises(ValueError): W['probe_args'](IMAGE,'amd64',NAME,Path('/input,readonly'))
+
+    def test_installer_is_signed_offline_and_bounded(self):
+        imports={'debian':'20261215T204305Z','debian-security':'20261215T204305Z'}
+        packages=[{'name':'gcc','version':'14.2.0-1','architecture':'amd64'}]
+        command,sources=W['installer_script']('amd64',packages,imports)
+        self.assertIn('--download-only',command)
+        self.assertIn('--no-download',command)
+        self.assertIn('NoNewPrivs',command)
+        self.assertIn('CapBnd',command)
+        self.assertIn('signed-by=/input/mirror/archive-keyring.gpg',sources)
+        self.assertIn('file:/input/mirror/archive/debian/20261215T204305Z',sources)
+        self.assertEqual(len(sources.splitlines()),3)
+        with self.assertRaises(ValueError):
+            W['installer_script']('amd64',packages+packages,imports)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); control=root/'control'
+            W['write_installer_control'](control,'amd64',sources)
+            config=(control/'apt.conf').read_text()
+            self.assertIn('AllowUnauthenticated "false"',config)
+            self.assertIn('sourcelist "/input/control/sources.list"',config)
+            self.assertEqual((control/'sources.list').read_text(),sources)
+            args,_=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
+                                     root/'mirror',control,{'packages':packages},imports)
+            self.assertIn('--network',args); self.assertIn('none',args)
+            self.assertIn('--storage-opt',args); self.assertIn('size=3G',args)
+            fixture=installer_fixture(root/'mirror',control,command)
+            W['inspect_installer'](fixture,IMAGE,root/'mirror',control,'amd64',command)
+            for key,value in [('NetworkMode','host'),('Privileged',True),('Memory',0),('StorageOpt',{})]:
+                row=copy.deepcopy(fixture); row['HostConfig'][key]=value
+                with self.subTest(key=key),self.assertRaises(ValueError):
+                    W['inspect_installer'](row,IMAGE,root/'mirror',control,'amd64',command)
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)
