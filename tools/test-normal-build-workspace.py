@@ -69,6 +69,22 @@ def installer_fixture(mirror, control, base, bootstrap):
 
 
 class Workspace(unittest.TestCase):
+    def test_only_prepared_compiler_has_executable_bounded_scratch(self):
+        source = Path('/private/synthetic')
+        base = W['TMPFS']
+        compiled = W['COMPILER_TMPFS']
+        self.assertIn('exec', compiled['/work'].split(','))
+        self.assertNotIn('exec', base['/work'].split(','))
+        self.assertEqual(compiled['/tmp'], base['/tmp'])
+        self.assertIn('noexec', compiled['/tmp'].split(','))
+        args = W['probe_args'](IMAGE, 'amd64', NAME, source, tmpfs=compiled)
+        self.assertIn('/work:' + compiled['/work'], args)
+        fixture = inspect_fixture(source)
+        with self.assertRaises(ValueError):
+            W['inspect_probe'](fixture, IMAGE, source, tmpfs=compiled)
+        fixture['HostConfig']['Tmpfs'] = compiled
+        W['inspect_probe'](fixture, IMAGE, source, tmpfs=compiled)
+
     def test_runtime_failure_classifier_reports_only_allowlisted_categories(self):
         classify = W['runtime_failure_category']
         docker = ['/usr/bin/docker', 'create', '--storage-opt', 'size=3G']

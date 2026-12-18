@@ -403,6 +403,9 @@ printf 'normal-workspace-controls-ok\n'
 '''
 TMPFS = {'/work': 'rw,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777',
          '/tmp': 'rw,nosuid,nodev,noexec,size=16m,nr_inodes=1024,mode=1777'}
+# Docker defaults tmpfs to noexec. Only the isolated compiler scratch
+# needs exec; leave the base controls probe and /tmp non-executable.
+COMPILER_TMPFS = {**TMPFS, '/work': 'rw,exec,nosuid,nodev,size=64m,nr_inodes=4096,mode=1777'}
 RUNTIME_MOUNTS = {'/etc/hosts', '/etc/hostname', '/etc/resolv.conf'}
 INSTALL_CAPS = ('CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID')
 INSTALL_TMPFS = {
@@ -1025,7 +1028,7 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work, system_outp
         require(code!=0,'package installer container teardown failed')
 
 
-def probe_args(image, arch, name, source, script=PROBE):
+def probe_args(image, arch, name, source, script=PROBE, *, tmpfs=TMPFS):
     require(DIGEST.fullmatch(image) and arch in ARCHES and re.fullmatch(r'podcairn-workspace-[0-9a-f]{24}', name) and
             source.is_absolute() and not any(x in str(source) for x in ',\n\r'), 'invalid synthetic workspace inputs')
     return ['create', '--name', name, '--label', 'org.podcairn.workspace=synthetic', '--platform', 'linux/' + arch,
@@ -1035,11 +1038,11 @@ def probe_args(image, arch, name, source, script=PROBE):
             '--ulimit', 'core=0:0', '--ulimit', 'nofile=64:64', '--log-driver', 'none', '--no-healthcheck',
             '--stop-timeout', '5', '--workdir', '/work', '--env', 'HOME=/work', '--env', 'LC_ALL=C',
             '--mount', f'type=bind,src={source},dst=/input,readonly',
-            *[x for p, flags in TMPFS.items() for x in ('--tmpfs', p + ':' + flags)],
+            *[x for p, flags in tmpfs.items() for x in ('--tmpfs', p + ':' + flags)],
             '--entrypoint', '/bin/bash', image, '-ec', script]
 
 
-def inspect_probe(value, image, source, *, check_apparmor=True, script=PROBE):
+def inspect_probe(value, image, source, *, check_apparmor=True, script=PROBE, tmpfs=TMPFS):
     h, c = value.get('HostConfig') or {}, value.get('Config') or {}
     checks = {
         'image': value.get('Image') == image,
@@ -1062,7 +1065,7 @@ def inspect_probe(value, image, source, *, check_apparmor=True, script=PROBE):
         'no-host-sharing': all(not h.get(k) for k in (
             'PidMode', 'UTSMode', 'UsernsMode', 'Devices', 'DeviceRequests', 'DeviceCgroupRules',
             'PortBindings', 'PublishAllPorts', 'ExtraHosts', 'VolumesFrom', 'Binds')),
-        'tmpfs': h.get('Tmpfs') == TMPFS,
+        'tmpfs': h.get('Tmpfs') == tmpfs,
     }
     require(all(checks.values()), 'unexpected actual workspace configuration: ' +
             ','.join(key for key, ok in checks.items() if not ok))
@@ -1079,7 +1082,7 @@ def inspect_probe(value, image, source, *, check_apparmor=True, script=PROBE):
             {x['Destination'] for x in runtime} <= RUNTIME_MOUNTS and
             all(x['Type'] == 'bind' and x['RW'] is False for x in runtime) and
             all((x['Type'] == 'bind' and x['Destination'] in {'/input'} | RUNTIME_MOUNTS) or
-                (x['Type'] == 'tmpfs' and x['Destination'] in set(TMPFS) | {'/dev/shm'}) for x in mounts),
+                (x['Type'] == 'tmpfs' and x['Destination'] in set(tmpfs) | {'/dev/shm'}) for x in mounts),
             'unexpected workspace mounts: mount-set')
     require(all(x.split('=', 1)[0] in ('PATH', 'HOME', 'LC_ALL') for x in c.get('Env', [])),
             'unexpected workspace environment: variables')
@@ -1250,6 +1253,7 @@ printf '%s\\n' compiler-phase:elf
 read -r low high < <(od -An -tu1 -j18 -N2 /work/probe)
 [ "$low:$high" = '{machine}:0' ]
 printf '%s\\n' compiler-phase:execute
+awk '$5=="/work" && $6 !~ /(^|,)noexec(,|$)/ && $6 ~ /(^|,)nosuid(,|$)/ && $6 ~ /(^|,)nodev(,|$)/ {{ok=1}} END {{exit !ok}}' /proc/self/mountinfo
 [ "$(/work/probe)" = native-c-probe ]
 printf 'native-binary-sha256=%s\\n' "$(sha256sum /work/probe | cut -d' ' -f1)"
 """
@@ -1258,10 +1262,10 @@ printf 'native-binary-sha256=%s\\n' "$(sha256sum /work/probe | cut -d' ' -f1)"
     outcome = {'architecture': arch, 'phase': 'create', 'teardown': False}
     installation['compiler_probe'] = outcome
     try:
-        cid = runtime.docker(*probe_args(image, arch, name, source, script)).decode().strip()
+        cid = runtime.docker(*probe_args(image, arch, name, source, script, tmpfs=COMPILER_TMPFS)).decode().strip()
         require(ID.fullmatch(cid), 'invalid prepared-root probe ID')
         outcome['phase'] = 'inspect'
-        inspect_probe(runtime.inspect('container', cid), image, source, check_apparmor=False, script=script)
+        inspect_probe(runtime.inspect('container', cid), image, source, check_apparmor=False, script=script, tmpfs=COMPILER_TMPFS)
         outcome['phase'] = 'start'
         code, output = runtime.command(['/usr/bin/docker', 'start', '--attach', cid],
                                        timeout=60, limit=4*MIB, check=False)
@@ -1283,7 +1287,7 @@ printf 'native-binary-sha256=%s\\n' "$(sha256sum /work/probe | cut -d' ' -f1)"
         require(code == 0 and state['Status'] == 'exited' and outcome['exit_code'] == 0 and not state['OOMKilled']
                 and not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
                 {p.name for p in source.iterdir()} == {'marker', 'probe.c'}, 'prepared-root controls or compiler failed')
-        inspect_probe(final, image, source, script=script)
+        inspect_probe(final, image, source, script=script, tmpfs=COMPILER_TMPFS)
         match = re.fullmatch(rb'compiler-phase:compile\ncompiler-phase:elf\ncompiler-phase:execute\n'
                              rb'native-binary-sha256=([0-9a-f]{64})\n', steps) if 'inventory_sha256' in outcome else None
         require(match, 'invalid native compiler proof output')
