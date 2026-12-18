@@ -1070,7 +1070,10 @@ def verify_mirror_archive(archive, expected, output):
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 source = tar.extractfile(member)
                 require(source is not None, 'missing verified mirror member data')
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400)
+                # APT drops acquisition workers to _apt. Keep authenticated
+                # public bytes readable/searchable to that UID while the
+                # container bind itself enforces read-only access.
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o444)
                 with source, os.fdopen(fd, 'wb') as dest:
                     digest_state = hashlib.sha256()
                     count = 0
@@ -1082,8 +1085,18 @@ def verify_mirror_archive(archive, expected, output):
                     dest.flush()
                     require(count == row['bytes'] and digest_state.hexdigest() == row['sha256'],
                             'verified mirror member digest mismatch')
+                    os.fchmod(dest.fileno(), 0o444)
+        directories = sorted((p for p in output.rglob('*') if p.is_dir()),
+                             key=lambda p: len(p.parts), reverse=True)
+        for directory in directories:
+            directory.chmod(0o555)
+        output.chmod(0o555)
         return actual
     except BaseException:
+        for path in output.rglob('*'):
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(0o700)
+        output.chmod(0o700)
         shutil.rmtree(output)
         raise
 

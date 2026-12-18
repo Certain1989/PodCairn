@@ -178,6 +178,15 @@ def local_mirror(spec, verified, groups, actual, root):
                          if path.startswith(P['prefix_for'](spec,I['SUITES'][s]))),None)
             require(prefix is not None and path[len(prefix):] in row['filenames'],'offline archive outside signed selection')
             copy(path.lstrip('/'),actual[row['sha256']],row['sha256'],row['bytes'])
+    # APT acquires files as _apt even when its caller is root. The bind mount
+    # is read-only in the package container; make authenticated public inputs
+    # traversable/readable without making their bytes writable.
+    for path in root.rglob('*'):
+        if path.is_dir():
+            path.chmod(0o555)
+        else:
+            path.chmod(0o444)
+    root.chmod(0o555)
     return files
 
 

@@ -153,6 +153,10 @@ class Acquisition(unittest.TestCase):
         self.assertEqual((mirror/'archive/debian/20261215T204305Z/dists/trixie/InRelease').read_bytes(),metadata)
         self.assertEqual((mirror/'archive-keyring.gpg').read_bytes(),b'keyring')
         self.assertEqual((mirror/'receipt.json').read_bytes(),b'{"kind":"synthetic"}\n')
+        self.assertEqual(mirror.stat().st_mode & 0o777,0o555)
+        self.assertEqual((mirror/'archive/debian/20261215T204305Z/dists/trixie').stat().st_mode & 0o777,0o555)
+        self.assertEqual((mirror/'archive-keyring.gpg').stat().st_mode & 0o777,0o444)
+        self.assertEqual((mirror/'archive/debian/20261215T204305Z/pool/main/c/compiler/compiler_1.0-1_amd64.deb').stat().st_mode & 0o777,0o444)
         with self.assertRaises(FileExistsError):A['local_mirror'](spec,self.root/'verified',groups,actual,mirror)
         for path in ('/archive/debian/other/'+filename,'/archive/debian/20261215T204305Z/../escape.deb'):
             bad={**r,'archive_path':path}

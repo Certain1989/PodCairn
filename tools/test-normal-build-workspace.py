@@ -109,6 +109,10 @@ class Workspace(unittest.TestCase):
             extracted=root/'verified-mirror'
             self.assertEqual(W['verify_mirror_archive'](output,receipt,extracted), 'sha256:'+receipt['sha256'])
             self.assertEqual((extracted/'pool/package.deb').read_bytes(), b'package')
+            self.assertEqual(extracted.stat().st_mode & 0o777,0o555)
+            self.assertEqual((extracted/'pool').stat().st_mode & 0o777,0o555)
+            self.assertEqual((extracted/'dists'/'InRelease').stat().st_mode & 0o777,0o444)
+            self.assertEqual((extracted/'pool'/'package.deb').stat().st_mode & 0o777,0o444)
             with self.assertRaises(ValueError): W['verify_mirror_archive'](output,receipt,extracted)
 
     def test_verified_mirror_archive_rejects_unexpected_files_and_links(self):
