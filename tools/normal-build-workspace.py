@@ -436,11 +436,12 @@ def write_installer_control(directory, arch, sources):
         path.chmod(0o400)
 
 
-def inspect_installer(value, image, mirror, control, arch, command):
+def inspect_installer(value, image, mirror, control, arch, command, *, check_apparmor=True):
     h, c = value['HostConfig'], value['Config']
     caps = h.get('CapAdd') or []
     mounts = value['Mounts']
-    require(value['Image'] == image and value.get('AppArmorProfile') == 'docker-default' and
+    require(value['Image'] == image and
+            (not check_apparmor or value.get('AppArmorProfile') == 'docker-default') and
             c.get('User') == '0:0' and c.get('Entrypoint') == ['/bin/bash'] and
             c.get('Cmd') == ['-ec', command] and
             h.get('NetworkMode') == 'none' and h.get('IpcMode') == 'private' and h.get('ReadonlyRootfs') is False and
@@ -482,7 +483,9 @@ def install_packages(runtime, arch, image, mirror, plan, spec, work):
         require(ID.fullmatch(cid),'invalid package installer container ID')
         inspect_installer(runtime.inspect('container',cid),image,mirror,control,arch,script)
         output=runtime.docker('start','--attach',cid,timeout=1200,limit=16*MIB)
-        state=runtime.inspect('container',cid)['State']
+        running=runtime.inspect('container',cid)
+        inspect_installer(running,image,mirror,control,arch,script,check_apparmor=True)
+        state=running['State']
         require(state.get('Status')=='exited' and state.get('ExitCode')==0 and not state.get('OOMKilled') and
                 not state.get('Error'),'offline package installation did not complete')
         marker='package-inventory-begin\n'; end='\npackage-inventory-end\n'
@@ -542,11 +545,11 @@ def probe_args(image, arch, name, source):
             '--entrypoint', '/bin/bash', image, '-ec', PROBE]
 
 
-def inspect_probe(value, image, source):
+def inspect_probe(value, image, source, *, check_apparmor=True):
     h, c = value.get('HostConfig') or {}, value.get('Config') or {}
     checks = {
         'image': value.get('Image') == image,
-        'apparmor': value.get('AppArmorProfile') == 'docker-default',
+        'apparmor': not check_apparmor or value.get('AppArmorProfile') == 'docker-default',
         'user': c.get('User') == '65534:65534',
         'entrypoint': c.get('Entrypoint') == ['/bin/bash'],
         'command': c.get('Cmd') == ['-ec', PROBE],
@@ -728,11 +731,13 @@ def probe(runtime, arch, image, work, receipt, *, plan_inputs=None):
     try:
         cid = runtime.docker(*probe_args(image, arch, name, source)).decode().strip()
         require(ID.fullmatch(cid), 'invalid synthetic container ID')
-        inspect_probe(runtime.inspect('container', cid), image, source)
+        inspect_probe(runtime.inspect('container', cid), image, source, check_apparmor=False)
         receipt['configured_controls'] = True
         output = runtime.docker('start', '--attach', cid, timeout=30)
         require(output == b'normal-workspace-controls-ok\n', 'synthetic workspace did not pass controls')
-        state = runtime.inspect('container', cid)['State']
+        running = runtime.inspect('container', cid)
+        inspect_probe(running, image, source, check_apparmor=True)
+        state = running['State']
         require(state['Status'] == 'exited' and state['ExitCode'] == 0 and not state['OOMKilled'] and
                 not state.get('Error') and marker.read_bytes() == b'synthetic-input\n' and
                 {p.name for p in source.iterdir()} == {'marker'}, 'synthetic control failure')

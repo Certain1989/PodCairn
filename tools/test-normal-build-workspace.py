@@ -211,6 +211,10 @@ class Workspace(unittest.TestCase):
             self.assertIn('--storage-opt',args); self.assertIn('size=3G',args)
             fixture=installer_fixture(root/'mirror',control,command)
             W['inspect_installer'](fixture,IMAGE,root/'mirror',control,'amd64',command)
+            created=copy.deepcopy(fixture); created['AppArmorProfile']=''
+            W['inspect_installer'](created,IMAGE,root/'mirror',control,'amd64',command,check_apparmor=False)
+            with self.assertRaises(ValueError):
+                W['inspect_installer'](created,IMAGE,root/'mirror',control,'amd64',command,check_apparmor=True)
             for key,value in [('NetworkMode','host'),('Privileged',True),('Memory',0),('StorageOpt',{})]:
                 row=copy.deepcopy(fixture); row['HostConfig'][key]=value
                 with self.subTest(key=key),self.assertRaises(ValueError):
@@ -220,6 +224,9 @@ class Workspace(unittest.TestCase):
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)
+        created=inspect_fixture(source); created['AppArmorProfile']=''
+        W['inspect_probe'](created,IMAGE,source,check_apparmor=False)
+        with self.assertRaises(ValueError): W['inspect_probe'](created,IMAGE,source,check_apparmor=True)
         managed=inspect_fixture(source)
         managed['Mounts'].extend({'Type':'bind','Source':f'/var/lib/docker/containers/{"c"*64}/{name.lstrip("/")}',
                                   'Destination':name,'RW':False} for name in sorted(W['RUNTIME_MOUNTS']))
