@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Synthetic local checks for build runtime advisory acquisition."""
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -93,7 +95,8 @@ class Review(unittest.TestCase):
     def test_new_changed_and_withdrawn_advisories_hold(self):
         base = {'GHSA-aaaa-bbbb-cccc': '1' * 64}
         for observed in ({**base, 'GHSA-dddd-eeee-ffff': '2' * 64}, {'GHSA-aaaa-bbbb-cccc': '3' * 64}, {}):
-            with self.subTest(observed=observed), self.assertRaisesRegex(ValueError, 'changed since the recorded role review'):
+            with self.subTest(observed=observed), self.assertRaisesRegex(ValueError, 'changed since the recorded role review'), \
+                    contextlib.redirect_stdout(io.StringIO()):
                 A['check_review'](self.observed(**{'moby/moby': observed}), self.review({'moby/moby': base}), self.NOW)
 
     def test_expired_review_and_vendor_scope_hold(self):

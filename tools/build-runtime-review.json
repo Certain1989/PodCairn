@@ -15,23 +15,123 @@
   "vendors": {
     "containerd/containerd": {
       "rationale": "CRI, image pull, manifest and checkpoint advisories need registry pulls, CRI or checkpoint use, none of which the build performs; container users are explicit numeric identities.",
-      "advisories": {}
+      "advisories": {
+        "GHSA-259w-8hf6-59c2": "f34ccd2f1e57ca2488ea2bdd3878c4628d1456d8967bb453a20cfc6da18e3ecc",
+        "GHSA-265r-hfxg-fhmg": "5aa40a2674f0486ed50a18d13303508c1707b3627446972e38adc356db6432db",
+        "GHSA-2qjp-425j-52j9": "fbdd3ed0477dc6cd4050b751efa46a9909424b042846cc7830e9e2cd9295cd41",
+        "GHSA-33vj-92qq-66hc": "01c63d20373d35686a45d70e39ce6086144aa3df9b0b45f8bfb3c7ef1e6113e4",
+        "GHSA-36xw-fx78-c5r4": "0c92123e328d88aef6ed1e1c33b22f4a366931883d91b859e70a7f1ef90a5e88",
+        "GHSA-5ffw-gxpp-mxpf": "cdeabd3535b7220be9e9d53717cdcb7fa20f4d440e862ba3bd244c401a2880af",
+        "GHSA-5j5w-g665-5m35": "63bde67b6d007c0b0002b8f40d942598a9b02c33fa093a6ce80e02a5f13d57b5",
+        "GHSA-5p7c-hggf-c748": "a46883efa6a1d6ff72d4e14b2e48daedc4964db13006d4b7bc17a8933a58b39f",
+        "GHSA-6g2q-w5j3-fwh4": "0be8f58a2508e0f005ed55efca7b1d452ab39db59f61e71fff7322103d45834c",
+        "GHSA-742w-89gc-8m9c": "115184c741d87ecfa408a8a21ee17b823ca9c82e5503ffd7646a4e1f1fdb4dff",
+        "GHSA-7jxh-36q5-gcqv": "32f6a8747de4ce985de17c7d7879f7b796a6f82d99e245e4790306bcf9902c6a",
+        "GHSA-7ww5-4wqc-m92c": "57391fa12f86f5f384f4a297f345356c6f380ec25fe0e7eef79a16c14a9e4a10",
+        "GHSA-8647-2jxj-p2rc": "8a670f6804fe4ad951f178bbd972fbaa10e2dc6d55cd8490e8fcd225b669bf45",
+        "GHSA-c2h3-6mxw-7mvq": "40e2470c387f2c4c8be08dd40c3835887792f64c039d7f9cb4a9f1ef0d6c19a1",
+        "GHSA-c72p-9xmj-rx3w": "49bb5cb67c5f422584d309ea5eced8da21aef89affb32f739193029db217d290",
+        "GHSA-c9cp-9c75-9v8c": "48bcb4cae0b62d8a2533dcc19696e944b25ae57f567b7efe771de5829336c70e",
+        "GHSA-cm76-qm8v-3j95": "955fddbd69decea07f1803144ca439ad1a98e42b171cd1461ad768e50913a3e3",
+        "GHSA-crp2-qrr5-8pq7": "9121e54af03133dd5191686d17b0e225be3ef0fda7b9562d024ad8fa0d7d38b8",
+        "GHSA-cvxm-645q-p574": "5ad862bfc784985dac487ab17a6b4bf781d03927504a524f30edd5a56e22aae3",
+        "GHSA-cxfp-7pvr-95ff": "05728f7ef0fcfadf7816b3f3713f2ab4909b6cc3d6b71f113ea94650a49e4d9e",
+        "GHSA-fqw6-gf59-qr4w": "51412bf5dc3e1c151aa510081db91a28064adb59886dcaf64af77d0496030b3a",
+        "GHSA-hc94-p972-ch66": "a6bb96667fb7831db4157a7375458cb630deb41d086cd0560c7e5730795235ba",
+        "GHSA-hmfx-3pcx-653p": "c0b21eea76d2835886e9bd403a51dd3a209d34cb89bfa8881b832c20888d68cf",
+        "GHSA-jpcc-p29g-p8mq": "6d50f49bef78cc79278d7a13927c889cef824311f7fc153c51c51720c5361441",
+        "GHSA-m6hq-p25p-ffr2": "abc9d552e378a40d0bd57186bb1dab6dee2f08196e68fa4850e9071b8cc6b6f8",
+        "GHSA-mvff-h3cj-wj9c": "6bdc61e625bddd9e4b1b79cdd476f2ee42980b0ebd60c4fc3c056eadf398e9bb",
+        "GHSA-p7v4-vr35-mj6f": "58b148bb149c1dd16848d7d6be05ce024bd6dd8868364dca5846a77597b473d6",
+        "GHSA-pg57-6jwg-q645": "2342fbda69c9f77103c406262242567bfde1e061754386083659093b0cd39e66",
+        "GHSA-pwhc-rpq9-4c8w": "e72c6a914207432291610748b1b1aac51918f3e3df859616e76f2f448f5b8cbe",
+        "GHSA-rgh6-rfwx-v388": "e6fe1cbe4cdd7fc282a87dbdc241986e0570d9ea4d372e578168d7621b9aa112",
+        "GHSA-rp3h-jf77-q9p4": "b753170c97f8e14eeb88bee9a4773a172e05fdb05c229a89798fb28fb0f7961a",
+        "GHSA-vwhp-8p66-mq4f": "6cb51a6a487b09bce57fd1676fa22458c073fb167cb1284ae5d037449723b6a9",
+        "GHSA-xhf5-7wjv-pqxp": "eba6ca6af52f1c0462cc907692e820ad71872aac958a5d63cda1dda3ac66668e"
+      }
     },
     "distribution/distribution": {
       "rationale": "Registry server, proxy cache and webhook advisories need an operated registry; the build runs none and transfers images only as verified local archives.",
-      "advisories": {}
+      "advisories": {
+        "GHSA-25cg-9hf8-v4m6": "d45f8c0564ee76a718121dc1abbbc3c7e765ec876c36c4468128776522c78e95",
+        "GHSA-3p65-76g6-3w7r": "05a269049533ab276f64e129d84d9907cd939e2bae02cc7bed90a49920b1f340",
+        "GHSA-49jg-287h-h94f": "5c338a2bd0b6598230392103493c2346bd119b739ed3a502ec765de3fd650838",
+        "GHSA-4w35-5628-h8rf": "92bb2133fe4eb0696dd7e606aa7000a21a28e63d71c6ed55047d0480705a87ab",
+        "GHSA-685w-q87j-wqw3": "fdf73447c78c242dc6920f435bd73358a7b7cc2337b4921de409c35f669290df",
+        "GHSA-6cx5-23wg-g9j9": "e2b63cdaed759b7010f8dd7017828dca2a15b2e890d077e200ff7d79eda53b78",
+        "GHSA-6pjf-3r9x-m592": "84711e1fb0407f191b349657c8d6f5099bdfaa44bc5d59cff6a39e8cab0daf64",
+        "GHSA-9c5r-qj4c-4q98": "cc2379c2758188da158697d05ba107c7f27b5b0c4e32b8c3d2ad97f2b2dd4e38",
+        "GHSA-f2g3-hh2r-cwgc": "fdedafa9c18c58b57da390d72f826639c290635cc7dcf05fe7bf3310feba20c6",
+        "GHSA-gc9g-7q8j-mr8f": "d8e3ccfd129dfa997a838b51e8fc8e8d89816179ec9b676fe855b945e2ba3494",
+        "GHSA-gx29-7wvp-cq73": "81b502e71f29f86dcb8cee5c750419b733d66319d2d54b68ebbe22c7a604776b",
+        "GHSA-hqxw-f8mx-cpmw": "a07bdf19e8ca97030f66ce907bc7e4bf11eb9a63cb063774b9c8af702673b10f",
+        "GHSA-jrf7-4m2j-9v7v": "6aa68b5938ca87d22054d730a39749cb9d15d9ffa7e80e06dd8ea711b8c9ec19",
+        "GHSA-phw4-mc57-4hwc": "421ef70c21f551826feed630a0306af99d9bbb0e5bb79e608833d736a04f7ee1",
+        "GHSA-prx2-w65q-px96": "edca345a6a8c091f684ddaebeb2cff49c557477ddb9d2c36aff52c57aa08055f",
+        "GHSA-pww6-g7jw-m9xp": "02f28213c13bbcc7c67e051cea5fc0dba95aaf10217cede5aac3672181ae6387",
+        "GHSA-qq97-vm5h-rrhg": "de515be7683f9fee52876b67da3b23418545a90c71b3a9df309a3da43a9f5038",
+        "GHSA-w93h-r2pv-959p": "f7a1bea6f18d727bed001ef5c83123e0fbaa35ad7f0bb94c997cfda2cb86bf46"
+      }
     },
     "moby/go-archive": {
       "rationale": "Archive handling advisories need the daemon to extract untrusted tar input; the build supplies only digest-verified vendor archives or layers it constructs itself.",
-      "advisories": {}
+      "advisories": {
+        "GHSA-hfg8-hc9c-6c3h": "724adad43b2aa42ac2ac252c08f73bbbf894f9e48fcee86c92f0a6a9002a62c3"
+      }
     },
     "moby/moby": {
       "rationale": "Advisories in the installed range concern copying into running containers, compressed archive uploads, Swarm or encrypted overlay networking and insecure registry pulls; the build uses none of these and reads results only from stopped containers.",
-      "advisories": {}
+      "advisories": {
+        "GHSA-232p-vwff-86mp": "d2ed1740cd8281be2f153d03001ffaf5f000bc61bca12e8be79d391ddb3f6db2",
+        "GHSA-2mm7-x5h6-5pvq": "e2f48b0bd7fe67e648e7d54f870055210497ba64ee153a642e55ff2fc27cf29c",
+        "GHSA-33pg-m6jh-5237": "6fddb7eb5e8e3211c4e5071194fac6922e91aca3382babba3cc279f886ba1bb2",
+        "GHSA-3fwx-pjgw-3558": "d49b7c24ee2953e0258c5648e3166bae87a719d3399ae2f89d0fc271d0bcab93",
+        "GHSA-4vq8-7jfc-9cvp": "c960aaa88de4b5d5d833c8d7e19d9445c8518b1360bf81c8271819831c4eda7e",
+        "GHSA-6fj5-m822-rqx8": "e486271c755d6b0b438e84d6f2327c9653dbc5d72980fc9fe5bd95b884bd950a",
+        "GHSA-6jhp-7446-hf7f": "9d16a5f260ca6f5ab886ac23522918b652c339f9695d18edf544a118b94d75ca",
+        "GHSA-6m9p-4h64-m6vh": "7a194a67e2d5247b9c8714e2a7d1eabb12ec21d66dd31f1e8e8e8fac0d8e3f38",
+        "GHSA-6wrf-mxfj-pf5p": "6e775e05bf5093bb7fb5629215f8b86d1eeb57126b8cd01cd9eca278d98bc96f",
+        "GHSA-7452-xqpj-6rpc": "f3a818e872428d3e32347d4a58ff9f7513e7ca4e94a90da7d2bf3a79e87af9d9",
+        "GHSA-7cfq-22r6-qp73": "b5482dbcb2dff78c5600436138dd8a9aa0f03160f7c40f13bb00adb03bba6b66",
+        "GHSA-jq35-85cj-fj4p": "afd001f560721e08c3b68fd1e1b8d0c95714c21adc8ee1e8a6a1e561e3ba3783",
+        "GHSA-mq39-4gv4-mvpx": "28dda63ef7f4cc502a8476fb387e1f31cca6c3aaa79f123adefff80cb7aa7acd",
+        "GHSA-pxq6-2prw-chj9": "921f25deac03624d710944f0e928392297611505e99e8bc954eac3b998ec363b",
+        "GHSA-rc4r-wh2q-q6c4": "425825874a77ee38ebc5b0a1a25b5c308841f912008ee49969a7468fb9fd9d92",
+        "GHSA-rg2x-37c3-w2rh": "a983afd6c8b1c5797ff96bd0bfa06eb747722c8704228fed470aca1ca2b24b9c",
+        "GHSA-v23v-6jw2-98fq": "476f02bf1d2987c474085d4ae39235f8daca20e910d5136d3534229ca15860ee",
+        "GHSA-v994-f8vw-g7j4": "16dc9ecd456ef0269b974a08cbc284575a8a1d859a2cb2b543870ecad5e35ffe",
+        "GHSA-vfmq-r373-x89f": "fd236ab3af387ae10af710b7e3fa4037cbed3da6ee7b08c0ba5139cfbed92d7c",
+        "GHSA-vp35-85q5-9f25": "f06818a08d774a2f7810f2700ef9e6dad4a4c2ae7fe564119dfd54d7bfc34f75",
+        "GHSA-vp62-88p7-qqf5": "cb7773a206c0c2401fb010d8d793cc47c9fb0987bc327472a6087bfd15c63972",
+        "GHSA-vwm3-crmr-xfxw": "adcdd37d159e889f57fc502b3842f268eb4a8cfec68649c333557a9fc662de3e",
+        "GHSA-x4rx-4gw3-53p4": "d632a9484eeb45158366bcb1ec0ef1e4aa9fa30d08db0323132f0c5a45295db2",
+        "GHSA-x744-4wpc-v9h2": "10ec98380435da253a8246793fbe1016a8a5d8a35b9e3bd2cb2a7aa692572b1d",
+        "GHSA-x84c-p2g9-rqv9": "4f1379f9a5d5adb4b01c72167d3c767b90ed5084a507290bc50eb20be492c8c9",
+        "GHSA-x86f-5xw2-fm2r": "a6defcffdc2feccfbbac858e599cdc55bff5e74311803ac8c61609970267484b",
+        "GHSA-xmmx-7jpf-fx42": "0babf3d19d9bbef2733f649cc0c9151cd293f58d2c617f7fedf00c3b41c99554",
+        "GHSA-xw73-rw38-6vjc": "93e07792a64cce1129bc41c6a1edbc51cad0fc8c0ef9cf57b7bff3b229427b2a"
+      }
     },
     "opencontainers/runc": {
       "rationale": "Advisories concern tmpcopyup volumes, shared writable volumes or checkpoint and restore, which the build does not use.",
-      "advisories": {}
+      "advisories": {
+        "GHSA-9493-h29p-rfm2": "f3061a94d72b20fff191061602b19094a0663f0831f785e9c82290bf36b6ebbc",
+        "GHSA-c3xm-pvg7-gh7r": "9ab49fabe259c546f4573b01557587399ec7d7e26e4f1799cbb4d008a29efdd8",
+        "GHSA-cgrx-mc8f-2prm": "efa527435bff4ca1f2d3af457a9fb41c25914f5d3f032123ff92c22de6056bc7",
+        "GHSA-f3fp-gc8g-vw66": "3fd33cd8995ce7b8dca2554bf1ee87a05a43708c077d01df2e90148df7cecc52",
+        "GHSA-fh74-hm69-rqjw": "ef3fa66692d3586ba7fd8155c3bcc9ca5b287d5b93a8cd123ed6e51c04b43720",
+        "GHSA-g2c3-j8g3-7gpw": "f630745e5161ba3bace8773dfaf3c696d16e5ba5c1d0c760e4f63e3cb875f24b",
+        "GHSA-g2j6-57v7-gm8c": "146b63efe7911303e0086729b0e38e95591624274d8a31148878e03d0e6ff1e2",
+        "GHSA-g54h-m393-cpwq": "e5ebc8aeddde754a14ac61166244e4795f113f76e2207b1add3aea365d6ed19a",
+        "GHSA-jfvp-7x6p-h2pv": "ae519bf894293d5269d5abcb90d8c983cd2876491a06ecea80b8f95c2f1070bd",
+        "GHSA-m8cg-xc2p-r3fc": "d47535f0b9acf9ead003c0ab2e2afa8cdff3bbbb2151a4ff2906fbae2cb47933",
+        "GHSA-qw9x-cqr3-wc7r": "db53fcb3a9ec02736be4c90b29df93d8759a625dae83ef31ee9a473da9ba8fcf",
+        "GHSA-v95c-p5hm-xq8f": "976beee4d90a6c50880b8400e5311bdd9739138a363ffa2b1d2d02384382bbb3",
+        "GHSA-xjvp-4fhw-gc47": "27ca0d851e1052c7535b4b091139be6ad471b04aada78eb6308070051b744d4d",
+        "GHSA-xr7r-f8xq-vfvv": "c549ced088dc8b2b103ced8fd93dfe9f4c6210d3713bd29160c55357dfdb30a7",
+        "GHSA-xvf6-j2xc-68w3": "c274fe989cf45a9877d14145fd0f2f972f9bea3c74bc81ff4e6506d29972371b"
+      }
     },
     "podman-container-tools/skopeo": {
       "rationale": "No published advisories at review; skopeo copies a fixed digest-pinned public image without credentials.",
