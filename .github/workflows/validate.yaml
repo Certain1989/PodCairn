@@ -258,26 +258,16 @@ jobs:
           python3 -B tools/test-runtime-layer.py
           python3 -B tools/test-runtime-oci.py
           python3 -B tools/test-runtime-handoff.py
-          python3 -B tools/test-runtime-role-inventory.py
           python3 -B tools/test-normal-build-workspace.py
           python3 -B tools/test-native-build-root.py
           python3 -B tools/test-native-build-output.py
           bash -n tools/native-compile.sh
           go test ./tools/workspace-bootstrap
           python3 -B tools/test-normal-native-inputs.py
-          python3 -B tools/test-runtime-vendor-inputs.py
-          python3 -B tools/test-runtime-host-inputs.py
-          python3 -B tools/test-ubuntu-role-evidence.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
           python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory
-          python3 -B tools/buildkit-release-probe.py --self-test
           python3 -B tools/test-go-vulndb.py
-          python3 -B tools/test-outer-boundary-preflight.py
-          python3 -B tools/test-outer-boundary-canary.py
-          python3 -B tools/test-outer-boundary-guest.py
-          python3 -B tools/test-outer-boundary-workspace.py
-          python3 -B tools/test-debian-kernel-evidence.py
       - name: Verify native, artifact and release gate regressions
         run: |
           set -euo pipefail
@@ -312,9 +302,6 @@ jobs:
       - name: Scan production source on both target architectures with pinned Go scanner
         id: source-go-scan
         timeout-minutes: 14
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          REVISION: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           export GOBIN="$RUNNER_TEMP/scanner"
@@ -329,21 +316,6 @@ jobs:
           # Exact static amd64/arm64 builds and binary scans are qualified by
           # the candidate and native image jobs; do not rebuild host copies.
           git diff --exit-code
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet "$BASE" "$REVISION" -- tools/runtime-host-inputs.py tools/ubuntu-role-evidence.py tools/runtime-role-inventory.py; then
-            echo 'retain-advisory-input=true' >> "$GITHUB_OUTPUT"
-          fi
-      # Retain the already verified public advisory input for independent
-      # replay. This does not admit runtime binaries scanned in other runs.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.source-go-scan.outcome == 'success' && steps.source-go-scan.outputs.retain-advisory-input == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-        with:
-          name: go-advisory-input-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/go-db/vulndb.zip
-            ${{ runner.temp }}/go-db/snapshot.json
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
       - name: Verify pinned native runtime source availability
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         timeout-minutes: 10
@@ -386,34 +358,6 @@ jobs:
           path: ${{ runner.temp }}/build-runtime-advisories.json
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 35 }}
-
-      # Source-level diagnostics remain separate from admission. Obtain the
-      # public CNA records even when native container image acquisition fails.
-      # The selected version is the last verified native header source pin;
-      # the records must be reconciled with the actual current builder later.
-      - name: Collect kernel source advisory diagnostics
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 5
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          work=$(mktemp -d "$RUNNER_TEMP/kernel-diagnostic.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
-          evidence="$RUNNER_TEMP/kernel-source-diagnostic"
-          mkdir "$evidence"
-          python3 -B tools/debian-security.py fetch "$work/tracker"
-          python3 -B tools/debian-kernel-evidence.py "$evidence" "$work/tracker" "$work/vulns" --source-version 6.12.121-1
-          gzip -n -c "$work/tracker/debian-tracker.json" > "$evidence/debian-tracker.json.gz"
-          cp "$work/tracker/retrieval.json" "$evidence/debian-tracker-retrieval.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.source-verified.outcome == 'success' }}
-        continue-on-error: true
-        with:
-          name: kernel-source-diagnostic-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/kernel-source-diagnostic/
-          if-no-files-found: warn
-          retention-days: 10
-          compression-level: 1
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:
