@@ -560,7 +560,29 @@ def installer_error_class(output):
     if any(term in text for term in ('sub-process /usr/bin/dpkg returned an error code',
                                      'subprocess returned error exit status',
                                      'errors were encountered while processing')):
-        return 'package-script-or-configuration-failed'
+        # APT's final error line often gives only dpkg's exit status. Inspect
+        # the failed install phase for a small fixed vocabulary of script and
+        # environment indicators; never copy package names, paths, or output.
+        install_text='\n'.join(lines).lower()
+        if 'workspace-phase-apt-install' in install_text:
+            install_text=install_text.rsplit('workspace-phase-apt-install',1)[1]
+        signals=[]
+        for label, terms in (
+                ('preinst', ('pre-installation script', 'preinst')),
+                ('postinst', ('post-installation script', 'postinst')),
+                ('prerm', ('pre-removal script', 'prerm')),
+                ('postrm', ('post-removal script', 'postrm')),
+                ('triggers', ('trigger processing', 'triggers-pending', 'trigger ')),
+                ('service-manager', ('invoke-rc.d', 'update-rc.d', 'systemctl', 'service ')),
+                ('missing-input', ('no such file or directory', 'file not found', 'not found')),
+                ('permission', ('permission denied', 'operation not permitted', 'access denied')),
+                ('network', ('network is unreachable', 'could not resolve', 'failed to connect', 'connection timed out')),
+                ('filesystem-resource', ('no space left on device', 'read-only file system', 'input/output error')),
+                ('resource', ('cannot allocate memory', 'resource temporarily unavailable', 'fork: resource')),
+                ('signal', ('signal terminated', 'killed by signal', 'oom-kill'))):
+            if any(term in install_text for term in terms):
+                signals.append(label)
+        return 'package-script-or-configuration-failed' + (';signals='+','.join(signals) if signals else '')
     if 'internal error, no file name for' in text:
         return 'package-archive-selection-failed'
     # APT intentionally runs at quiet level two in the constrained installer,
