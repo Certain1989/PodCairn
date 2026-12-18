@@ -71,6 +71,8 @@ class Workspace(unittest.TestCase):
                          'storage-limit-unsupported')
         self.assertEqual(classify(docker, b'Error response for /private/runner/path: denied'),
                          'unclassified')
+        self.assertEqual(classify(docker, b'storage driver overlay2: size only supports XFS with quota'),
+                         'unclassified; signals=quota,overlay-driver,unsupported')
         self.assertEqual(classify(['/usr/bin/docker', 'start'], b'storage-opt unsupported'),
                          'unclassified')
         self.assertNotIn(b'/private/runner/path', classify(docker, b'/private/runner/path denied').encode())

@@ -194,15 +194,33 @@ def runtime_failure_category(args, stderr):
     # return any portion of the daemon message.
     operation = args[1] if len(args) > 1 and args[0].endswith('/docker') else ''
     message = stderr.decode('utf-8', errors='replace').lower()
+    signals = []
+    for label, terms in (() if operation != 'create' else (
+            ('storage-option', ('storage-opt', 'storageopt')),
+            ('quota', ('quota', 'pquota')),
+            ('overlay-driver', ('overlay2', 'overlayfs')),
+            ('backing-filesystem', ('backing filesystem', 'filesystem')),
+            ('resource-limit', ('pids-limit', 'memory-swap', 'cpus', 'ulimit')),
+            ('mount', ('mount', 'bind source')),
+            ('apparmor', ('apparmor', 'docker-default')),
+            ('seccomp', ('seccomp',)),
+            ('cgroup', ('cgroup',)),
+            ('runtime', ('runc', 'containerd', 'shim')),
+            ('permission', ('permission denied', 'operation not permitted')),
+            ('unsupported', ('unsupported', 'not supported', 'only supports', 'not available', 'does not support')),
+            ('invalid', ('invalid argument', 'invalid option')))):
+        if any(term in message for term in terms):
+            signals.append(label)
     if operation == 'create':
         if ('storage-opt' in message or 'storage option' in message or
-                'storage size' in message) and any(word in message for word in ('unsupported', 'not supported', 'not available')):
+                'storage size' in message) and any(word in message for word in
+                ('unsupported', 'not supported', 'not available', 'only supports', 'does not support')):
             return 'storage-limit-unsupported'
         if ('mount' in message or 'bind source' in message) and any(word in message for word in ('invalid', 'not found', 'permission denied')):
             return 'mount-configuration-rejected'
         if any(word in message for word in ('pids-limit', 'memory-swap', 'cpus', 'ulimit')) and 'unsupported' in message:
             return 'resource-limit-unsupported'
-    return 'unclassified'
+    return 'unclassified' if not signals else 'unclassified; signals=' + ','.join(signals)
 
 
 class LocalRuntime:
