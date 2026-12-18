@@ -64,6 +64,14 @@ def installer_fixture(mirror, control, command):
 
 
 class Workspace(unittest.TestCase):
+    def test_host_runtime_requires_enforced_security_facilities(self):
+        valid = ['name=seccomp,profile=builtin', 'name=apparmor', 'name=cgroupns']
+        self.assertEqual(W['host_security_options'](valid), valid)
+        for invalid in ([], ['name=seccomp'], ['name=apparmor'], ['name=seccomp','name=apparmor','name=rootless'],
+                        ['name=seccomp','name=apparmor','name=userns'], ['name=seccomp','name=apparmor',None]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                W['host_security_options'](invalid)
+
     def test_verified_mirror_archive_is_relative_bounded_and_exact(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); mirror=root/'mirror'; mirror.mkdir()

@@ -178,6 +178,16 @@ def base_load_archive(directory, expected, arch, tag, output):
     return {'manifest': expected, 'config': config_id, 'diff_ids': diffids, 'expanded_bytes': expanded}
 
 
+def host_security_options(value):
+    require(type(value) is list and all(type(item) is str for item in value),
+            'invalid host runtime security options')
+    require(any(item.startswith('name=seccomp') for item in value) and
+            any(item.startswith('name=apparmor') for item in value) and
+            not any(item.startswith(('name=rootless', 'name=userns')) for item in value),
+            'unexpected host runtime security configuration')
+    return value
+
+
 class LocalRuntime:
     def __init__(self, work):
         # Do not forward the Actions environment, Docker contexts, registry
@@ -216,10 +226,7 @@ class LocalRuntime:
         info = decode(self.docker('info', '--format', '{{json .}}'))
         require(info.get('OSType') == 'linux' and info.get('Architecture') == ARCHES[arch] and
                 info.get('DefaultRuntime') == 'runc' and info.get('CgroupVersion') == '2', 'unsupported local runtime')
-        security = info.get('SecurityOptions') or []
-        require(any(s.startswith('name=seccomp') for s in security) and
-                any(s.startswith('name=apparmor') for s in security) and
-                not any(s.startswith(('name=rootless', 'name=userns')) for s in security), 'unexpected host runtime security configuration')
+        security = host_security_options(info.get('SecurityOptions'))
         require(v.get('Server', {}).get('Os') == 'linux' and v['Server'].get('Arch') == arch and
                 v.get('Client', {}).get('Arch') == arch, 'unexpected Docker native identity')
         versions = {'client': v['Client']['Version'], 'server': v['Server']['Version']}
