@@ -51,6 +51,11 @@ func copyRoot(source, destination string) error {
 			if strings.HasPrefix(memberName, "./") {
 				memberName = strings.TrimPrefix(memberName, "./")
 			}
+			// Go's tar reader retains the conventional trailing slash on
+			// directory records; Python's validation parser removes it.
+			if header.Typeflag == tar.TypeDir {
+				memberName = strings.TrimSuffix(memberName, "/")
+			}
 			if memberName == "" || memberName == "." {
 				if rootSeen || header.Typeflag != tar.TypeDir || header.Size != 0 || header.Uid < 0 || header.Gid < 0 || header.Mode < 0 || header.Mode > 0o7777 {
 					file.Close()
