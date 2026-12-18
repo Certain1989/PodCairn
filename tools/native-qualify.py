@@ -207,6 +207,8 @@ def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved
         'glibc_dispute_records': {ident: {'sha256': DEBIAN['canonical_digest'](tracker.get('glibc', {}).get(ident, {})),
                                           'record': tracker.get('glibc', {}).get(ident)}
                                   for ident in sorted(DEBIAN['GLIBC_DISPUTES'])},
+        # Paths, modes and digests of the exact scratch runtime bound by the linked review.
+        'runtime_entries': runtime['inventory']['entries'],
         'link_map_members_present': {name: name in link_map for name in REVIEW_MEMBERS},
         # Positive control: archive members are recorded in this map form.
         'link_map_libc_members_recorded': 'libc.a(' in link_map},
