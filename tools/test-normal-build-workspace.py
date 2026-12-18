@@ -235,6 +235,9 @@ class Workspace(unittest.TestCase):
         self.assertNotIn('cp -a',command)
         self.assertIn('stat -f -c %T /usr',command)
 
+    def test_workspace_bootstrap_build_uses_repository_root(self):
+        self.assertEqual(W['ROOT'], Path(__file__).resolve().parents[1])
+
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): W['decode'](b'{"a":1,"a":2}')
 

@@ -30,6 +30,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 INPUT = runpy.run_path(str(HERE / 'debian-inputs.py'))
 require = INPUT['require']
 ARCHES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
