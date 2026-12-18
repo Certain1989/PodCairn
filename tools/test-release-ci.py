@@ -280,6 +280,18 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
+    def test_normal_workspace_changes_refresh_actual_runtime_role_evidence(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        inventory = qualification.split("      - name: Observe native provisioning and runtime test identities\n", 1)[1]
+        guard = inventory.split("          echo 'requested=true'", 1)[0]
+        for path in (".github/workflows/validate.yaml", "tools/normal-build-workspace.py",
+                     "tools/normal-native-inputs.py", "tools/debian-inputs.json"):
+            with self.subTest(path=path):
+                self.assertIn(path, guard)
+        self.assertIn("steps.runtime-role-inventory.outputs.requested == 'true'", qualification)
+        self.assertIn("runtime-host-inputs.py", qualification)
+
     def test_native_experimental_refusal_is_event_independent(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
