@@ -136,6 +136,41 @@ class RuntimeLayer(unittest.TestCase):
         root.symlink_to(target, target_is_directory=True)
         self.refuse(OSError)
 
+    def test_file_on_another_mount(self):
+        # Containment is bound to the root's mount, not to st_dev, which
+        # overlay filesystems report differently for directories and files.
+        scope = L['write_tree'].__globals__
+        real = scope['mount_id']
+        def foreign(fd):
+            value = real(fd)
+            return value + 1 if not os.path.isdir('/proc/self/fd/' + str(fd)) else value
+        with patch.dict(scope, mount_id=foreign):
+            self.refuse()
+
+    def test_directory_on_another_mount(self):
+        scope = L['write_tree'].__globals__
+        real = scope['mount_id']
+        root = os.stat(self.root)
+        def foreign(fd):
+            info = os.fstat(fd)
+            same = (info.st_dev, info.st_ino) == (root.st_dev, root.st_ino)
+            return real(fd) if same or not os.path.isdir('/proc/self/fd/' + str(fd)) else real(fd) + 1
+        with patch.dict(scope, mount_id=foreign):
+            self.refuse()
+
+    @unittest.skipUnless(os.geteuid() == 0 and os.path.exists('/bin/mount'), 'requires mount privileges')
+    def test_bind_mounted_file(self):
+        outside = self.root.parent / 'outside'
+        outside.write_bytes(self.data['podcairn'])
+        outside.chmod(0o755)
+        target = self.root / 'podcairn'
+        if os.system(f"mount --bind '{outside}' '{target}' 2>/dev/null") != 0:
+            self.skipTest('bind mount unavailable')
+        try:
+            self.refuse()
+        finally:
+            os.system(f"umount '{target}'")
+
     def test_inappropriate_modes(self):
         path = self.root / 'podcairn'
         for mode in (0o4755, 0o775, 0o777, 0o644):

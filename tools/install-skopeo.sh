@@ -4,7 +4,7 @@ set -euo pipefail
 fail(){ printf '%s\n' "$*" >&2; exit 1; }
 if [[ $(dpkg-query -W -f='${db:Status-Status}' skopeo 2>/dev/null || true) != installed ]]; then
     sudo apt-get -o APT::Update::Error-Mode=any update -qq
-    candidate=$(apt-cache policy skopeo | awk '/Candidate:/ {print $2; exit}')
+    candidate=$(apt-cache policy skopeo | awk '/Candidate:/ && !found {print $2; found=1}')
     [[ -n $candidate && $candidate != '(none)' ]] || fail 'No signed Skopeo package candidate'
     sudo apt-get install -y --no-install-recommends "skopeo=$candidate"
     [[ $(dpkg-query -W -f='${Version}' skopeo) == "$candidate" ]] || fail 'Skopeo package version mismatch'

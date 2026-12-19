@@ -95,10 +95,9 @@ class Context(unittest.TestCase):
         self.assertIn("/decoder --static-pie", native)
         self.assertIn("FROM scratch AS debian-decoder-artifacts", native)
         self.assertIn("RUN --network=none bash tools/debian-source-material.sh", native)
-        probe = (ROOT / "tools/debian-probe.sh").read_text()
-        self.assertIn("--target debian-decoder-artifacts", probe)
-        self.assertNotIn("relink-glibc.sh", probe)
-        self.assertIn("tools/debian-security.py gate", probe)
+        local = (ROOT / "tools/decoder/qualify-native.sh").read_text()
+        self.assertIn("--target debian-decoder-artifacts", local)
+        self.assertFalse((ROOT / "tools/debian-probe.sh").exists())
 
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")

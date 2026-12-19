@@ -12,9 +12,6 @@ import (
 // digest binds a confirmation to the exact fresh prospective representation
 // and proposal; it is not an authentication credential or a new journal.
 func runLocalReconciliation(ctx context.Context, c *catalogue, client HTTPClient, podcast string, req localRequest, out io.Writer) error {
-	if req.Action == "rotate" && (!req.Confirm || req.Token == "") {
-		return errSettings
-	}
 	if req.Action != "reconcile-preview" && (!req.Confirm || req.Token == "") {
 		return errSettings
 	}

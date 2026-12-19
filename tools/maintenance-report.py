@@ -155,6 +155,18 @@ def pinned(pattern, source):
     return matches.pop()
 
 
+def manifest():
+    pins = json.loads(Path("tools/toolchain-pins.json").read_text())
+    require(type(pins) is dict, "invalid toolchain manifest")
+    return pins
+
+
+def skopeo_version(output):
+    # Ubuntu packages development snapshots of a release as X.Y.Z-dev; the
+    # distribution package version itself is pinned and verified on install.
+    return pinned(r"^skopeo version (\d+\.\d+\.\d+)(?:-dev)?$", output)
+
+
 def ffmpeg_version(value):
     value = version(value, r"\d+\.\d+(?:\.\d+)?")
     return tuple(map(int, (value + (".0" if value.count(".") == 1 else "")).split(".")))
@@ -249,14 +261,11 @@ def main(probe, output=None):
         official = collect("SQLite upstream advisories", lambda: upstream_cves(fetch_bytes("https://www.sqlite.org/cves.html"), sqlite), unavailable)
     for label, matches in (("NVD CPE matches", ids), ("SQLite upstream entries", official)):
         print(label + " requiring applicability review:", "unavailable" if matches is None else ", ".join(matches) or "none returned")
-    dockerfile = Path("Dockerfile").read_text()
-    validate = Path(".github/workflows/validate.yaml").read_text()
     def go_pin():
-        pin = pinned(r'go env GOVERSION\)"\s*=\s*go(\d+\.\d+\.\d+)', dockerfile)
-        require(pinned(r"go-version: '(\d+\.\d+\.\d+)'", validate) == pin
-                and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pin
-                and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pin,
-                "Go toolchain pins diverge")
+        # Literal consumers are held to the manifest by check-toolchain-pins.py.
+        pin = manifest()["go"]
+        require(subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pin,
+                "Go toolchain differs from the manifest")
         return pin
     pinned_go = collect("Go toolchain pin agreement", go_pin, unavailable)
     def supported_go():
@@ -272,16 +281,14 @@ def main(probe, output=None):
                 changes.append("Go supported patch/family drift; synchronize toolchain pins")
     def transport():
         floor = pinned(r"^MIN_SKOPEO_VERSION=(\d+\.\d+\.\d+)$", Path("tools/oci-transport.sh").read_text())
-        actual = pinned(r"^skopeo version (\d+\.\d+\.\d+)$", subprocess.check_output(["skopeo", "--version"], text=True, timeout=30))
+        actual = skopeo_version(subprocess.check_output(["skopeo", "--version"], text=True, timeout=30))
         require(numeric(actual) >= numeric(floor), "runner transport below feature floor")
         return actual
     comparisons = [
         ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", "\n".join(
-            Path(script).read_text() for script in ("tools/decoder/qualify-native.sh", "tools/debian-probe.sh"))),
-         lambda: release("moby/buildkit")),
-        ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
-        ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
+        ("BuildKit", lambda: manifest()["buildkit"].split("@")[0], lambda: release("moby/buildkit")),
+        ("Trivy", lambda: manifest()["trivy"], lambda: release("aquasecurity/trivy")),
+        ("govulncheck", lambda: manifest()["govulncheck"], lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
         ("Skopeo", transport, lambda: release("containers/skopeo"))]
     for label, current, operation in comparisons:
         old = collect(label + " local version", current, unavailable)
@@ -290,7 +297,7 @@ def main(probe, output=None):
             print(f"- {label}: current {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    decoder = collect("FFmpeg source version pin", lambda: pinned(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz", Path("tools/decoder/fetch-source.sh").read_text()), unavailable)
+    decoder = collect("FFmpeg source version pin", lambda: manifest()["ffmpeg"], unavailable)
     latest_decoder = collect("FFmpeg upstream releases", lambda: ffmpeg_releases(fetch_bytes("https://ffmpeg.org/releases/")), unavailable)
     decoder_ids = None
     if decoder is not None:

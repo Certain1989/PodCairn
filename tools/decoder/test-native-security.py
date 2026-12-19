@@ -243,5 +243,20 @@ class NativeSecurity(unittest.TestCase):
         self.assertEqual(row['unresolved'], [ident])
 
 
+class RecordLocation(unittest.TestCase):
+    def test_cvelist_shards_follow_the_sequence(self):
+        url = security.cve_record_url
+        base = 'https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/'
+        for ident, path in (('CVE-2026-151018', '2026/151xxx/CVE-2026-151018.json'),
+                            ('CVE-2025-25468', '2025/25xxx/CVE-2025-25468.json'),
+                            ('CVE-2027-0123', '2027/0xxx/CVE-2027-0123.json'),
+                            ('CVE-2026-152000', '2026/152xxx/CVE-2026-152000.json'),
+                            ('CVE-2028-1234567', '2028/1234xxx/CVE-2028-1234567.json')):
+            self.assertEqual(url(ident), base + path)
+        for ident in ('CVE-2026-12', 'cve-2026-151018', 'CVE-2026-151018/../x'):
+            with self.assertRaises(ValueError):
+                url(ident)
+
+
 if __name__ == '__main__':
     unittest.main()

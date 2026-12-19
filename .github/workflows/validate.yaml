@@ -55,6 +55,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           DISPATCH_REVISION: ${{ inputs.revision }}
           SCHEDULE: ${{ github.event.schedule }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD"
           if [[ "$EVENT" == workflow_dispatch ]]; then
@@ -78,7 +79,15 @@ jobs:
               python3 -B tools/check-documentation.py
               echo 'Documentation-only change; not application or release qualification'
               ;;
-            full) echo 'Existing event-specific application qualification required' ;;
+            full)
+              # Native qualification needs same-repository artifacts and evidence;
+              # stop a fork pull request here rather than after both native builds.
+              if [[ "$EVENT" == pull_request && "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+                echo 'Pull requests from forks cannot be qualified here; push the branch to this repository.' >&2
+                exit 1
+              fi
+              echo 'Existing event-specific application qualification required'
+              ;;
             *) exit 1 ;;
           esac
           printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"
@@ -352,7 +361,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 -B tools/native-role-advisories.py "$REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+          # Ordinary changes hold on unreviewed advisories; scheduled and
+          # dispatched runs (and release preparation) also sweep content
+          # drift and review expiry.
+          mode=()
+          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == push ]]; then mode=(--ordinary); fi
+          python3 -B tools/native-role-advisories.py "${mode[@]}" "$REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             "$RUNNER_TEMP/build-runtime-advisories.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -499,7 +513,7 @@ jobs:
           go mod verify
           sudo apt-get -o APT::Update::Error-Mode=any update -qq
           for package in e2fsprogs xfsprogs; do
-            candidate=$(apt-cache policy "$package" | awk '/Candidate:/ {print $2; exit}')
+            candidate=$(apt-cache policy "$package" | awk '/Candidate:/ && !found {print $2; found=1}')
             test -n "$candidate" && test "$candidate" != '(none)'
             sudo apt-get install -y --no-install-recommends "$package=$candidate"
           done
@@ -910,6 +924,9 @@ jobs:
           if docker run --pull never --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless "$CANDIDATE_IMAGE" --init-if-empty; then exit 1; fi
           sudo test -z "$(sudo ls -A "$root/other")"
           test "$(printf '%s\n' '{"action":"list"}' | docker run --pull never --rm -i "${auto[@]}" -e MANAGEMENT_MODE=headless "$CANDIDATE_IMAGE" manage)" = '[]'
+
+      - name: Compare a catalogue snapshot offline in the read-only image
+        run: bash tools/inventory-report-smoke.sh "$CANDIDATE_IMAGE" "$RUNNER_TEMP"
 
       - name: Verify Docker DNS proxy trust, revocation and Basic Auth environment provisioning
         run: |
@@ -1365,6 +1382,7 @@ jobs:
       - name: Report or close scheduled validation incident
         env:
           GH_TOKEN: ${{ github.token }}
+          INCIDENT_DIR: ${{ runner.temp }}/incident
           CHECK: ${{ needs.check.result }}
           SECURITY_ONLY: ${{ github.event.schedule == '17 5 * * 1' }}
         run: |
@@ -1376,3 +1394,11 @@ jobs:
           key=validation
           if [[ "$SECURITY_ONLY" == true ]]; then key=validation-security; fi
           python3 -B tools/maintenance-incident.py "$key" "$status" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - name: Keep the incident record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-incident-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/incident
+          if-no-files-found: ignore
+          retention-days: 90

@@ -4,7 +4,9 @@ MIN_SKOPEO_VERSION=1.13.3
 require_skopeo() {
     local version major minor patch floor_major floor_minor floor_patch
     version=$(skopeo --version)
-    [[ $version =~ ^skopeo\ version\ (0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || fail 'Unrecognized stable Skopeo version'
+    # Ubuntu ships development snapshots as X.Y.Z-dev; install-skopeo.sh pins
+    # and verifies the exact distribution package before this check.
+    [[ $version =~ ^skopeo\ version\ (0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-dev)?$ ]] || fail 'Unrecognized Skopeo version'
     major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
     # 1.13.3 is the previously qualified feature floor, not a forever pin.
     # Every later executable must still prove the exact digest-preserving transfer.

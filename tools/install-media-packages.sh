@@ -14,7 +14,7 @@ options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::T
 sudo apt-get "${options[@]}" -o APT::Update::Error-Mode=any update -qq
 versions=()
 for package in "${packages[@]}"; do
-  candidate=$(apt-cache policy "$package" | awk '/Candidate:/ {print $2; exit}')
+  candidate=$(apt-cache policy "$package" | awk '/Candidate:/ && !found {print $2; found=1}')
   [[ -n "$candidate" && "$candidate" != '(none)' ]]
   versions+=("$package=$candidate")
 done

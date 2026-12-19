@@ -219,13 +219,20 @@ def reviewed_record_identity(raw, ident):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def cve_record_url(ident):
+    """CVEProject cvelistV5 location: cves/YEAR/<sequence // 1000>xxx/ID.json."""
+    match = re.fullmatch(r'CVE-(\d{4})-(\d{4,})', ident)
+    require(match is not None, 'invalid CVE identifier')
+    year, sequence = match.groups()
+    return (f'https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/'
+            f'{int(sequence) // 1000}xxx/{ident}.json')
+
+
 def reviewed_record_identities(fetch_bytes, retained=None):
     """Require the authoritative reviewed records to match their approved material pins."""
     result = {}
     for ident, expected in FFMPEG_REVIEWED_RECORD_SHA256.items():
-        year = ident[4:8]
-        shard = '151xxx' if year == '2026' else '25xxx'
-        raw = fetch_bytes(f'https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/{shard}/{ident}.json')
+        raw = fetch_bytes(cve_record_url(ident))
         actual = reviewed_record_identity(raw, ident)
         require(actual == expected, 'reviewed FFmpeg advisory material changed; independent reassessment required')
         result[ident] = actual

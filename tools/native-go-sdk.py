@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 
-LOCK = Path(__file__).with_name('native-go-sdk.json')
+LOCK = Path(__file__).with_name('toolchain-pins.json')
 ARCHES = ('amd64', 'arm64')
 MAX_ARCHIVE = 100 * 1024 * 1024
 MAX_EXPANDED = 400 * 1024 * 1024
@@ -28,8 +28,8 @@ def require(ok, message):
 def locked_sdk(arch):
     require(arch in ARCHES, 'unknown native Go architecture')
     lock = json.loads(LOCK.read_bytes())
-    version, digest = lock['version'], lock['linux'][arch]
-    require(set(lock) == {'version', 'linux'} and set(lock['linux']) == set(ARCHES)
+    version, digest = 'go' + lock['go'], lock['go_sdk_sha256'][arch]
+    require(set(lock['go_sdk_sha256']) == set(ARCHES)
             and re.fullmatch(r'go[0-9]+\.[0-9]+\.[0-9]+', version) and re.fullmatch(r'[0-9a-f]{64}', digest),
             'invalid upstream Go SDK lock')
     return version, digest

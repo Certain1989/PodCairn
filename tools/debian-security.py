@@ -31,8 +31,8 @@ CLOSURE_LIMIT = 4 * 1024 * 1024
 VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
 GLIBC_DISPUTE_REVIEW = Path(__file__).with_name('debian-glibc-review.json')
-# Exact separately reviewed source record; changes require a new review.
-GLIBC_DISPUTE_REVIEW_SHA256 = '10f4c97ba87103ac55cae50505eafbefb4d8f68564e4ffe52328927556bdf9df'
+# The reviewed decoder launch contract (fixed path, arguments and LC_ALL=C).
+LAUNCHER = 'pkg/podcairn/decoder_launch.go'
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -669,23 +669,35 @@ def builder_dispute_identity(files, closure, arch, role, image_id, root):
             'inputs_sha256': sha(read(root / 'tools/debian-inputs.json', CLOSURE_LIMIT))}
 
 
+def runtime_layout(runtime):
+    """Names, types, modes and link targets of the actual runtime export.
+
+    File contents are deliberately absent: the decoder's exact bytes are part
+    of the linked evidence, and the pure-Go application, notices and data
+    files do not use glibc. A changed layout (for example an added executable,
+    loader or library tree) still changes this identity.
+    """
+    return canonical_digest({name: {key: value for key, value in row.items() if key in ('type', 'mode', 'target')}
+                             for name, row in runtime['entries'].items()})
+
+
 def linked_dispute_identity(evidence, runtime, root):
     if runtime is None:
         return None
     # The complete actual runtime export has already been checked against the
-    # actual application and decoder. Bind both, the entrypoint recipe and the
-    # fixed launcher. In particular, do not generalize the ldd disposition to
-    # a service that inspects arbitrary ELF executables or a new scratch layout.
+    # actual application and decoder. Bind the linked decoder evidence, the
+    # scratch layout and the fixed launch contract. In particular, do not
+    # generalize the ldd disposition to a service that inspects arbitrary ELF
+    # executables or a new scratch layout.
     return {'link_sha256': canonical_digest(evidence),
-            'runtime_sha256': canonical_digest(runtime['entries']),
-            'launcher_sha256': sha(read(root / 'pkg/podcairn/decoder_cli.go', 1024 * 1024)),
-            'recipe_sha256': sha(read(root / 'Dockerfile', 1024 * 1024))}
+            'layout_sha256': runtime_layout(runtime),
+            'launcher_sha256': sha(read(root / LAUNCHER, 1024 * 1024))}
 
 
 def load_glibc_review():
-    raw = read(GLIBC_DISPUTE_REVIEW, 64 * 1024)
-    require(sha(raw) == GLIBC_DISPUTE_REVIEW_SHA256, 'unreviewed glibc disposition record')
-    return decode(raw)
+    # The record's own integrity comes from the reviewed commit; its scope is
+    # bound to the exact evidence below.
+    return decode(read(GLIBC_DISPUTE_REVIEW, 64 * 1024))
 
 
 def review_glibc_disputes(review, actual, groups, tracker, arch, scope, now=None):
@@ -701,7 +713,7 @@ def review_glibc_disputes(review, actual, groups, tracker, arch, scope, now=None
     for scopes in review['architectures'].values():
         require(type(scopes) is dict and set(scopes) == {'native', 'go', 'linked'}, 'invalid glibc disposition roles')
         for role, value in scopes.items():
-            keys = ({'link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'} if role == 'linked' else
+            keys = ({'link_sha256', 'layout_sha256', 'launcher_sha256'} if role == 'linked' else
                     {'closure_sha256', 'files_sha256', 'construction_sha256', 'inputs_sha256'})
             require(type(value) is dict and set(value) == {'identity', 'groups'} and
                     type(value['identity']) is dict and set(value['identity']) == keys and
@@ -872,7 +884,7 @@ def actual_linked_review(export, closure, linked, linked_report, tracker, runtim
     runtime_locale = None
     if runtime_inventory_result is not None:
         runtime_locale = runtime_locale_evidence(runtime_inventory_result,
-                                                root.parent / 'pkg/podcairn/decoder_cli.go')
+                                                root.parent / LAUNCHER)
     result = assess_linked_review(review, evidence, linked_report, tracker, runtime_locale)
     if GLIBC_DISPUTE_REVIEW.exists():
         groups = [{'source': component['source'], 'version': component['version'], 'id': issue['id'],

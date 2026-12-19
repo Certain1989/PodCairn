@@ -138,7 +138,7 @@
       "id": "CVE-2026-146838",
       "reason": "The affected locale metadata is not linked into either exact static executable. Generic wcrtomb/wcsrtombs and gconv code remains present; this is not a generic conversion-code exclusion. The affected CP1255 locale is yi_US and CP1258 has no standard locale. Require the exact reviewed C-locale-only launcher and actual scratch filesystem with no system library or locale tree. Builder applicability is assessed separately.",
       "record_sha256": "e96231924a01788e9d7b08b57084127280a280fd3b8768f229d89099f4e69ecb",
-      "runtime_locale_launcher_sha256": "341dfba69b43432fc39b180e284b0262d50956aaead4a353b285d2657ca1e9c7",
+      "runtime_locale_launcher_sha256": "abfcd439909d3ec717310a02143b3d4e631a3099ddb14d03a56d0467fa83bc7e",
       "source": "glibc",
       "version": "2.41-12+deb13u6"
     }

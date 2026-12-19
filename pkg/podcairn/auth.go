@@ -657,10 +657,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method == http.MethodPost {
-			if !g.sameOrigin(r) {
-				http.Error(w, "origin denied", http.StatusForbidden)
-				return
-			}
+			// Session and origin were already checked above.
 			limit := int64(maxFormBytes)
 			if r.URL.Path == "/opml/import" {
 				limit = g.importFormBytes

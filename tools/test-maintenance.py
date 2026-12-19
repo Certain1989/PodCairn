@@ -2,6 +2,7 @@
 import datetime
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -67,6 +68,34 @@ class Maintenance(unittest.TestCase):
                              ["apt-get -o APT::Update::Error-Mode=any update -qq"])
         workflow = (root / ".github/workflows/validate.yaml").read_text()
         self.assertIn("sudo apt-get -o APT::Update::Error-Mode=any update -qq", workflow)
+
+    def test_repository_pins_and_runner_transport_versions(self):
+        root = Path(__file__).resolve().parents[1]
+        cwd = os.getcwd()
+        os.chdir(root)
+        try:
+            pins = report.manifest()
+        finally:
+            os.chdir(cwd)
+        self.assertRegex(pins["trivy"], r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(pins["govulncheck"], r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(pins["go"], r"^\d+\.\d+\.\d+$")
+        for output, expected in (("skopeo version 1.13.3\n", "1.13.3"),
+                                 ("skopeo version 1.21.0-dev\n", "1.21.0")):
+            self.assertEqual(report.skopeo_version(output), expected)
+        for output in ("skopeo version 1.21.0-rc1\n", "skopeo version 1.21\n", "podman 5.0.0\n"):
+            with self.assertRaises(ValueError):
+                report.skopeo_version(output)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, "skopeo")
+            for output, code in (("skopeo version 1.21.0-dev", 0), ("skopeo version 1.13.3", 0),
+                                 ("skopeo version 1.13.2", 1), ("skopeo version 1.21.0-rc1", 1)):
+                fake.write_text(f"#!/bin/sh\necho '{output}'\n")
+                fake.chmod(0o700)
+                script = f"fail(){{ echo \"$*\" >&2; exit 1; }}; source '{root}/tools/oci-transport.sh'; require_skopeo"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, timeout=10,
+                                        env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]))
+                self.assertEqual(result.returncode, code, (output, result.stderr))
 
     def test_db_age(self):
         now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
@@ -198,14 +227,14 @@ class Maintenance(unittest.TestCase):
                         self.assertEqual(incident.job_evidence(payload, newer, category),
                                          "pass" if aggregate == "success" else "fail")
                         self.assertIsNone(incident.job_evidence(payload, newer, other))
-                        with patch.object(incident, "api", return_value=payload):
+                        with patch.object(incident, "paginated", return_value=payload):
                             self.assertFalse(incident.current_evidence(older, recent, category, "10", "1",
                                                                        incident.relevant_run))
                             self.assertTrue(incident.current_evidence(older, recent, other, "10", "1",
                                                                       incident.relevant_run))
         for markers in (["classify", "classify-security"], ["classify", "classify"], []):
             payload = evidence([(name, "failure") for name in markers] + [("check", "failure")])
-            with patch.object(incident, "api", return_value=payload):
+            with patch.object(incident, "paginated", return_value=payload):
                 for key in ("validation", "validation-security"):
                     with self.assertRaises(ValueError):
                         incident.current_evidence(older, recent, key, "10", "1", incident.relevant_run)
@@ -236,6 +265,54 @@ class Maintenance(unittest.TestCase):
                                            (run, {"total_count": 0, "workflow_runs": []}, "1")):
             with self.assertRaises(ValueError):
                 incident.current_evidence(current, payload, "validation", "123", attempt)
+
+    def test_disabled_issues_record_summary_and_artifact(self):
+        current = {"id": 123, "run_attempt": 1, "run_number": 400, "event": "schedule", "head_branch": "main",
+                   "path": ".github/workflows/maintenance.yaml", "repository": {"id": incident.REPO_ID},
+                   "head_repository": {"id": incident.REPO_ID}, "created_at": "2026-12-14T06:00:00Z"}
+        # More than one page of older completed history must not fail closed.
+        older = [dict(current, id=100 + n, run_number=n, status="completed", conclusion="success")
+                 for n in range(1, 151)]
+        def api(path):
+            if path.endswith("/actions/runs/123"):
+                return current
+            self.assertEqual(path, "repos/" + incident.REPO)
+            return {"id": incident.REPO_ID, "has_issues": False}
+        def paginated(path, field):
+            self.assertEqual(field, "workflow_runs")
+            return {"total_count": len(older), "workflow_runs": older}
+        for status in ("fail", "pass"):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(incident, "api", side_effect=api), \
+                    patch.object(incident, "paginated", side_effect=paginated), \
+                    patch.object(incident.subprocess, "run") as write, \
+                    patch.object(incident.subprocess, "check_output") as read, \
+                    patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": tmp + "/summary", "INCIDENT_DIR": tmp}):
+                incident.main("inventory", status, "123", "1")
+                write.assert_not_called()
+                read.assert_not_called()
+                summary = Path(tmp, "summary").read_text()
+                self.assertIn(incident.KEYS["inventory"], summary)
+                self.assertIn("actions/runs/123/attempts/1", summary)
+                record = json.loads(Path(tmp, "maintenance-incident-inventory.json").read_text())
+                self.assertEqual((record["key"], record["status"]), ("inventory", status))
+        with patch.object(incident, "api", return_value={"id": 1, "has_issues": False}):
+            with self.assertRaises(ValueError):
+                incident.record_incident("unknown", "fail", "https://example.invalid", {})
+
+    def test_paginated_job_inventory(self):
+        jobs = [{"id": n, "name": f"race ({n})", "run_id": 7, "run_attempt": 1, "head_sha": "a" * 40,
+                 "status": "completed", "conclusion": "success"} for n in range(120)]
+        jobs.append({"id": 998, "name": "classify", "run_id": 7, "run_attempt": 1, "head_sha": "a" * 40,
+                     "status": "completed", "conclusion": "success"})
+        jobs.append({"id": 999, "name": "check", "run_id": 7, "run_attempt": 1, "head_sha": "a" * 40,
+                     "status": "completed", "conclusion": "failure"})
+        pages = [{"total_count": len(jobs), "jobs": jobs[:100]}, {"total_count": len(jobs), "jobs": jobs[100:]}]
+        with patch.object(incident.subprocess, "check_output", return_value=json.dumps(pages)) as call:
+            payload = incident.paginated("actions/runs/7/attempts/1/jobs?per_page=100", "jobs")
+        self.assertIn("--paginate", call.call_args.args[0])
+        run = {"id": 7, "run_attempt": 1, "head_sha": "a" * 40}
+        self.assertEqual(incident.job_evidence(payload, run, "validation"), "fail")
 
     def test_publication_failure_is_actionable(self):
         link = "https://example.invalid/synthetic-run"

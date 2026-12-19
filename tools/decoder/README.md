@@ -44,23 +44,24 @@ must not be inferred from successful audio decoding.
 ## Same-run native artifact pipeline
 
 The Validate workflow builds FFmpeg and the real application image on standard
-GitHub-hosted amd64 and arm64 runners. It uses no emulation. The source-security
-job verifies pinned FFmpeg archive, signature and key hashes, records the
-FFmpeg advisory evidence, and uploads source-only inputs for the same
-revision and workflow attempt. Each native runner downloads those verified
-inputs before compilation. BuildKit receives them as a named source context;
-the Dockerfile does not fetch another FFmpeg copy.
+GitHub-hosted amd64 and arm64 runners. It uses no emulation and no Dockerfile
+or BuildKit build. The source-security job verifies pinned FFmpeg archive,
+signature and key hashes, records the FFmpeg advisory evidence, and uploads
+source-only inputs for the same revision and workflow attempt. Each native
+runner downloads those verified inputs before compilation.
 
-Each runner builds the decoder once, verifies its static ELF architecture,
-exported symbols, build flags, licence configuration, notices and native
-linker inputs, then builds the service image with the verified decoder bytes as
-a local BuildKit context. It inspects the actual image, confirms the embedded
-decoder hash matches the native export, and tests the decoder under the
-restricted runtime policy. The native OCI image, source package, receipt,
-SBOM and build fingerprint are tied to the exact revision, run, attempt and
-architecture. The candidate job verifies both native handoffs and assembles
-the two platform images without rebuilding. Only the OCI index is assembled
-anew; platform manifests, attestations, configs and layers are retained.
+Each native job provisions the authenticated Debian build root from
+`tools/debian-inputs.json`, then `tools/normal-build-workspace.py` compiles the
+decoder (`tools/native-compile.sh`) and the Go application with the pinned Go
+SDK in offline containers. `tools/runtime-layer.py` and `tools/runtime-oci.py`
+assemble the scratch runtime image directly from the verified outputs.
+`tools/native-qualify.py` checks the static ELF, linker inputs, notices and
+source closure, scans the runtime and exercises the decoder under the
+restricted runtime policy. The native OCI image, source package, receipt and
+SBOM are tied to the exact revision, run, attempt and architecture. The
+qualification job authenticates both producer jobs, and the candidate job
+assembles the two platform images without rebuilding. Only the OCI index is
+assembled anew; platform manifests, configs and layers are retained.
 
 The source-only artifact is uploaded before executable artifacts. Each native
 FFmpeg source package is uploaded and read back before its native OCI artifact
@@ -100,41 +101,32 @@ Build the Go application without a container image or decoder:
 GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off go build -o ./podcairn .
 ```
 
-On a native Linux Docker / Buildx host, the local image task downloads the
-pinned signed FFmpeg inputs, runs the same native qualification script, and
-loads a new local image tag. It refuses an existing target or the reserved
+Run the same offline tool checks as CI with `task check:tools`, and the
+toolchain manifest check with `task check:pins`.
+
+`task docker:build` is a local convenience, not the CI route. On a native
+Linux Docker / Buildx host it downloads the pinned signed FFmpeg inputs, builds
+the `debian-decoder-artifacts` target of `tools/decoder/Dockerfile.native` and
+the root `Dockerfile` in the same pinned Debian trixie builder, and loads a new
+local image tag. Packages come from the authenticated snapshot.debian.org state
+in `tools/debian-inputs.json` and are installed without network access; the
+builder and BuildKit images are pinned by digest in `tools/toolchain-pins.json`
+and `tools/debian-inputs.json`. It refuses an existing target or the reserved
 `podcairn:candidate` tag, uses a disposable loading tag, and tests by immutable
-image ID. Cleanup checks the temporary tag still points to that ID. Do not
-run competing Docker tag operations against the same target during the build.
-Local mode does not require Actions identity and emits no promotable receipt.
-It does not replace exact-head hosted CI qualification or release evidence.
+image ID. Do not run competing Docker tag operations against the same target
+during the build.
 
-The native `debian-decoder-artifacts` Dockerfile target compiles on its target
-architecture in the pinned Debian trixie builder. Packages come from the
-authenticated snapshot.debian.org archive state in `tools/debian-inputs.json`
-and are installed without network access. Compiler and GnuPG are build-only
-inputs; none is a runtime dependency. The output contains the static CLI,
-sandbox canary, descriptor test, upstream and Debian package notices and the
-signed source / patch / configuration bundle, with linker map, ELF inventory,
-compiler identity, linked Debian inputs and their exact source packages.
-The Debian builder and BuildKit images are pinned by OCI digest; module
-checksums and the snapshot pins remain the source of truth.
-
-## Native image qualification
-
-`tools/decoder/qualify-native.sh SOURCE_INPUT_DIR LOCAL_TAG` runs on a native Linux
-Docker / Buildx runner with the pinned Go SDK, verified module cache, Python,
-`jq` and independent FFmpeg / FFprobe. `SOURCE_INPUT_DIR` must contain the pinned
-archive, detached signature and key. The script builds the native Debian
-export, verifies its package closure and source proof, builds the service image using its verified bytes, compares the
-contained executable with the export, and exercises the canary and
-descriptor-only CLI under non-root, read-only, no-network, dropped-capability
-container policy. It tests positive and negative synthetic media without
-modifying input bytes, then runs the independent format matrix and selected
-static Go acquisition / repair tests against that same CLI. Temporary files,
-image and dedicated builder are removed on exit. Only the qualified local tag
-remains. It does not publish artifacts and is never a release candidate; CI
-release candidates come only from the fixed native producer route.
+`tools/decoder/qualify-native.sh SOURCE_INPUT_DIR LOCAL_TAG` performs that
+local build. `SOURCE_INPUT_DIR` must contain the pinned archive, detached
+signature and key. It verifies the native export's package closure and source
+proof, compares the executable in the image with the export, and exercises the
+canary and descriptor-only CLI under non-root, read-only, no-network,
+dropped-capability container policy, followed by the independent format matrix
+and selected static Go acquisition / repair tests. Temporary files, image and
+dedicated builder are removed on exit. Local mode needs no Actions identity,
+emits no promotable receipt and is never a release candidate; exact-head
+hosted CI qualification and release evidence come only from the native
+producer route above.
 
 See [Maintenance and release procedure](../../docs/maintenance.md) for the
 owner-controlled exact-head release process and source-first distribution.

@@ -416,7 +416,9 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 			<-done
 		}
 	}()
-	deadline := time.Now().Add(8 * time.Second)
+	// Child startup is slow under -race on small runners; this only bounds
+	// a stuck child, not the shutdown behaviour under test.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(root, "media-entered")); err == nil {
 			break

@@ -8,8 +8,13 @@ supported upgrades and restore transitions must be qualified before distribution
 
 ## Routine maintenance
 
-Review the locked Go module graph and synchronize the exact SDK patch across
-construction, validation and development. Review the signed Debian snapshot,
+Review the locked Go module graph. `tools/toolchain-pins.json` is the single
+source for the Go SDK, `govulncheck`, Trivy, BuildKit, FFmpeg, GCC major,
+Debian glibc and runner versions. To upgrade, keep a copy of the old manifest,
+edit the manifest, then run `python3 tools/check-toolchain-pins.py --update
+OLD-COPY` to rewrite the remaining literal consumers (workflow YAML,
+Dockerfiles, review records and documentation) and check them. Review records
+bound to a changed version still need a new review. Review the signed Debian snapshot,
 per-architecture base manifest and native package locks before changing them.
 Keep the checked-in FFmpeg source, patch, notices and scanner pins aligned with
 the material actually used by both producer jobs. Review new advisories
@@ -114,10 +119,12 @@ incomplete query fails the monitor; a CPE match is a triage signal, not proof
 of reachable impact, and no matches are not proof of safety. The maintainer
 reviews upstream Podstash changes monthly using the reported head, and checks
 the shipped CA bundle digest whenever the Debian snapshot or base is updated. The inventory
-does not automatically modify dependency pins. Scheduled failures and recovery update distinct bot-owned incidents for full
+does not automatically modify dependency pins. Scheduled failures and recovery are reported separately for full
 qualification, weekly security qualification, advisory triage and incomplete
-monitoring. Unknown advisory results never close a prior finding; newer completed
-evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
+monitoring. With repository issues enabled, each updates one bot-owned issue;
+otherwise the result goes to the job summary and a retained incident artifact.
+Unknown advisory results never close a prior finding; newer completed
+evidence must concern the same check. No logs are copied into reports. Dependabot proposal volume is capped per ecosystem.
 
 ### Candidate qualification
 
