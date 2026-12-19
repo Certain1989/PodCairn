@@ -11,15 +11,19 @@ image=$3
 binary=$4
 output=$5
 case "$arch" in
-    amd64) asset=Linux-64bit; expected=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
-    arm64) asset=Linux-ARM64; expected=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;
+    amd64) asset=Linux-64bit ;;
+    arm64) asset=Linux-ARM64 ;;
     *) exit 1 ;;
 esac
+pins() { python3 -B "$(dirname "$0")/check-toolchain-pins.py" --get "$1"; }
+version=$(pins trivy)
+expected=$(pins "trivy_sha256.$arch")
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $expected =~ ^[0-9a-f]{64}$ ]]
 mkdir "$output"
 work=$(mktemp -d "$RUNNER_TEMP/native-trivy.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 curl --disable -fsSL --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 268435456 \
-    "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_$asset.tar.gz" -o "$work/trivy.tar.gz"
+    "https://github.com/aquasecurity/trivy/releases/download/$version/trivy_${version#v}_$asset.tar.gz" -o "$work/trivy.tar.gz"
 printf '%s  %s\n' "$expected" "$work/trivy.tar.gz" | sha256sum -c -
 tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
 trivy=$work/trivy

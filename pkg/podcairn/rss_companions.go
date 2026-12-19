@@ -560,7 +560,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return zero, e
 		}
 		p.checked = time.Now()
-		for len(c.entries) >= min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries) || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes {
+		for c.order.Len() > 0 && (len(c.entries) >= min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries) || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes) {
 			last := c.order.Back()
 			old := last.Value.(companionProof)
 			delete(c.entries, old.key)

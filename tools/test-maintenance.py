@@ -69,6 +69,34 @@ class Maintenance(unittest.TestCase):
         workflow = (root / ".github/workflows/validate.yaml").read_text()
         self.assertIn("sudo apt-get -o APT::Update::Error-Mode=any update -qq", workflow)
 
+    def test_repository_pins_and_runner_transport_versions(self):
+        root = Path(__file__).resolve().parents[1]
+        cwd = os.getcwd()
+        os.chdir(root)
+        try:
+            pins = report.manifest()
+        finally:
+            os.chdir(cwd)
+        self.assertRegex(pins["trivy"], r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(pins["govulncheck"], r"^v\d+\.\d+\.\d+$")
+        self.assertRegex(pins["go"], r"^\d+\.\d+\.\d+$")
+        for output, expected in (("skopeo version 1.13.3\n", "1.13.3"),
+                                 ("skopeo version 1.21.0-dev\n", "1.21.0")):
+            self.assertEqual(report.skopeo_version(output), expected)
+        for output in ("skopeo version 1.21.0-rc1\n", "skopeo version 1.21\n", "podman 5.0.0\n"):
+            with self.assertRaises(ValueError):
+                report.skopeo_version(output)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, "skopeo")
+            for output, code in (("skopeo version 1.21.0-dev", 0), ("skopeo version 1.13.3", 0),
+                                 ("skopeo version 1.13.2", 1), ("skopeo version 1.21.0-rc1", 1)):
+                fake.write_text(f"#!/bin/sh\necho '{output}'\n")
+                fake.chmod(0o700)
+                script = f"fail(){{ echo \"$*\" >&2; exit 1; }}; source '{root}/tools/oci-transport.sh'; require_skopeo"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, timeout=10,
+                                        env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]))
+                self.assertEqual(result.returncode, code, (output, result.stderr))
+
     def test_db_age(self):
         now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
         for age in (datetime.timedelta(0), datetime.timedelta(days=7)):
