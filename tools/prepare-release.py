@@ -21,18 +21,22 @@ import tempfile
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
-SHARD_COUNT = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["SHARD_COUNT"]
-RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
+RACE_SHARDS = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["phase_shards"]
+# Decoder-independent shards start early; the rest wait for the native decoder.
+RACE_EARLY_JOBS = {f"race-early ({i})" for i in RACE_SHARDS("independent")}
+RACE_DECODER_JOBS = {f"race ({i})" for i in RACE_SHARDS("decoder")}
+RACE_JOBS = RACE_EARLY_JOBS | RACE_DECODER_JOBS
 PLATFORMS = {f"({runner}, {arch})" for runner, arch in
              (("ubuntu-26.04", "amd64"), ("ubuntu-26.04-arm", "arm64"))}
 NATIVE_JOBS = {f"qualification {platform}" for platform in PLATFORMS}
-CORE_JOBS = {"classify", "source-check", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
+CORE_JOBS = {"classify", "source-check", "source-decoder", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
              *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
              *(f"image-smoke {platform}" for platform in PLATFORMS)}
 WEEKLY_JOB = "weekly-security"
 JOBS = CORE_JOBS | NATIVE_JOBS | {WEEKLY_JOB}
 SKIPPED_MATRIX_FAMILIES = {
-    "race": RACE_JOBS,
+    "race-early": RACE_EARLY_JOBS,
+    "race": RACE_DECODER_JOBS,
     "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
     "image-smoke": {f"image-smoke {platform}" for platform in PLATFORMS},
 }

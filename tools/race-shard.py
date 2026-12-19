@@ -37,8 +37,43 @@ GENERAL_SHARDS = 32
 SHARD_COUNT = GENERAL_SHARDS + len(ISOLATED)
 
 
+def load_names(path):
+    names = [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
+    if not names or len(names) != len(set(names)) or not all(TEST_NAME.fullmatch(n) for n in names):
+        raise ValueError("invalid or duplicate decoder test inventory")
+    return frozenset(names)
+
+
+# Application tests that exercise the exact qualified decoder. Every other test
+# starts without it while the native build runs. An unlisted test that needs
+# the decoder fails in that early phase; every listed name must exist.
+DECODER_PACKAGE = "github.com/Certain1989/PodCairn/pkg/podcairn"
+# Split the 32 general shards by measured load: about 500s estimated each.
+INDEPENDENT_GENERAL = 22
+
+
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
 BENCH_NAME = re.compile(r"Benchmark\w*\Z")
+DECODER_TESTS = load_names(Path(__file__).with_name("decoder-tests.txt"))
+
+
+def needs_decoder(test):
+    return test[0] == DECODER_PACKAGE and test[1] in DECODER_TESTS
+
+
+# Shard phases: isolated workloads by their own needs, then the general shards.
+PHASES = tuple(("decoder" if name in DECODER_TESTS else "independent") for name, _ in ISOLATED) + \
+    ("independent",) * INDEPENDENT_GENERAL + ("decoder",) * (GENERAL_SHARDS - INDEPENDENT_GENERAL)
+
+
+def phase_shards(phase):
+    return [i for i, value in enumerate(PHASES) if value == phase]
+
+
+def check_decoder_inventory(tests):
+    names = {name for package, name in tests if package == DECODER_PACKAGE}
+    missing = sorted(DECODER_TESTS - names)
+    require(not missing, f"decoder test inventory names missing tests: {missing}")
 
 # Reviewed timing estimates are data, not a coverage allowlist. Unknown
 # tests receive conservative weight and are included in every full plan.
@@ -157,6 +192,7 @@ def build_bundle(directory):
                              sha256=sha(binary), names=listed_tests(binary, root / relative)))
     require(source_identity()[1] == identity, "race source changed during compilation")
     inventory = [(p["package"], name) for p in packages for name in p["names"]]
+    check_decoder_inventory(inventory)
     partition(inventory, SHARD_COUNT)
     manifest = directory / "manifest.json"
     manifest.write_text(json.dumps(dict(identity=identity, packages=packages), sort_keys=True) + "\n")
@@ -164,7 +200,9 @@ def build_bundle(directory):
     print(f"Compiled {len(packages)} race packages, {len(inventory)} tests in {time.monotonic()-started:.1f}s; manifest {digest}", flush=True)
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"manifest={digest}\nproducer-attempt={identity['attempt']}\nmatrix={json.dumps(list(range(SHARD_COUNT)), separators=(',', ':'))}\n")
+            f.write(f"manifest={digest}\nproducer-attempt={identity['attempt']}\n"
+                    f"independent={json.dumps(phase_shards('independent'), separators=(',', ':'))}\n"
+                    f"decoder={json.dumps(phase_shards('decoder'), separators=(',', ':'))}\n")
     return digest
 
 
@@ -203,18 +241,21 @@ def read_bundle(directory, expected, producer_attempt=None):
 def partition(tests, count):
     if not 1 <= count <= len(tests):
         raise ValueError("invalid shard count")
-    if count <= len(ISOLATED):
-        raise ValueError("insufficient general race shards")
+    if count != SHARD_COUNT:
+        raise ValueError("race shard count differs from the phase layout")
     shards = [[] for _ in range(count)]
     loads = [0] * count
     remaining = set(tests)
     for i, (name, _) in enumerate(ISOLATED):
         matches = [test for test in remaining if test[1] == name]
-        require(len(matches) == 1, "missing or ambiguous isolated race workload")
+        require(len(matches) == 1 and needs_decoder(matches[0]) == (PHASES[i] == "decoder"),
+                "missing or ambiguous isolated race workload")
         shards[i].append(matches[0])
         remaining.remove(matches[0])
+    general = range(len(ISOLATED), count)
     for test in sorted(remaining, key=lambda test: (-cost(test), test)):
-        i = min(range(len(ISOLATED), count), key=lambda i: (loads[i], i))
+        phase = "decoder" if needs_decoder(test) else "independent"
+        i = min((i for i in general if PHASES[i] == phase), key=lambda i: (loads[i], i))
         shards[i].append(test)
         loads[i] += cost(test)
     shards = [sorted(shard) for shard in shards]
@@ -386,10 +427,30 @@ def check_ordinary_events(events, inventory):
             require(not any(e.get("Test") for e in selected), "unexpected test in empty package")
 
 
-def discover_ordinary():
+def discover_ordinary(phase=None):
     packages = list(json_stream(command("go", "list", "-json", "./...")))
     listing = [json.loads(line) for line in command("go", "test", "-json", "-list", ".", "-count=1", "./...").splitlines()]
-    return ordinary_inventory(packages, listing)
+    return phase_inventory(ordinary_inventory(packages, listing), phase)
+
+
+def phase_inventory(inventory, phase):
+    """The ordinary tests one phase runs: all of them, or one side of the split."""
+    check_decoder_inventory([(package, name) for package, names in inventory.items() for name in names])
+    if phase is None:
+        return inventory
+    require(phase in ("independent", "decoder"), "invalid test phase")
+    if phase == "decoder":
+        return {DECODER_PACKAGE: set(DECODER_TESTS)}
+    return {package: {name for name in names if not needs_decoder((package, name))}
+            for package, names in inventory.items()}
+
+
+def decoder_phase_environment(phase):
+    decoder = os.environ.get("PODCAIRN_TEST_DECODER")
+    if phase == "decoder":
+        require(bool(decoder) and Path(decoder).is_absolute(), "the decoder phase requires the qualified test decoder")
+    else:
+        require(decoder is None, "the independent phase must run without a test decoder")
 
 
 def check_race_events(events, package, names):
@@ -440,16 +501,20 @@ def main():
     parser.add_argument("--ordinary", action="store_true")
     parser.add_argument("--deep", action="store_true")
     parser.add_argument("--filesystem", action="store_true")
-    parser.add_argument("--selector", choices=("deep", "filesystem"))
+    parser.add_argument("--selector", choices=("deep", "filesystem", "decoder"))
+    parser.add_argument("--phase", choices=("independent", "decoder"))
     args = parser.parse_args()
     if args.selector:
-        print("^(" + "|".join(sorted(DEEP if args.selector == "deep" else FILESYSTEM)) + ")$")
+        names = {"deep": DEEP, "filesystem": FILESYSTEM, "decoder": DECODER_TESTS}[args.selector]
+        print("^(" + "|".join(sorted(names)) + ")$")
         return
     if args.check_events:
         events = [json.loads(line) for line in args.check_events.read_text().splitlines()]
         if args.ordinary:
             require(not (args.deep or args.filesystem), "conflicting test accounting modes")
-            check_ordinary_events(events, discover_ordinary())
+            if args.phase:
+                decoder_phase_environment(args.phase)
+            check_ordinary_events(events, discover_ordinary(args.phase))
         else:
             check_events(events, deep=args.deep, filesystem=args.filesystem)
         return
@@ -458,10 +523,13 @@ def main():
         return
     if args.shard is None or args.count != SHARD_COUNT or not 0 <= args.shard < args.count or not args.bundle or not args.manifest_sha256:
         parser.error("a verified bundle and valid shard are required")
+    require(args.phase == PHASES[args.shard], "race shard belongs to another phase")
+    decoder_phase_environment(args.phase)
     packages = read_bundle(args.bundle, args.manifest_sha256, args.producer_attempt)
     inventory = [(p, name) for p, (_, _, names) in packages.items() for name in names]
+    check_decoder_inventory(inventory)
     selected = partition(inventory, args.count)[args.shard]
-    print(f"Race inventory: {len(inventory)} tests; shard {args.shard + 1}/{args.count}: "
+    print(f"Race inventory: {len(inventory)} tests; {args.phase} shard {args.shard + 1}/{args.count}: "
           f"{len(selected)} tests; estimated cost {sum(map(cost, selected))}s", flush=True)
     for package, name in selected:
         print(f"{package} {name}", flush=True)
