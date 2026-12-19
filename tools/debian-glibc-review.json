@@ -1,0 +1,110 @@
+{
+  "advisories": {
+    "CVE-2019-1010022": {
+      "reason": "Stack guard corruption assumes an existing memory corruption defect. The guard remains an important mitigation; a loss of mitigation strength is not an independent memory-corruption defect.",
+      "record_sha256": "b28fab89f264d455558c7ba86514f0abd4dbc7972e62c75c059fd4ed58b4e7fd"
+    },
+    "CVE-2019-1010023": {
+      "reason": "The ldd execution hazard is real for untrusted ELF inputs. The examined static decoder is launched with a fixed media-only argument and environment contract in a scratch service; this disposition does not cover construction tools, arbitrary ELF inspection, or the absence of loader code.",
+      "record_sha256": "f023e2d492f457f35677c70a68c299b3b7cfe4c0d092c91c9eccee1477bfc45a"
+    },
+    "CVE-2019-1010024": {
+      "reason": "Reuse of memory regions may make addresses more predictable following an independent memory safety failure. The cached-stack and heap mechanisms are not assumed absent or to provide full entropy.",
+      "record_sha256": "59820724334dc5680ae87f078d7fb75949d3328af776436cab5666ff8e5d5433"
+    },
+    "CVE-2019-1010025": {
+      "reason": "Arena alignment reduces randomization granularity, but exploitation depends on a separate memory corruption defect. The linked allocator is retained, not claimed fixed or absent.",
+      "record_sha256": "df6fd9824fa828fca154fce4e0c973fb14001606a48b7bebeb4e9b9e111dbd90"
+    }
+  },
+  "architectures": {
+    "amd64": {
+      "go": {
+        "groups": {
+          "CVE-2019-1010022": "2c98e51da521228d1f7bbe07c73487185b9a0705cea653e2a7b0104a209de70d",
+          "CVE-2019-1010024": "8cad7f4aa24187d9a4c3a6625d762a5ff793d5b9bf58d19767acaaabdd3b2e25",
+          "CVE-2019-1010025": "d887fdc1ef838e4d8c57a1c6a1b04cd93187bfe7d7833274d59b276cc297d251"
+        },
+        "identity": {
+          "closure_sha256": "22e85523d321da62316d4211ddfa4b6ca81b3e051065024030b1e39861fb9fda",
+          "construction_sha256": "545e1ae6770b0913545646f5999086a624bd998b56a395d4663514aa1c22ebb9",
+          "files_sha256": "ac71f3a1502e6917965018927d06f350d89ae2feafed9420d8d1af0ef35332af",
+          "inputs_sha256": "9719bf95f659864a17f928ea63ff8af1357f06eb5f6702ddbe17886be908b037"
+        }
+      },
+      "linked": {
+        "groups": {
+          "CVE-2019-1010022": "fcc906b513fcb035070377c53340aeaa0e8024510893d33526ea429e50ad56bf",
+          "CVE-2019-1010023": "26f8eada2de55418f8235c1ad1df683c00bf9e8b7a0b5f4734392c5f3247e699",
+          "CVE-2019-1010024": "8f5d05b3ef0c8fb1b82d74f36ae8a0e258d05006d6ecd7e8d245083cb5d6edb4",
+          "CVE-2019-1010025": "7d4be536edaf61f298be80aaa37bb662d2db033491aed7d9652dc062df42e847"
+        },
+        "identity": {
+          "launcher_sha256": "341dfba69b43432fc39b180e284b0262d50956aaead4a353b285d2657ca1e9c7",
+          "link_sha256": "513202396e3c40c51e799af45aa32b814a6f83480a022563da485f1eceb76c17",
+          "recipe_sha256": "004682eb0a3745cea69a9dc14c4165f566219bfc751c0f68161c36a34c5e4733",
+          "runtime_sha256": "87578e2a7a81408b5ec1f8251067edba17e5405e0788b20a0f1430bb3f454ea3"
+        }
+      },
+      "native": {
+        "groups": {
+          "CVE-2019-1010022": "0c4ba2a79a8c55adceecabdc23f5efbaae150ddc2ae0f7fedaa275fd12279c7a",
+          "CVE-2019-1010024": "a1b86d0d9f3e6197d0b0eb783a1526fc25b55b3423aa04e4b688133faa5a596b",
+          "CVE-2019-1010025": "19e97935b387d590611cb40f449bc37b1cb97601026dabf47c290a3af3f2ab02"
+        },
+        "identity": {
+          "closure_sha256": "ea034c3eed487531cf11656d778a28cc3668eabf01e81101c1ed40249898d8ba",
+          "construction_sha256": "4f313b27ad5af4e6ba36a0cd65716aa8c7b3acab0e60659c613a1a0cd89dea22",
+          "files_sha256": "c0efc851a11e1cae5db60a93744c6609e1c54ee34655efd990b712e7be2b6a57",
+          "inputs_sha256": "9719bf95f659864a17f928ea63ff8af1357f06eb5f6702ddbe17886be908b037"
+        }
+      }
+    },
+    "arm64": {
+      "go": {
+        "groups": {
+          "CVE-2019-1010022": "8e50552031c5ce195f74ff5063675bbadddd5664b88257bfd35b5c7f4049c3ef",
+          "CVE-2019-1010024": "d7e723af1e850aa4159231e12f9efec727afa4f46a6fb9e13c4c530371b464c8",
+          "CVE-2019-1010025": "b6bf7ba5b4c1d1297c114f31a2a620e3fe28e3415ea9dd7ff3e4332c9aed4b93"
+        },
+        "identity": {
+          "closure_sha256": "1bbe452d052b2e4db16afdd3762ddc6d0332437f547190eb199577eabddad920",
+          "construction_sha256": "0e9633e03150f55094490383a44ebdecc1a043ecb560b4b42a055704083fa662",
+          "files_sha256": "566155a2392f57272e6d048a905bbf66636d76a079c7e8c512d8b091650cc8f2",
+          "inputs_sha256": "9719bf95f659864a17f928ea63ff8af1357f06eb5f6702ddbe17886be908b037"
+        }
+      },
+      "linked": {
+        "groups": {
+          "CVE-2019-1010022": "fcc906b513fcb035070377c53340aeaa0e8024510893d33526ea429e50ad56bf",
+          "CVE-2019-1010023": "26f8eada2de55418f8235c1ad1df683c00bf9e8b7a0b5f4734392c5f3247e699",
+          "CVE-2019-1010024": "8f5d05b3ef0c8fb1b82d74f36ae8a0e258d05006d6ecd7e8d245083cb5d6edb4",
+          "CVE-2019-1010025": "7d4be536edaf61f298be80aaa37bb662d2db033491aed7d9652dc062df42e847"
+        },
+        "identity": {
+          "launcher_sha256": "341dfba69b43432fc39b180e284b0262d50956aaead4a353b285d2657ca1e9c7",
+          "link_sha256": "526dcbf48eb057f4e18fab76ad685b3fd33317e221a0a674fec532b6622e822e",
+          "recipe_sha256": "004682eb0a3745cea69a9dc14c4165f566219bfc751c0f68161c36a34c5e4733",
+          "runtime_sha256": "72181efc08cdb375aaa8cd7c7f9251a7456dcc9fe0ef4ca0757637c7655be60b"
+        }
+      },
+      "native": {
+        "groups": {
+          "CVE-2019-1010022": "005de57991d73077c04732896c1ecff400cc9c1843163e71748afe1370a5c46d",
+          "CVE-2019-1010024": "25831f4e970ab48f80b4c2c9e6de5c0101a7b90ca2eb645f13ff43ef3de6c989",
+          "CVE-2019-1010025": "8d11e8df9239bab8366139fdb2a8331336e66a57597f89cd30ba30e3bb9761a0"
+        },
+        "identity": {
+          "closure_sha256": "2c1c8f7a0418eab28a88d0b666a862c7cd76bbb20ff940713b465d99e8ad281a",
+          "construction_sha256": "567bfa3d9a8a0cde73efa8ac554c7bb4c6039f7585a8175403f18fab8f4d78c5",
+          "files_sha256": "e6494938556976266a907caf59909b28ee793467d68b9127d1a96e6eff295db5",
+          "inputs_sha256": "9719bf95f659864a17f928ea63ff8af1357f06eb5f6702ddbe17886be908b037"
+        }
+      }
+    }
+  },
+  "format": 2,
+  "reviewed_at": "2026-12-16T00:00:00Z",
+  "source": "glibc",
+  "version": "2.41-12+deb13u6"
+}

@@ -1,15 +1,21 @@
 """Offline tests of release admission and the no-write/partial-write boundaries."""
+import ast
 import hashlib
 import importlib.util
 import json
+import io
 import os
 import re
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+import tarfile
 import textwrap
 import unittest
+from datetime import datetime, timezone
+from functools import partial
 from unittest.mock import patch
 import zipfile
 
@@ -25,7 +31,9 @@ TAG = "v1.2.3"
 INDEX = "sha256:" + hashlib.sha256(b"synthetic index").hexdigest()
 ARCHIVE = "2" * 64
 ARGS = (TAG, REV, "123", "1", INDEX, ARCHIVE)
-CTX = {"GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
+CTX = {"GITHUB_ACTIONS": "true",
+       "GITHUB_WORKFLOW_REF": f"{p.REPO}/.github/workflows/release.yaml@refs/heads/main",
+       "GITHUB_WORKFLOW_SHA": REV, "GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
        "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": REV,
        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "Certain1989",
        "GITHUB_TRIGGERING_ACTOR": "Certain1989", "GITHUB_RUN_ATTEMPT": "1"}
@@ -37,8 +45,9 @@ RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
 
 def jobs_fixture():
     return [{"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
-             "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:01:00Z",
-             "completed_at": "2026-01-01T10:02:00Z"} for i, name in enumerate(sorted(p.JOBS))]
+             "status": "completed", "conclusion": "skipped" if name == "weekly-security" else "success",
+             "started_at": "2026-01-01T10:01:00Z", "completed_at": "2026-01-01T10:02:00Z"}
+            for i, name in enumerate(sorted(p.JOBS))]
 
 
 class Admission(unittest.TestCase):
@@ -65,12 +74,17 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.context(dict(CTX, **{key: "wrong"}), REV)
 
-    def test_manual_context(self):
-        p.manual_context({}, {"login": "Certain1989", "id": 142095853})
-        for env, user in (({"GITHUB_ACTIONS": "true"}, {"login": "Certain1989", "id": 142095853}),
-                          ({}, {"login": "Certain1989", "id": 1}), ({}, {"login": "synthetic", "id": 142095853})):
-            with self.assertRaises(p.PreflightError):
-                p.manual_context(env, user)
+    def test_removed_local_publication_admission(self):
+        for mode in ("manual-prepare", "manual-recheck", "publish"):
+            with self.subTest(mode=mode), patch.object(p.subprocess, "check_output") as remote:
+                with self.assertRaisesRegex(p.PreflightError, "invalid operation"):
+                    p.main([mode, *ARGS, "unused"])
+                remote.assert_not_called()
+        for mode in ("prepare", "recheck"):
+            with self.subTest(mode=mode), patch.dict(p.os.environ, {}, clear=True), patch.object(p.subprocess, "check_output") as remote:
+                with self.assertRaisesRegex(p.PreflightError, "original owner dispatch"):
+                    p.main([mode, *ARGS, "unused"])
+                remote.assert_not_called()
 
     def test_refs(self):
         def obj(sha, typ="commit"):
@@ -92,24 +106,31 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.validate_run(dict(RUN, **{key: value}), REV, "123", "1")
         jobs = jobs_fixture()
-        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1", RUN)
-        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:],
-                        [dict(jobs[0], head_sha="0" * 40)] + jobs[1:],
-                        [dict(jobs[0], run_attempt=2)] + jobs[1:],
-                        [dict(jobs[0], id=jobs[1]["id"])] + jobs[1:]):
+        payload = lambda values: {"jobs": values, "total_count": len(values)}
+        p.validate_jobs(payload(jobs), REV, "123", "1", RUN)
+        for name in p.JOBS:
+            if name in p.NATIVE_JOBS:
+                invalid = [dict(job, conclusion="skipped") if job["name"] == name else job for job in jobs]
+                with self.subTest(name=name), self.assertRaises(p.PreflightError):
+                    p.validate_jobs(payload(invalid), REV, "123", "1", RUN)
+        for entries in (jobs[:-1], jobs + jobs[:1],
+                        [dict(job, head_sha="0" * 40) if job["name"] == "source-check" else job for job in jobs],
+                        [dict(job, run_attempt=2) if job["name"] == "source-check" else job for job in jobs]):
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
+                p.validate_jobs(payload(entries), REV, "123", "1", RUN)
 
     def test_fresh_attempt_and_active_aggregate(self):
         record = dict(RUN, run_attempt=2)
         jobs = [dict(job, run_attempt=2) for job in jobs_fixture()]
         payload = lambda values: {"jobs": values, "total_count": len(values)}
         p.validate_jobs(payload(jobs), REV, "123", "2", record)
+        source_index = next(i for i, job in enumerate(jobs) if job["name"] == "source-check")
         for fields in ({"started_at": "2026-01-01T09:59:00Z", "completed_at": "2026-01-01T09:59:30Z"},
                        {"started_at": None}, {"completed_at": "2026-01-01T10:06:00Z"},
                        {"completed_at": "2026-01-01T10:00:30Z"}, {"started_at": "2026-02-30T10:01:00Z"}):
             with self.subTest(fields=fields), self.assertRaises(p.PreflightError):
-                p.validate_jobs(payload([dict(jobs[0], **fields)] + jobs[1:]), REV, "123", "2", record)
+                p.validate_jobs(payload([dict(job, **fields) if i == source_index else job
+                                         for i, job in enumerate(jobs)]), REV, "123", "2", record)
         for fields in ({"id": 124}, {"run_attempt": 1}, {"head_sha": "2" * 40},
                        {"updated_at": "2026-01-01T09:59:00Z"}):
             with self.assertRaises(p.PreflightError):
@@ -130,6 +151,133 @@ class Admission(unittest.TestCase):
         with self.assertRaises(p.PreflightError):
             admit(active, dict(current, event="pull_request"), "pull_request")
 
+    def test_weekly_security_attempt_requires_fresh_source_security(self):
+        jobs = []
+        for i, original in enumerate(sorted(p.JOBS)):
+            name = "classify-security" if original == "classify" else original
+            needed = original in {"classify", "source-security", "weekly-security"}
+            is_check = original == "check"
+            jobs.append({"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
+                         "status": "in_progress" if is_check else "completed",
+                         "conclusion": None if is_check else "success" if needed else "skipped",
+                         "started_at": "2026-01-01T10:03:00Z" if is_check else "2026-01-01T10:01:00Z",
+                         "completed_at": None if is_check else "2026-01-01T10:02:00Z"})
+        record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
+        payload = {"jobs": jobs, "total_count": len(jobs)}
+        p.validate_weekly_active_attempt(record, payload, REV, "123", "1", p.REPO_ID)
+        for name, changes in (("weekly-security", {"conclusion": "skipped"}),
+                              ("weekly-security", {"started_at": "2025-12-31T23:59:00Z"}),
+                              ("source-security", {"conclusion": "failure"}),
+                              ("source-security", {"started_at": "2025-12-31T23:59:00Z"}),
+                              ("candidate", {"conclusion": "success"}),
+                              ("check", {"status": "completed", "conclusion": "success"})):
+            changed = [dict(job, **changes) if job["name"] == name else job for job in jobs]
+            with self.subTest(name=name, changes=changes), self.assertRaises(p.PreflightError):
+                p.validate_weekly_active_attempt(record, {"jobs": changed, "total_count": len(changed)},
+                                                 REV, "123", "1", p.REPO_ID)
+
+    def test_weekly_aggregate_matrix_inventory(self):
+        from itertools import product
+        record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
+        env = dict(CTX, EXPECTED_REVISION=REV, GITHUB_RUN_ID="123",
+                   GITHUB_EVENT_NAME="schedule", GITHUB_EVENT_SCHEDULE="17 5 * * 1")
+        # Independent expected job names, not the validator's matrix mapping.
+        families = {"race": {f"race ({i})" for i in range(race.SHARD_COUNT)},
+                    "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
+                    "image-smoke": {"image-smoke (ubuntu-26.04, amd64)",
+                                    "image-smoke (ubuntu-26.04-arm, arm64)"}}
+        base = {"classify-security", "source-security", "source-check", "check",
+                "candidate", "deep", "race-compile", "native-admission", "weekly-security",
+                "qualification (ubuntu-26.04, amd64)", "qualification (ubuntu-26.04-arm, arm64)"}
+
+        def inventory(names):
+            return [{"name": name, "id": i + 1, "run_id": 123,
+                     "run_attempt": 1, "head_sha": REV,
+                     "status": "in_progress" if name == "check" else "completed",
+                     "conclusion": None if name == "check" else
+                         "success" if name in {"classify-security", "source-security", "weekly-security"} else "skipped",
+                     "started_at": "2026-01-01T10:03:00Z" if name == "check" else
+                         "2026-01-01T10:01:00Z",
+                     "completed_at": None if name == "check" else "2026-01-01T10:02:00Z"}
+                    for i, name in enumerate(sorted(names))]
+
+        def diagnostic(jobs, rec=record):
+            p.validate_weekly_active_attempt(rec, {"jobs": jobs, "total_count": len(jobs)},
+                                             REV, "123", "1", p.REPO_ID)
+
+        def admit(jobs, rec=record):
+            with patch.object(p, "api", return_value=rec), \
+                    patch.object(p, "paginated", return_value={"jobs": jobs, "total_count": len(jobs)}):
+                p.check_attempt(env)
+
+        for collapsed in product((False, True), repeat=len(families)):
+            names = base.copy()
+            for (marker, members), collapse in zip(families.items(), collapsed):
+                names |= {marker} if collapse else members
+            with self.subTest(collapsed=collapsed):
+                jobs = inventory(names)
+                diagnostic(jobs)
+                admit(jobs)
+                # Neither weekly route is release admission, even with a
+                # successful completed run and aggregate.
+                completed = [dict(job, status="completed", conclusion="success")
+                             if job["name"] == "check" else job for job in jobs]
+                with self.assertRaises(p.PreflightError):
+                    p.validate_jobs({"jobs": completed, "total_count": len(completed)},
+                                    REV, "123", "1", dict(RUN, event="schedule"), release=True)
+                for marker, members in families.items():
+                    mixed = names | members | {marker}
+                    with self.assertRaises(p.PreflightError):
+                        diagnostic(inventory(mixed))
+                for name in names - {"check"}:
+                    with self.assertRaises(p.PreflightError):
+                        diagnostic(inventory(names - {name}))
+                for name in names - {"check", "classify-security", "source-security", "weekly-security"}:
+                    for conclusion in ("success", "failure", "cancelled"):
+                        with self.assertRaises(p.PreflightError):
+                            diagnostic([dict(job, conclusion=conclusion) if job["name"] == name else job
+                                   for job in jobs])
+                for fields in ({"run_attempt": 2}, {"head_sha": "0" * 40},
+                               {"conclusion": "failure"}, {"conclusion": "cancelled"},
+                               {"started_at": "2025-12-31T23:59:00Z"}):
+                    with self.assertRaises(p.PreflightError):
+                        diagnostic([dict(job, **fields) if job["name"] == "source-security" else job
+                               for job in jobs])
+                with self.assertRaises(p.PreflightError):
+                    diagnostic(jobs + [dict(jobs[0], id=999)])
+                with self.assertRaises(p.PreflightError):
+                    diagnostic(inventory(names | {"unexpected"}))
+                with self.assertRaises(p.PreflightError):
+                    diagnostic(jobs, dict(record, run_attempt=2))
+
+    def test_weekly_selects_applicable_full_run_and_checks_origin(self):
+        weekly = runpy.run_path(str(HERE/'native-weekly.py'))
+        from datetime import timedelta
+        older = dict(RUN, head_sha='2'*40)
+        followup = dict(RUN, id=125, head_sha='3'*40, event='schedule', updated_at='2026-01-02T10:05:00Z')
+        now = p.timestamp('2026-01-03T10:05:00Z')
+
+        def get(path):
+            if path.startswith('actions/workflows/'):
+                return {'workflow_runs': [older, followup]}
+            return followup if '/125/' in path else older
+
+        def jobs(path, field):
+            if '/125/' in path:
+                return {'jobs': [{'name': 'classify-security', 'conclusion': 'success'}]}
+            records = [dict(job, head_sha=older['head_sha']) for job in jobs_fixture()]
+            return {'jobs': records, 'total_count': len(records)}
+
+        selected = weekly['last_full'](REV, now, get, jobs, lambda *_: 'documentation')
+        self.assertEqual(selected[:3], (older['head_sha'], '123', '1'))
+        with self.assertRaisesRegex(ValueError, 'no retained full exact-main'):
+            weekly['last_full'](REV, now, get, jobs, lambda *_: 'full')
+        with self.assertRaisesRegex(ValueError, 'no retained full exact-main'):
+            weekly['last_full'](REV, now+timedelta(days=35), get, jobs, lambda *_: 'documentation')
+        older['head_repository'] = {'id': p.REPO_ID+1}
+        with self.assertRaisesRegex(ValueError, 'unqualified validation run'):
+            weekly['last_full'](REV, now, get, jobs, lambda *_: 'documentation')
+
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         indices = list(range(race.SHARD_COUNT))
@@ -138,7 +286,7 @@ class Admission(unittest.TestCase):
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn("race-compile", p.JOBS)
-        self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
+        self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
         tests = sorted({("synthetic/package", name) for name in race.COST} |
                        {("synthetic/package", name) for name, _ in race.ISOLATED} |
@@ -160,72 +308,78 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
-    def test_independent_source_security_and_aggregate(self):
+    def test_native_construction_uses_one_readonly_recipe_and_signed_inputs(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
-        functional = workflow.split("  source-check:\n", 1)[1].split("  source-security:\n", 1)[0]
-        security = workflow.split("  source-security:\n", 1)[1].split("  race-compile:\n", 1)[0]
-        self.assertIn("source-security", p.JOBS)
-        self.assertIn("    needs: classify", security)
-        self.assertIn("    if: needs.classify.outputs.mode == 'full'", security)
-        self.assertNotIn("needs: source-check", security)
-        self.assertNotIn("install-media-packages", security)
-        self.assertNotIn("check-go-scanner.py", functional)
-        self.assertIn("tools/check-go-scanner.py", security)
-        self.assertIn("for arch in amd64 arm64", security)
-        self.assertIn("go-vulndb.py scan", security)
-        self.assertIn('if: github.event_name != \'schedule\' || github.event.schedule != \'17 5 * * 1\'', functional)
-        for job in (functional, security):
-            self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"', job)
-            self.assertIn("go mod verify", job)
-        aggregate = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
-        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
-        keys = ("SOURCE_RESULT", "SOURCE_SECURITY_RESULT", "RACE_COMPILE_RESULT", "RACE_RESULT",
-                "FILESYSTEM_RESULT", "CANDIDATE_RESULT", "SMOKE_RESULT", "NATIVE_RESULT", "DEEP_RESULT")
-        complete = dict.fromkeys(keys, "success")
-        documentation = dict.fromkeys(keys, "skipped")
-        for kind, values in (("pull_request", dict(complete, DEEP_RESULT="skipped")),
-                             ("push", complete),
-                             ("workflow_dispatch", complete),
-                             ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
-                                               RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
-            env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,
-                       CLASSIFY_RESULT="success", CLASSIFY_ORIGIN="123:1:" + REV, GITHUB_RUN_ID="123",
-                       GITHUB_RUN_ATTEMPT="1", EXPECTED_REVISION=REV, QUALIFICATION_MODE="full",
-                       SECURITY_ONLY="true" if kind == "schedule" else "false")
-            def run(**changes):
-                return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
-                                      capture_output=True, timeout=5).returncode
-            self.assertEqual(run(), 0)
-            self.assertNotEqual(run(CLASSIFY_ORIGIN="123:0:" + REV), 0)
-            for key, value in values.items():
-                for invalid in ("failure", "cancelled", "skipped" if value == "success" else "success", ""):
-                    with self.subTest(mode=kind, key=key, invalid=invalid):
-                        self.assertNotEqual(run(**{key: invalid}), 0)
-            for invalid in ("failure", "cancelled", "skipped", ""):
-                self.assertNotEqual(run(CLASSIFY_RESULT=invalid), 0)
-            self.assertNotEqual(run(QUALIFICATION_MODE=""), 0)
-            self.assertNotEqual(run(QUALIFICATION_MODE="documentation"), 0)
-        for event in ("push", "pull_request"):
-            env = dict(os.environ, **documentation, GITHUB_EVENT_NAME=event,
-                       CLASSIFY_RESULT="success", CLASSIFY_ORIGIN="123:1:" + REV, GITHUB_RUN_ID="123",
-                       GITHUB_RUN_ATTEMPT="1", EXPECTED_REVISION=REV, QUALIFICATION_MODE="documentation", SECURITY_ONLY="false")
-            self.assertEqual(run(), 0)
-            self.assertNotEqual(run(CLASSIFY_ORIGIN="123:0:" + REV), 0)
-            for key in keys:
-                for invalid in ("failure", "cancelled", "success", ""):
-                    self.assertNotEqual(run(**{key: invalid}), 0)
-            for invalid in ("failure", "cancelled", "skipped", ""):
-                self.assertNotEqual(run(CLASSIFY_RESULT=invalid), 0)
-            for invalid in ("schedule", "workflow_dispatch", ""):
-                self.assertNotEqual(run(GITHUB_EVENT_NAME=invalid), 0)
-            self.assertNotEqual(run(SECURITY_ONLY="true"), 0)
-            self.assertNotEqual(run(QUALIFICATION_MODE="full"), 0)
-        # A successful aggregate with deliberately skipped application jobs
-        # must still be refused by the release verifier.
-        jobs = [dict(job, conclusion="skipped") if job["name"] not in ("classify", "check")
-                else job for job in jobs_fixture()]
-        with self.assertRaises(p.PreflightError):
-            p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1", RUN)
+        self.assertNotIn("docker buildx", workflow)
+        self.assertNotIn('git diff --quiet HEAD^ HEAD --', workflow)
+        native = workflow.split("  native-amd64:\n", 1)[1].split("\n  qualification:", 1)[0]
+        self.assertEqual(native.count("tools/normal-build-workspace.py"), 1)
+        self.assertIn("steps: &native-steps", native)
+        self.assertIn("steps: *native-steps", native)
+        self.assertIn("runs-on: ubuntu-26.04-arm", native)
+        self.assertIn("needs.source-security.result == 'success'", native)
+        self.assertIn("github.event.schedule != '17 5 * * 1'", native)
+        for prefix in ("native-indexes-", "native-source-"):
+            self.assertIn("name: " + prefix + "${{ env.REVISION }}-${{ github.run_attempt }}", native)
+        self.assertEqual(native.count("digest-mismatch: error"), 2)
+        self.assertIn('--ffmpeg-inputs "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"', native)
+        self.assertIn('--build-output "$RUNNER_TEMP/native-build"', native)
+        self.assertNotIn("experimental", native)
+
+    def test_native_admission_is_outside_producer_and_assembly_jobs(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        self.assertIn("needs: [classify, native-amd64, native-arm64]", qualification)
+        self.assertIn("needs.native-amd64.result == 'success'", qualification)
+        self.assertIn("needs.native-arm64.result == 'success'", qualification)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", qualification)
+        for arch in ("amd64", "arm64"):
+            for output in ("artifact-id", "artifact-digest", "producer-receipt"):
+                self.assertIn(f"needs.native-{arch}.outputs.{output}", qualification)
+        candidate = workflow.split("  candidate:\n", 1)[1].split("\n  image-smoke:", 1)[0]
+        self.assertIn("needs.qualification.result == 'success'", candidate)
+        self.assertIn("needs.qualification.outputs.authority-id", candidate)
+        self.assertIn("needs.qualification.outputs.authority-digest", candidate)
+        self.assertIn("tools/native-assembly.py", candidate)
+        self.assertIn("tools/publish-oci.sh verify", candidate)
+        self.assertLess(candidate.index("release-sources.py ci-retention"), candidate.index("actions/upload-artifact@"))
+
+    def test_image_smoke_after_alternative_routes(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        block = re.split(r"^  [\w-]+:\n", workflow.split("  image-smoke:\n", 1)[1],
+                         maxsplit=1, flags=re.M)[0]
+        self.assertIn("needs: [classify, candidate]", block)
+        condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", block, re.M).group(1)
+        for cancelled in (False, True):
+            for mode in ("full", "documentation"):
+                for classified in ("success", "failure", "skipped", "cancelled"):
+                    for candidate in ("success", "failure", "skipped", "cancelled"):
+                        expr = condition.replace("!cancelled()", repr(not cancelled)).replace("&&", " and ").replace("||", " or ")
+                        for name, value in (("needs.classify.result", classified),
+                                            ("needs.classify.outputs.mode", mode),
+                                            ("needs.candidate.result", candidate)):
+                            expr = expr.replace(name, repr(value))
+                        tree = ast.parse(expr, mode="eval")
+                        self.assertTrue(all(isinstance(n, (ast.Expression, ast.BoolOp, ast.And, ast.Or,
+                                                           ast.Compare, ast.Eq, ast.NotEq, ast.Constant))
+                                            for n in ast.walk(tree)), expr)
+                        self.assertEqual(eval(compile(tree, "<workflow condition>", "eval"),
+                                              {"__builtins__": {}}, {}),
+                                         not cancelled and mode == "full" and classified == candidate == "success")
+
+    def test_source_security_uploads_pinned_inputs_before_native_build(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        security = workflow.split("  source-security:\n", 1)[1].split("\n  race-compile:", 1)[0]
+        self.assertIn("tools/decoder/fetch-source.sh", security)
+        self.assertIn("native-security.py", security)
+        self.assertIn("--ffmpeg-source", security)
+        self.assertIn('ffmpeg_source="$evidence/ffmpeg-inputs"', security)
+        self.assertIn('native-source-evidence/runtime', security)
+        self.assertIn("github.event_name == 'pull_request' && 10 || 38", security)
+        native = workflow.split("  native-amd64:\n", 1)[1].split("\n  qualification:", 1)[0]
+        self.assertLess(native.index("actions/download-artifact@"), native.index("normal-build-workspace.py"))
+        self.assertLess(native.index("ci-retention"), native.index("Upload admitted native outputs"))
+        self.assertIn("ci-recipient", native)
 
     def test_media_package_provisioning(self):
         # Exercise the actual shell helper without network access or privileges.

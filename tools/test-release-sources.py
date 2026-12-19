@@ -52,6 +52,15 @@ class SourceRelease(unittest.TestCase):
         with patch.object(s.native, 'check_source', return_value=self.common), patch.object(s.native.handoff, 'check_source', side_effect=lambda path, digest, arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256']):
             s.bind(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
 
+    def test_release_source_binding_rechecks_exact_candidate_and_bytes(self):
+        check_source = patch.object(s.native, 'check_source', return_value=self.common)
+        check_ffmpeg = patch.object(s.native.handoff, 'check_source',
+                                    side_effect=lambda path, _decoder, _arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256'])
+        with check_source, check_ffmpeg:
+            s.verify_binding(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+            with self.assertRaisesRegex(s.SourceVerificationError, 'binding identity changed'):
+                s.verify_binding(self.work, self.revision, '123', '2', 'sha256:'+'5'*64, '6'*64)
+
     def open(self, url):
         if url == f'https://api.github.com/repos/{s.REPO}/releases/tags/{self.tag}':
             return io.BytesIO(json.dumps(self.release).encode())
@@ -60,11 +69,11 @@ class SourceRelease(unittest.TestCase):
 
     def test_source_retention_and_origin(self):
         now = dt.datetime.now(dt.timezone.utc)
-        records = [dict(name=name, expired=False, digest='sha256:'+'1'*64,
+        records = [dict(name=name, id=i+1, expired=False, digest='sha256:'+'1'*64,
                         expires_at=(now + dt.timedelta(days=10)).isoformat(),
                         workflow_run=dict(id=123, repository_id=1476064868, head_sha=self.revision))
-                   for name in (f'native-source-{self.revision}-1', f'native-ffmpeg-source-amd64-{self.revision}-1',
-                                f'native-ffmpeg-source-arm64-{self.revision}-1')]
+                   for i, name in enumerate((f'native-source-{self.revision}-1', f'native-ffmpeg-source-amd64-{self.revision}-1',
+                                f'native-ffmpeg-source-arm64-{self.revision}-1'))]
         payload = dict(total_count=len(records), artifacts=records)
         def check():
             s.check_ci_retention(payload, self.revision, '123', '1', ('amd64', 'arm64'), now)
@@ -128,6 +137,44 @@ class SourceRelease(unittest.TestCase):
                 run(lambda: value)
             self.assertNotIsInstance(failure.exception, s.SourceArtifactPending)
             self.assertEqual(delays, [])
+
+    def test_actual_recipient_expiry_and_exact_upload(self):
+        now = dt.datetime(2026, 12, 16, tzinfo=dt.timezone.utc)
+        origin = dict(id=123, repository_id=1476064868, head_sha=self.revision)
+        def artifact(kind, i, expires):
+            return dict(name=f'{kind}-{self.revision}-1', id=i, expired=False,
+                        digest='sha256:'+'1'*64, expires_at=expires, workflow_run=origin.copy())
+        # The previous 35-day native OCI retention can extend beyond the
+        # earlier common source upload, despite identical retention settings.
+        common = artifact('native-source', 1, '2027-01-20T00:07:20Z')
+        ffmpeg = artifact('native-ffmpeg-source-amd64', 2, '2026-12-26T00:19:46Z')
+        binary = artifact('native-oci-amd64', 3, '2027-01-20T00:19:55Z')
+        records = [common, ffmpeg, binary]
+        def check(values=records, recipient=('native-oci', '3')):
+            s.check_ci_retention(dict(total_count=len(values), artifacts=values),
+                                 self.revision, '123', '1', ('amd64',), now, recipient=recipient)
+        with self.assertRaisesRegex(ValueError, 'expires before'):
+            check()
+        binary['expires_at'] = '2026-12-23T00:19:55Z'
+        check()
+        for changed in (dict(binary, expires_at='2026-12-25T23:30:00Z'),
+                        dict(binary, expired=True), dict(binary, id=4),
+                        dict(binary, workflow_run=dict(origin, id=124)),
+                        dict(binary, name=binary['name'][:-1]+'2')):
+            with self.assertRaises(ValueError):
+                check([common, ffmpeg, changed])
+        with self.assertRaises(s.SourceArtifactPending):
+            check([common, ffmpeg])
+        # Both source packages must outlive the combined candidate.
+        arm = artifact('native-ffmpeg-source-arm64', 4, '2026-12-26T00:12:37Z')
+        candidate = artifact('candidate-oci', 5, '2026-12-23T00:20:00Z')
+        def combined(arm_source):
+            values = [common, ffmpeg, arm_source, candidate]
+            s.check_ci_retention(dict(total_count=len(values), artifacts=values), self.revision,
+                                 '123', '1', ('amd64', 'arm64'), now, recipient=('candidate-oci', '5'))
+        combined(arm)
+        with self.assertRaisesRegex(ValueError, 'expires before'):
+            combined(dict(arm, expires_at='2026-12-23T00:30:00Z'))
 
     def test_exact_public_source(self):
         s.public_sources(self.tag, self.work, self.open)

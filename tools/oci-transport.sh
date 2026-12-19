@@ -1,4 +1,4 @@
-# Shared by the local and Actions publishers. No credentials or writes here.
+# Shared by read-only verification and protected Actions publication.
 MIN_SKOPEO_VERSION=1.13.3
 
 require_skopeo() {

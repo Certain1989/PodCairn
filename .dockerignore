@@ -26,6 +26,7 @@ tools/**
 !tools/decoder/apks.lock
 !tools/decoder/lock.awk
 !tools/decoder/provision.sh
+!tools/decoder/fetch-apk.sh
 !tools/decoder/fetch-source.sh
 !tools/decoder/build.sh
 !tools/decoder/ffmpeg.patch
@@ -35,3 +36,12 @@ tools/**
 !tools/decoder/native-notices.lock
 !tools/decoder/native-inputs.lock
 !tools/decoder/native-inputs.sh
+!tools/decoder/Dockerfile.native
+!tools/debian-inputs.json
+!tools/debian-inputs.py
+!tools/debian-inventory.py
+!tools/debian-provision.sh
+!tools/debian-link-inputs.sh
+!tools/debian-source-material.sh
+!tools/decoder/relink-glibc.sh
+!tools/decoder/RECIPIENT-REBUILD.md

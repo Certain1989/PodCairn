@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic native artifact assembly and identity controls; no real OCI build."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -37,6 +38,10 @@ class Handoff(unittest.TestCase):
         self.source.mkdir()
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
             (self.source / name).write_bytes(b'synthetic licence or notice')
+        for name in handoff.verify.BUILDER_RECIPE:
+            target = self.source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(handoff.verify.ROOT / name, target)
         (self.source / 'pkg/podcairn').mkdir(parents=True)
         (self.source / 'pkg/podcairn/VERSION').write_text('1.2.3\n')
         (self.source / 'tools/decoder').mkdir(parents=True)
@@ -79,10 +84,23 @@ class Handoff(unittest.TestCase):
             (material / name).write_bytes(b'synthetic upstream')
         for name in handoff.verify.RECIPE:
             shutil.copyfile(self.source / 'tools/decoder' / name, material / 'tools/decoder' / name)
+        for name in handoff.verify.BUILDER_RECIPE:
+            target = material / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.source / name, target)
         shutil.copyfile(self.source / 'LICENSE', material / 'LICENSE')
         for name in ('configure-arguments', 'configure-summary', 'config.h', 'config_components.h', 'ffmpeg-link.map',
                      'elf-inventory', 'compiler-version', 'linker-version', 'config.mak', 'installed-apks'):
             (material / name).write_bytes(b'synthetic build evidence')
+        (material / 'config.h').write_text(''.join(
+            f'#define CONFIG_{flag} 0\n' for flag in ('GPL', 'NONFREE', 'VERSION3', 'NETWORK')))
+        (material / 'config_components.h').write_text(
+            '#define CONFIG_FD_PROTOCOL 1\n#define CONFIG_NULL_MUXER 1\n')
+        (material / 'configure-summary').write_text('License: LGPL version 2.1 or later\n')
+        target = handoff.verify.ARCHES[directory.name][1]
+        apk_rows = [line.split() for line in (self.source / 'tools/decoder/apks.lock').read_text().splitlines()]
+        (material / 'installed-apks').write_text(''.join(
+            f'{name}={version}\n' for platform, _, name, version in apk_rows if platform == target))
         (material / 'binary-sha256').write_text(digest + '  podcairn-ffmpeg\n')
         (material / 'native-inputs').write_bytes(handoff.verify.native_input_rows(directory.name, self.source))
         (material / 'ffmpeg-link.map').write_bytes(link_fixtures.fixture_link_map(directory.name, self.source))
@@ -119,6 +137,59 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
             self.merge()
 
+    def test_corresponding_source_requires_apk_fetch_helper_bytes(self):
+        self.assertIn('fetch-apk.sh', handoff.verify.RECIPE)
+        source = self.native / 'amd64/ffmpeg-source.tar.gz'
+        missing = self.root / 'missing-fetch-apk.tar.gz'
+        with handoff.tarfile.open(source, 'r:gz') as original, \
+             handoff.tarfile.open(missing, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+            for member in original:
+                if member.name == 'tools/decoder/fetch-apk.sh':
+                    continue
+                rewritten.addfile(member, io.BytesIO(original.extractfile(member).read()))
+        with self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
+            handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
+
+    def test_corresponding_source_requires_both_docker_build_canaries(self):
+        for required in ('sandbox-test.c', 'descriptor-test.c'):
+            self.assertIn(required, handoff.verify.RECIPE)
+            source = self.native / 'amd64/ffmpeg-source.tar.gz'
+            missing = self.root / ('missing-' + required + '.tar.gz')
+            with handoff.tarfile.open(source, 'r:gz') as original, \
+                 handoff.tarfile.open(missing, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+                for member in original:
+                    if member.name == 'tools/decoder/' + required:
+                        continue
+                    rewritten.addfile(member, io.BytesIO(original.extractfile(member).read()))
+            with self.subTest(required=required), self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
+                handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
+
+    def test_corresponding_source_rechecks_build_material_semantics(self):
+        source = self.native / 'amd64/ffmpeg-source.tar.gz'
+        bad_material = {
+            'config.h': lambda data: data.replace(b'CONFIG_NETWORK 0', b'CONFIG_NETWORK 1'),
+            'config_components.h': lambda data: data.replace(b'CONFIG_FD_PROTOCOL 1', b'CONFIG_TCP_PROTOCOL 1'),
+            'configure-summary': lambda _data: b'License: GPL version 3\n',
+            'installed-apks': lambda data: b'\n'.join(
+                line for line in data.splitlines() if not line.startswith(b'musl=')) + b'\n',
+        }
+        for material_name, mutate in bad_material.items():
+            rewritten_source = self.root / ('invalid-' + material_name.replace('.', '-') + '.tar.gz')
+            with handoff.tarfile.open(source, 'r:gz') as original, \
+                 handoff.tarfile.open(rewritten_source, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+                for member in original:
+                    data = original.extractfile(member).read()
+                    if member.name == material_name:
+                        data = mutate(data)
+                    elif member.name == 'tools/decoder/' + material_name:
+                        # The pinned recipe remains authentic; only generated build evidence changes.
+                        pass
+                    member.size = len(data)
+                    rewritten.addfile(member, io.BytesIO(data))
+            with self.subTest(material=material_name), self.assertRaises(ValueError):
+                handoff.check_source(rewritten_source, self.receipts['amd64']['decoder_sha256'],
+                                     'amd64', self.source)
+
     def test_extra_file(self):
         (self.native / 'arm64/extra').write_text('synthetic')
         with self.assertRaisesRegex(ValueError, 'inventory'):
@@ -132,6 +203,21 @@ class Handoff(unittest.TestCase):
         self.write_receipt('amd64', dict(self.receipts['amd64'], source_sha256=handoff.hash_file(path, handoff.MAX_SOURCE)))
         with self.assertRaisesRegex(ValueError, 'source stream'):
             self.merge()
+
+    def test_source_package_matches_reviewed_ffmpeg_inputs(self):
+        directory = self.native / 'amd64'
+        inputs = self.root / 'ffmpeg-inputs'
+        inputs.mkdir()
+        _, members = handoff.check_source(directory / 'ffmpeg-source.tar.gz',
+                                          self.receipts['amd64']['decoder_sha256'],
+                                          'amd64', self.source, include_contents=True)
+        names = ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc')
+        for name in names:
+            (inputs / name).write_bytes(members[name])
+        handoff.verify_source_inputs(directory, inputs, 'amd64', REV, '123', '1', self.source)
+        (inputs / names[0]).write_bytes(b'substituted source')
+        with self.assertRaisesRegex(ValueError, 'reviewed source inputs'):
+            handoff.verify_source_inputs(directory, inputs, 'amd64', REV, '123', '1', self.source)
 
     def test_test_decoder_install_exact_bytes(self):
         directory = self.root / 'test-decoder'

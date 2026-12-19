@@ -17,6 +17,17 @@ REV = "1" * 40
 ORIGIN = "https://github.com/example/PodCairn"
 STAMP = "2026-01-01T00:00:00Z"
 PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
+# BuildKit records COPY operands verbatim, including the directory slash.
+RUNTIME_HISTORY = [
+    "COPY /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ # buildkit",
+    "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
+    "COPY /podcairn /podcairn # buildkit",
+    "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
+    "COPY --chmod=0555 /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY /notices/ /licenses/ffmpeg/ # buildkit",
+    "USER nobody", "ENV CONFIG_DIR=/config MEDIA_DIR=/media", "EXPOSE 8080/tcp",
+    'ENTRYPOINT ["/podcairn"]',
+]
 CA = b"synthetic CA"
 oci.PASSWD = oci.digest(PASSWD)
 oci.CA = oci.digest(CA)
@@ -27,7 +38,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_source="same-run-native", history_command=None, context_options=None, extra_local=None):
     blobs = {}
 
     def put(data, media):
@@ -68,7 +79,8 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             with tarfile.open(fileobj=out, mode="w:") as layer:
                 for name in group:
                     member = tarfile.TarInfo(name)
-                    member.mode = (0o4755 if bad_mode else 0o755) if name in {"podcairn", "podcairn-ffmpeg"} else 0o644
+                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podcairn" else (
+                        0o555 if name == "podcairn-ffmpeg" else 0o444 if name.startswith("licenses/ffmpeg/") else 0o644)
                     member.size = len(files[name])
                     layer.addfile(member, io.BytesIO(files[name]))
             raw = out.getvalue()
@@ -87,13 +99,17 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
-                       "Labels": {"org.opencontainers.image.revision": REV, "org.opencontainers.image.version": "1.2.3"}},
+                       "Labels": {"org.opencontainers.image.revision": REV,
+                                  "org.opencontainers.image.version": "1.2.3",
+                                  "org.podcairn.decoder-source": decoder_source}},
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
                          **({"empty_layer": True} if i >= 6 else {})}
-                        for i, command in enumerate(oci.HISTORY)],
+                        for i, command in enumerate(RUNTIME_HISTORY)],
             "rootfs": {"type": "layers", "diff_ids": diffids},
         }
+        if history_command is not None:
+            cfg["history"][5]["created_by"] = history_command
         if extra_config:
             cfg["config"]["Cmd"] = ["synthetic"]
         config = put(encoded(cfg), oci.CONFIG)
@@ -115,7 +131,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
                         "externalParameters": {"configSource": {"path": "Dockerfile"},
-                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}, {"name": "native-decoder"}],
                                         "root": {"configSource": {"path": "Dockerfile"},
                                                  "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
                                         "compatibilityVersion": 30}},
@@ -126,6 +142,15 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "buildkit_metadata": {"vcs": vcs},
                         "buildkit_completeness": {"request": False, "resolvedDependencies": False}}}},
             }
+            request = stmt_obj["predicate"]["buildDefinition"]["externalParameters"]["request"]
+            request["root"]["request"]["args"].update({
+                "context:native-decoder": "local:native-decoder",
+                "sharedkey:localdir:native-decoder": "export:0123456789abcdef",
+                "frontend.caps": "moby.buildkit.frontend.contexts+forward"})
+            if context_options is not None:
+                request["root"]["request"]["args"].update(context_options)
+            if extra_local is not None:
+                request["locals"].append({"name": extra_local})
             if ci_metadata:
                 stmt_obj["predicate"]["buildDefinition"]["internalParameters"]["eventPayload"] = "synthetic"
             if malformed:
@@ -185,6 +210,39 @@ class Inspection(unittest.TestCase):
         (self.root / "pkg/podcairn/VERSION").write_text("1.2.3\n")
         self.path = self.root / "candidate.tar"
 
+    def test_copy_history_matches_actual_directory_operand(self):
+        index = archive(self.path, self.root)
+        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+        index = archive(self.path, self.root, history_command="COPY /notices /licenses/ffmpeg/ # buildkit")
+        with self.assertRaisesRegex(ValueError, r"history\[5\]\.created_by"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_buildx_node_scoped_native_decoder_cache_key(self):
+        # BuildKit's forwarded local context uses a short export identifier.
+        # It is a cache hint, not a source digest.
+        for value in ("export:0123456789abcdef", "export:fedcba9876543210"):
+            with self.subTest(value=value):
+                index = archive(self.path, self.root, context_options={
+                    "sharedkey:localdir:native-decoder": value})
+                oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_context_metadata_rejects_unexpected_values_and_materials(self):
+        for options in ({"context:native-decoder": "local:other"},
+                        {"sharedkey:localdir:native-decoder": "/synthetic/private"},
+                        {"sharedkey:localdir:native-decoder": "native-decoder:1234"},
+                        {"sharedkey:localdir:native-decoder": "export:1234"},
+                        {"sharedkey:localdir:native-decoder": "native-decoder:0123456789abcdef/other"},
+                        {"sharedkey:localdir:native-decoder": "other:0123456789abcdef"},
+                        {"sharedkey:localdir:native-decoder": 1},
+                        {"frontend.caps": "unrecognized"}, {"unknown": "synthetic"}):
+            with self.subTest(options=options):
+                index = archive(self.path, self.root, context_options=options)
+                with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+                    oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+        index = archive(self.path, self.root, extra_local="unexpected")
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
     def test_exact_platform_conversion(self):
         index = archive(self.path, self.root)
         target = self.root / "platform.tar"
@@ -194,6 +252,20 @@ class Inspection(unittest.TestCase):
             self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["arm64"][1])
             self.assertEqual(oci.digest(tar.extractfile(manifest["Layers"][0]).read()),
                              json.loads(images["arm64"][2])["rootfs"]["diff_ids"][0])
+
+    def test_disposable_load_tag_does_not_change_config(self):
+        index = archive(self.path, self.root)
+        target = self.root / "platform.tar"
+        images = oci.inspect(self.path, index, REV, self.root, "amd64", target, origin=ORIGIN,
+                             load_tag="podcairn:qualification-1234abcd")
+        with tarfile.open(target) as tar:
+            manifest = json.load(tar.extractfile("manifest.json"))[0]
+            self.assertEqual(manifest["RepoTags"], ["podcairn:qualification-1234abcd"])
+            self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["amd64"][1])
+        with self.assertRaisesRegex(ValueError, "invalid local load tag"):
+            oci.inspect(self.path, index, REV, self.root, "amd64", self.root / "bad.tar", origin=ORIGIN,
+                        load_tag="example:foreign")
+        self.assertFalse((self.root / "bad.tar").exists())
 
     def test_materialized_layout_preserves_wrapper_and_blob_bytes(self):
         index = archive(self.path, self.root)
@@ -231,6 +303,11 @@ class Inspection(unittest.TestCase):
         archive(self.path, self.root)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, "sha256:" + "0" * 64, REV, self.root, origin=ORIGIN)
+
+    def test_final_image_native_source_label_is_fixed(self):
+        index = archive(self.path, self.root, decoder_source="unexpected")
+        with self.assertRaisesRegex(ValueError, "unexpected runtime configuration"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_extra_runtime_file(self):
         index = archive(self.path, self.root, extra=True)

@@ -8,28 +8,36 @@ supported upgrades and restore transitions must be qualified before distribution
 
 ## Routine maintenance
 
-Dependabot proposes Go application module, Docker and GitHub Actions updates.
-The isolated native probes use the application module lock, not a second graph.
-Review the graph when changing SQLite or its generated libc. Keep Go's exact patch synchronized across the
-builder, validation and development tools; review Alpine builder package pins,
-CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
-`tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
-and architecture-specific SHA-256 digests. The build downloads and verifies only
-those files, installs them offline and refuses any other package changes. BusyBox
-can update its builder account database; the runtime copies a snapshot of the original pinned
-base account file, and OCI inspection continues to check the exact passwd and
-CA bundle hashes. Review
-new versions and signatures before updating both architecture records. The
-maintenance inventory distinguishes newer packages from unavailable or changed
-locked APKs. Check upstream Podstash
-for independently applicable fixes without importing incompatible code or
-changing archive scope. Review these items monthly and address urgent reachable
-vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, native probes, runtime/builder
-images and exact binary scans. Full functional, decoder, browser, race, filesystem
-and archive-scale validation runs monthly and on changes classified for full validation
-(deep only on main or full canonical dispatch). Weekly security-only runs
-cannot authorize a release. The mandatory `source-security` job runs independently of the
-media-dependent `source-check` job; full qualification requires both.
+Review the locked Go module graph and synchronize the exact SDK patch across
+construction, validation and development. Review the signed Debian snapshot,
+per-architecture base manifest and native package locks before changing them.
+Keep the checked-in FFmpeg source, patch, notices and scanner pins aligned with
+the material actually used by both producer jobs. Review new advisories
+weekly and triage material findings promptly.
+
+Validate uses the supported GitHub-hosted Docker Engine on native AMD64 and
+ARM64 against the same authenticated Debian 13 build root. Signed package setup
+uses a disposable writable container layer. The supervisor samples the layer
+and disk reserve every five seconds, with a 3 GiB budget and a 3 GiB reserve.
+The device can grow between samples. Compilation and recipient relinking run
+in separate networkless, read-only containers with bounded private scratch
+space. The producer evidence records the exact package inventory, prepared
+image identity, writable-layer samples, output hashes and cleanup.
+
+The full route runs native, runtime, browser, race and filesystem checks on
+substantive changes. Archive-scale tests also run on `main` and monthly. Weekly
+security-only validation refreshes the last applicable fully qualified `main`
+bytes using fresh source, vendor, linked decoder, Go and exact image checks.
+It fails closed on missing prior evidence, relevant scope changes or scanner
+failure. Protected release still requires fresh exact-main full qualification.
+The mandatory `source-security` job runs independently of the media-dependent
+`source-check` job. Full qualification requires both.
+
+For native FFmpeg, a source-only advisory record may be explicitly pending
+while both exact native producers collect configuration, linker and binary
+evidence. The aggregate and release gates require a final record for
+each architecture; missing producers, unresolved matches or incomplete evidence
+remain failures.
 Test-only signed Ubuntu package retrieval has bounded retries and a separate
 installation budget for functional and deep validation; test timeouts and
 required tools are unchanged. The
@@ -45,6 +53,53 @@ retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
 its documented mirror. The receipt binds the database and metadata hashes before
 and after scanning, refresh and download timestamps, and both report hashes;
 its seven-day content age policy remains in effect.
+
+### Debian historical vendor observations
+
+The candidate Debian builder assessment retains the complete scanner and vendor
+advisory union. Debian's `fixed_version: "0"` is not a version-independent fix.
+When an authenticated pinned package version disappears from the current vendor
+repository listing, an unchanged prior vendor-not-affected observation can be
+reused only with matching exact source files and binary-package identities, a
+current complete tracker and scanner report, and the same individual advisory
+fingerprint. Changed or newly published records and every scanner contradiction
+remain unresolved; repository version drift alone does not invalidate unrelated
+observations. The original reports and separate matching receipts are retained.
+
+When refreshing pinned inputs, capture the observations from the freshly retrieved
+official tracker directory and verified native/Go closure JSONs for both target
+architectures, retaining unchanged exact-source observations from the previous
+receipt. For example, with the verified evidence at the indicated paths:
+
+```sh
+python3 -B tools/debian-security.py capture-vendor-history tracker/ candidate-history.json \
+    amd64-native-closure.json amd64-go-closure.json \
+    arm64-native-closure.json arm64-go-closure.json \
+    --retain tools/debian-vendor-history.json
+```
+
+Review and commit the generated `tools/debian-vendor-history.json` with the
+corresponding pin changes; keep the original tracker and closure evidence for
+review. The command produces a factual observation receipt, not a clean scan or
+qualification result. Never fill gaps from severity, package names, no-DSA flags
+or stale tracker snapshots. Source-only kernel advisories require independent
+implementation-to-installed-header evidence; the actual runner kernel is a
+separate security boundary.
+
+During Debian input qualification, the PR source-security job collects bounded
+public kernel CNA records independently of native registry availability. These
+source-only records are not installed package evidence or an admission result.
+Use the actual native UAPI inventory and complete scanner/vendor union to
+reconcile individual implementation paths before any reviewed disposition.
+The diagnostic does not change any mandatory security or native check.
+
+The builder locale review for CVE-2026-146838 is separate from the linked
+executable's review. It applies only to the affected generated CP1255/CP1258
+locale metadata, not to the installed conversion modules in general. It requires
+the same exact locale filesystem, glibc source/package material, provisioned
+package set, selected base/SDK manifests, reviewed recipes and advisory
+fingerprint. Changes to provisioning inputs may change maintainer-script
+behavior; refresh the evidence instead of reusing the disposition.
 
 ### Dependency inventory and incident handling
 
@@ -64,7 +119,7 @@ qualification, weekly security qualification, advisory triage and incomplete
 monitoring. Unknown advisory results never close a prior finding; newer completed
 evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
 
-### Candidate admission
+### Candidate qualification
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
@@ -130,21 +185,17 @@ both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
 Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
 
-### Manual recovery publication
+### Read-only recovery
 
-The existing interactive `tools/publish-oci.sh` remains available for explicit
-owner-controlled recovery and manual release, as described in Development.
-Use a stable distribution Skopeo package at least 1.13.3. CI verifies the installed runner distribution package or resolves and installs
-the exact signed Ubuntu package candidate if absent, recording its version and
-executable hash. Each invocation must pass full local digest-preserving transfer, regardless
-of version. Manual publication requires the authenticated owner and exact successful canonical
-main run/attempt, retrieves the approved archive and receipts/SBOM bundles through
-the same preflight as Actions, and independently verifies anonymous registry
-access and every OCI blob. Do not run a manual publisher concurrently with an
-automated release.
-If a transfer partially succeeds or a tag is occupied, stop and verify the
-remote index and blobs with the read-only `verify-published` mode described in
-Development; do not delete, overwrite or blindly retry the tag.
+The local `tools/publish-oci.sh` supports only `verify` and `verify-published`.
+Use a stable distribution Skopeo package at least 1.13.3. CI verifies the
+installed runner distribution package or resolves and installs the exact signed
+Ubuntu package candidate if absent, recording its version and executable hash.
+Each invocation must pass full local digest-preserving transfer, regardless of
+version. If a transfer partially succeeds or a tag is occupied, stop and verify
+the remote index and blobs with read-only `verify-published` as described in
+Development. Do not delete, overwrite or blindly retry the tag. Registry writes
+are available only through the protected workflow below.
 
 ### Automated publication
 
@@ -162,24 +213,26 @@ draft GitHub release with the exact source assets, native source binding,
 SBOMs and scan receipts. It has no package-write permission. Review the draft
 and explicitly publish it without changing the source assets. Then separately
 authorize and dispatch `publish` with the same exact candidate inputs. The
-registry job has no release-write permission. Both the automated and manual
-publishers verify every source asset's actual anonymous download and checksum
-before any registry transfer. Neither publishes a GitHub release automatically.
+registry job has no release-write permission. It verifies every source asset's
+actual anonymous download and checksum before any registry transfer. The
+workflow does not publish a GitHub release automatically.
 The draft notes identify the approved image digest and explain that registry
 publication is separately authorized. Preserve the release and its source assets
 while distributing the image. Never substitute short-lived workflow artifacts
 for durable release source access.
 
-Each platform builder fingerprint from the actual native candidate solve is
-compared against the separately scanned native toolchain/OS inputs (installed
-package inventory, executable and library bytes, compiler tree, symlinks, CA and
-account files). The candidate merges exact verified native OCI outputs without
-rebuilding the executables. Native source and advisory receipts and per-platform
-FFmpeg source packages are bound to the exact decoder and OCI identity alongside
-the existing runtime and builder SBOMs. Temporary CI binary artifacts are
-admitted only after same-attempt source transfer and verification, with actual
-source expiry checked to outlive the binary retention. Scheduled maintenance
-monitors FFmpeg releases, advisories and decoder builder package version drift;
-these are triage signals rather than proof of reachability or absence of defects.
+An independent read-only CI job authenticates both native producer jobs,
+artifact identities and corresponding source. Assembly consumes their exact
+fixed-file layers and writes a scratch OCI archive. The native SBOM binds the
+linked Debian libc and GCC inputs to the decoder and corresponding source. The
+runtime SBOM covers the exact distributed image. Both evidence sets are bound
+to the same attempt and verified again during release preparation.
+
+PR candidate binaries are retained for seven days. Full canonical `main`
+candidates and security evidence are retained for 35 days to support weekly
+monitoring between reconstructions. The exact source packages outlive their
+binary recipients by at least one hour, verified after each binary upload.
+Registry publication still requires durable anonymous access to the exact source
+assets and a fresh release preflight.
 If registry publication partially succeeds, inspect the existing tag and recover
 manually; do not rerun the dispatch blindly.

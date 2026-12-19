@@ -70,11 +70,47 @@ def identity(receipt, inspection, arch):
             and all(re.fullmatch(r"sha256:[0-9a-f]{64}", fields[i]) for i in (2, 4, 6)),
             "platform receipt mismatch")
     result = {key: item[key] for key in ("architecture", "revision", "index", "archive_sha256", "run_id", "run_attempt", "image_scanner", "candidate_builder", "native_builder", "builder_config")}
-    decoders = [line.split() for line in inspection.read_text().splitlines() if line.startswith(arch + " decoder ")]
-    require(len(decoders) == 1 and len(decoders[0]) == 3 and re.fullmatch(r"sha256:[0-9a-f]{64}", decoders[0][2]),
-            "missing inspected decoder digest")
-    result.update(receipt_sha256=sha(raw), manifest=fields[2], runtime_config=fields[4], decoder_sha256=decoders[0][2][7:])
+    decoder = inspection_digest(inspection, arch, 'decoder')
+    require(decoder is not None, 'missing inspected decoder digest')
+    result.update(receipt_sha256=sha(raw), manifest=fields[2], runtime_config=fields[4], decoder_sha256=decoder[7:])
+    root = inspection_digest(inspection, arch, 'build-root')
+    source = inspection_digest(inspection, arch, 'native-source')
+    if root is not None or source is not None:
+        require(root == result['builder_config'] and source is not None,
+                'fixed OCI build root or corresponding source does not match scan evidence')
+        result['corresponding_source'] = source
     return result
+
+
+def inspection_digest(inspection, arch, field):
+    rows = [line.split() for line in inspection.read_text().splitlines() if line.startswith(f'{arch} {field} ')]
+    if not rows:
+        return None
+    require(len(rows) == 1 and len(rows[0]) == 3 and re.fullmatch(r'sha256:[0-9a-f]{64}', rows[0][2]),
+            'invalid platform digests in OCI inspection evidence')
+    return rows[0][2]
+
+
+def check_fixed_native(evidence, expected):
+    require(evidence['format'] == 'fixed-native-v1'
+            and all(evidence[k] == expected[k] for k in ('revision', 'architecture', 'run_id', 'run_attempt'))
+            and evidence['decoder_sha256'] == 'sha256:'+expected['decoder_sha256']
+            and evidence['source_sha256'] == expected['corresponding_source']
+            and evidence['native_root'] == expected['builder_config']
+            and evidence['runtime_image'] == expected['runtime_config']
+            and evidence['debian_linked']['unresolved'] == 0 and not evidence['ffmpeg']['unresolved']
+            and evidence['sbom']['bomFormat'] == 'CycloneDX'
+            and {row['name'] for row in evidence['sbom']['components']} == {'glibc', 'gcc-14'},
+            'fixed native SBOM or linked disposition does not identify the candidate')
+    component = evidence['sbom']['metadata']['component']
+    require(component['hashes'] == [{'alg': 'SHA-256', 'content': expected['decoder_sha256']}]
+            and {'name': 'podcairn:corresponding-source', 'value': evidence['source_sha256']} in component['properties'],
+            'fixed native SBOM does not bind the exact decoder and source')
+    return evidence['runtime_source']
+
+
+def verify_native(evidence, expected, *, fixed):
+    return check_fixed_native(evidence, expected) if fixed else native.check_platform_record(evidence, expected)
 
 
 def record(directory, inspection, arch, builder_id):
@@ -82,9 +118,11 @@ def record(directory, inspection, arch, builder_id):
     result = identity(directory / f"{arch}.json", inspection, arch)
     require(result["builder_config"] == builder_id, "SBOM builder differs from scan receipt")
     evidence = object_json(read(directory / f"{arch}-native-evidence.json", native.JSON_LIMIT))
-    native.check_platform_record(evidence, result)
+    fixed = 'corresponding_source' in result
+    verify_native(evidence, result, fixed=fixed)
     result["native"] = evidence
-    result["sboms"] = {kind: sbom(read(directory / f"{arch}-{kind}.cdx.json", LIMIT)) for kind in KINDS}
+    kinds = ('runtime',) if fixed else KINDS
+    result["sboms"] = {kind: sbom(read(directory / f"{arch}-{kind}.cdx.json", LIMIT)) for kind in kinds}
     with (directory / f"{arch}-sboms.json").open("x") as f:
         json.dump(result, f, sort_keys=True)
 
@@ -98,7 +136,8 @@ def check(directory, inspection, output):
         require(set(bundle) == set(expected) | {"sboms", "native"}
                 and all(bundle[key] == value for key, value in expected.items()), "SBOM binding mismatch")
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", bundle["builder_config"]), "invalid builder identity")
-        require(set(bundle["sboms"]) == set(KINDS), "missing SBOM kind")
+        fixed = 'corresponding_source' in expected
+        require(set(bundle["sboms"]) == ({'runtime'} if fixed else set(KINDS)), "missing SBOM kind")
         for kind, obj in bundle["sboms"].items():
             require(set(obj) == {"sha256", "base64"}, "invalid SBOM payload")
             data = base64.b64decode(obj["base64"], validate=True)
@@ -106,7 +145,7 @@ def check(directory, inspection, output):
             verified[f"{arch}-{kind}.cdx.json"] = data
             del obj["base64"]
         evidence = bundle["native"]
-        source_records.append(native.check_platform_record(evidence, expected))
+        source_records.append(verify_native(evidence, expected, fixed=fixed))
         verified[f"{arch}-native.cdx.json"] = (json.dumps(evidence["sbom"], sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-native-evidence.json"] = (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-sbom-binding.json"] = (json.dumps(bundle, sort_keys=True, indent=2) + "\n").encode()
@@ -116,7 +155,7 @@ def check(directory, inspection, output):
         for name, data in verified.items():
             with (output / name).open("xb") as f:
                 f.write(data)
-    print("Both platform runtime, builder and native SBOMs bound to exact scan evidence")
+    print("Both platform runtime and native SBOMs bound to exact scan evidence")
 
 
 if __name__ == "__main__":

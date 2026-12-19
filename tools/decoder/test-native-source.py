@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import urllib.error
 from contextlib import redirect_stdout
 
@@ -34,7 +35,7 @@ class SourceCollection(unittest.TestCase):
         self.recipe = self.make_recipe()
         self.data['APKBUILD'] = self.recipe
         self.component = dict(version='1-r0', commit='a' * 40, recipe_sha256=hashlib.sha256(self.recipe).hexdigest(),
-                              archive='synthetic.tar.gz', url='https://example.invalid/synthetic.tar.gz',
+                              archive='synthetic.tar.gz', urls=('https://example.invalid/synthetic.tar.gz',),
                               root='synthetic-1', notices=('COPYRIGHT',), entries=2)
 
     def make_recipe(self):
@@ -63,6 +64,22 @@ class SourceCollection(unittest.TestCase):
         self.assertEqual((self.dest / 'synthetic/change.patch').read_bytes(), self.data['change.patch'])
         self.assertEqual((self.dest / 'synthetic/notices/COPYRIGHT').read_bytes(), b'synthetic copyright notice\n')
         self.assertTrue((self.dest / 'source-inventory.json').is_file())
+
+    def test_materialize_bundle_resolves_default_notice_pins(self):
+        self.collect()
+        bundle = self.root / 'bundle.tar'
+        components = {'synthetic': self.component}
+        pins = {'synthetic-COPYRIGHT': hashlib.sha256(
+            b'synthetic copyright notice\n').hexdigest()}
+        source.pack_bundle(self.dest, bundle, components, pins)
+        workspace = self.root / 'scan-material'
+        with patch.object(source, 'notice_pins', return_value=pins) as resolve:
+            digest = source.materialize_bundle(bundle, workspace, components)
+        resolve.assert_called_once_with()
+        self.assertEqual(digest, source.check_bundle(bundle, components, pins))
+        self.assertEqual((workspace / 'synthetic/APKBUILD').read_bytes(), self.recipe)
+        self.assertEqual((workspace / 'synthetic/notices/COPYRIGHT').read_bytes(),
+                         b'synthetic copyright notice\n')
 
     def test_wrong_recipe_and_cleanup(self):
         self.data['APKBUILD'] += b'changed'
@@ -102,12 +119,158 @@ class SourceCollection(unittest.TestCase):
         self.assertNotIn("synthetic private diagnostic", out.getvalue())
         self.assertNotIn("example.invalid", out.getvalue())
 
+    def test_musl_uses_alpine_source_cache_after_upstream_failure(self):
+        self.assertEqual(source.COMPONENTS['musl']['urls'], (
+            'https://musl.libc.org/releases/musl-1.2.6.tar.gz',
+            'https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz',
+        ))
+
+        path = self.root / 'musl-1.2.6.tar.gz'
+        expected = b'authenticated pinned source bytes'
+        digest = hashlib.sha512(expected).hexdigest()
+        urls = source.COMPONENTS['musl']['urls']
+        calls = []
+
+        def download(url, dest, algorithm, pinned, limit):
+            calls.append(url)
+            self.assertEqual(algorithm, 'sha512')
+            self.assertEqual(pinned, digest)
+            if url == urls[0]:
+                raise urllib.error.URLError(OSError(source.errno.ENETUNREACH, 'upstream unavailable'))
+            self.assertFalse(dest.exists())
+            dest.write_bytes(expected)
+            self.assertLessEqual(len(expected), limit)
+            return len(expected)
+
+        with patch.object(source.time, 'sleep'):
+            self.assertEqual(source.retrieve(urls, path, 'sha512', digest, 100, download), len(expected))
+        self.assertEqual(calls, [urls[0], urls[0], urls[1]])
+        self.assertEqual(path.read_bytes(), expected)
+
+    def test_missing_and_corrupt_source_fallback_fail_closed(self):
+        path = self.root / 'source.tar.gz'
+        urls = ('https://example.invalid/primary', 'https://example.invalid/mirror')
+        digest = hashlib.sha512(b'expected').hexdigest()
+        calls = []
+
+        def missing(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            raise urllib.error.HTTPError(url, 404, 'missing', {}, None)
+
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
+            source.retrieve(urls, path, 'sha512', digest, 100, missing)
+        self.assertEqual(calls, list(urls))
+        self.assertFalse(path.exists())
+
+        calls.clear()
+
+        def corrupt(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b'wrong bytes')
+            if hashlib.new(algorithm, dest.read_bytes()).hexdigest() != expected:
+                raise ValueError('source hash mismatch')
+            return dest.stat().st_size
+
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
+            source.retrieve(urls, path, 'sha512', digest, 100, corrupt)
+        self.assertEqual(calls, list(urls))
+        self.assertFalse(path.exists())
+
     def test_existing_file_not_removed_by_retry(self):
         path = self.root / "existing"
         path.write_bytes(b"keep")
         with self.assertRaisesRegex(ValueError, "already exists"):
             source.retrieve(("https://example.invalid/source",), path, "sha256", "0" * 64, 10, self.download)
         self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_transient_single_source_retry_discards_partial_file(self):
+        path = self.root / "file"
+        data = b"verified synthetic source"
+        calls = []
+
+        def download(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            self.assertFalse(dest.exists())
+            if len(calls) == 1:
+                dest.write_bytes(b"partial response")
+                raise urllib.error.URLError(TimeoutError("synthetic timeout"))
+            dest.write_bytes(data)
+            self.assertEqual(hashlib.new(algorithm, dest.read_bytes()).hexdigest(), expected)
+            return len(data)
+
+        out = io.StringIO()
+        with patch.object(source.time, "sleep"), redirect_stdout(out):
+            self.assertEqual(source.retrieve(("https://example.invalid/source",), path, "sha256",
+                hashlib.sha256(data).hexdigest(), 100, download), len(data))
+        self.assertEqual(calls, ["https://example.invalid/source"] * 2)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertIn("transient failure; retrying once", out.getvalue())
+        self.assertNotIn("synthetic timeout", out.getvalue())
+        self.assertNotIn("example.invalid", out.getvalue())
+
+    def test_transient_exhaustion_and_integrity_failure_do_not_advance(self):
+        path = self.root / "file"
+        calls = []
+
+        def timeout(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b"partial")
+            raise urllib.error.URLError(TimeoutError("synthetic timeout"))
+
+        with patch.object(source.time, "sleep"), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/first", "https://example.invalid/second"), path,
+                "sha256", "0" * 64, 100, timeout)
+        self.assertEqual(calls, ["https://example.invalid/first"] * 2 + ["https://example.invalid/second"] * 2)
+        self.assertFalse(path.exists())
+
+        calls.clear()
+
+        def mismatch(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b"wrong but complete")
+            raise ValueError("checksum mismatch")
+
+        with patch.object(source.time, "sleep"), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/first", "https://example.invalid/second"), path,
+                "sha256", "0" * 64, 100, mismatch)
+        self.assertEqual(calls, ["https://example.invalid/first", "https://example.invalid/second"])
+        self.assertFalse(path.exists())
+
+    def test_unclassified_network_failure_reports_safe_reason_type_without_retry(self):
+        path = self.root / "file"
+        calls = []
+        out = io.StringIO()
+
+        def fail(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            raise urllib.error.URLError(RuntimeError("synthetic private diagnostic"))
+
+        with redirect_stdout(out), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/source",), path, "sha256", "0" * 64, 100, fail)
+        self.assertEqual(calls, ["https://example.invalid/source"])
+        self.assertIn("network failure (RuntimeError)", out.getvalue())
+        self.assertNotIn("synthetic private diagnostic", out.getvalue())
+        self.assertFalse(path.exists())
+
+    def test_timed_out_system_error_retries_once_without_disclosing_message(self):
+        path = self.root / "file"
+        data = b"verified synthetic source"
+        calls = []
+        out = io.StringIO()
+
+        def timeout_once(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            if len(calls) == 1:
+                raise urllib.error.URLError(OSError(source.errno.ETIMEDOUT, "synthetic private diagnostic"))
+            dest.write_bytes(data)
+            return len(data)
+
+        with patch.object(source.time, "sleep"), redirect_stdout(out):
+            self.assertEqual(source.retrieve(("https://example.invalid/source",), path, "sha256",
+                hashlib.sha256(data).hexdigest(), 100, timeout_once), len(data))
+        self.assertEqual(len(calls), 2)
+        self.assertIn(f"TimeoutError errno={source.errno.ETIMEDOUT}", out.getvalue())
+        self.assertNotIn("synthetic private diagnostic", out.getvalue())
 
     def test_wrong_notice_and_cleanup(self):
         self.component['notices'] = ('ABSENT',)
@@ -160,6 +323,17 @@ class SourceCollection(unittest.TestCase):
         bundle, components, pins = self.bundle()
         other = self.root / 'other.tar'
         self.assertEqual(source.pack_bundle(self.dest, other, components, pins), source.check_bundle(bundle, components, pins))
+
+    def test_verified_bundle_materializes_only_into_a_new_source_workspace(self):
+        bundle, components, pins = self.bundle()
+        workspace = self.root / 'scan-material'
+        digest = source.materialize_bundle(bundle, workspace, components, pins)
+        self.assertEqual(digest, source.check_bundle(bundle, components, pins))
+        self.assertEqual((workspace / 'synthetic/APKBUILD').read_bytes(), self.recipe)
+        self.assertEqual((workspace / 'synthetic/synthetic.tar.gz').read_bytes(), self.data['synthetic.tar.gz'])
+        self.assertEqual((workspace / 'source-inventory.json').is_file(), True)
+        with self.assertRaisesRegex(ValueError, 'must be new'):
+            source.materialize_bundle(bundle, workspace, components, pins)
 
     def test_source_bundle_modified_member(self):
         bundle, components, pins = self.bundle()

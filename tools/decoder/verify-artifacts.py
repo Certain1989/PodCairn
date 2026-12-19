@@ -17,7 +17,8 @@ SOURCE = {
     "ffmpeg-9.1.tar.xz.asc": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
     "ffmpeg-devel.asc": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
 }
-RECIPE = ("apks.lock", "lock.awk", "provision.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
+RECIPE = ("Dockerfile.native", "apks.lock", "lock.awk", "provision.sh", "fetch-apk.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "sandbox-test.c", "descriptor-test.c", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
+BUILDER_RECIPE = ("tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh")
 NOTICES = ("COPYING.LGPLv2.1", "COPYING.LGPLv3", "LICENSE.md", "CREDITS", "PodCairn-MIT")
 
 
@@ -169,6 +170,34 @@ def check_native_inputs(data, linker_map, arch, source=ROOT):
             and observed["referenced-archives"] <= observed["loaded-archives"], "native linker map differs from input lock")
 
 
+def check_build_material(material, arch):
+    """Validate producer-exported build semantics at both export and package use."""
+    require(arch in ARCHES and type(material) is dict and
+            set(material) == {"config.h", "config_components.h", "configure-summary",
+                              "installed-apks", "apks.lock"},
+            "incomplete native build material")
+    config = material["config.h"].decode("ascii")
+    for flag in ("GPL", "NONFREE", "VERSION3", "NETWORK"):
+        require(re.findall(rf"^#define CONFIG_{flag} (\d+)$", config, re.M) == ["0"],
+                "unexpected decoder licence or network capability")
+    components = material["config_components.h"].decode("ascii")
+    for kind, allowed in (("PROTOCOL", "FD"), ("MUXER", "NULL")):
+        require(re.findall(rf"^#define CONFIG_([A-Z0-9_]+)_{kind} 1$", components, re.M) == [allowed],
+                "unexpected decoder protocol or muxer")
+    summary = material["configure-summary"].decode("utf-8")
+    require("License: LGPL version 2.1 or later" in summary.splitlines(),
+            "unexpected decoder licence summary")
+    inventory = material["installed-apks"].decode("ascii").splitlines()
+    require(len(inventory) == len(set(inventory)) and
+            all(re.fullmatch(r"[a-z0-9][a-z0-9_+.-]*=[0-9][a-z0-9._+~-]*", entry)
+                for entry in inventory), "invalid native package inventory")
+    locked = [line.split() for line in material["apks.lock"].decode("ascii").splitlines()]
+    require(all(len(row) == 4 for row in locked), "invalid native package lock")
+    target = ARCHES[arch][1]
+    pins = {f"{name}={version}" for platform, _, name, version in locked if platform == target}
+    require(bool(pins) and pins <= set(inventory), "native build package lock mismatch")
+
+
 def verify(directory, arch, source=ROOT):
     require(arch in ARCHES and directory.is_dir() and not directory.is_symlink(), "invalid native export")
     expected = {"podcairn-ffmpeg", "sandbox-test", "descriptor-test"}
@@ -179,6 +208,7 @@ def verify(directory, arch, source=ROOT):
                  "binary-sha256", "config.h", "config_components.h", "ffmpeg-link.map", "elf-inventory",
                  "compiler-version", "linker-version", "config.mak", "installed-apks", "native-inputs")}
     expected |= {prefix + "tools/decoder/" + name for name in RECIPE}
+    expected |= {prefix + name for name in BUILDER_RECIPE}
     dirs = {str(parent) for name in expected for parent in Path(name).parents if str(parent) != "."}
     actual = set()
     for path in directory.rglob("*"):
@@ -215,20 +245,12 @@ def verify(directory, arch, source=ROOT):
         require(sha(regular(directory / "notices" / name)) == pin, "native runtime notice mismatch")
     for name in RECIPE:
         require(regular(material / "tools/decoder" / name) == regular(source / "tools/decoder" / name), "decoder recipe mismatch")
+    for name in BUILDER_RECIPE:
+        require(regular(material / name) == regular(source / name), "decoder builder recipe mismatch")
     require(regular(material / "LICENSE") == regular(source / "LICENSE") == regular(directory / "notices/PodCairn-MIT"), "MIT notice mismatch")
-    config = regular(material / "config.h").decode("ascii")
-    for flag in ("GPL", "NONFREE", "VERSION3", "NETWORK"):
-        require(re.findall(rf"^#define CONFIG_{flag} (\d+)$", config, re.M) == ["0"], "unexpected decoder licence or network capability")
-    components = regular(material / "config_components.h").decode("ascii")
-    for kind, allowed in (("PROTOCOL", "FD"), ("MUXER", "NULL")):
-        require(re.findall(rf"^#define CONFIG_([A-Z0-9_]+)_{kind} 1$", components, re.M) == [allowed], "unexpected decoder protocol or muxer")
-    summary = regular(material / "configure-summary").decode("utf-8")
-    require("License: LGPL version 2.1 or later" in summary.splitlines(), "unexpected decoder licence summary")
-    inventory = regular(material / "installed-apks").decode("ascii").splitlines()
-    require(len(inventory) == len(set(inventory)) and all(re.fullmatch(r"[a-z0-9][a-z0-9_+.-]*=[0-9][a-z0-9._+~-]*", entry) for entry in inventory), "invalid native package inventory")
-    locked = [line.split() for line in regular(source / "tools/decoder/apks.lock").decode("ascii").splitlines()]
-    pins = {f"{name}={version}" for target, _, name, version in locked if target == ARCHES[arch][1]}
-    require(bool(pins) and pins <= set(inventory), "native build package lock mismatch")
+    check_build_material({name: regular(material / name) for name in
+                          ("config.h", "config_components.h", "configure-summary", "installed-apks")}
+                         | {"apks.lock": regular(source / "tools/decoder/apks.lock")}, arch)
     check_native_inputs(regular(material / "native-inputs"), regular(material / "ffmpeg-link.map"), arch, source)
     print(f"native {arch} decoder {digest}; signed-source pins, native ELF, build material and package inventory verified")
     return digest

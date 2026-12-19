@@ -31,8 +31,8 @@ HISTORY = [
     "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
-    "COPY /decoder/podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
-    "COPY /decoder/notices /licenses/ffmpeg/ # buildkit",
+    "COPY --chmod=0555 /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY /notices/ /licenses/ffmpeg/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "EXPOSE 8080/tcp",
@@ -184,13 +184,33 @@ def provenance(stmt, subject, arch, revision, origin):
             },
         },
     }
+    # The named local context carries the verified same-run native decoder.
+    request = expected["predicate"]["buildDefinition"]["externalParameters"]["request"]
+    request["locals"] = [{"name": name} for name in ("context", "dockerfile", "native-decoder")]
+    actual = stmt["predicate"]["buildDefinition"]["externalParameters"]["request"]
+    forwarding = {"context:native-decoder": "local:native-decoder",
+                  "frontend.caps": "moby.buildkit.frontend.contexts+forward"}
+    for actual_request, expected_request in ((actual, request),
+            (actual.get("root", {}).get("request", {}), request["root"]["request"])):
+        args = actual_request.get("args", {})
+        require(type(args) is dict, "unexpected provenance request arguments")
+        for key, value in forwarding.items():
+            if key in args:
+                expected_request.setdefault("args", {})[key] = value
+        cache_key = "sharedkey:localdir:native-decoder"
+        if cache_key in args:
+            value = args[cache_key]
+            require(isinstance(value, str) and re.fullmatch(
+                r"export:[0-9a-f]{16}", value),
+                f"unexpected provenance metadata: invalid native decoder context cache key {value!r}")
+            expected_request.setdefault("args", {})[cache_key] = value
     # Canonical JSON equality distinguishes bools from integers.
     if json.dumps(stmt, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("unexpected provenance metadata: " +
                          (provenance_difference(stmt, expected) or "canonical encoding"))
 
 
-def runtime_config(config, arch, revision, version):
+def runtime_config(config, arch, revision, version, decoder_source):
     keys(config, "architecture os config created history rootfs")
     require(config["architecture"] == arch and config["os"] == "linux",
             "image config platform mismatch")
@@ -200,7 +220,9 @@ def runtime_config(config, arch, revision, version):
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
         "Entrypoint": ["/podcairn"], "WorkingDir": "/",
-        "Labels": {"org.opencontainers.image.revision": revision, "org.opencontainers.image.version": version},
+        "Labels": {"org.opencontainers.image.revision": revision,
+                   "org.opencontainers.image.version": version,
+                   "org.podcairn.decoder-source": decoder_source},
     }, "unexpected runtime configuration")
     keys(config["rootfs"], "type diff_ids")
     require(config["rootfs"]["type"] == "layers"
@@ -213,8 +235,9 @@ def runtime_config(config, arch, revision, version):
                     "comment": "buildkit.dockerfile.v0"}
         if i >= 6:
             expected["empty_layer"] = True
-        require(json.dumps(item, sort_keys=True) == json.dumps(expected, sort_keys=True),
-                "unexpected history metadata")
+        if json.dumps(item, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("unexpected history metadata: " +
+                             (provenance_difference(item, expected, f"history[{i}]") or "canonical encoding"))
 
 
 def tarname(name):
@@ -230,7 +253,10 @@ def member_metadata(member, mode):
             and member.mode == mode and not member.pax_headers and not member.linkname
             and member.devmajor == member.devminor == 0 and
             type(member.mtime) is int and 0 <= member.mtime <= 4102444800,
-            "unexpected tar metadata")
+            f"unexpected tar metadata for {member.name}: uid={member.uid} gid={member.gid} "
+            f"uname={member.uname!r} gname={member.gname!r} mode={member.mode:o} "
+            f"pax={member.pax_headers!r} link={member.linkname!r} "
+            f"dev={member.devmajor}:{member.devminor} mtime={member.mtime!r}")
 
 
 def checked_members(tar):
@@ -268,7 +294,75 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None, evidence=None, layout=None):
+def inspect_fixed(archive, expected, revision, source, entries, outer, *, origin, version,
+                  arch=None, output=None, native=None, evidence=None, layout=None, load_tag=None):
+    """Check direct OCI against its externally approved index and revision."""
+    import runpy
+    fixed = runpy.run_path(str(Path(__file__).with_name('runtime-oci.py')))
+    def blob(row):
+        return entries[fixed['blob_path'](row['digest'])]
+    index = decode(blob(outer))
+    producers, layers, assembly = {}, {}, None
+    for row in index['manifests']:
+        if row.get('platform') != {'architecture': 'unknown', 'os': 'unknown'}:
+            continue
+        manifest = decode(blob(row))
+        require(len(manifest['layers']) == 1, 'invalid fixed OCI attestation extent')
+        statement = decode(blob(manifest['layers'][0]))
+        predicate = statement['predicate']
+        candidate = predicate['assembly']
+        if assembly is not None:
+            require(candidate == assembly, 'mixed fixed OCI assembly identities')
+        assembly = candidate
+        producer = predicate['producer']
+        platform = producer['architecture']
+        require(platform not in producers, 'duplicate fixed native producer')
+        producers[platform] = producer
+        layers[platform] = predicate['layer']
+    require(assembly is not None and assembly['revision'] == revision and assembly['origin'] == origin
+            and assembly['version'] == version, 'fixed OCI assembly differs from approved source')
+    require(set(producers) == ({native} if native else {'amd64', 'arm64'}), 'fixed OCI platform inventory mismatch')
+    with archive.open('rb') as stream:
+        archive_digest = fixed['archive_identity'](stream, archive.stat().st_size)
+        fixed['verify'](stream, assembly, producers, layers, expected, archive_digest)
+    images = {}
+    for desc in index['manifests']:
+        platform = desc['platform']['architecture']
+        if platform not in producers:
+            continue
+        manifest = decode(blob(desc))
+        config = blob(manifest['config'])
+        layer = layers[platform]
+        files = producers[platform]['files']
+        for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
+            require(files['licenses/'+name] == digest((source/name).read_bytes()), 'fixed image license differs')
+        for name, value in fixed['LAYER']['PROOF']['DEBIAN_NOTICES'].items():
+            require(files['licenses/ffmpeg/debian-'+name] == 'sha256:'+value, 'fixed Debian notice differs')
+        for name in set(NOTICE_HASHES) & set(fixed['LAYER']['VERIFY']['NOTICES']):
+            require(files['licenses/ffmpeg/'+name] == 'sha256:'+NOTICE_HASHES[name], 'fixed decoder notice differs')
+        image_config = manifest['config']['digest']
+        images[platform] = (desc['digest'], image_config, config, [])
+        if evidence is not None:
+            evidence[platform] = {'decoder': files['podcairn-ffmpeg'],
+                                  'manifest': desc['digest'], 'config': image_config}
+        print(platform, 'build-root', producers[platform]['materials']['native_root'])
+        print(platform, 'native-source', producers[platform]['materials']['corresponding_source'])
+        print(platform, 'decoder', files['podcairn-ffmpeg'])
+        print(platform, 'manifest', desc['digest'], 'config', image_config,
+              'binary', files['podcairn'], 'CA', files['etc/ssl/certs/ca-certificates.crt'])
+        if output and platform == arch:
+            data = blob(manifest['layers'][0])
+            fixed['write_load_wrapper'](io.BytesIO(data), config, layer['diff_id'], output, load_tag)
+            print('expected loaded config', image_config)
+    require(not output or arch in images, 'requested load architecture is absent')
+    if layout is not None:
+        layout.update(entries=entries, outer=outer, descriptors=index['manifests'])
+    print('verified image index', expected, 'revision', revision)
+    return images
+
+
+def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None,
+            evidence=None, layout=None, load_tag="podcairn:candidate"):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -314,6 +408,10 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     outer = index["manifests"][0]
     descriptor(outer, INDEX, "annotations")
     require(outer["digest"] == expected, "layout does not point to expected index")
+    if set(outer['annotations']) == {'io.containerd.image.name', 'org.opencontainers.image.ref.name'}:
+        return inspect_fixed(archive, expected, revision, source, entries, outer, origin=origin, version=version,
+                             arch=arch, output=output, native=native, evidence=evidence, layout=layout,
+                             load_tag=load_tag)
     annotations = outer["annotations"]
     require(annotations == {
         "io.containerd.image.name": "docker.io/library/podcairn:candidate",
@@ -325,6 +423,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     index_shape(index)
     platforms = {native} if native else {"amd64", "arm64"}
     require(platforms <= {"amd64", "arm64"}, "unexpected native platform")
+    require(native is not None or len(platforms) == 2,
+            "single-platform image is valid only for native qualification")
+    expected_decoder_sources = {platform_arch: "same-run-native" for platform_arch in platforms}
     require(len(index["manifests"]) == 2 * len(platforms), "unexpected image and attestation inventory")
     if "blobs/sha256/" + expected[7:] in entries:
         require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
@@ -351,7 +452,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(manifest["config"], CONFIG)
         config_raw = blob(manifest["config"])
         config = decode(config_raw)
-        runtime_config(config, a, revision, version)
+        runtime_config(config, a, revision, version, expected_decoder_sources[a])
         subjects[desc["digest"]] = (a, {k: desc[k] for k in ("mediaType", "digest", "size")})
         layers = []
         files = {}
@@ -375,7 +476,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
                         continue
                     require(member.isfile() and name in FILES and name not in files,
                             "unexpected runtime file")
-                    member_metadata(member, 0o755 if name in {"podcairn", "podcairn-ffmpeg"} else 0o644)
+                    member_metadata(member, 0o755 if name == "podcairn" else
+                                    0o555 if name == "podcairn-ffmpeg" else
+                                    0o444 if name.startswith("licenses/ffmpeg/") else 0o644)
                     files[name] = fs.extractfile(member).read()
         require(set(files) == FILES, "runtime file inventory mismatch")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -430,6 +533,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         layout.update(entries=entries, outer=outer, descriptors=index["manifests"])
     print("verified image index", expected, "revision", revision)
     if output:
+        require(re.fullmatch(r"podcairn:(?:candidate|qualification-[a-z0-9]{8})", load_tag), "invalid local load tag")
         _, config_digest, config_raw, layers = images[arch]
         config_name = config_digest[7:] + ".json"
         names = [f"layer-{i}.tar" for i in range(len(layers))]
@@ -438,7 +542,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
             for name, data in zip(names, layers, strict=True):
                 put(tar, name, data)
             put(tar, "manifest.json", json.dumps([{
-                "Config": config_name, "RepoTags": ["podcairn:candidate"], "Layers": names
+                "Config": config_name, "RepoTags": [load_tag], "Layers": names
             }]).encode())
         print("expected loaded config", config_digest)
     return images
@@ -473,8 +577,10 @@ def main():
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
+    p.add_argument("--load-tag", default="podcairn:candidate")
     p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
+    require(a.docker_tar or a.load_tag == "podcairn:candidate", "load tag requires docker tar output")
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
             "expected public HTTPS origin without credentials")
@@ -483,7 +589,8 @@ def main():
         require(not a.native and not a.arch and not a.docker_tar, "layout materialization requires a complete candidate")
         materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
     else:
-        inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin, native=a.native)
+        inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar,
+                origin=a.origin, native=a.native, load_tag=a.load_tag)
 
 
 if __name__ == "__main__":

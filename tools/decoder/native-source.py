@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: MIT
 """Collect exact Alpine native runtime source recipes and notices without executing them."""
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import tarfile
 import tempfile
+import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
@@ -20,13 +23,18 @@ COMPONENTS = {
     "musl": {
         "version": "1.2.6-r3", "commit": "8f79d39391b46d6dbf1800fb68b8212a21d5ee2e",
         "recipe_sha256": "22c5adb3f3b68ab84e5ff7d20df68447063d1ecb5c7b39afd5a04a1dfd444a35",
-        "archive": "musl-1.2.6.tar.gz", "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+        "archive": "musl-1.2.6.tar.gz", "urls": (
+            "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+            "https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz",
+        ),
         "root": "musl-1.2.6", "notices": ("COPYRIGHT",), "entries": 12,
     },
     "gcc": {
         "version": "15.2.0-r5", "commit": "423a8ad043d07f2c7546c8ec3e2b0384cda360ae",
         "recipe_sha256": "71d831dbef88c2b0ff7b36b7422e878a07751419583a44b06cda2e561cdb82d4",
-        "archive": "gcc-15.2.0.tar.xz", "url": "https://gcc.gnu.org/pub/gcc/releases/gcc-15.2.0/gcc-15.2.0.tar.xz",
+        "archive": "gcc-15.2.0.tar.xz", "urls": (
+            "https://gcc.gnu.org/pub/gcc/releases/gcc-15.2.0/gcc-15.2.0.tar.xz",
+        ),
         "root": "gcc-15.2.0", "notices": ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME"),
         "entries": 45,
     },
@@ -67,7 +75,12 @@ def failure_kind(error):
     if isinstance(error, urllib.error.HTTPError):
         return f"HTTP {error.code}" if 100 <= error.code <= 599 else "HTTP failure"
     if isinstance(error, urllib.error.URLError):
-        return "network failure"
+        reason = error.reason
+        if isinstance(reason, OSError):
+            return f"network failure ({type(reason).__name__} errno={reason.errno})"
+        if isinstance(reason, BaseException):
+            return f"network failure ({type(reason).__name__})"
+        return "network failure (unclassified reason)"
     if isinstance(error, TimeoutError):
         return "timeout"
     if isinstance(error, OSError):
@@ -77,16 +90,40 @@ def failure_kind(error):
     return "source retrieval failed"
 
 
+def transient_failure(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 425, 429, 500, 502, 503, 504}
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, OSError) and reason.errno in {
+        errno.ECONNABORTED, errno.ECONNREFUSED, errno.ECONNRESET, errno.EHOSTUNREACH,
+        errno.ENETUNREACH, errno.ETIMEDOUT,
+    }:
+        return True
+    return (isinstance(reason, (TimeoutError, socket.timeout, ConnectionResetError,
+                                ConnectionRefusedError, socket.gaierror))
+            or isinstance(reason, str) and reason in {
+                "timed out", "Connection reset by peer", "Connection refused",
+                "Network is unreachable", "Temporary failure in name resolution",
+            })
+
+
 def retrieve(urls, dest, algorithm, expected, limit, download):
     # Each endpoint is pinned to the same immutable bytes; a failed fetch
     # cannot authorize different source or bypass the checksum.
     require(not dest.exists() and not dest.is_symlink(), "source file already exists")
     for number, url in enumerate(urls, 1):
-        try:
-            return download(url, dest, algorithm, expected, limit)
-        except (OSError, ValueError) as error:
-            dest.unlink(missing_ok=True)
-            print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)
+        for attempt in range(2):
+            try:
+                return download(url, dest, algorithm, expected, limit)
+            except (OSError, ValueError) as error:
+                dest.unlink(missing_ok=True)
+                if transient_failure(error) and attempt == 0:
+                    print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: transient failure; "
+                          f"retrying once ({failure_kind(error)})", flush=True)
+                    time.sleep(2)
+                    continue
+                print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)
+                break
     raise ValueError("all pinned source endpoints failed")
 
 
@@ -161,7 +198,7 @@ def collect(destination, download=fetch, components=COMPONENTS):
             for filename, digest in checksums.items():
                 print(f"Checking {name}/{filename}", flush=True)
                 upstream = filename == component["archive"]
-                urls = (component["url"],) if upstream else tuple(base + filename for base in bases)
+                urls = component["urls"] if upstream else tuple(base + filename for base in bases)
                 total += retrieve(urls, directory / filename, "sha512", digest,
                                   ARCHIVE_LIMIT if upstream else PATCH_LIMIT, download)
                 require(total <= TOTAL_LIMIT, "combined source size exceeds limit")
@@ -313,18 +350,61 @@ def pack_bundle(directory, bundle, components=COMPONENTS, pins=None):
         raise
 
 
+def materialize_bundle(bundle, destination, components=COMPONENTS, pins=None):
+    """Expand a checked immutable source bundle into a fresh scan workspace."""
+    require(not destination.exists() and not destination.is_symlink()
+            and destination.parent.is_dir(), "native source workspace must be new")
+    pins = notice_pins() if pins is None else pins
+    bundle_digest = check_bundle(bundle, components, pins)
+    destination.mkdir(mode=0o700)
+    created = []
+    try:
+        with tarfile.open(bundle, mode="r:") as archive:
+            expected_members = {member.name: member for member in archive}
+            require(len(expected_members) <= 128 and all(member.isfile() for member in expected_members.values()),
+                    "invalid native source workspace inventory")
+            def read(name, limit):
+                member = expected_members.get(name)
+                require(member is not None and 0 < member.size <= limit,
+                        "invalid native source workspace member")
+                with archive.extractfile(member) as stream:
+                    return stream.read(limit + 1)
+            expected = material_inventory(read, components, pins)
+            require(set(expected_members) == set(expected), "native source workspace inventory mismatch")
+            for name in sorted(expected):
+                member = expected_members[name]
+                target = destination.joinpath(*member.name.split("/"))
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with archive.extractfile(member) as source_file, target.open("xb") as output:
+                    shutil.copyfileobj(source_file, output, 1024 * 1024)
+                target.chmod(0o600)
+                created.append(target)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(destination)
+        raise
+    return bundle_digest
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--check-bundle", action="store_true")
+    parser.add_argument("--materialize", type=Path,
+                        help="expand a checked bundle into a new workspace instead of fetching upstream")
     args = parser.parse_args()
     try:
         check_lock()
         if args.check_bundle:
-            require(args.bundle is None, "unexpected bundle output")
+            require(args.bundle is None and args.materialize is None, "unexpected bundle output")
             print("Verified native source bundle sha256=" + check_bundle(args.destination))
+        elif args.materialize is not None:
+            require(args.bundle is None, "unexpected bundle output")
+            print("Verified native source bundle sha256=" + materialize_bundle(args.destination, args.materialize))
         else:
+            require(args.materialize is None, "unexpected materialization destination")
             collect(args.destination)
             verify_notice_material(args.destination)
             if args.bundle is not None:
