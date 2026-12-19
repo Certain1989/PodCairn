@@ -91,8 +91,8 @@ jobs:
             *) exit 1 ;;
           esac
           printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"
-  # Decoder-independent ordinary tests, coverage and browser forms start
-  # without waiting for the native build; source-decoder runs the rest.
+  # Decoder-independent ordinary tests and coverage start without waiting for
+  # the native build; source-decoder runs the rest and the browser forms.
   source-check:
     needs: classify
     if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
@@ -154,41 +154,11 @@ jobs:
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=1500s -json -skip "$decoder" -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
           CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --phase independent --check-events "$RUNNER_TEMP/source-tests.jsonl"
           go tool cover -func="$RUNNER_TEMP/coverage.out"
-      - name: Real browser management forms
-        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
-          "$BROWSER_BIN" --version
-          node --version
-          python3 -B tools/test-browser-test-inventory.py
-          python3 -B tools/browser-test-inventory.py > "$RUNNER_TEMP/browser-inventory.tsv"
-          # Run every required browser family even if another fails; insist
-          # on actual test start and terminal success, not an empty selector.
-          failed=0
-          while IFS=$'\t' read -r name seconds; do
-            test -n "$name" && [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]]
-            limit="${seconds}s"
-            log="$RUNNER_TEMP/browser-$name.jsonl"
-            if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
-              if ! python3 -B - "$name" "$log" <<'PY'
-          import json, runpy, sys
-          from pathlib import Path
-          check = runpy.run_path("tools/race-shard.py")["check_events"]
-          check((json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()), expected=[sys.argv[1]])
-          PY
-              then failed=1; fi
-            else
-              failed=1
-            fi
-          done < "$RUNNER_TEMP/browser-inventory.tsv"
-          exit "$failed"
   source-decoder:
     needs: [classify, qualification]
     if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,6 +169,7 @@ jobs:
           go-version: '1.27.5'
           cache: false
       - name: Verify source and toolchain
+        id: source-verified
         env:
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -235,6 +206,36 @@ jobs:
           decoder=$(python3 -B tools/race-shard.py --selector decoder)
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=780s -json -run "$decoder" ./pkg/podcairn | tee "$RUNNER_TEMP/decoder-tests.jsonl"
           CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --phase decoder --check-events "$RUNNER_TEMP/decoder-tests.jsonl"
+      - name: Real browser management forms
+        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
+          "$BROWSER_BIN" --version
+          node --version
+          python3 -B tools/test-browser-test-inventory.py
+          python3 -B tools/browser-test-inventory.py > "$RUNNER_TEMP/browser-inventory.tsv"
+          # Run every required browser family even if another fails; insist
+          # on actual test start and terminal success, not an empty selector.
+          failed=0
+          while IFS=$'\t' read -r name seconds; do
+            test -n "$name" && [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]]
+            limit="${seconds}s"
+            log="$RUNNER_TEMP/browser-$name.jsonl"
+            if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
+              if ! python3 -B - "$name" "$log" <<'PY'
+          import json, runpy, sys
+          from pathlib import Path
+          check = runpy.run_path("tools/race-shard.py")["check_events"]
+          check((json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()), expected=[sys.argv[1]])
+          PY
+              then failed=1; fi
+            else
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/browser-inventory.tsv"
+          exit "$failed"
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
     needs: classify
