@@ -55,6 +55,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           DISPATCH_REVISION: ${{ inputs.revision }}
           SCHEDULE: ${{ github.event.schedule }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD"
           if [[ "$EVENT" == workflow_dispatch ]]; then
@@ -78,7 +79,15 @@ jobs:
               python3 -B tools/check-documentation.py
               echo 'Documentation-only change; not application or release qualification'
               ;;
-            full) echo 'Existing event-specific application qualification required' ;;
+            full)
+              # Native qualification needs same-repository artifacts and evidence;
+              # stop a fork pull request here rather than after both native builds.
+              if [[ "$EVENT" == pull_request && "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+                echo 'Pull requests from forks cannot be qualified here; push the branch to this repository.' >&2
+                exit 1
+              fi
+              echo 'Existing event-specific application qualification required'
+              ;;
             *) exit 1 ;;
           esac
           printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"

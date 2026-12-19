@@ -38,13 +38,30 @@ tasks:
     cmds:
       - go test -v -count=1 ./...
 
+  check:pins:
+    desc: Check every toolchain, scanner and runner literal against tools/toolchain-pins.json
+    cmds:
+      - python3 -B tools/check-toolchain-pins.py
+
+  check:tools:
+    desc: Run the offline delivery tool test suites that CI runs
+    cmds:
+      - |
+        failed=0
+        for suite in tools/test-*.py tools/decoder/test-*.py; do
+          # test-decoder.py needs a built decoder and fixtures; CI runs it on the native export.
+          [ "$suite" = tools/decoder/test-decoder.py ] && continue
+          python3 -B "$suite" || { echo "FAILED: $suite" >&2; failed=1; }
+        done
+        exit "$failed"
+
   build:
     desc: Build the binary
     cmds:
       - go build -o {{.BINARY}} .
 
   docker:build:
-    desc: Build and qualify a local image from pinned FFmpeg source on a native host
+    desc: Build and qualify a local convenience image (not the CI producer route) on a native host
     cmds:
       - |
         case "$(uname -m)" in
@@ -78,4 +95,5 @@ tasks:
     cmds:
       - task: fmt
       - task: lint
+      - task: check:pins
       - task: test
