@@ -4,12 +4,8 @@
 A CVE match is a triage signal, not a reachable-vulnerability finding. Absence
 from NVD is not proof of safety; consult SQLite's own CVE list as well.
 """
-import gzip
-import hashlib
-import io
 import json
 from html.parser import HTMLParser
-import tarfile
 from pathlib import Path
 import re
 import subprocess
@@ -18,7 +14,6 @@ import time
 import urllib.parse
 import urllib.request
 
-import builder_pins
 
 LIMIT = 8 * 1024 * 1024
 
@@ -154,81 +149,10 @@ def upstream_cves(html, installed):
     return sorted(pending)
 
 
-def apk_versions(data, names):
-    # APKINDEX is a signed gzip tar archive from the official repository.
-    # This read-only monitor compares advertised versions; installation still
-    # verifies APK signatures and pinned hashes independently.
-    with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
-        decoded = compressed.read(32 * 1024 * 1024 + 1)
-    require(len(decoded) <= 32 * 1024 * 1024, "oversize APKINDEX archive")
-    with tarfile.open(fileobj=io.BytesIO(decoded), mode="r:") as tar:
-        member = tar.getmember("APKINDEX")
-        require(member.isfile() and 0 < member.size <= 32 * 1024 * 1024, "invalid APKINDEX")
-        index = tar.extractfile(member).read().decode("utf-8")
-    result = {}
-    for entry in index.split("\n\n"):
-        name = re.findall(r"^P:(.+)$", entry, re.M)
-        if len(name) != 1 or name[0] not in names:
-            continue
-        ver = re.findall(r"^V:(.+)$", entry, re.M)
-        require(len(ver) == 1 and re.fullmatch(r"[A-Za-z0-9.+_~-]+", ver[0])
-                and name[0] not in result, "invalid APK package inventory")
-        result[name[0]] = ver[0]
-    require(set(result) == set(names), "missing monitored Alpine package")
-    return result
-
-
 def pinned(pattern, source):
     matches = set(re.findall(pattern, source, re.M))
     require(len(matches) == 1, "missing or inconsistent dependency pin")
     return matches.pop()
-
-
-def alpine_branch(fetcher):
-    # Both native builders retrieve packages through this shared pinned script.
-    return pinned(r"^version=v(\d+\.\d+)$", fetcher)
-
-
-def builder_drift(dockerfile, overlay, lock, branch, unavailable=None):
-    tag, digest = pinned(r"golang:(\d+\.\d+\.\d+-alpine(?:\d+\.\d+)?)@(sha256:[a-f0-9]{64})", dockerfile)
-    require(tag.endswith("-alpine") or tag.endswith("-alpine" + branch), "Go builder and Alpine overlay branches diverge")
-    pins = builder_pins.parse(lock)
-    ca = builder_pins.ca_version(overlay)
-    changes = []
-
-    def compare_base():
-        output = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", "golang:" + tag], text=True, timeout=60)
-        actual = pinned(r"^Digest:\s+(sha256:[a-f0-9]{64})\s*$", output)
-        if actual != digest:
-            changes.append("Go builder tag digest changed; review new multiarch base")
-
-    def compare_alpine(arch):
-        base = f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/"
-        packages = {name: v for name, (v, _) in pins[arch].items()}
-        packages.update({"ca-certificates": ca, "ca-certificates-bundle": ca})
-        current = apk_versions(fetch_bytes(base + "APKINDEX.tar.gz"), packages)
-        for name, pin in packages.items():
-            if current[name] != pin:
-                changes.append(f"Alpine {arch} {name}: pinned {pin}, repository {current[name]}; review availability/update")
-        # Index drift is informational. A missing or changed exact overlay
-        # file is a reproducibility failure, not merely a newer version.
-        for name, (pin, digest) in pins[arch].items():
-            if current[name] != pin:
-                operation = lambda: require(hashlib.sha256(fetch_bytes(base + f"{name}-{pin}.apk")).hexdigest() == digest,
-                                            "locked Alpine APK bytes changed")
-                if unavailable is None:
-                    operation()
-                else:
-                    collect(f"Locked Alpine APK {arch} {name}", operation, unavailable)
-
-    operations = [("Go builder manifest", compare_base)] + [
-        (f"Alpine {arch} index", lambda arch=arch: compare_alpine(arch)) for arch in builder_pins.ARCHES]
-    for label, operation in operations:
-        if unavailable is None:
-            operation()
-        else:
-            collect(label, operation, unavailable)
-    return changes
 
 
 def ffmpeg_version(value):
@@ -243,24 +167,6 @@ def ffmpeg_releases(html):
     return max(matches, key=ffmpeg_version)
 
 
-def decoder_drift(lock, branch, unavailable):
-    # Reuse the native build lock validator. The monitoring path never installs
-    # or downloads compiler packages, which may exceed the index response bound.
-    changes = []
-    for arch in builder_pins.ARCHES:
-        def compare(arch=arch):
-            subprocess.check_output(["awk", "-v", "arch=" + arch, "-f", "tools/decoder/lock.awk"],
-                                    input=lock, text=True, timeout=30)
-            packages = {name: ver for target, _, name, ver in (line.split() for line in lock.splitlines()) if target == arch}
-            base = f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/"
-            current = apk_versions(fetch_bytes(base + "APKINDEX.tar.gz"), packages)
-            for name, pin in sorted(packages.items()):
-                if current[name] != pin:
-                    changes.append(f"Decoder builder {arch} {name}: pinned {pin}, repository {current[name]}; review update")
-        collect(f"Decoder builder {arch} inventory", compare, unavailable)
-    return changes
-
-
 def combine_advisories(*inventories):
     found = sorted({item for inventory in inventories if inventory is not None for item in inventory})
     return found if found or all(inventory is not None for inventory in inventories) else None
@@ -270,7 +176,7 @@ def collect(label, operation, unavailable):
     """One unavailable upstream does not suppress independent checks."""
     try:
         return operation()
-    except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
         unavailable.append(label)
         print(f"- Unavailable: {label} ({type(error).__name__})")
         return None
@@ -344,10 +250,9 @@ def main(probe, output=None):
     for label, matches in (("NVD CPE matches", ids), ("SQLite upstream entries", official)):
         print(label + " requiring applicability review:", "unavailable" if matches is None else ", ".join(matches) or "none returned")
     dockerfile = Path("Dockerfile").read_text()
-    overlay = Path("tools/patch-builder.sh").read_text()
     validate = Path(".github/workflows/validate.yaml").read_text()
     def go_pin():
-        pin = pinned(r"golang:(\d+\.\d+\.\d+)-alpine(?:\d+\.\d+)?@", dockerfile)
+        pin = pinned(r'go env GOVERSION\)"\s*=\s*go(\d+\.\d+\.\d+)', dockerfile)
         require(pinned(r"go-version: '(\d+\.\d+\.\d+)'", validate) == pin
                 and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pin
                 and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pin,
@@ -372,9 +277,9 @@ def main(probe, output=None):
         return actual
     comparisons = [
         ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", "\n".join([
-            validate, *(Path("tools/decoder", script).read_text() for script in
-                        ("qualify-native.sh", "build-local.sh"))])), lambda: release("moby/buildkit")),
+        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", "\n".join(
+            Path(script).read_text() for script in ("tools/decoder/qualify-native.sh", "tools/debian-probe.sh"))),
+         lambda: release("moby/buildkit")),
         ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
         ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
         ("Skopeo", transport, lambda: release("containers/skopeo"))]
@@ -385,11 +290,6 @@ def main(probe, output=None):
             print(f"- {label}: current {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    branch = collect("Alpine retrieval branch", lambda: alpine_branch(Path("tools/decoder/fetch-apk.sh").read_text()), unavailable)
-    if branch is not None:
-        drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), branch, unavailable), unavailable)
-        if drift is not None:
-            changes.extend(drift)
     decoder = collect("FFmpeg source version pin", lambda: pinned(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz", Path("tools/decoder/fetch-source.sh").read_text()), unavailable)
     latest_decoder = collect("FFmpeg upstream releases", lambda: ffmpeg_releases(fetch_bytes("https://ffmpeg.org/releases/")), unavailable)
     decoder_ids = None
@@ -400,10 +300,6 @@ def main(probe, output=None):
         decoder_ids = collect("NVD FFmpeg query", lambda: nvd_matches(f"cpe:2.3:a:ffmpeg:ffmpeg:{decoder}:*:*:*:*:*:*:*"), unavailable)
     print("FFmpeg NVD CPE matches requiring applicability review:", "unavailable" if decoder_ids is None else ", ".join(decoder_ids) or "none returned")
     ids = combine_advisories(ids, decoder_ids)
-    if branch is not None:
-        drift = collect("Decoder builder pin configuration", lambda: decoder_drift(Path("tools/decoder/apks.lock").read_text(), branch, unavailable), unavailable)
-        if drift is not None:
-            changes.extend(drift)
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")
@@ -429,6 +325,6 @@ def main(probe, output=None):
 if __name__ == "__main__":
     try:
         sys.exit(main(*sys.argv[1:]))
-    except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as e:
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as e:
         print(f"Maintenance inventory incomplete ({type(e).__name__}); inspect public source availability.", file=sys.stderr)
         sys.exit(1)

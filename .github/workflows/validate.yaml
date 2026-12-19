@@ -284,6 +284,7 @@ jobs:
             test-trivy-report test-trivy-evidence test-loaded-image test-native-role-advisories; do
             python3 -B "tools/$script.py"
           done
+          python3 -B tools/decoder/test-native-artifacts.py
           python3 -B tools/decoder/test-application-image-smoke.py
           python3 -B tools/decoder/test-build-local.py
       - name: Authenticate native Debian index inputs
