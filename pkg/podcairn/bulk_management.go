@@ -266,14 +266,42 @@ func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, aft
 	for _, t := range state.Targets {
 		chosen[t.ID] = true
 	}
+	var ids []string
+	e = s.read(ctx, func(q *sql.Conn) error {
+		var e error
+		ids, e = labelIDPage(ctx, q, after, label, subscriptionPageSize+1)
+		return e
+	})
+	if e != nil {
+		return v, e
+	}
+	if len(ids) > subscriptionPageSize {
+		ids = ids[:subscriptionPageSize]
+		v.Next = bulkURL(label, ids[len(ids)-1])
+	}
+	// One connection begins every capture this page shows.
+	wanted := append([]string(nil), ids...)
+	for _, t := range state.Targets {
+		wanted = append(wanted, t.ID)
+	}
+	for _, res := range state.Results {
+		wanted = append(wanted, res.Target.ID)
+	}
+	starts, failed, e := s.beginMetadata(ctx, wanted)
+	if e != nil {
+		return v, e
+	}
 	cache := map[string]bulkRow{}
 	row := func(id string) (bulkRow, error) {
 		if r, ok := cache[id]; ok {
 			return r, nil
 		}
+		if e := failed[id]; e != nil {
+			return bulkRow{}, e
+		}
 		ctx, closeMetadata := withMetadataScope(ctx)
 		defer closeMetadata()
-		m, e := s.metadata(ctx, id)
+		m, e := s.finishMetadata(ctx, id, starts[id])
 		if e != nil {
 			return bulkRow{}, e
 		}
@@ -302,19 +330,6 @@ func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, aft
 		r.Outcome = res.Outcome
 		r.Job = res.Job
 		v.Results = append(v.Results, r)
-	}
-	var ids []string
-	e = s.read(ctx, func(q *sql.Conn) error {
-		var e error
-		ids, e = labelIDPage(ctx, q, after, label, subscriptionPageSize+1)
-		return e
-	})
-	if e != nil {
-		return v, e
-	}
-	if len(ids) > subscriptionPageSize {
-		ids = ids[:subscriptionPageSize]
-		v.Next = bulkURL(label, ids[len(ids)-1])
 	}
 	for _, id := range ids {
 		r, e := row(id)
