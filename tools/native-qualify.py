@@ -80,9 +80,11 @@ def local_runtime(root, pins, arch, context, workspace):
         require(result.decode('ascii').strip() == 'PodCairn ' + version, 'native application version smoke failed')
         yield runtime, tag, image_id, loaded, layer
     finally:
-        W['remove_own_tag'](runtime, tag, loaded)
-        require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(),
-                'native smoke image cleanup failed')
+        removed = W['remove_own_tag'](runtime, tag, loaded)
+        require(removed is not False or loaded is None, 'native smoke tag no longer names the verified image')
+        if removed is not False:
+            require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(),
+                    'native smoke image cleanup failed')
 
 
 def test_runtime(arch, revision, build, native_receipt, target, scans):

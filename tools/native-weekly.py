@@ -132,7 +132,8 @@ def scan_platform(work, image, index, revision, arch, runtime, scanner, database
         subprocess.run(['bash', 'tools/native-trivy.sh', 'amd64', tag, loaded, str(binary),
                         str(work/f'{arch}-scan')], env=env, check=True, timeout=720)
     finally:
-        W['remove_own_tag'](runtime, tag, loaded)
+        removed = W['remove_own_tag'](runtime, tag, loaded)
+        require(removed is not False or loaded is None, 'weekly scan tag no longer names the verified image')
 
 
 def refresh(revision, work, current_source, current_vendor, scanner):

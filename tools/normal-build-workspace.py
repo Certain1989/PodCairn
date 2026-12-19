@@ -143,16 +143,17 @@ def loaded_base_identity(image, receipt, arch, store):
 def remove_own_tag(runtime, tag, bound):
     """Remove a random tag this run checked absent before loading.
 
-    Only that name is dropped. If the tag no longer names the bound image, the
-    content stays with any other names and parents (no pruning). Returns
-    whether the tag named the bound image, or None if the tag is absent.
+    Removing an image's last tag removes the image, so delete only when the tag
+    still names the verified bound image. Otherwise leave it for the ephemeral
+    runner's teardown. Returns whether it was removed, or None if absent.
     """
     code, raw = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
     if code != 0:
         return None
-    verified = bound is not None and decode(raw)[0].get('Id') == bound
-    runtime.docker('image', 'rm', *(() if verified else ('--no-prune',)), tag)
-    return verified
+    if bound is None or decode(raw)[0].get('Id') != bound:
+        return False
+    runtime.docker('image', 'rm', tag)
+    return True
 
 
 def tar_add(tar, name, data):
@@ -329,11 +330,22 @@ def refusal_reason(error):
     return message
 
 
-def maintained_runtime(observed):
-    # The supported Docker Engine branch is tracked independently of the
-    # hosted runner OS label. Reassess the exact tool scope on branch changes.
-    return all(re.fullmatch(r'29\.[0-9]+\.[0-9]+', observed['versions'][role])
-               for role in ('client', 'server'))
+BUILD_RUNTIME_REVIEW = HERE / 'build-runtime-review.json'
+
+
+def maintained_runtime(observed, review=None):
+    """Whether the observed tools are on the branches the build-only review covers.
+
+    Patch updates within a reviewed branch are accepted; a Docker Engine,
+    containerd or runc branch change needs a new role review first.
+    """
+    branches = (review or decode(BUILD_RUNTIME_REVIEW.read_bytes()))['branches']
+    versions = observed['versions']
+    wanted = {'client': branches['docker'], 'server': branches['docker'],
+              'containerd': branches['containerd'], 'runc': branches['runc']}
+    return all(isinstance(versions.get(role), str) and
+               re.fullmatch(r'v?' + re.escape(branch) + r'\.[0-9]+(?:\.[0-9]+)?', versions[role]) is not None
+               for role, branch in wanted.items())
 
 
 class LocalRuntime:
@@ -1507,7 +1519,7 @@ def main():
             receipt['runtime'] = runtime.observe(a.arch)
             if a.require_maintained_runtime:
                 receipt['runtime']['maintained_branch'] = maintained_runtime(receipt['runtime'])
-                require(receipt['runtime']['maintained_branch'], 'unmaintained Docker Engine branch')
+                require(receipt['runtime']['maintained_branch'], 'build runtime outside the reviewed tool branches')
             tag = 'podcairn-workspace:' + secrets.token_hex(12)
             code, _ = runtime.command(['/usr/bin/docker', 'image', 'inspect', tag], check=False)
             require(code != 0, 'unexpected preexisting workspace image')
@@ -1517,11 +1529,14 @@ def main():
                 plan_inputs=None if a.indexes is None else (a.indexes, a.plan_output, context)
                 probe(runtime, a.arch, receipt['base']['image'], work, receipt, plan_inputs=plan_inputs, build=build)
             finally:
-                verified = remove_own_tag(runtime, tag, receipt.get('base', {}).get('image'))
-                if verified is not None:
-                    receipt['image_cleanup_verified'] = verified
-                require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(), 'workspace image tag cleanup failed')
-                receipt['image_cleanup'] = True
+                bound = receipt.get('base', {}).get('image')
+                removed = remove_own_tag(runtime, tag, bound)
+                # An unverified tag is left for runner teardown; a verified image whose
+                # tag now names something else is a refusal in its own right.
+                require(removed is not False or bound is None, 'workspace image tag no longer names the verified image')
+                if removed is not False:
+                    require(not runtime.docker('image', 'ls', '--filter', 'reference='+tag, '--format', '{{.ID}}').strip(), 'workspace image tag cleanup failed')
+                    receipt['image_cleanup'] = True
         receipt['status'] = 'observed'
     except BaseException as e:
         # Keep bounded failure class, not arbitrary paths, command arguments,

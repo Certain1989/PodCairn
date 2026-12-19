@@ -499,7 +499,7 @@ class Workspace(unittest.TestCase):
 class RefusalReason(unittest.TestCase):
     def test_only_bounded_checked_refusals_are_surfaced(self):
         reason = W['refusal_reason']
-        self.assertEqual(reason(ValueError('unmaintained Docker Engine branch')), 'unmaintained Docker Engine branch')
+        self.assertEqual(reason(ValueError('build runtime outside the reviewed tool branches')), 'build runtime outside the reviewed tool branches')
         self.assertEqual(reason(ValueError('offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')),
                          'offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')
         self.assertIsNone(reason(OSError('/home/runner/secret path')))
@@ -509,7 +509,7 @@ class RefusalReason(unittest.TestCase):
         self.assertIsNone(reason(KeyError('token')))
         # Allowed characters alone are not enough: the text must be written in the tool.
         self.assertIsNone(reason(ValueError('SYNTHETICtoken123')))
-        self.assertIsNone(reason(ValueError('unmaintained Docker Engine branch SYNTHETICtoken123')))
+        self.assertIsNone(reason(ValueError('build runtime outside the reviewed tool branches SYNTHETICtoken123')))
         self.assertIsNone(reason(ValueError('unexpected actual workspace configuration: a b')))
         self.assertEqual(reason(ValueError('unexpected actual workspace configuration: user,cmd')),
                          'unexpected actual workspace configuration: user,cmd')
@@ -561,5 +561,54 @@ class ImageStore(unittest.TestCase):
                 with self.subTest(store=store, key=key), self.assertRaises(ValueError) as caught:
                     verify(dict(image, Config=dict(image['Config'], **{key: value})), self.RECEIPT, 'amd64', store)
                 self.assertEqual(W['refusal_reason'](caught.exception), 'loaded base config differs: ' + key)
+
+class OwnTag(unittest.TestCase):
+    class Runtime:
+        def __init__(self, image_id):
+            self.image_id, self.removed = image_id, []
+
+        def command(self, args, check=True):
+            if self.image_id is None:
+                return 1, b''
+            return 0, json.dumps([{'Id': self.image_id}]).encode()
+
+        def docker(self, *args, **kwargs):
+            self.removed.append(args)
+            return b''
+
+    def test_only_a_tag_naming_the_verified_image_is_removed(self):
+        bound = 'sha256:' + 'a' * 64
+        for image_id, expected_bound, result, removed in (
+                (None, bound, None, []),
+                ('sha256:' + 'b' * 64, bound, False, []),
+                (bound, None, False, []),
+                (bound, bound, True, [('image', 'rm', 'podcairn-workspace:own')])):
+            runtime = self.Runtime(image_id)
+            with self.subTest(image_id=image_id, bound=expected_bound):
+                self.assertIs(W['remove_own_tag'](runtime, 'podcairn-workspace:own', expected_bound), result)
+                self.assertEqual(runtime.removed, removed)
+
+
+class ReviewedBranches(unittest.TestCase):
+    REVIEW = {'branches': {'docker': '29', 'containerd': '2.4', 'runc': '1.5'}}
+
+    def observed(self, **changes):
+        versions = {'client': '29.4.2', 'server': '29.4.2', 'containerd': 'v2.4.3', 'runc': '1.5.3'}
+        versions.update(changes)
+        return {'versions': versions}
+
+    def test_patch_updates_within_reviewed_branches_pass(self):
+        self.assertTrue(W['maintained_runtime'](self.observed(), self.REVIEW))
+        self.assertTrue(W['maintained_runtime'](self.observed(server='29.5.0', containerd='2.4.9', runc='1.5.10'), self.REVIEW))
+
+    def test_branch_changes_need_a_new_review(self):
+        for change in ({'containerd': '3.0.0'}, {'containerd': 'v2.5.0'}, {'runc': '2.0.0'}, {'runc': '1.6.0'},
+                       {'client': '30.0.0'}, {'server': '28.5.1'}, {'runc': None}, {'containerd': 'v2.4'}):
+            with self.subTest(change=change):
+                self.assertFalse(W['maintained_runtime'](self.observed(**change), self.REVIEW))
+
+    def test_tracked_review_names_the_branches(self):
+        self.assertTrue(W['maintained_runtime'](self.observed()))
+
 
 if __name__ == '__main__': unittest.main()

@@ -2,6 +2,11 @@
   "classification": "build-only monitored",
   "reviewed": "2026-12-18T00:00:00+00:00",
   "role": "Supported vendor Docker Engine 29 (containerd 2.4, runc 1.5) on ephemeral provider-managed native runners, used only to load digest-verified local image archives and run project-controlled build and test containers with fixed arguments. No registry pulls or pushes, no registry server, no Swarm or overlay networking, no CRI, no checkpoint or restore, no copy into running containers, no untrusted build context. The only credential in the job is the read-only job token.",
+  "branches": {
+    "docker": "29",
+    "containerd": "2.4",
+    "runc": "1.5"
+  },
   "controls": [
     "Base and candidate images are loaded from locally verified archives and bound by platform, DiffIDs and complete config before use.",
     "Build containers run with fixed arguments, explicit nonroot identities where required, no network, read-only inputs and bounded resources, and are removed afterwards.",
