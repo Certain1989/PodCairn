@@ -13,22 +13,26 @@ baseline uses schema 30 and does not convert earlier archives.
 ## Build and run
 
 For synthetic development, run `task docker:init` once as a non-root host user
-from a clean checkout on qualified local storage. The helper creates missing
-`./temp/config` and `./temp/media` directories with mode 0700 for the default
-private profile and initializes them headlessly using the host user's numeric
-UID/GID. Existing directories are not chmodded or chowned; both roots must
-already satisfy the application's ownership, permissions and empty-root checks.
-If initialization refuses an existing root, preserve its contents and diagnose
-the refusal rather than automatically changing its permissions. Start the
-initialized synthetic archive using the same revision-tagged local image and explicit headless
-bootstrap (run from the same checkout):
+from a clean checkout on qualified local storage. It first runs `task
+docker:build` to build the revision-tagged local image on the Debian builder,
+then creates the `config` and `media` directories under
+`${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev` with mode 0700 for the
+default private profile, and runs `init-archive` headlessly, without network
+access, using the host user's numeric UID/GID. Existing directories are set to
+mode 0700 but never chowned; both roots must already satisfy the application's
+ownership, permissions and empty-root checks. If initialization refuses an
+existing root, preserve its contents and diagnose the refusal rather than
+automatically changing its ownership. Start the initialized synthetic archive
+using the same revision-tagged local image and explicit headless bootstrap (run
+from the same checkout):
 
 ```bash
 image="podcairn:local-$(git rev-parse HEAD)"
+archive="${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev"
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
-  --mount "type=bind,src=$(pwd)/temp/config,dst=/config" \
-  --mount "type=bind,src=$(pwd)/temp/media,dst=/media" \
+  --mount "type=bind,src=$archive/config,dst=/config" \
+  --mount "type=bind,src=$archive/media,dst=/media" \
   -e MANAGEMENT_MODE=headless "$image"
 ```
 
@@ -64,20 +68,39 @@ FFmpeg/FFprobe, `metaflac`, `iconv`, a native C compiler, Python 3 with libwavpa
 available for the paired WavPack check, and `xaacenc` for HE-AAC. Set
 `PODCAIRN_REQUIRE_MEDIA_TOOLS=1` to require the independent tools rather than
 allow tool-dependent tests to skip; `PODCAIRN_REQUIRE_HEAAC_ENCODER=1` also
-requires the independent HE-AAC encoder. Use the native qualification instructions
-for the complete format matrix. Run ordinary tests as a non-root user; they
-are not the tagged browser, actual mounted-filesystem, native image, or full CI
+requires the independent HE-AAC encoder. On an Ubuntu host with `sudo`,
+`bash tools/install-test-media.sh DIR` installs the packaged tools, builds the
+pinned `xaacenc` test encoder in the existing directory `DIR` and prints the
+directory to add to `PATH`. Use the native qualification instructions for the
+complete format matrix. Run ordinary tests as a non-root user; they are not the
+tagged browser, actual mounted-filesystem, native image, or full CI
 qualification.
 
+Go tests fall into two phases. The application tests listed in
+`tools/decoder-tests.txt` need the qualified decoder and fail without
+`PODCAIRN_TEST_DECODER`; every other test must pass without one. CI runs the
+decoder-independent phase first with no decoder in the environment, so an
+unlisted test that needs the decoder fails there, and a listed name that no
+longer exists fails the inventory check. Add a new decoder-dependent test to
+the list in the same change. To run only the decoder-independent phase as CI
+does:
+
 ```bash
-task check          # Format source, lint and run ordinary Go tests (not full CI)
+unset PODCAIRN_TEST_DECODER
+go test -count=1 -skip "$(python3 -B tools/race-shard.py --selector decoder)" ./...
+```
+
+```bash
+task check          # Format, lint, check toolchain pins and run ordinary Go tests (not full CI)
 task test           # Run ordinary Go tests (no cache)
 task test:verbose   # Run ordinary Go tests with verbose output
 task lint           # go vet + gofmt check
 task fmt            # Format code
+task check:pins     # Check toolchain, scanner and runner literals against tools/toolchain-pins.json
+task check:tools    # Run the offline delivery tool test suites that CI runs
 task build          # Build binary
-task docker:build   # Build Docker image
-task docker:init    # Provision missing private roots and initialize once
+task docker:build   # Build and qualify a local convenience image on the Debian builder (not the CI producer route)
+task docker:init    # Build, provision the private roots and initialize once (headless)
 task clean          # Remove the binary; retain archive data
 ```
 
@@ -91,6 +114,7 @@ go test -run TestFunctionName ./pkg/podcairn/
 
 - Run `task fmt` before committing — `gofmt -s`
 - Run `task lint` to check for issues
+- Keep `go.mod` and `go.sum` tidy; CI fails when `go mod tidy -diff` reports a change.
 - Follow the [contributor conventions](AGENTS.md) for Go style, safe logging, error handling and archive invariants.
 - Fix failing checks and add meaningful regression tests for changed behavior.
 
@@ -117,8 +141,11 @@ Ensure that the branch is up-to-date with `main` then open a Pull Request and in
 
 ## Build and publication safety
 
-Validation uses Go directly (formatting, vet, regression and race tests, and
-static builds for Linux amd64 and arm64). Required CI additionally covers
+Validation uses Go directly (module tidiness, formatting, vet, regression and
+race tests, and static builds for Linux amd64 and arm64). Decoder-independent
+tests and most race shards start immediately; the decoder-dependent tests, real
+browser forms and remaining race shards run after native qualification, against
+the exact qualified decoder. Required CI additionally covers
 actual browser tests on synthetic state, real ext4/XFS, independent format
 fixtures, confined decoder/native source evidence, and exact image qualification.
 The deep archive-scale job runs on integrated main and applicable full dispatches,
@@ -155,8 +182,8 @@ Review dependency and vulnerability updates weekly, review Go, base image,
 and upstream changes monthly, and address reachable security issues promptly.
 
 The validation workflow uses a pinned Go vulnerability scanner against
-source and both static binaries and a checksum-pinned image scanner
-against the builder and local candidate image. Review findings and
+source and both static binaries, and a checksum-pinned image scanner
+against the exact distributed executable and the loaded candidate image. Review findings and
 the recorded software bills of materials before any release; successful
 report generation alone does not mean the image has no vulnerabilities.
 
@@ -239,7 +266,10 @@ official Debian trixie and Go trixie images pinned by multiarchitecture digest.
 Acquisition and installation are separate steps, and installation runs
 without network access. Update the snapshot and base pins together, then
 requalify both architectures. Do not float package upgrades or suppress
-findings; Debian advisory exceptions need an individually reviewed record.
+findings. Debian advisories for sources linked into the decoder need an
+individually reviewed record (see [Maintenance](docs/maintenance.md#debian-advisories-for-the-native-decoder));
+advisories for the build-only container tooling are held against the role
+review in `tools/build-runtime-review.json`.
 
 For the owner-dispatched publication workflow and required repository settings, see [Maintenance](docs/maintenance.md).
 
