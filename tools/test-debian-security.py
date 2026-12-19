@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic vendor evidence, with the real dpkg version comparator."""
 import copy
+import hashlib
 import datetime as dt
 import io
 import json
@@ -357,6 +358,32 @@ class LinkedReview(unittest.TestCase):
 
 
 class GlibcDisputes(unittest.TestCase):
+    def test_runtime_layout_ignores_contents_but_not_shape(self):
+        entries = {'podcairn': {'type': 'file', 'mode': 0o755, 'bytes': 10, 'sha256': 'a'*64},
+                   'podcairn-ffmpeg': {'type': 'file', 'mode': 0o555, 'bytes': 20, 'sha256': 'b'*64},
+                   'etc': {'type': 'directory', 'mode': 0o755},
+                   'etc/mtab': {'type': 'symlink', 'mode': 0o777, 'target': '/proc/mounts'}}
+        layout = security['runtime_layout']
+        base = layout({'entries': entries})
+        rebuilt = copy.deepcopy(entries)
+        rebuilt['podcairn'].update(bytes=11, sha256='c'*64)
+        self.assertEqual(layout({'entries': rebuilt}), base)
+        for change in ({'lib': {'type': 'directory', 'mode': 0o755}},
+                       {'podcairn': dict(entries['podcairn'], mode=0o4755)},
+                       {'etc/mtab': dict(entries['etc/mtab'], target='/elsewhere')}):
+            self.assertNotEqual(layout({'entries': dict(entries, **change)}), base)
+
+    def test_committed_records_use_current_launcher(self):
+        root = Path(__file__).resolve().parents[1]
+        launcher = hashlib.sha256((root / security['LAUNCHER']).read_bytes()).hexdigest()
+        review = security['load_glibc_review']()
+        for arch in ('amd64', 'arm64'):
+            self.assertEqual(review['architectures'][arch]['linked']['identity']['launcher_sha256'], launcher)
+        linked = json.loads((root / 'tools/debian-linked-review.json').read_text())
+        bound = [row['runtime_locale_launcher_sha256'] for row in linked['issues'] if 'runtime_locale_launcher_sha256' in row]
+        self.assertTrue(bound)
+        self.assertEqual(set(bound), {launcher})
+
     def test_exact_scopes_and_invalidation(self):
         ids = security['GLIBC_DISPUTES']
         tracker = {'glibc': {ident: issue('open', urgency='unimportant') for ident in ids}}
@@ -365,7 +392,7 @@ class GlibcDisputes(unittest.TestCase):
                    'vendor': {'status': 'unresolved'}, 'findings': [{'target': 'synthetic-tag', 'Status': 'affected'}]}
                   for ident in ids]
         identity = dict.fromkeys(('closure_sha256', 'files_sha256', 'construction_sha256', 'inputs_sha256'), 'a'*64)
-        link = dict.fromkeys(('link_sha256', 'runtime_sha256', 'launcher_sha256', 'recipe_sha256'), 'b'*64)
+        link = dict.fromkeys(('link_sha256', 'layout_sha256', 'launcher_sha256'), 'b'*64)
         review = {'format': 2, 'source': 'glibc', 'version': version,
                   'reviewed_at': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
                   'advisories': {ident: {'record_sha256': security['advisory_fingerprint'](record), 'reason': 'synthetic'}
@@ -380,6 +407,7 @@ class GlibcDisputes(unittest.TestCase):
         self.assertEqual(len(evaluate(review, link, groups, tracker, 'amd64', 'linked')), 4)
         for actual, arch, role in [(None, 'amd64', 'go'), (identity, 'arm64', 'native'),
                 (dict(link, launcher_sha256='e'*64), 'amd64', 'linked'),
+                (dict(link, layout_sha256='e'*64), 'amd64', 'linked'),
                 (dict(identity, closure_sha256='e'*64), 'amd64', 'go'),
                 (dict(identity, construction_sha256='e'*64), 'amd64', 'native')]:
             self.assertEqual(evaluate(review, actual, groups, tracker, arch, role), [])
