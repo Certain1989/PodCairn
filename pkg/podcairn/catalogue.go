@@ -25,19 +25,17 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 29
+const catalogueVersion = 30
 
-//go:embed catalogue_v29.sql
+//go:embed catalogue_v30.sql
 var catalogueBaseline string
 
-// Keep each admitted source schema frozen when a later schema is registered.
+// The current baseline is the only admitted schema.
 func catalogueSchemaSQL(version int) string {
-	switch version {
-	case 29:
-		return catalogueBaseline
-	default:
+	if version != catalogueVersion {
 		return ""
 	}
+	return catalogueBaseline
 }
 
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {

@@ -206,6 +206,12 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		return v, e
 	}
 	f, e := inspectIntentFile(d, name)
+	if errors.Is(e, unix.ENOENT) || e == nil && f == nil {
+		delivery.noteHint(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
+	}
+	if e == nil && f != nil && f.links == 1 && privateRegular(f.file) && f.size != size {
+		delivery.noteHint(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
+	}
 	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
 		f.close()
 		return v, errAcquisitionHeld
@@ -235,6 +241,9 @@ func (v companionFilePresentation) transformed() bool {
 
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
+		if errors.Is(e, errRSSDigestMismatch) {
+			d.noteHint(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, 2)
+		}
 		return nil, "", e
 	}
 	var data []byte

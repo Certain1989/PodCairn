@@ -21,12 +21,12 @@ import (
 
 const (
 	settingsName              = "settings.sqlite"
-	settingsVersion           = 1
+	settingsVersion           = 2
 	settingsApplicationID     = 0x50435331 // PCS1
 	settingsMaxBytes          = 1 << 20
 	settingsJournalMaxBytes   = 2 << 20
 	settingsWriteHeadroom     = 4 << 20
-	settingsSchemaFingerprint = "85bedfb3ea6698cfd86214b2d7c7369ec56e2f3cfbf01a552d83a7e9002bc04b"
+	settingsSchemaFingerprint = "0ec191287aa4353d26bdac0a9286e95d318cc690ee815a74111505a3af1a0e0a"
 )
 
 var (

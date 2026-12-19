@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -328,7 +329,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		} else {
 			q = mediaForFormat("ogg")
 		}
-	case n >= 8 && string(h[4:8]) == "ftyp":
+	case n >= 8 && string(h[4:8]) == "ftyp" || hasMP4FreePrefix(src, size):
 		if !compatibleDeclaration(declared, mediaMP4) {
 			return q, errMediaType
 		}
@@ -356,6 +357,14 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return q, e
 		}
 		q = mediaForFormat("w64")
+	case n >= 12 && string(h[:4]) == "RIFX" && string(h[8:12]) == "WAVE":
+		if !compatibleDeclaration(declared, mediaWAV) {
+			return q, errMediaType
+		}
+		if e := inspectRIFXPCM8(ctx, src, size); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("wav")
 	case n >= 12 && (string(h[:4]) == "RIFF" || string(h[:4]) == "RF64" || string(h[:4]) == "BW64") && string(h[8:12]) == "WAVE":
 		if !compatibleDeclaration(declared, mediaWAV) {
 			return q, errMediaType
@@ -432,6 +441,17 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		return qualifiedMedia{}, errMediaHeld
 	}
 	return q, nil
+}
+
+func hasMP4FreePrefix(src *os.File, size int64) bool {
+	if size < 28 {
+		return false
+	}
+	var prefix [24]byte
+	if _, err := src.ReadAt(prefix[:], 0); err != nil {
+		return false
+	}
+	return binary.BigEndian.Uint32(prefix[:4]) == 16 && string(prefix[4:8]) == "free" && bytes.Equal(prefix[8:16], make([]byte, 8)) && string(prefix[20:24]) == "ftyp"
 }
 
 func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {

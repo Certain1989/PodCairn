@@ -357,6 +357,82 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	}
 	return ctx.Err()
 }
+
+// inspectRIFXPCM8 admits only the endian-neutral PCM8 subset of big-endian
+// RIFF/WAVE. Other RIFX codecs and ancillary chunks remain unqualified.
+func inspectRIFXPCM8(ctx context.Context, file *os.File, size int64) error {
+	if size < 44 || size > maxEpisodeBytes {
+		return errMediaHeld
+	}
+	var head [12]byte
+	if _, err := file.ReadAt(head[:], 0); err != nil {
+		return errBodyRead
+	}
+	if string(head[:4]) != "RIFX" || string(head[8:]) != "WAVE" || int64(binary.BigEndian.Uint32(head[4:]))+8 != size {
+		return errMediaHeld
+	}
+	pos := int64(12)
+	var format bool
+	var data bool
+	var channels uint16
+	for chunks := 0; pos < size; chunks++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if chunks >= 2 || size-pos < 8 {
+			return errMediaHeld
+		}
+		var chunk [8]byte
+		if _, err := file.ReadAt(chunk[:], pos); err != nil {
+			return errBodyRead
+		}
+		n := int64(binary.BigEndian.Uint32(chunk[4:]))
+		pos += 8
+		if n > size-pos || n%2 != 0 && n+1 > size-pos {
+			return errMediaHeld
+		}
+		switch string(chunk[:4]) {
+		case "fmt ":
+			if format || data || n != 16 {
+				return errMediaHeld
+			}
+			var fields [16]byte
+			if _, err := file.ReadAt(fields[:], pos); err != nil {
+				return errBodyRead
+			}
+			// RIFX PCM8 uses unsigned bytes, so only its numeric fields need
+			// endian conversion; the media samples themselves are endian neutral.
+			if binary.BigEndian.Uint16(fields[0:]) != 1 || binary.BigEndian.Uint16(fields[14:]) != 8 {
+				return errMediaCodec
+			}
+			channels = binary.BigEndian.Uint16(fields[2:])
+			rate := binary.BigEndian.Uint32(fields[4:])
+			byteRate := binary.BigEndian.Uint32(fields[8:])
+			if channels == 0 || channels > 64 || rate == 0 || rate > 768000 || byteRate != uint32(channels)*rate || binary.BigEndian.Uint16(fields[12:]) != channels {
+				return errMediaCodec
+			}
+			format = true
+		case "data":
+			if !format || data || n == 0 || n%int64(channels) != 0 {
+				return errMediaHeld
+			}
+			data = true
+		default:
+			return errMediaHeld
+		}
+		if n%2 != 0 {
+			var pad [1]byte
+			if _, err := file.ReadAt(pad[:], pos+n); err != nil || pad[0] != 0 {
+				return errMediaHeld
+			}
+		}
+		pos += n + n%2
+	}
+	if !format || !data || pos != size {
+		return errMediaHeld
+	}
+	return nil
+}
 func inspectWAVInfo(p *passthroughMetadata, d []byte) error {
 	if e := p.budget(len(d)); e != nil {
 		return e

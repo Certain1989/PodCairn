@@ -589,6 +589,9 @@ func companionClaim(ctx context.Context, c *catalogue, podcast, id string) (comp
 	return v, e
 }
 func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64) (string, int64, error) {
+	return verifyCompanionFileWithSchedule(ctx, r, v, remaining, nil)
+}
+func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	if v.size > remaining {
 		return "", 0, errVerificationDeferred
 	}
@@ -623,8 +626,17 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 	if ctx.Err() != nil {
 		return "", consumed, ctx.Err()
 	}
+	if cursor != nil {
+		cursor.observed(consumed)
+	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UnixMilli(), v.id, v.size, v.hash, v.podcast))
+		if err := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UnixMilli(), v.id, v.size, v.hash, v.podcast)); err != nil {
+			return err
+		}
+		if cursor != nil {
+			return advanceScheduledVerificationCursor(ctx, tx, *cursor)
+		}
+		return nil
 	})
 	return status, consumed, e
 }

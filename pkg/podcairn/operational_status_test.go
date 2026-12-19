@@ -140,10 +140,14 @@ func TestOperationalStatusRecordedAndDevices(t *testing.T) {
 		t.Fatal("stalled scheduler confused with readiness", v)
 	}
 	app.activity.markCoordinator("busy", now.Add(-schedulerBusyWindow), schedulerBusyWindow, true)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE archive SET verification_started=?,verification_bytes=50,verification_objects=2,verification_class=1,verification_wrapped=3,verification_pass_complete=0 WHERE singleton=1`, now.UnixMilli())
+		return e
+	}))
 	_, op := app.activity.begin(ctx, "Synthetic", "", "")
 	op.update(func(v *acquisitionObservation) { v.Bytes++ })
 	v = app.operationalStatus(ctx, time.Now())
-	if v.Scheduler.State != "busy" || v.Scheduler.Verification != "configured" || v.Scheduler.LastProgress == nil || v.Scheduler.LastProgress.Before(now) {
+	if v.Scheduler.State != "busy" || v.Scheduler.Verification != "configured" || v.Scheduler.LastProgress == nil || v.Scheduler.LastProgress.Before(now) || v.Scheduler.PassStarted == nil || v.Scheduler.PassBytes != 50 || v.Scheduler.PassObjects != 2 || v.Scheduler.PassClass != "cover" || v.Scheduler.PassWrapped != 3 || v.Scheduler.PassComplete == nil || *v.Scheduler.PassComplete {
 		t.Fatal("actual progress not observed", v.Scheduler)
 	}
 	op.finish("Synthetic complete")
@@ -174,11 +178,15 @@ func TestOperationalStatusQueryPlan(t *testing.T) {
 			}
 			plan.WriteString(line + "\n")
 		}
-		for _, index := range []string{"podcast_operational_active", "podcast_operational_paused", "podcast_operational_restricted", "episode_operational_pending", "episode_operational_fault", "episode_operational_unchecked", "episode_operational_checked", "companion_operational_unretained", "companion_operational_fault", "companion_file_operational_fault"} {
+		for _, index := range []string{"podcast_operational_active", "podcast_operational_paused", "podcast_operational_restricted", "episode_operational_pending", "episode_operational_fault", "episode_operational_unchecked", "episode_operational_checked", "companion_operational_unretained", "companion_operational_fault", "companion_file_operational_fault", "episode_observation_age", "artwork_observation_age", "companion_verification_age", "companion_file_observation_age"} {
 			if !strings.Contains(plan.String(), index) {
 				t.Errorf("missing bounded existence index %s:\n%s", index, plan.String())
 			}
 		}
+		if strings.Contains(plan.String(), "USE TEMP B-TREE") {
+			t.Fatalf("unbounded sort in status plan: %s", plan.String())
+		}
+		t.Log(plan.String())
 		return rows.Err()
 	}))
 }
@@ -264,4 +272,29 @@ func TestOperationalFileCompanionObservation(t *testing.T) {
 	check("mismatch", true)
 	catMust(t, os.WriteFile(name, original, 0600))
 	check("verified", false)
+}
+
+// Exercise actual indexed seeks on a large catalogue, separately from media IO.
+func TestOperationalOldestObservationScale(t *testing.T) {
+	r, _ := rssScaleArchive(t, 10000, 0)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET checked_at=?+ordinal`, now.UnixMilli()-20000)
+		return e
+	}))
+	start := time.Now()
+	first := readOperationalRecorded(ctx, r, now)
+	if first == nil || first.OldestKnownObservation == nil || first.OldestKnownObservation.UnixMilli() != now.UnixMilli()-19999 {
+		t.Fatalf("oldest: %+v", first)
+	}
+	t.Logf("first projection: %s", time.Since(start))
+	start = time.Now()
+	for i := 0; i < 1000; i++ {
+		v := readOperationalRecorded(ctx, r, now)
+		if v == nil || v.OldestKnownObservation == nil || !v.OldestKnownObservation.Equal(*first.OldestKnownObservation) {
+			t.Fatal("projection changed")
+		}
+	}
+	t.Logf("1000 warm projections over 10000 audio rows: %s", time.Since(start))
 }

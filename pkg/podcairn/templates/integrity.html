@@ -11,6 +11,6 @@
   <p>Unchecked {{.Unchecked}} · Stale {{.Stale}}{{if .Unreadable}} · Unreadable {{.Unreadable}}{{end}}{{if .Ambiguous}} · Ambiguous/unstable {{.Ambiguous}}{{end}}{{if .Held}} · Held {{.Held}}{{end}}{{if .Skipped}} · Skipped {{.Skipped}}{{end}}</p>
   {{if or .Conflicts .UnknownPaths .IntentHeld}}<p>Conflict observations {{.Conflicts}} · Unknown paths {{.UnknownPaths}} · Held intents {{.IntentHeld}}</p>{{end}}
   {{if or .Preview .RepairPending .CleanupPending}}<p>Previews {{.Preview}} · Repair pending {{.RepairPending}} · Cleanup pending {{.CleanupPending}}</p>{{end}}
-  <p class="observation-note">Last verification: {{formatTime .LastVerification}} · Recorded size: {{formatSize .Bytes}}<br><small>Last recorded observations; fresh means verified within 7 days. Not a live inventory.</small></p>
+  <p class="observation-note">Last audio verification: {{formatTime .LastVerification}} · Oldest known observation: {{formatObservationTime .OldestKnownObservation}} · Recorded size: {{formatSize .Bytes}}<br><small>Last recorded observations; fresh means verified within 7 days. Not a live inventory.</small></p>
 </div>
 {{end}}

@@ -47,12 +47,15 @@ func inventoryStat(path, kind string, s unix.Stat_t) inventoryEntry {
 func statStable(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Nlink == b.Nlink && a.Uid == b.Uid && a.Gid == b.Gid && a.Size == b.Size && a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
-func openInventoryRegular(d *os.File, name string) (*os.File, error) {
+func openInventoryRegular(d *os.File, name string, report bool) (*os.File, error) {
 	if !safeComponent(name) {
 		return nil, errUnsafePath
 	}
 	fd, e := unix.Openat2(int(d.Fd()), name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 	if e != nil {
+		if report && localInventoryReadFailure(e) {
+			return nil, e
+		}
 		return nil, errUnsafePath
 	}
 	var st unix.Stat_t
@@ -62,12 +65,45 @@ func openInventoryRegular(d *os.File, name string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), name), nil
 }
+
+// Only an individually inaccessible regular file with unchanged checked
+// identity may lack a digest in a report. A strict inventory never uses this
+// exception, and ambiguous topology or a short/changing file still fails.
+var errInventoryUnreadable = errors.New("inventory file unreadable")
+
+func localInventoryReadFailure(err error) bool {
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EIO)
+}
+
+func checkedInventoryReadFailure(d *os.File, name string, before unix.Stat_t, cause error) error {
+	if !localInventoryReadFailure(cause) || before.Mode&unix.S_IFMT != unix.S_IFREG {
+		return errAcquisitionHeld
+	}
+	fd, err := unix.Openat2(int(d.Fd()), name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		return errAcquisitionHeld
+	}
+	defer unix.Close(fd)
+	var pinned, current unix.Stat_t
+	if unix.Fstat(fd, &pinned) != nil || !statStable(before, pinned) || unix.Fstatat(int(d.Fd()), name, &current, unix.AT_SYMLINK_NOFOLLOW) != nil || !statStable(pinned, current) {
+		return errAcquisitionHeld
+	}
+	return errInventoryUnreadable
+}
+
 func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix.Stat_t, w io.Writer) (string, error) {
+	return hashInventoryFileMode(ctx, d, name, before, w, false)
+}
+
+func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before unix.Stat_t, w io.Writer, report bool) (string, error) {
 	if before.Size < 0 {
 		return "", errBudget
 	}
-	f, e := openInventoryRegular(d, name)
+	f, e := openInventoryRegular(d, name, report)
 	if e != nil {
+		if report && localInventoryReadFailure(e) {
+			return "", checkedInventoryReadFailure(d, name, before, e)
+		}
 		return "", e
 	}
 	defer f.Close()
@@ -90,6 +126,9 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 		want := min(int64(len(buf)), before.Size-n)
 		read, re := io.ReadFull(f, buf[:want])
 		if re != nil || int64(read) != want {
+			if report && localInventoryReadFailure(re) && unix.Fstat(int(f.Fd()), &b) == nil && statStable(a, b) {
+				return "", checkedInventoryReadFailure(d, name, before, re)
+			}
 			return "", errBodyRead
 		}
 		written, we := w.Write(buf[:read])
@@ -100,6 +139,9 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	}
 	var extra [1]byte
 	if n, e := f.Read(extra[:]); n != 0 || e != io.EOF {
+		if report && n == 0 && localInventoryReadFailure(e) && unix.Fstat(int(f.Fd()), &b) == nil && statStable(a, b) {
+			return "", checkedInventoryReadFailure(d, name, before, e)
+		}
 		return "", errAcquisitionHeld
 	}
 	if unix.Fstat(int(f.Fd()), &b) != nil || !statStable(a, b) || f.Close() != nil {
@@ -108,7 +150,15 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, result error) {
+func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
+	return inventoryTreeWithExpected(ctx, root, nil)
+}
+
+// inventoryTreeWithExpected is the report-only variant. When an expected
+// path index is supplied, hash only regular files already claimed by that
+// index. Unknown names can be classified from their checked namespace metadata
+// without reading their contents.
+func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql.DB) (out treeInventory, result error) {
 	var e error
 	out.index, e = newInventoryIndex(ctx)
 	if e != nil {
@@ -177,6 +227,14 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 				if unix.Fstatat(int(fresh.Fd()), name, &s, unix.AT_SYMLINK_NOFOLLOW) != nil {
 					return errUnsafePath
 				}
+				if expected != nil {
+					// Even an unclaimed file must belong to this mount. Do not
+					// mistake a nested bind mount for stable namespace custody.
+					var x unix.Statx_t
+					if unix.Statx(int(fresh.Fd()), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID|unix.STATX_INO, &x) != nil || x.Mask&(unix.STATX_MNT_ID|unix.STATX_INO) != unix.STATX_MNT_ID|unix.STATX_INO || x.Mnt_id != out.Mount || x.Ino != s.Ino {
+						return errUnsafePath
+					}
+				}
 				switch s.Mode & unix.S_IFMT {
 				case unix.S_IFDIR:
 					child, e := openChildDir(fresh, name)
@@ -203,9 +261,17 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 						return e
 					}
 					v := inventoryStat(p, "file", s)
-					v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
-					if e != nil {
-						return e
+					hash := expected == nil
+					if expected != nil {
+						if e = expected.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM expected WHERE path=? AND kind='file')`, p).Scan(&hash); e != nil {
+							return e
+						}
+					}
+					if hash {
+						v.SHA256, e = hashInventoryFileMode(ctx, fresh, name, s, nil, expected != nil)
+						if e != nil && !(expected != nil && errors.Is(e, errInventoryUnreadable)) {
+							return e
+						}
 					}
 					if e = insertInventory(ctx, tx, v); e != nil {
 						return e
@@ -256,6 +322,153 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 		return out, e
 	}
 	return out, nil
+}
+
+const expectedMediaIndexDDL = `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,class TEXT NOT NULL,object_id TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE expected_directory(path TEXT PRIMARY KEY,mode INTEGER NOT NULL,required INTEGER NOT NULL) WITHOUT ROWID`
+
+func snapshotExpectedMediaIndex(ctx context.Context, c *catalogue, p archivePermissions) (_ *sql.DB, result error) {
+	expected, err := newScratchIndex(ctx, expectedMediaIndexDDL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if result != nil {
+			expected.Close()
+		}
+	}()
+	tx, err := expected.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, path := range []string{archivePrivate, archivePrivate + "/" + archiveStaging, archivePrivate + "/" + archiveRecovery} {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO expected_directory VALUES(?,?,1)`, path, privateDirMode); err != nil {
+			return nil, err
+		}
+	}
+	add := func(path, class, id string, mode uint32, size int64, digest string) error {
+		validID := validRootBinding(id)
+		if class == "companion_file" {
+			validID = len(id) == 64 && strings.Trim(id, "0123456789abcdef") == ""
+		}
+		if len(path) > 4096 || size <= 0 || !validID || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			return errCatalogueSnapshot
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO expected VALUES(?,'file',?,?,?,?,?)`, path, class, id, mode, size, digest); err != nil {
+			return err
+		}
+		// Publication/retention claims require the containing directory.
+		// Other podcast directories may be created lazily.
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE expected_directory SET required=1 WHERE path=?`, filepath.Dir(path)))
+	}
+	if err = c.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT podcast_id,folder_name FROM podcasts`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var podcast, folder string
+			if e = rows.Scan(&podcast, &folder); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validRootBinding(podcast) || !validPodcastFolder(folder) {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			if _, e = tx.ExecContext(ctx, `INSERT INTO expected_directory VALUES(?,?,0),(?,?,0)`, folder, p.dirMode(), archivePrivate+"/"+protectedFolder(podcast), privateDirMode); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT p.folder_name,p.podcast_id,n.exact_name,e.episode_id,e.final_size,e.final_sha256,EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.phase='archived'`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var folder, podcast, name, episode, digest string
+			var size int64
+			var protected bool
+			if e = rows.Scan(&folder, &podcast, &name, &episode, &size, &digest, &protected); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validPodcastFolder(folder) || !visibleComponent(name) || !validRootBinding(podcast) || !validRootBinding(episode) {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			class := "audio"
+			mode := p.fileMode(false)
+			if protected {
+				folder, class, mode = archivePrivate+"/"+protectedFolder(podcast), "protected_audio", privateFileMode
+			}
+			if e = add(folder+"/"+name, class, episode, mode, size, digest); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT p.podcast_id,p.folder_name,n.exact_name,a.size,a.sha256,n.reason FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var podcast, folder, name, digest, reason string
+			var size int64
+			if e = rows.Scan(&podcast, &folder, &name, &size, &digest, &reason); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validRootBinding(podcast) || !validPodcastFolder(folder) || name != coverFilename || reason != "sidecar" {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			if e = add(folder+"/"+name, "cover", podcast, p.fileMode(false), size, digest); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,f.size,a.sha256 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state='retained'`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var podcast, asset, digest string
+			var size int64
+			if e = rows.Scan(&podcast, &asset, &size, &digest); e != nil {
+				return e
+			}
+			name := companionFilename(asset)
+			if !validRootBinding(podcast) || !safeComponent(name) {
+				return errCatalogueSnapshot
+			}
+			if e = add(archivePrivate+"/"+protectedFolder(podcast)+"/"+name, "companion_file", asset, privateFileMode, size, digest); e != nil {
+				return e
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return expected, nil
 }
 
 // Compare portable content, names, metadata and alias topology, deliberately

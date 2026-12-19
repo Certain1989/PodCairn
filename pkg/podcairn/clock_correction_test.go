@@ -178,7 +178,7 @@ func TestVerificationClockCorrection(t *testing.T) {
 	catMust(t, e)
 	run := func(interval time.Duration, at time.Time, yield bool) {
 		t.Helper()
-		catMust(t, scheduledVerification(ctx, r, interval, at, v.size, func() bool { return yield }))
+		catMust(t, runScheduledVerification(ctx, r, interval, at, v.size, func() bool { return yield }))
 	}
 	state := func(want time.Time, wantCursor string, wantCount int) {
 		t.Helper()
@@ -208,5 +208,12 @@ func TestVerificationClockCorrection(t *testing.T) {
 	run(24*time.Hour, now.Add(time.Hour), false)
 	state(now, rows[0].episode, 1)
 	run(24*time.Hour, now.Add(24*time.Hour), false)
-	state(now.Add(24*time.Hour), rows[1].episode, 2)
+	state(now.Add(24*time.Hour), "", 2)
+	var wrapped int
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_wrapped FROM archive WHERE singleton=1`).Scan(&wrapped)
+	}))
+	if wrapped&(1<<verificationClassAudio) == 0 {
+		t.Fatal("completed audio cursor did not record its sweep wrap", wrapped)
+	}
 }

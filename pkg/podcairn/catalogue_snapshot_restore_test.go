@@ -111,6 +111,19 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 				}
 				return nil
 			}))
+			// Exercise the real snapshot-restored, reopened state, rather than a
+			// synthetic restore marker. The checklist is a read-only projection.
+			pendingReview, uncertainReview, e := restoredReviewState(ctx, dst)
+			catMust(t, e)
+			if !pendingReview || uncertainReview {
+				t.Fatal("snapshot restore did not expose canonical review state")
+			}
+			app := &App{Roots: dst, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+			overview, e := readProblemOverview(ctx, app, "", "")
+			catMust(t, e)
+			if !overview.RestoreReview.Pending || overview.RestoreReview.Uncertain || !hasReviewTask(overview.RestoreReview, "grants", "pending", 1) || !hasReviewTask(overview.RestoreReview, "schedule", "operator-choice", 1) || !hasReviewTask(overview.RestoreReview, "subscriptions", "operator-choice", -1) {
+				t.Fatal("snapshot restored review projection not visible")
+			}
 			v, e := loadSnapshotSchedule(ctx, dst.catalogue)
 			catMust(t, e)
 			if v.Enabled || v.Next.Valid || v.Success.Valid || v.Keep != 7 {

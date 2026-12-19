@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -116,10 +117,10 @@ func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
 	// The scheduled queue also includes the owned sidecar, even when paused.
 	catMust(t, os.Remove(path))
 	now := time.Now().Add(48 * time.Hour)
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool { return false }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool { return false }))
 	check("integrity", notificationImpaired(2, 1))
 	catMust(t, os.WriteFile(path, original, 0640))
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return false }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return false }))
 	check("integrity", notificationHealthy)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
@@ -209,21 +210,17 @@ func TestNotificationScheduledVerificationFailureWithQueue(t *testing.T) {
 	check("healthy")
 	available, _, e := availableDisk(r.media)
 	catMust(t, e)
-	policy := diskReservePolicy{absolute: available - (32 << 20)}
-	calls := 0
+	policy := diskReservePolicy{absolute: available + 1}
 	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
-	result := scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool {
+	calls := 0
+	worked, complete, _, result := scheduledVerificationTurnWithProbe(ctx, r, 24*time.Hour, now, defaultVerificationPassBudget(), func(turnCtx context.Context) error {
 		calls++
-		switch calls {
-		case 2:
-			catMust(t, sharedDisk.setDeploymentPolicy(policy))
-		case 3:
-			catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve()))
-			return true
-		}
-		return false
+		catMust(t, sharedDisk.setDeploymentPolicy(policy))
+		_, denied := reserveArchiveDisk(turnCtx, r, r.media, 512<<20)
+		catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve()))
+		return denied
 	})
-	if !errors.Is(result, errBudget) || calls != 3 {
+	if !worked || !complete || !errors.Is(result, errBudget) || calls != 1 {
 		t.Fatal("actual write failure not reached", result, calls)
 	}
 	check("active")
@@ -233,11 +230,11 @@ func TestNotificationScheduledVerificationFailureWithQueue(t *testing.T) {
 	defer r.Close()
 	check("active")
 	// A genuine pre-admission yield neither records a failure nor clears one.
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return true }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return true }))
 	check("active")
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return false }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return false }))
 	check("healthy")
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(50*time.Hour), verificationPassBytes, func() bool { return true }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(50*time.Hour), verificationPassBytes, func() bool { return true }))
 	check("healthy")
 }
 

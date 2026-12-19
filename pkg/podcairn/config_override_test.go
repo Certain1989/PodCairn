@@ -122,6 +122,7 @@ func TestDeploymentOverlayBackupRestore(t *testing.T) {
 	catMust(t, err)
 	id := r.id
 	seedCatalogue(t, r.catalogue)
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.Paused = true; return true }))
 	rec, err := r.settings.read(ctx)
 	catMust(t, err)
 	value := "2m"
@@ -150,6 +151,11 @@ func TestDeploymentOverlayBackupRestore(t *testing.T) {
 				t.Fatal("wrong destination preferences")
 			}
 			catalogueCount(t, r.catalogue, "episodes", 1)
+			review, err := readRestoreReview(ctx, r)
+			catMust(t, err)
+			if review.Uncertain || review.Pending || !hasReviewTask(review, "subscriptions", "operator-choice", 1) {
+				t.Fatalf("reuse review: %+v", review)
+			}
 			catMust(t, r.Close())
 			assertUpgradeBytes(t, filepath.Join(backup, "config", settingsName), source)
 		}

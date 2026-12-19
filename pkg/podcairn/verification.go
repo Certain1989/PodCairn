@@ -14,7 +14,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const verificationPassBytes int64 = 1 << 30
+const (
+	verificationPassBytes    int64 = 1 << 30
+	verificationPassObjects        = 64
+	verificationPassDuration       = 10 * time.Minute
+)
 const verificationTimeout = 10 * time.Minute
 
 var errVerificationDeferred = errors.New("verification exceeds remaining pass budget")
@@ -219,6 +223,14 @@ func verifyCatalogueEpisode(ctx context.Context, r *archiveRoots, podcast, episo
 	return verifyCatalogueEpisodeCursor(ctx, r, podcast, episode, remaining, false)
 }
 func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast, episode string, remaining int64, scheduled bool) (string, int64, error) {
+	return verifyCatalogueEpisodeCursorWithSchedule(ctx, r, podcast, episode, remaining, scheduled, nil)
+}
+
+func verifyCatalogueEpisodeScheduled(ctx context.Context, r *archiveRoots, podcast, episode string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
+	return verifyCatalogueEpisodeCursorWithSchedule(ctx, r, podcast, episode, remaining, false, cursor)
+}
+
+func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoots, podcast, episode string, remaining int64, scheduled bool, schedule *verificationScheduleCursor) (string, int64, error) {
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
@@ -243,6 +255,9 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 		}
 	}
 	status, n, e := observeOwnedVerification(ctx, r, v, remaining)
+	if schedule != nil {
+		schedule.observed(n)
+	}
 	if e != nil {
 		return "", n, e
 	}
@@ -252,6 +267,9 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 		}
 		if scheduled {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=? WHERE singleton=1`, episode))
+		}
+		if schedule != nil {
+			return advanceScheduledVerificationCursor(ctx, tx, *schedule)
 		}
 		return nil
 	})
@@ -370,150 +388,6 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 // One bounded native pass, after acquisition and only while the existing
 // scheduler is idle. Persist the start before reading any media; restart
 // cannot reset its interval or byte budget. No writes when disabled or empty.
-func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.Duration, now time.Time, capBytes int64, yield func() bool) (result error) {
-	if interval == 0 {
-		return nil
-	}
-	if interval < 24*time.Hour || capBytes <= 0 || capBytes > verificationPassBytes {
-		return errSettings
-	}
-	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
-	defer cancel()
-	var cursor string
-	var started sql.NullInt64
-	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT verification_started,verification_cursor FROM archive WHERE singleton=1`).Scan(&started, &cursor)
-	})
-	if e != nil {
-		return e
-	}
-	if started.Valid && started.Int64 > catalogueDeadline(now) {
-		if yield() {
-			return nil
-		}
-		// This field is the schedule anchor, not an observation timestamp.
-		// Rebase once on clock rollback and retain the cursor and outcome.
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, catalogueDeadline(now), started, cursor))
-		})
-	}
-	if started.Valid && now.Before(time.UnixMilli(started.Int64).Add(interval)) {
-		return nil
-	}
-	if yield() {
-		return nil
-	}
-	rows, e := verificationRows(ctx, r.catalogue, "", cursor)
-	if e != nil {
-		return e
-	}
-	if len(rows) == 0 && cursor != "" {
-		rows, e = verificationRows(ctx, r.catalogue, "", "")
-		if e != nil {
-			return e
-		}
-	}
-	companions, e := companionVerificationRows(ctx, r.catalogue, "", "", now.Add(-interval))
-	if e != nil {
-		return e
-	}
-	if len(rows) == 0 && len(companions) == 0 {
-		return nil
-	}
-	companionFirst := len(rows) == 0
-	if len(rows) > 0 && len(companions) > 0 {
-		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT coalesce((SELECT companion_first FROM companion_verification_schedule WHERE singleton=1),0)`).Scan(&companionFirst)
-		}); e != nil {
-			return e
-		}
-	}
-	// Compare the previously read state to guard against accidental concurrent
-	// admission even though there is one scheduler under the root writer lock.
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, catalogueDeadline(now), started, cursor)); e != nil {
-			return e
-		}
-		if len(rows) > 0 && len(companions) > 0 {
-			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verification_schedule VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET companion_first=excluded.companion_first`, !companionFirst))
-		}
-		return nil
-	})
-	if e != nil {
-		return e
-	}
-	advanced := false
-	// Only an actual admitted pass can affect the persistent outcome.
-	defer func() {
-		if errors.Is(result, context.Canceled) || errors.Is(result, errWriterBusy) {
-			return
-		}
-		// Queue arrival can interrupt further work but cannot erase an
-		// already attempted failure. Preserve the existing conservative
-		// positive-progress requirement for clearing a previous failure.
-		queued := yield()
-		if result == nil && (queued || !advanced) {
-			return
-		}
-		statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		e := r.catalogue.write(statusCtx, func(tx *sql.Tx) error {
-			_, e := tx.ExecContext(statusCtx, `UPDATE archive SET verification_failed=? WHERE singleton=1 AND verification_started=? AND verification_failed!=?`, result != nil, catalogueDeadline(now), result != nil)
-			return e
-		})
-		result = errors.Join(result, e)
-	}()
-	remaining := capBytes
-	rowBudget := maxVerificationRows
-	if companionFirst && len(companions) > 0 {
-		observed, _, n, _, e := verifyCompanionPass(ctx, r, companions, remaining, yield)
-		if e != nil {
-			return e
-		}
-		remaining -= n
-		rowBudget -= observed
-		advanced = observed > 0
-	}
-	for _, row := range rows[:min(len(rows), rowBudget)] {
-		if yield() {
-			return nil
-		}
-		_, n, e := verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, remaining, true)
-		remaining -= n
-		if errors.Is(e, errVerificationDeferred) {
-			// A supported file larger than the normal production budget
-			// gets an isolated pass, with the same stable read and cursor
-			// commit. A partially consumed pass leaves it for next time.
-			if remaining == capBytes && capBytes == verificationPassBytes && !yield() {
-				_, _, e = verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, maxEpisodeBytes, true)
-				advanced = advanced || e == nil
-				return e
-			}
-			// A smaller explicitly supplied cap must still be respected.
-			if remaining == capBytes && capBytes < verificationPassBytes {
-				return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=? WHERE singleton=1`, row.episode))
-				})
-			}
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-		advanced = true
-		rowBudget--
-		if remaining == 0 {
-			return nil
-		}
-	}
-	if !companionFirst && len(companions) > 0 && rowBudget > 0 && remaining > 0 {
-		observed, _, _, _, e := verifyCompanionPass(ctx, r, companions[:min(len(companions), rowBudget)], remaining, yield)
-		advanced = advanced || observed > 0
-		return e
-	}
-	return nil
-}
-
 func observeOwnedVerification(ctx context.Context, r *archiveRoots, v verificationTarget, remaining int64) (string, int64, error) {
 	if v.protected {
 		d, e := protectedDirectory(ctx, r, v.podcast, false)

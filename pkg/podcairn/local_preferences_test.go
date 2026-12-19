@@ -9,7 +9,7 @@ import (
 func TestLocalPreferenceDefinition(t *testing.T) {
 	defaults := defaultLocalPreferences()
 	values := defaults.values()
-	if len(values) != 28 {
+	if len(values) != 32 {
 		t.Fatalf("got %d distinct preference names", len(values))
 	}
 	fallback, effective, err := resolveLocalPreferences(values, nil)
@@ -24,8 +24,9 @@ func TestLocalPreferenceDefinition(t *testing.T) {
 		})
 	}
 	for _, input := range []preferenceValues{
-		{"UNKNOWN": "1"}, {"POLL_INTERVAL": "59s"}, {"VERIFY_INTERVAL": "23h"},
-		{"DIRECTORY_APPLE": "yes"}, {"LOG_FORMAT": "raw"}, {"DISK_RESERVE_BYTES": "2147483647"},
+		{"UNKNOWN": "1"}, {"POLL_INTERVAL": "59s"}, {"VERIFY_INTERVAL": "30m"}, {"VERIFY_INTERVAL": "8761h"},
+		{"VERIFY_BYTES": "67108863"}, {"VERIFY_BYTES": "68719476737"}, {"VERIFY_OBJECTS": "0"}, {"VERIFY_OBJECTS": "4097"}, {"VERIFY_DURATION": "30s"}, {"VERIFY_DURATION": "31m"},
+		{"DIRECTORY_APPLE": "yes"}, {"VERIFY_RSS_HINTS": "yes"}, {"LOG_FORMAT": "raw"}, {"DISK_RESERVE_BYTES": "2147483647"},
 		{"DISK_RESERVE_PERCENT": "100"}, {"DISK_RESERVE_BYTES": "9223372036854775808"},
 		{"FEED_MAX_BYTES": "134217729"}, {"FEED_MAX_WORKERS": "0"}, {"RSS_MAX_STREAMS": "-1"},
 	} {

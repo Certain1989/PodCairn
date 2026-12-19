@@ -109,6 +109,7 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	var mdats []mp4Span
 	var brand string
 	moov := false
+	seenFTYP := false
 	var metadataBytes int64
 	for pos := int64(0); pos < size; {
 		if ctx.Err() != nil {
@@ -142,8 +143,13 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			return "", errMediaHeld
 		}
 		start, end := pos+header, pos+int64(n)
-		if pos == 0 && kind != "ftyp" {
-			return "", errMediaHeld
+		if !seenFTYP && kind != "ftyp" {
+			// Permit one explicit, bounded zero-filled free box before ftyp.
+			// It is safe because it contributes no sample data or metadata and
+			// all later absolute sample offsets remain based on the original file.
+			if pos != 0 || kind != "free" {
+				return "", errMediaHeld
+			}
 		}
 		if kind == "mdat" {
 			if end == start {
@@ -161,9 +167,10 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			}
 			switch kind {
 			case "ftyp":
-				if brand != "" || len(data) < 12 || len(data)%4 != 0 || len(data) > 256 {
+				if seenFTYP || len(data) < 12 || len(data)%4 != 0 || len(data) > 256 {
 					return "", errMediaHeld
 				}
+				seenFTYP = true
 				brand = string(data[:4])
 				p.quicktime = brand == "qt  "
 				for i := 0; i < len(data); i += 4 {

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Optional private archive RSS](#optional-private-archive-rss)
 
@@ -54,7 +54,7 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 29 retains verifier-only grants and private labels in both
+Canonical schema 30 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may
@@ -154,6 +154,31 @@ tight loop.
 External archive writers are
 unsupported. Filesystem-change observations supplement digest verification;
 they do not replace fresh verification or make external modifications safe.
+
+### Optional integrity hints
+
+`VERIFY_RSS_HINTS` is off by default. When deliberately enabled together with
+scheduled verification and an enabled, reviewed notification receiver, a
+currently authorized RSS request may place a bounded in-memory hint after a
+definite missing-file, size-mismatch or digest-mismatch observation. The request keeps its
+existing response and does not change catalogue or notification state. The
+native verification coordinator rechecks the current target before recording
+integrity evidence; stale hints are discarded. Receiver eligibility is checked
+against the current configuration at admission and dispatch. A receiver
+revision change invalidates earlier queued hints; disabling and re-enabling
+notifications does not revive them. Queue overflow is dropped, and
+periodic verification remains the backstop. Hints use at most one quarter of
+an interval's configured byte, object and time allowance (rounded down), and
+only the remaining shared budget. After an ordinary pass completes, unused
+capacity in that interval may still admit a hint; completion, cancellation,
+clock rollback and restart do not replenish it. A restarted coordinator waits
+for a fresh ordinary interval before admitting hints. Attempts reserve their
+bounded read capacity before reading; interrupted or uncertain accounting
+retains a conservative charge, not a successful observation. Hints contain archive-bound object
+identity, expected baseline evidence and a receiver configuration revision,
+never request, grant, path or
+upstream locator data. Notification timing depends on coordinator availability
+and normal notification delivery; this is not an immediate alert guarantee.
 Read-only streaming supports GET, HEAD and one byte range,
 with 16 concurrent stream slots by default and a 10-second write-idle deadline.
 Feed requests cannot occupy all request slots reserved for resource access.

@@ -11,15 +11,18 @@ import (
 // configuration. Archive-scoped policies and bootstrap credentials are not
 // preferences. A preference is absent until explicitly saved or overridden.
 type localPreferences struct {
-	poll, verify   time.Duration
-	logFormat      string
-	directoryApple bool
-	reserve        diskReservePolicy
-	budgets        resourceBudgets
+	poll, verify, verifyDuration time.Duration
+	verifyBytes                  int64
+	verifyObjects                int
+	logFormat                    string
+	verifyRSSHints               bool
+	directoryApple               bool
+	reserve                      diskReservePolicy
+	budgets                      resourceBudgets
 }
 
 func defaultLocalPreferences() localPreferences {
-	return localPreferences{poll: time.Hour, logFormat: "text", reserve: defaultDiskReserve(), budgets: defaultResourceBudgets()}
+	return localPreferences{poll: time.Hour, verifyBytes: verificationPassBytes, verifyObjects: verificationPassObjects, verifyDuration: verificationPassDuration, logFormat: "text", reserve: defaultDiskReserve(), budgets: defaultResourceBudgets()}
 }
 
 // Only the bounded set of known names may occur in this transient input or
@@ -40,7 +43,11 @@ type preferenceField struct {
 func (p *localPreferences) fields() []preferenceField {
 	fields := []preferenceField{
 		{name: "POLL_INTERVAL", duration: &p.poll, minimum: int64(time.Minute), maximum: math.MaxInt64},
-		{name: "VERIFY_INTERVAL", duration: &p.verify, minimum: int64(24 * time.Hour), maximum: math.MaxInt64, allowOff: true},
+		{name: "VERIFY_INTERVAL", duration: &p.verify, minimum: int64(time.Hour), maximum: int64(365 * 24 * time.Hour), allowOff: true},
+		{name: "VERIFY_BYTES", wide: &p.verifyBytes, minimum: 64 << 20, maximum: 64 << 30},
+		{name: "VERIFY_OBJECTS", budget: &p.verifyObjects, minimum: 1, maximum: 4096},
+		{name: "VERIFY_DURATION", duration: &p.verifyDuration, minimum: int64(time.Minute), maximum: int64(30 * time.Minute)},
+		{name: "VERIFY_RSS_HINTS", boolean: &p.verifyRSSHints},
 		{name: "LOG_FORMAT", text: &p.logFormat},
 		{name: "DIRECTORY_APPLE", boolean: &p.directoryApple},
 		{name: "DISK_RESERVE_BYTES", wide: &p.reserve.absolute, minimum: maxEpisodeBytes, maximum: math.MaxInt64},

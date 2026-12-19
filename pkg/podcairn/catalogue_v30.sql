@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v29).
+-- Canonical fresh catalogue schema (v30).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -10,7 +10,7 @@ CREATE TABLE archive (
     verification_failed INTEGER NOT NULL DEFAULT 0 CHECK(verification_failed IN (0,1)),
     verification_started INTEGER CHECK(verification_started BETWEEN 0 AND 253402300799999),
     verification_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cursor='' OR (length(verification_cursor)=32 AND verification_cursor NOT GLOB '*[^0-9a-f]*'))
-) STRICT;
+, verification_pass_complete INTEGER NOT NULL DEFAULT 0 CHECK(verification_pass_complete IN (0,1)), verification_bytes INTEGER NOT NULL DEFAULT 0 CHECK(verification_bytes>=0), verification_objects INTEGER NOT NULL DEFAULT 0 CHECK(verification_objects>=0), verification_class INTEGER NOT NULL DEFAULT 0 CHECK(verification_class BETWEEN 0 AND 2), verification_wrapped INTEGER NOT NULL DEFAULT 0 CHECK(verification_wrapped BETWEEN 0 AND 7), verification_cover_podcast_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cover_podcast_cursor='' OR (length(verification_cover_podcast_cursor)=32 AND verification_cover_podcast_cursor NOT GLOB '*[^0-9a-f]*')), verification_cover_claim_cursor TEXT NOT NULL DEFAULT '' CHECK(length(CAST(verification_cover_claim_cursor AS BLOB))<=512), verification_companion_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_companion_cursor='' OR (length(verification_companion_cursor)=64 AND verification_companion_cursor NOT GLOB '*[^0-9a-f]*'))) STRICT;
 
 CREATE TRIGGER immutable_archive_permissions BEFORE UPDATE OF permission_profile,owner_uid,owner_gid ON archive
 WHEN OLD.permission_profile!=NEW.permission_profile OR OLD.owner_uid!=NEW.owner_uid OR OLD.owner_gid!=NEW.owner_gid
@@ -678,11 +678,6 @@ CREATE TABLE repair_alternate_sources (
  locator TEXT NOT NULL, source_generation INTEGER NOT NULL CHECK(source_generation>=0)
 ) STRICT;
 
-CREATE TABLE companion_verification_schedule (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1),
- companion_first INTEGER NOT NULL CHECK(companion_first IN (0,1))
-) STRICT;
-
 CREATE TABLE companion_overflow (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT NOT NULL,
@@ -1032,7 +1027,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=29;
+PRAGMA user_version=30;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
@@ -1043,6 +1038,16 @@ CREATE INDEX companion_operational_unretained ON companion_assets(asset_id) WHER
 CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WHERE status!='verified';
 CREATE INDEX companion_file_operational_fault ON companion_file_observations(asset_id) WHERE status!='verified';
 CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
+CREATE INDEX rss_grants_restore_review ON rss_grants(grant_id) WHERE restore_pending=1;
+CREATE INDEX intents_restore_review ON intents(txn_id) WHERE held_reason='restored-identity-unverified';
+CREATE INDEX deletion_intents_restore_review ON deletion_intents(podcast_id) WHERE held_reason='restored-identity-unverified';
+CREATE INDEX artwork_intents_restore_review ON artwork_intents(podcast_id) WHERE restored=1;
+CREATE INDEX protected_promotions_restore_review ON protected_promotions(episode_id) WHERE restored=1;
+CREATE INDEX companion_file_intents_restore_review ON companion_file_intents(podcast_id) WHERE restored=1;
+CREATE INDEX companion_file_repairs_restore_review ON companion_file_repairs(txn_id) WHERE restored=1;
+CREATE INDEX episode_observation_age ON episodes(checked_at) WHERE phase='archived' AND checked_at IS NOT NULL;
+CREATE INDEX artwork_observation_age ON artwork_evidence(checked_at) WHERE checked_at IS NOT NULL;
+CREATE INDEX companion_file_observation_age ON companion_file_observations(checked_at);
 CREATE INDEX episode_operational_checked ON episodes(checked_at) WHERE phase='archived' AND verification_status='verified';
 CREATE INDEX podcast_operational_restricted ON podcasts(podcast_id) WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1;
 

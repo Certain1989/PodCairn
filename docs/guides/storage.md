@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -109,6 +109,7 @@ reconstruction of an older tagging algorithm.
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF, RF64/BW64 PCM, IEEE float, MPEG Layer III, G.711, GSM WAV49, 64 kbit/s G.722 and IMA/MS ADPCM; Wave64 PCM and float |
 | Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
+| RIFX | PCM8 only, with exact bounded `fmt ` followed by `data` chunks and complete declared extents; ancillary chunks and other sample encodings remain unqualified |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AC-3 / E-AC-3 | Protected retention only: raw AC-3 and independent-substream E-AC-3 with complete frame extents and CRCs; ordinary self-contained AC-3 in MP4 and Matroska with consistent codec configuration and sample/frame structure |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
@@ -144,6 +145,12 @@ codec configuration, publisher metadata, embedded artwork, disclosure, and
 inspection limits where the failure is established at that boundary. Some
 malformed or unsupported structures still share the general qualification hold;
 none of those diagnostics include source metadata values. Structural inspection and actual decoding establish different properties.
+Audio-only MP4 recognition also permits one leading 16-byte `free` box only
+when its payload is all zero; the complete existing top-level and sample-map
+checks still apply. Other leading free-box layouts remain unqualified. RIFX
+support is limited to the exact PCM8 layout in the table; it is not a general
+RIFF/RIFX compatibility promise.
+
 The separately invoked, confined FFmpeg CLI checks the completed local audio
 bytes before ordinary acquisition, upstream repair or protected-original
 promotion. It discards decoded samples and never creates a derivative.

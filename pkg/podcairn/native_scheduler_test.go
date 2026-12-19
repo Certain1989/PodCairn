@@ -467,3 +467,82 @@ func TestNativeLargeDeletionKeepsPolling(t *testing.T) {
 	}
 	t.Logf("removed all %d owned files while servicing %d unrelated feed requests in %s", count, polls.Load(), time.Since(start))
 }
+
+func TestNativeScheduledVerificationProgressDuringOverduePolls(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, _ := rssScaleArchive(t, 1, 0)
+	feed := []byte(`<rss version="2.0"><channel><title>Synthetic archive</title></channel></rss>`)
+	seed := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, feed, "application/rss+xml"), nil
+	})
+	for i := range 6 {
+		_, e := createCatalogueSubscription(ctx, r, seed, fmt.Sprintf("https://media.invalid/feed-%d", i))
+		catMust(t, e)
+	}
+	entered, permit := make(chan struct{}), make(chan struct{})
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(req.URL.Path, "/feed") {
+			return syntheticResponse(req, nil, "application/octet-stream"), nil
+		}
+		select {
+		case entered <- struct{}{}:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		select {
+		case <-permit:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		return syntheticResponse(req, feed, "application/rss+xml"), nil
+	})
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	s.verifyInterval = time.Hour
+	done := make(chan struct{})
+	go func() { defer close(done); s.runNative(10*time.Millisecond, 10*time.Millisecond) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("coordinator failed to stop")
+		}
+	}()
+	waitFeed := func() {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("poll stalled")
+		}
+	}
+	waitFeed()
+	for i := 0; i < 4; i++ {
+		time.Sleep(30 * time.Millisecond)
+		select {
+		case permit <- struct{}{}:
+		case <-time.After(10 * time.Second):
+			t.Fatal("poll did not release")
+		}
+		waitFeed()
+	}
+	// The next poll remains blocked. Scheduled verification must already
+	// have been admitted between actual poll turns, not after queue idle.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n int
+		e := r.catalogue.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE checked_at IS NOT NULL`).Scan(&n)
+		})
+		if e == nil && n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("continuous due polls starved scheduled verification", e)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

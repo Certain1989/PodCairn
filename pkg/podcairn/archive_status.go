@@ -15,7 +15,7 @@ type archiveStatus struct {
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Bytes                                                                                                                                 int64
-	LastVerification                                                                                                                      time.Time
+	LastVerification, OldestKnownObservation                                                                                              time.Time
 	Health, CoverStatus                                                                                                                   string
 }
 
@@ -90,8 +90,8 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e = rows.Close(); e != nil {
 		return a, e
 	}
-	var last sql.NullInt64
-	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
+	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
 	if e != nil {
 		return a, e
 	}
@@ -147,7 +147,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	// exclude inline verifications for file assets, and file observations
 	// require a file row. Both observation tables have an asset_id primary
 	// key. Join by that key instead of materializing the archive-wide union.
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(status!='verified'),0),coalesce(sum(status IS NULL),0),coalesce(sum(status='verified' AND (checked_at<? OR checked_at>?)),0),coalesce(sum(status='verified' AND checked_at>=? AND checked_at<=?),0) FROM (SELECT coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained')`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(status!='verified'),0),coalesce(sum(status IS NULL),0),coalesce(sum(status='verified' AND (checked_at<? OR checked_at>?)),0),coalesce(sum(status='verified' AND checked_at>=? AND checked_at<=?),0),min(CASE WHEN checked_at<=? THEN checked_at END) FROM (SELECT coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained')`, cutoff, until, cutoff, until, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified, &companionOldest); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += a.CompanionDamaged
@@ -171,8 +171,16 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
  WHEN checked_at IS NULL THEN 'unchecked'
  WHEN checked_at>? THEN 'future'
  WHEN checked_at<? THEN 'stale'
- ELSE 'verified' END FROM artwork_evidence WHERE podcast_id=?),'')`, until, cutoff, id).Scan(&a.CoverStatus); e != nil {
+ ELSE 'verified' END FROM artwork_evidence WHERE podcast_id=?3),''),(SELECT min(checked_at) FROM artwork_evidence WHERE podcast_id=?3 AND checked_at<=?1)`, until, cutoff, id).Scan(&a.CoverStatus, &coverOldest); e != nil {
 		return a, e
+	}
+	for _, v := range []sql.NullInt64{audioOldest, companionOldest, coverOldest} {
+		if v.Valid {
+			at := catalogueTime(v)
+			if a.OldestKnownObservation.IsZero() || at.Before(a.OldestKnownObservation) {
+				a.OldestKnownObservation = at
+			}
+		}
 	}
 	coverUnchecked := a.CoverStatus == "unchecked"
 	coverStale := a.CoverStatus == "stale" || a.CoverStatus == "future"

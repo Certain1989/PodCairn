@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -162,6 +163,41 @@ func TestRestoreProfileRemap(t *testing.T) {
 			catMust(t, exportLogical(ctx, r.catalogue, &after))
 			if !bytes.Equal(before.Bytes(), after.Bytes()) {
 				t.Fatal("source archive changed")
+			}
+		})
+	}
+}
+
+func TestRestoreRemapPreservesVerificationProgress(t *testing.T) {
+	ctx := t.Context()
+	r, config, media := syntheticArchiveWithProfile(t, "shared")
+	cfg := remapConfig(config, media, "shared")
+	coverClaim, companionCursor := "synthetic-cover-claim", strings.Repeat("a", 64)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE archive SET verification_started=1767225600000,verification_cursor=?,verification_failed=1,verification_pass_complete=0,verification_bytes=12345,verification_objects=7,verification_class=2,verification_wrapped=3,verification_cover_podcast_cursor=?,verification_cover_claim_cursor=?,verification_companion_cursor=? WHERE singleton=1`, testEpisodeID, testPodcastID, coverClaim, companionCursor)
+		return err
+	}))
+	cAtID := r.id
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		t.Run(fmt.Sprintf("logical=%t", logical), func(t *testing.T) {
+			target := emptyRestoreTargets(t, remapConfig("", "", "private"))
+			catMust(t, restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
+			restored, err := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+			catMust(t, err)
+			defer restored.Close()
+			var id string
+			var started sql.NullInt64
+			var audio, podcast, claim, companion string
+			var failed, complete, class, wrapped int
+			var bytes, objects int64
+			catMust(t, restored.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT archive_id,verification_started,verification_cursor,verification_failed,verification_pass_complete,verification_bytes,verification_objects,verification_class,verification_wrapped,verification_cover_podcast_cursor,verification_cover_claim_cursor,verification_companion_cursor FROM archive WHERE singleton=1`).Scan(&id, &started, &audio, &failed, &complete, &bytes, &objects, &class, &wrapped, &podcast, &claim, &companion)
+			}))
+			if id != cAtID || !started.Valid || started.Int64 != 1767225600000 || audio != testEpisodeID || failed != 1 || complete != 0 || bytes != 12345 || objects != 7 || class != 2 || wrapped != 3 || podcast != testPodcastID || claim != coverClaim || companion != companionCursor {
+				t.Fatalf("remapped verification progress changed: %q %v %q %d/%d/%d/%d/%d/%d %q/%q/%q", id, started, audio, failed, complete, bytes, objects, class, wrapped, podcast, claim, companion)
 			}
 		})
 	}

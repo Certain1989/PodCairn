@@ -158,16 +158,17 @@ func (r *restoreRemap) bindDestination(ctx context.Context, roots *archiveRoots)
 		if e != nil || p != r.source {
 			return errUnsafePath
 		}
-		var id, state, cursor string
+		var id, state, cursor, coverPodcast, coverClaim, companion string
 		var started sql.NullInt64
 		var verificationFailed bool
-		if e = tx.QueryRowContext(ctx, `SELECT archive_id,state,verification_started,verification_cursor,verification_failed FROM archive WHERE singleton=1`).Scan(&id, &state, &started, &cursor, &verificationFailed); e != nil || id != roots.id || state != "active" {
+		var passComplete, bytes, objects, class, wrapped int64
+		if e = tx.QueryRowContext(ctx, `SELECT archive_id,state,verification_started,verification_cursor,verification_failed,verification_pass_complete,verification_bytes,verification_objects,verification_class,verification_wrapped,verification_cover_podcast_cursor,verification_cover_claim_cursor,verification_companion_cursor FROM archive WHERE singleton=1`).Scan(&id, &state, &started, &cursor, &verificationFailed, &passComplete, &bytes, &objects, &class, &wrapped, &coverPodcast, &coverClaim, &companion); e != nil || id != roots.id || state != "active" {
 			return errCatalogue
 		}
 		if _, e = tx.ExecContext(ctx, `DELETE FROM archive WHERE singleton=1`); e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid,verification_started,verification_cursor,verification_failed) VALUES(1,?,?,?,?,?,?,?,?)`, id, state, r.target.profile, r.target.uid, r.target.gid, started, cursor, verificationFailed)
+		_, e = tx.ExecContext(ctx, `INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid,verification_started,verification_cursor,verification_failed,verification_pass_complete,verification_bytes,verification_objects,verification_class,verification_wrapped,verification_cover_podcast_cursor,verification_cover_claim_cursor,verification_companion_cursor) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, state, r.target.profile, r.target.uid, r.target.gid, started, cursor, verificationFailed, passComplete, bytes, objects, class, wrapped, coverPodcast, coverClaim, companion)
 		return e
 	}, func(ctx context.Context, q catalogueQuery) error {
 		p, e := readArchivePermissions(ctx, q)

@@ -1,11 +1,14 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -223,6 +226,26 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 	ip := netip.MustParseAddr("10.0.0.1")
 	check := func(rr *archiveRoots) {
 		t.Helper()
+		var sealBefore, sealAfter bytes.Buffer
+		catMust(t, exportLogical(ctx, rr.catalogue, &sealBefore))
+		if _, e := os.Stat(filepath.Join(anchorDir(rr.config), restoreMarker)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatalf("successful restore retained pending marker: %v", e)
+		}
+		app := &App{Roots: rr, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+		view, e := readProblemOverview(ctx, app, "", "")
+		catMust(t, e)
+		if !view.RestoreReview.Pending || view.RestoreReview.Uncertain {
+			t.Fatalf("canonical restored review missing from Problems: %+v", view)
+		}
+		response := httptest.NewRecorder()
+		app.render(response, httptest.NewRequest(http.MethodGet, "/problems", nil), "problems.html", view)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Review archive state before resuming") {
+			t.Fatalf("restored checklist not rendered: %d %s", response.Code, response.Body.String())
+		}
+		catMust(t, exportLogical(ctx, rr.catalogue, &sealAfter))
+		if !bytes.Equal(sealBefore.Bytes(), sealAfter.Bytes()) {
+			t.Fatal("Problems projection changed restored catalogue seal")
+		}
 		q, e := loadTrustedNetworkPolicy(ctx, rr.catalogue)
 		catMust(t, e)
 		if !q.ReviewRequired || !slices.Equal(p.Rules, q.Rules) || q.allows("media.example", "443", ip) || !q.allows("media.example", "443", netip.MustParseAddr("8.8.8.8")) {
