@@ -55,7 +55,7 @@ def recent(stamp):
     return then
 
 
-def validate(item, arch, revision, index, archive, binary, *, runtime_only=False):
+def validate(item, arch, revision, index, archive, binary):
     require(type(item) is dict and set(item) == FIELDS, "unexpected scan evidence fields")
     require(item["architecture"] == arch and item["revision"] == revision
             and item["index"] == index and item["archive_sha256"] == archive
@@ -78,7 +78,7 @@ def validate(item, arch, revision, index, archive, binary, *, runtime_only=False
     require(timestamp(item["go_db_modified"]) <= retrieved <= go_completed <= completed,
             "inconsistent Go database and scan timestamps")
     require(go_completed - retrieved <= dt.timedelta(hours=6), "Go scan used an old retrieval")
-    trivy_evidence.validate(item["trivy"], completed, dt.datetime.now(dt.timezone.utc), runtime_only=runtime_only)
+    trivy_evidence.validate(item["trivy"], completed, dt.datetime.now(dt.timezone.utc))
     require(all(re.fullmatch(r"[a-f0-9]{64}", item[key]) for key in ("candidate_builder", "native_builder"))
             and re.fullmatch(r"sha256:[a-f0-9]{64}", item["builder_config"]), "invalid builder provenance")
     require(item["native_builder"] == item["candidate_builder"], "scanned builder differs from build inputs")
@@ -117,8 +117,7 @@ def record(args):
     require(arch in ARCHES and re.fullmatch(r"[0-9a-f]{40}", revision)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", index)
             and re.fullmatch(r"[0-9a-f]{64}", archive), "invalid scan identity")
-    fixed = "builder_report_sha256" not in item["trivy"]
-    validate(item, arch, revision, index, archive, item["binary_sha256"], runtime_only=fixed)
+    validate(item, arch, revision, index, archive, item["binary_sha256"])
     Path(output).write_text(json.dumps(item, sort_keys=True) + "\n")
 
 
@@ -127,8 +126,7 @@ def check(args):
     hashes = binaries(Path(inspection))
     items = [load(Path(directory) / (arch + ".json")) for arch in ARCHES]
     for arch, item in zip(ARCHES, items, strict=True):
-        fixed = any(line.startswith(f"{arch} build-root ") for line in Path(inspection).read_text().splitlines())
-        validate(item, arch, revision, index, archive, hashes[arch], runtime_only=fixed)
+        validate(item, arch, revision, index, archive, hashes[arch])
     require(all(items[0][key] == items[1][key] for key in ("run_id", "run_attempt")),
             "scan receipts are from different runs or attempts")
     print("Exact binary scan receipts current; run", items[0]["run_id"], "attempt", items[0]["run_attempt"])

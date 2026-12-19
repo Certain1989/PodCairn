@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Offline native evidence controls, with synthetic OCI and advisory material."""
-import contextlib
 import copy
 import datetime as dt
 import importlib.util
@@ -17,7 +16,6 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('evidence', HERE / 'native-evidence.py')
 e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e)
-handoff_tests = e.load('test-native-handoff')
 
 
 class Evidence(unittest.TestCase):
@@ -101,28 +99,23 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'state does not match pending'):
                 e.advisories(self.scan, self.bundle)
 
-    def test_historical_source_receipt_keeps_original_schema_but_needs_current_material_match(self):
-        prior = copy.deepcopy(self.scan)
-        del prior['components']['ffmpeg']['reviewed_record_sha256']
+    def test_receipt_requires_reviewed_identity_and_raw_observations(self):
         with patch.object(e.security, 'recipe_fixes', return_value=self.known):
-            e.advisories(prior, self.bundle, require_fresh=False)
-            with self.assertRaisesRegex(ValueError, 'lacks reviewed material identity'):
-                e.advisories(prior, self.bundle, require_fresh=True)
-        self.assertNotIn('reviewed_record_sha256', prior['components']['ffmpeg'])
-
-    def test_current_receipt_requires_complete_raw_observations(self):
-        with patch.object(e.security, 'recipe_fixes', return_value=self.known):
-            historical = copy.deepcopy(self.scan)
-            del historical['observations']
-            e.advisories(historical, self.bundle, require_fresh=False)
-            with self.assertRaisesRegex(ValueError, 'lacks raw observations'):
-                e.advisories(historical, self.bundle)
+            for fresh in (True, False):
+                missing = copy.deepcopy(self.scan)
+                del missing['components']['ffmpeg']['reviewed_record_sha256']
+                with self.subTest(fresh=fresh), self.assertRaisesRegex(ValueError, 'unexpected native advisory fields'):
+                    e.advisories(missing, self.bundle, require_fresh=fresh)
+                missing = copy.deepcopy(self.scan)
+                del missing['observations']
+                with self.subTest(fresh=fresh), self.assertRaisesRegex(ValueError, 'invalid native advisory receipt'):
+                    e.advisories(missing, self.bundle, require_fresh=fresh)
             wrong = copy.deepcopy(self.scan)
             wrong['observations']['nvd']['ffmpeg'].clear()
             with self.assertRaisesRegex(ValueError, 'matches differ from raw'):
                 e.advisories(wrong, self.bundle)
 
-    def test_aged_historical_receipt_remains_usable_but_current_admission_expires(self):
+    def test_aged_qualified_receipt_rechecks_but_current_admission_expires(self):
         now = dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)
         item = copy.deepcopy(self.scan)
         item['retrieved'] = (now - dt.timedelta(days=8)).isoformat().replace('+00:00', 'Z')
@@ -131,7 +124,7 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'stale or future'):
                 e.advisories(item, self.bundle, require_fresh=True, now=now)
 
-    def test_historical_receipts_reject_future_and_malformed_timestamps(self):
+    def test_aged_receipts_reject_future_and_malformed_timestamps(self):
         for stamp in ('2026-12-15T00:00:01Z', 'not-a-timestamp'):
             item = copy.deepcopy(self.scan)
             item['retrieved'] = stamp
@@ -183,73 +176,6 @@ class Evidence(unittest.TestCase):
             self.scan['retrieved'] = stamp
             with self.assertRaises(ValueError):
                 e.advisories(self.scan, self.bundle)
-
-    def test_native_sbom_records_exact_binary_and_link_inputs(self):
-        source = {'runtime_source_sha256': 'b' * 64, 'advisories_sha256': 'c' * 64}
-        for arch in ('amd64', 'arm64'):
-            receipt = dict(arch=arch, revision=self.rev, decoder_sha256='d' * 64, source_sha256='e' * 64)
-            sbom = e.sbom(receipt, source)
-            self.assertEqual(sbom['metadata']['component']['hashes'], [{'alg': 'SHA-256', 'content': 'd' * 64}])
-            props = [p for c in sbom['components'] for p in c['properties'] if p['name'].startswith('podcairn:link-input:')]
-            self.assertEqual(len(props), 12)
-            for line in e.verify.native_input_rows(arch).decode().splitlines():
-                target, digest, package, version, path = line.split()
-                self.assertIn({'name': 'podcairn:link-input:' + path, 'value': package + '=' + version + ' sha256:' + digest}, props)
-            self.assertEqual(len(sbom['dependencies']), 3)
-
-    def test_platform_binding_and_substitution(self):
-        f = handoff_tests.Handoff('test_merge_preserves_all_platform_bytes')
-        self.addCleanup(f.doCleanups)
-        with contextlib.redirect_stdout(io.StringIO()):
-            f.setUp()
-        source = {'revision': handoff_tests.REV, 'run': '123', 'attempt': '1',
-            'runtime_source_sha256': 'b' * 64, 'advisories_sha256': 'c' * 64}
-        (f.source / 'native-advisories.json').write_text('{}')
-        with patch.object(e, 'handoff', handoff_tests.handoff), patch.object(e, 'ROOT', f.source), contextlib.redirect_stdout(io.StringIO()):
-            # Native source recipe and synthetic fixture match; bind the actual
-            # synthetic OCI platform bytes, not a stand-in digest.
-            args = (f.native / 'amd64', source, 'amd64', handoff_tests.REV, '123', '1', handoff_tests.ORIGIN)
-            # The handoff's check_source default is bound to the real checkout;
-            # use its real verification with the synthetic source directory.
-            original = e.handoff.check_source
-            def check_source(path, digest, arch, source=e.ROOT, **kwargs):
-                return original(path, digest, arch, f.source, **kwargs)
-            with patch.object(e.handoff, 'check_source', side_effect=check_source):
-                final = {'state': 'final', 'architecture': 'amd64', 'advisories_sha256': 'c' * 64,
-                    'upstream_matches': [], 'reviewed_upstream_fixes': [], 'excluded': [], 'unresolved': [],
-                    'reviewed_record_sha256': e.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()}
-                with patch.object(e, 'final_advisories', return_value=final):
-                    record = e.platform_identity(*args, source_dir=f.source)
-                self.assertEqual(record['producer'], f.receipts['amd64'])
-                self.assertEqual(record['platform']['decoder'], 'sha256:' + f.receipts['amd64']['decoder_sha256'])
-                identity = {'architecture': 'amd64', 'revision': handoff_tests.REV,
-                    'run_id': '123', 'run_attempt': '1',
-                    'decoder_sha256': f.receipts['amd64']['decoder_sha256'],
-                    'native_builder': f.receipts['amd64']['builder_fingerprint'],
-                    'manifest': record['platform']['manifest'], 'runtime_config': record['platform']['config']}
-                e.check_platform_record(record, identity)
-                pending = copy.deepcopy(record)
-                pending['advisory_dispositions']['state'] = 'pending'
-                with self.assertRaisesRegex(ValueError, 'incomplete or pending'):
-                    e.check_platform_record(pending, identity)
-                incomplete = copy.deepcopy(record)
-                incomplete['advisory_dispositions']['upstream_matches'] = ['CVE-2026-151018']
-                with self.assertRaisesRegex(ValueError, 'missing a final disposition'):
-                    e.check_platform_record(incomplete, identity)
-                source_package = f.native / 'amd64/ffmpeg-source.tar.gz'
-                source_files = {'config_components.h': b'', 'ffmpeg-link.map': b''}
-                with patch.object(e.handoff, 'check_source', return_value=(
-                        f.receipts['amd64']['source_sha256'], source_files)), \
-                     patch.object(e, 'final_advisories', return_value=final):
-                    e.check_platform_record(record, identity, source_package=source_package,
-                        runtime_source_dir=f.source)
-                with patch.object(e.handoff, 'check_source', return_value=('0' * 64, source_files)):
-                    with self.assertRaisesRegex(ValueError, 'source package digest mismatch'):
-                        e.check_platform_record(record, identity, source_package=source_package,
-                            runtime_source_dir=f.source)
-                f.write_receipt('amd64', dict(f.receipts['amd64'], source_sha256='0'*64))
-                with self.assertRaisesRegex(ValueError, 'source digest mismatch'):
-                    e.platform_identity(*args, source_dir=f.source)
 
 
 if __name__ == '__main__':

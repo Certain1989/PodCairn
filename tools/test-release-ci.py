@@ -515,7 +515,7 @@ if tool == 'python3':
             for name in ('native-runtime-source.tar','native-advisories.json','native-source-record.json'):
                 (d/'sources/runtime'/name).write_text('synthetic source')
             for arch in ('amd64','arm64'):
-                for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+                for kind in ('runtime.cdx','native.cdx','native-evidence','sbom-binding'):
                     (d/'sboms'/f'{arch}-{kind}.json').write_text('{}')
         elif scenario == 'changed-ref': sys.exit(1)
     elif args[1] == 'tools/inspect-oci.py':
@@ -564,7 +564,7 @@ elif tool == 'gh':
     assert any(x.endswith('native-source-binding.json') for x in args)
     assert any(x.endswith('native-runtime-source.tar') for x in args)
     for arch in ('amd64','arm64'):
-        for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+        for kind in ('runtime.cdx','native.cdx','native-evidence','sbom-binding'):
             assert any(x.endswith(f'{arch}-{kind}.json') for x in args)
     (root/'draft').touch()
 else: raise AssertionError(tool)

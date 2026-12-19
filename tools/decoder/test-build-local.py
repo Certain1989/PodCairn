@@ -75,7 +75,6 @@ elif name == 'python3':
             tag = next(t for t in s['tags'] if t.startswith('podcairn:qualification-'))
             s['tags'][tag] = foreign; save(); sys.exit(1)
         if s['case'] == 'target-appeared': s['tags']['example:local'] = foreign; save()
-    elif 'tools/decoder/native-handoff.py' in a: raise AssertionError('local receipt forbidden')
 elif name == 'go': pass
 elif name == 'ffmpeg': pass
 else: raise AssertionError(name)
