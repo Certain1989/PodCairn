@@ -435,31 +435,23 @@ def verify_prepared(work, revision, run, attempt, index, archive):
         evidence = {arch: json.loads((verified / f"{arch}-native-evidence.json").read_bytes())
                     for arch in ("amd64", "arm64")}
         with tempfile.TemporaryDirectory(prefix='podcairn-release-advisories-') as fresh:
-            tracker = None
-            if any(row.get('format') == 'fixed-native-v1' for row in evidence.values()):
-                require(all(row.get('format') == 'fixed-native-v1' for row in evidence.values()),
-                        'mixed native release evidence formats')
-                security = runpy.run_path(str(Path(__file__).with_name('debian-security.py')))
-                destination = Path(fresh)/'tracker'
-                security['fetch'](destination)
-                tracker = security['load_tracker'](destination)
-                refresh_build_runtime(work, revision, run, attempt)
+            security = runpy.run_path(str(Path(__file__).with_name('debian-security.py')))
+            destination = Path(fresh)/'tracker'
+            security['fetch'](destination)
+            tracker = security['load_tracker'](destination)
+            refresh_build_runtime(work, revision, run, attempt)
             for arch, native in evidence.items():
                 identity = sbom["identity"](work / "scans" / f"{arch}.json", work / "inspection.txt", arch)
                 require((identity["run_id"], identity["run_attempt"]) == (run, attempt), "receipt attempt changed")
-                if tracker is not None:
-                    check_fixed_source(work, native, arch, revision, run, attempt, current_tracker=tracker)
-                else:
-                    sbom["native"].check_platform_record(native, identity,
-                        source_package=work / "sources" / f"ffmpeg-{arch}-source.tar.gz",
-                        runtime_source_dir=work / "sources" / "runtime")
+                check_fixed_source(work, native, arch, revision, run, attempt, current_tracker=tracker)
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "verify-binding", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
     # Refresh the actual Go advisory data at every protected prepare/recheck;
     # changed relevant records demand a new canonical validation attempt.
     # Native source and final per-architecture dispositions were independently
     # checked above. Compare fresh authoritative records before publication.
-    sbom["native"].security.refresh(sbom["native"].read_json(work / "sources/runtime/native-advisories.json"))
+    native = runpy.run_path(str(Path(__file__).with_name("decoder") / "native-evidence.py"))
+    native["security"].refresh(native["read_json"](work / "sources/runtime/native-advisories.json"))
     subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "refresh-go", str(work / "scans"),
                     str(work / "inspection.txt"), revision, index, archive], check=True, timeout=360)
 
@@ -500,25 +492,13 @@ def main(args):
         require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
     subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
                     str(work / "inspection.txt"), str(work / "sboms")], check=True)
-    sources = work/'sources'
-    ffmpeg_inputs = work/'ffmpeg-inputs'
     stage_sources(work, artifacts, revision, run, attempt)
-    handoff = runpy.run_path(str(Path(__file__).with_name("decoder") / "native-handoff.py"))
+    exact_artifact(artifacts['artifacts'], revision, run, f'build-runtime-advisories-{revision}-{attempt}',
+                   1024*1024, work/'build-role.zip',
+                   {'build-runtime-advisories.json': (1024*1024, work/'build-runtime-advisories.json')})
     for arch in ("amd64", "arm64"):
         evidence = json.loads((work / "sboms" / f"{arch}-native-evidence.json").read_text())
-        if arch == 'amd64' and evidence.get('format') == 'fixed-native-v1':
-            name = 'build-runtime-advisories.json'
-            exact_artifact(artifacts['artifacts'], revision, run, f'build-runtime-advisories-{revision}-{attempt}',
-                           1024*1024, work/'build-role.zip', {name: (1024*1024, work/name)})
-        if evidence.get('format') == 'fixed-native-v1':
-            check_fixed_source(work, evidence, arch, revision, run, attempt, compare_ffmpeg_inputs=True)
-        else:
-            _, package_files = handoff["check_source"](sources / f"ffmpeg-{arch}-source.tar.gz",
-                                                        evidence["producer"]["decoder_sha256"], arch,
-                                                        include_contents=True)
-            for name in ("ffmpeg-9.1.tar.xz", "ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
-                require(package_files[name] == (ffmpeg_inputs / name).read_bytes(),
-                        "native build source differs from advisory-reviewed source artifact")
+        check_fixed_source(work, evidence, arch, revision, run, attempt, compare_ffmpeg_inputs=True)
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind", str(work),
                     revision, run, attempt, index, archive], check=True, timeout=120)
     verify_prepared(work, revision, run, attempt, index, archive)

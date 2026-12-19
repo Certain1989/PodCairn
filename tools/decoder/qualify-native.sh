@@ -11,17 +11,12 @@ cd "$root"
 command -v docker >/dev/null
 command -v python3 >/dev/null
 command -v ffmpeg >/dev/null
-[[ ( $# == 2 || $# == 3 ) && "$1" = /* && ! -e "$1" && "$2" = /* && -d "$2" && ! -L "$2" ]]
-output=$1
-source_input=$2
-local_target=${3:-}
-if [[ $# == 3 ]]; then
-    [[ "$local_target" =~ ^[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && "$local_target" != podcairn:candidate ]]
-    if docker image inspect "$local_target" >/dev/null 2>&1; then
-        echo 'local target already exists; refusing overwrite' >&2; exit 1
-    fi
-else
-    [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,19}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,8}$ ]]
+[[ $# == 2 && "$1" = /* && -d "$1" && ! -L "$1" ]]
+source_input=$1
+local_target=$2
+[[ "$local_target" =~ ^[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && "$local_target" != podcairn:candidate ]]
+if docker image inspect "$local_target" >/dev/null 2>&1; then
+    echo 'local target already exists; refusing overwrite' >&2; exit 1
 fi
 for name in ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc ffmpeg-devel.asc; do
     [[ -f "$source_input/$name" && ! -L "$source_input/$name" ]]
@@ -104,22 +99,9 @@ opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privi
 bash tools/decoder/qualify-decoder.sh "$expected" "$work/export"
 # Print only hashes and locked native identities, not raw linker-map paths.
 sha256sum "$work/export/podcairn-ffmpeg" | awk '{print "decoder-sha256=" $1}'
-# Local outputs never contain a hosted producer receipt, even when called
-# from a shell with Actions variables. Test by immutable image ID, not tag.
-if [[ -n "$local_target" ]]; then
-    if docker image inspect "$local_target" >/dev/null 2>&1; then
-        echo 'local target appeared during qualification; refusing overwrite' >&2; exit 1
-    fi
-    docker tag "$expected" "$local_target"
-    [[ "$(docker image inspect --format '{{.Id}}' "$local_target")" == "$expected" ]]
-    exit 0
+# Local outputs are never release candidates. Test by immutable image ID, not tag.
+if docker image inspect "$local_target" >/dev/null 2>&1; then
+    echo 'local target appeared during qualification; refusing overwrite' >&2; exit 1
 fi
-# Only after every qualification step succeeds, record the exact same image,
-# source and decoder. No registry publication occurs here.
-python3 -B tools/decoder/native-handoff.py record "$work/native" "$work/export" \
-    --arch "$arch" --index "$index" --fingerprint "${fingerprint#* }"
-mkdir "$output"
-mkdir "$output/native" "$output/test-decoder"
-cp "$work/native/"* "$output/native/"
-cp "$work/native/native.json" "$output/test-decoder/"
-install -m 0555 "$work/export/podcairn-ffmpeg" "$output/test-decoder/podcairn-ffmpeg"
+docker tag "$expected" "$local_target"
+[[ "$(docker image inspect --format '{{.Id}}' "$local_target")" == "$expected" ]]

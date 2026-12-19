@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Bind native producer inputs to this workflow attempt; assemble without rebuilding."""
-import argparse
+"""Shared bounded file, identity and JSON helpers for native evidence consumers."""
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import re
 import stat
-import subprocess
-import tarfile
-import zlib
-import io
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+
 
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -23,12 +17,9 @@ def module(name, path):
     spec.loader.exec_module(result)
     return result
 
+
 oci = module('oci', HERE.parent / 'inspect-oci.py')
-verify = module('decoder_verify', HERE / 'verify-artifacts.py')
-source_archive = module('source_archive', HERE / 'source-archive.py')
 ARCHES = ('amd64', 'arm64')
-FIELDS = {'revision', 'run', 'attempt', 'arch', 'index', 'archive_sha256', 'decoder_sha256', 'builder_fingerprint', 'source_sha256'}
-MAX_SOURCE = 32 * 1024 * 1024
 
 
 def require(ok, reason):
@@ -54,192 +45,3 @@ def canonical(value):
 def context(revision, run, attempt):
     require(re.fullmatch(r'[a-f0-9]{40}', revision) and re.fullmatch(r'[1-9][0-9]{0,19}', run)
             and re.fullmatch(r'[1-9][0-9]{0,8}', attempt), 'invalid native producer identity')
-
-
-def check_receipt(item, arch, revision, run, attempt):
-    context(revision, run, attempt)
-    require(arch in ARCHES and type(item) is dict and set(item) == FIELDS and
-            (item['arch'], item['revision'], item['run'], item['attempt']) == (arch, revision, run, attempt),
-            'native producer identity mismatch')
-    for key in ('archive_sha256', 'decoder_sha256', 'builder_fingerprint', 'source_sha256'):
-        require(isinstance(item[key], str) and re.fullmatch(r'[a-f0-9]{64}', item[key]), 'invalid producer digest')
-    require(isinstance(item['index'], str) and re.fullmatch(r'sha256:[a-f0-9]{64}', item['index']), 'invalid producer index')
-    return item
-
-
-def receipt(directory, arch, revision, run, attempt):
-    return check_receipt(oci.decode(file_bytes(directory / 'native.json', 4096)), arch, revision, run, attempt)
-
-
-def source_members():
-    expected = set(verify.SOURCE) | {'LICENSE', 'configure-arguments', 'configure-summary',
-        'binary-sha256', 'config.h', 'config_components.h', 'ffmpeg-link.map', 'elf-inventory',
-        'compiler-version', 'linker-version', 'config.mak', 'installed-apks', 'native-inputs'}
-    expected |= {'tools/decoder/' + name for name in verify.RECIPE}
-    expected |= set(verify.BUILDER_RECIPE)
-    return {name: verify.MAX_FILE for name in expected}
-
-
-def source_package(export, dest):
-    # Native export was verified before this function. Do not copy test binaries,
-    # compiler logs, environment or worktree content into the source attachment.
-    source_archive.pack(export / 'corresponding-source', dest, source_members(),
-                        MAX_SOURCE, 64 * 1024 * 1024)
-
-
-def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False, include_contents=False):
-    # Verify the exact archive once, with bounded decompression and a strict
-    # member inventory. Never extract paths from a downloaded archive.
-    files = {}
-    def visit(name, stream, size):
-        data = stream.read(size + 1)
-        require(len(data) == size, 'truncated decoder source member')
-        files[name] = data
-    digest = source_archive.consume(path, source_members(), MAX_SOURCE, 64 * 1024 * 1024,
-                                    oci.checked_members, oci.member_metadata, visit)
-    for name, pin in verify.SOURCE.items():
-        require(hashlib.sha256(files[name]).hexdigest() == pin, 'decoder upstream source mismatch')
-    for name in verify.RECIPE:
-        key = 'tools/decoder/' + name
-        require(files[key] == file_bytes(source / key, verify.MAX_FILE), 'decoder source recipe mismatch')
-    for name in verify.BUILDER_RECIPE:
-        require(files[name] == file_bytes(source / name, verify.MAX_FILE), 'decoder builder recipe mismatch')
-    require(files['LICENSE'] == file_bytes(source / 'LICENSE', verify.MAX_FILE), 'source licence mismatch')
-    require(files['binary-sha256'] == (decoder_digest + '  podcairn-ffmpeg\n').encode(), 'decoder source binary mismatch')
-    verify.check_build_material({name: files[name] for name in
-        ('config.h', 'config_components.h', 'configure-summary', 'installed-apks')}
-        | {'apks.lock': files['tools/decoder/apks.lock']}, arch)
-    verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
-    if include_contents:
-        return digest, files
-    if include_members:
-        return digest, {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
-    return digest
-
-
-def verify_source_inputs(directory, inputs, arch, revision, run, attempt, source=ROOT):
-    """Require the retained source package to contain the exact reviewed FFmpeg inputs."""
-    require(directory.is_dir() and not directory.is_symlink()
-            and inputs.is_dir() and not inputs.is_symlink(), 'invalid native source input directory')
-    item = receipt(directory, arch, revision, run, attempt)
-    _, members = check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], arch,
-                              source, include_contents=True)
-    for name in ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'):
-        require(file_bytes(inputs / name, verify.MAX_FILE) == members[name],
-                'FFmpeg source package differs from reviewed source inputs')
-    print(f'Exact {arch} FFmpeg source package matches reviewed source inputs')
-
-
-def record(directory, export, arch, index, fingerprint, revision, run, attempt, origin, source=ROOT):
-    context(revision, run, attempt)
-    digest = verify.verify(export, arch, source)
-    evidence = {}
-    archive = directory / 'platform.oci.tar'
-    oci.inspect(archive, index, revision, source, origin=origin, native=arch, evidence=evidence)
-    require(evidence[arch]['decoder'] == 'sha256:' + digest, 'export does not match candidate decoder')
-    package = directory / 'ffmpeg-source.tar.gz'
-    source_package(export, package)
-    item = check_receipt({'arch': arch, 'revision': revision, 'run': run, 'attempt': attempt,
-        'index': index, 'archive_sha256': hash_file(archive, oci.LIMIT), 'decoder_sha256': digest,
-        'builder_fingerprint': fingerprint, 'source_sha256': check_source(package, digest, arch, source)}, arch, revision, run, attempt)
-    with (directory / 'native.json').open('xb') as f:
-        f.write(canonical(item) + b'\n')
-    print('Native artifact receipt binds image, decoder, source package and builder to this attempt')
-
-
-def install_test(directory, dest, revision, run, attempt):
-    require(directory.is_dir() and not directory.is_symlink(), 'invalid test decoder directory')
-    item = receipt(directory, 'amd64', revision, run, attempt)
-    require({p.name for p in directory.iterdir()} == {'native.json', 'podcairn-ffmpeg'}, 'unexpected test decoder files')
-    data = file_bytes(directory / 'podcairn-ffmpeg', verify.MAX_FILE)
-    verify.static_elf(data, 'amd64')
-    require(hashlib.sha256(data).hexdigest() == item['decoder_sha256'], 'test decoder digest mismatch')
-    # GitHub artifact ZIPs do not preserve executable modes. Install only the
-    # verified bytes to a fresh runner-local file; never modify /podcairn-ffmpeg.
-    with dest.open('xb') as f:
-        f.write(data)
-    dest.chmod(0o500)
-
-
-
-def merge(directories, output, revision, run, attempt, origin, source=ROOT):
-    context(revision, run, attempt)
-    blobs, descriptors, items = {}, [], {}
-    created = []
-    for arch in ARCHES:
-        directory = directories / arch
-        require(directory.is_dir() and not directory.is_symlink()
-                and {p.name for p in directory.iterdir()} == {'native.json', 'platform.oci.tar', 'ffmpeg-source.tar.gz'},
-                'unexpected native artifact inventory')
-        item = receipt(directory, arch, revision, run, attempt)
-        archive = directory / 'platform.oci.tar'
-        require(hash_file(archive, oci.LIMIT) == item['archive_sha256'], 'native archive digest mismatch')
-        require(check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], arch, source) == item['source_sha256'],
-                'native source digest mismatch')
-        evidence, layout = {}, {}
-        oci.inspect(archive, item['index'], revision, source, origin=origin, native=arch, evidence=evidence, layout=layout)
-        require(evidence[arch]['decoder'] == 'sha256:' + item['decoder_sha256'], 'native decoder receipt mismatch')
-        descriptors.extend(layout['descriptors'])
-        created.append(layout['outer']['annotations']['org.opencontainers.image.created'])
-        # Only the outer index changes. Preserve all platform manifests,
-        # attestations, configs and layers byte-for-byte, deduplicating blobs.
-        for name, data in layout['entries'].items():
-            if not name.startswith('blobs/') or name == 'blobs/sha256/' + item['index'][7:]:
-                continue
-            require(name not in blobs or blobs[name] == data, 'conflicting content-addressed blobs')
-            blobs[name] = data
-        items[arch] = item
-    raw = canonical({'schemaVersion': 2, 'mediaType': oci.INDEX, 'manifests': descriptors})
-    index = oci.digest(raw)
-    blobs['blobs/sha256/' + index[7:]] = raw
-    outer = {'mediaType': oci.INDEX, 'digest': index, 'size': len(raw), 'annotations': {
-        'io.containerd.image.name': 'docker.io/library/podcairn:candidate',
-        'org.opencontainers.image.created': max(created), 'org.opencontainers.image.ref.name': 'candidate'}}
-    files = {'index.json': canonical({'schemaVersion': 2, 'mediaType': oci.INDEX, 'manifests': [outer]}),
-             'oci-layout': canonical({'imageLayoutVersion': '1.0.0'}), **blobs}
-    require(sum(len(data) for data in files.values()) + 1024 * (len(files) + 10) <= oci.LIMIT,
-            'oversize merged OCI candidate')
-    with tarfile.open(output, 'x:', format=tarfile.USTAR_FORMAT) as tar:
-        for name, data in sorted(files.items()):
-            info = tarfile.TarInfo(name)
-            info.mode = 0o644 if name == 'index.json' else 0o444
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    evidence = {}
-    oci.inspect(output, index, revision, source, origin=origin, evidence=evidence)
-    for arch in ARCHES:
-        require(evidence[arch]['decoder'] == 'sha256:' + items[arch]['decoder_sha256'], 'assembled decoder mismatch')
-    return index, {arch: items[arch]['builder_fingerprint'] for arch in ARCHES}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('record', 'install-test', 'merge', 'verify-inputs'))
-    parser.add_argument('directory', type=Path)
-    parser.add_argument('output', type=Path)
-    parser.add_argument('--arch', choices=ARCHES)
-    parser.add_argument('--index')
-    parser.add_argument('--fingerprint')
-    args = parser.parse_args()
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
-    origin = subprocess.check_output(['git', 'remote', 'get-url', 'origin'], cwd=ROOT, text=True).strip().removesuffix('.git')
-    if args.mode == 'record':
-        record(args.directory, args.output, args.arch, args.index, args.fingerprint, revision, run, attempt, origin)
-    elif args.mode == 'install-test':
-        install_test(args.directory, args.output, revision, run, attempt)
-    elif args.mode == 'verify-inputs':
-        require(args.arch is not None, 'missing source architecture')
-        verify_source_inputs(args.directory, args.output, args.arch, revision, run, attempt)
-    else:
-        index, fingerprints = merge(args.directory, args.output, revision, run, attempt, origin)
-        # Use fixed keys and validated values only, never raw build metadata.
-        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='ascii') as f:
-            f.write(f'index={index}\nbuilder-fingerprint={canonical(fingerprints).decode()}\n')
-
-
-if __name__ == '__main__':
-    try:
-        main()
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
-        raise SystemExit(f'native handoff verification failed ({type(error).__name__})') from None

@@ -126,7 +126,7 @@ OCI digest; module checksums and APK locks remain the source of truth.
 
 ## Native image qualification
 
-`tools/decoder/qualify-native.sh OUTPUT SOURCE_INPUT_DIR` runs on a native Linux
+`tools/decoder/qualify-native.sh SOURCE_INPUT_DIR LOCAL_TAG` runs on a native Linux
 Docker / Buildx runner with the pinned Go SDK, verified module cache, Python
 and independent FFmpeg / FFprobe. `SOURCE_INPUT_DIR` must contain the pinned
 archive, detached signature and key. The script builds and verifies the native
@@ -136,13 +136,9 @@ descriptor-only CLI under non-root, read-only, no-network, dropped-capability
 container policy. It tests positive and negative synthetic media without
 modifying input bytes, then runs the independent format matrix and selected
 static Go acquisition / repair tests against that same CLI. Temporary files,
-image and dedicated builder are removed on exit. It does not publish artifacts.
-
-The native handoff binds each exact image, decoder and FFmpeg source bundle to
-its revision, workflow run, attempt and architecture. The combined candidate
-contains both platform images and must retain the correct decoder and notices
-in each. Test jobs receive only the verified amd64 test decoder after the same
-native producer checks.
+image and dedicated builder are removed on exit. Only the qualified local tag
+remains. It does not publish artifacts and is never a release candidate; CI
+release candidates come only from the fixed native producer route.
 
 See [Maintenance and release procedure](../../docs/maintenance.md) for the
 owner-controlled exact-head release process and source-first distribution.

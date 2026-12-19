@@ -33,10 +33,10 @@ class SourceRelease(unittest.TestCase):
             path.write_bytes(('synthetic source for ' + name).encode())
         for arch in s.native.handoff.ARCHES:
             package = self.sources / f'ffmpeg-{arch}-source.tar.gz'
-            producer = dict(arch=arch, revision=self.revision, run='123', attempt='1', index='sha256:'+'1'*64,
-                            archive_sha256='2'*64, decoder_sha256='3'*64, builder_fingerprint='4'*64,
-                            source_sha256=s.digest(package, s.native.handoff.MAX_SOURCE)['sha256'])
-            s.native.write_json(self.work / 'sboms' / f'{arch}-native-evidence.json', dict(producer=producer, runtime_source=self.common))
+            s.native.write_json(self.work / 'sboms' / f'{arch}-native-evidence.json', dict(
+                format='fixed-native-v1', architecture=arch, revision=self.revision, run_id='123', run_attempt='1',
+                decoder_sha256='sha256:'+'3'*64, runtime_source=self.common,
+                source_sha256='sha256:'+s.digest(package, s.DEBIAN_SOURCE['SOURCE_LIMIT'])['sha256']))
         self.bind()
         self.assets = {}
         self.release = dict(tag_name=self.tag, draft=False, prerelease=False, published_at='2026-01-01T00:00:00Z', assets=[])
@@ -46,16 +46,22 @@ class SourceRelease(unittest.TestCase):
             self.release['assets'].append(dict(name=name, state='uploaded', size=len(self.assets[name]),
                 browser_download_url=f'https://github.com/{s.REPO}/releases/download/{self.tag}/{name}'))
 
+    @staticmethod
+    def detached(path, decoder, arch, archive):
+        # Exact detached source archive verification is exercised by the Debian
+        # proof suite. Here isolate source receipt / public transport binding.
+        if decoder != '3'*64 or s.digest(path, s.DEBIAN_SOURCE['SOURCE_LIMIT'])['sha256'] != archive:
+            raise ValueError('source archive differs from producer receipt')
+        return archive, {}
+
     def bind(self):
-        # Exact source archive verification is exercised by native source and
-        # handoff suites. Here isolate source receipt / public transport binding.
-        with patch.object(s.native, 'check_source', return_value=self.common), patch.object(s.native.handoff, 'check_source', side_effect=lambda path, digest, arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256']):
+        with patch.object(s.native, 'check_source', return_value=self.common), \
+                patch.dict(s.DEBIAN_SOURCE, verify_detached_source=self.detached):
             s.bind(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
 
     def test_release_source_binding_rechecks_exact_candidate_and_bytes(self):
         check_source = patch.object(s.native, 'check_source', return_value=self.common)
-        check_ffmpeg = patch.object(s.native.handoff, 'check_source',
-                                    side_effect=lambda path, _decoder, _arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256'])
+        check_ffmpeg = patch.dict(s.DEBIAN_SOURCE, verify_detached_source=self.detached)
         with check_source, check_ffmpeg:
             s.verify_binding(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
             with self.assertRaisesRegex(s.SourceVerificationError, 'binding identity changed'):
@@ -209,8 +215,19 @@ class SourceRelease(unittest.TestCase):
     def test_ffmpeg_source_receipt_substitution(self):
         (self.sources / s.BINDING).unlink()
         (self.sources / 'ffmpeg-arm64-source.tar.gz').write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError, 'differs from native producer'):
+        with self.assertRaisesRegex(ValueError, 'differs from producer receipt'):
             self.bind()
+
+    def test_other_candidate_native_evidence(self):
+        path = self.work / 'sboms/amd64-native-evidence.json'
+        original = s.native.read_json(path)
+        for change in (dict(format='other'), dict(run_attempt='2'), dict(architecture='arm64'), dict(decoder_sha256='3'*64)):
+            with self.subTest(change=change):
+                path.unlink()
+                s.native.write_json(path, dict(original, **change))
+                (self.sources / s.BINDING).unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, 'different candidate'):
+                    self.bind()
 
     def test_inconsistent_runtime_source_binding(self):
         path = self.work / 'sboms/arm64-native-evidence.json'

@@ -10,7 +10,7 @@ import sys
 
 SOURCE = "mirror.gcr.io/aquasec/trivy-db:2"  # Trivy's published default mirror
 KEYS = {"source", "sha256", "metadata_sha256", "updated", "next_update", "downloaded"}
-REPORT_KEYS = {"runtime_report_sha256", "builder_report_sha256"}
+REPORT_KEYS = {"runtime_report_sha256"}
 
 
 def require(ok, message):
@@ -58,11 +58,10 @@ def digest(path, cap=None):
     return result
 
 
-def validate(item, completed, now, *, runtime_only=False):
-    reports = {"runtime_report_sha256"} if runtime_only else REPORT_KEYS
-    require(type(item) is dict and set(item) == KEYS | reports and item["source"] == SOURCE,
+def validate(item, completed, now):
+    require(type(item) is dict and set(item) == KEYS | REPORT_KEYS and item["source"] == SOURCE,
             "unexpected Trivy evidence fields or source")
-    for key in ("sha256", "metadata_sha256", *reports):
+    for key in ("sha256", "metadata_sha256", *REPORT_KEYS):
         require(isinstance(item[key], str) and re.fullmatch(r"[a-f0-9]{64}", item[key]),
                 "invalid Trivy evidence digest")
     updated, next_update, downloaded = (timestamp(item[key]) for key in ("updated", "next_update", "downloaded"))
@@ -88,13 +87,11 @@ def snapshot(directory, now):
     return item
 
 
-def finish(directory, previous, runtime, builder, now):
+def finish(directory, previous, runtime, now):
     item = snapshot(directory, now)
     require(item == load(previous), "Trivy database changed during scanning")
     item["runtime_report_sha256"] = digest(runtime, 64 * 1024 * 1024)
-    if builder is not None:
-        item["builder_report_sha256"] = digest(builder, 64 * 1024 * 1024)
-    validate(item, now, now, runtime_only=builder is None)
+    validate(item, now, now)
     return item
 
 
@@ -103,10 +100,8 @@ if __name__ == "__main__":
     now = dt.datetime.now(dt.timezone.utc)
     if mode == "snapshot" and not args:
         item = snapshot(Path(directory), now)
-    elif mode == "finish" and len(args) == 3:
-        item = finish(Path(directory), *(Path(arg) for arg in args), now)
     elif mode == "finish-runtime" and len(args) == 2:
-        item = finish(Path(directory), Path(args[0]), Path(args[1]), None, now)
+        item = finish(Path(directory), Path(args[0]), Path(args[1]), now)
     else:
         raise SystemExit("invalid Trivy evidence operation")
     with Path(output).open("x") as f:

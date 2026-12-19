@@ -19,5 +19,5 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 bash tools/decoder/fetch-source.sh "$work/source"
-bash tools/decoder/qualify-native.sh "$work/output" "$work/source" "$1"
+bash tools/decoder/qualify-native.sh "$work/source" "$1"
 printf 'Built and qualified local image %s (not a CI release candidate)\n' "$1"

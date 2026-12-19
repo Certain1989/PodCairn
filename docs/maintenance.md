@@ -180,7 +180,7 @@ of making a dummy source commit; the dispatch requires the exact current revisio
 
 Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and
-scan receipts, runtime and builder CycloneDX SBOMs and their binding records, and preserve the index through any registry transfer. Verify
+scan receipts, runtime and native CycloneDX SBOMs, native evidence and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
 Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.

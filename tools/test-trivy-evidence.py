@@ -49,10 +49,9 @@ class Evidence(unittest.TestCase):
             snapshot = t.snapshot(d, NOW)
             before = d / "before.json"
             before.write_text(json.dumps(snapshot))
-            runtime, builder = d / "runtime.json", d / "builder.json"
+            runtime = d / "runtime.json"
             runtime.write_bytes(b"synthetic runtime report")
-            builder.write_bytes(b"synthetic builder report")
-            receipt = t.finish(d, before, runtime, builder, NOW)
+            receipt = t.finish(d, before, runtime, NOW)
             t.validate(receipt, NOW, NOW + dt.timedelta(days=1))
             for change in ({"Version": 3}, {"UpdatedAt": stamp(dt.timedelta(hours=1))},
                            {"DownloadedAt": stamp(-dt.timedelta(hours=2))},
@@ -64,13 +63,15 @@ class Evidence(unittest.TestCase):
             metadata.write_text(json.dumps(meta))
             database.write_bytes(b"changed database")
             with self.assertRaisesRegex(ValueError, "changed during"):
-                t.finish(d, before, runtime, builder, NOW)
+                t.finish(d, before, runtime, NOW)
             with self.assertRaises(ValueError):
                 t.validate(dict(receipt, source="example.invalid"), NOW, NOW)
             with self.assertRaises(ValueError):
                 t.validate(receipt, NOW, NOW + dt.timedelta(days=8))
             with self.assertRaises(ValueError):
-                t.validate(dict(receipt, builder_report_sha256="wrong"), NOW, NOW)
+                t.validate(dict(receipt, runtime_report_sha256="wrong"), NOW, NOW)
+            with self.assertRaises(ValueError):
+                t.validate(dict(receipt, builder_report_sha256="0" * 64), NOW, NOW)
 
 
 if __name__ == "__main__":

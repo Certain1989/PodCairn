@@ -46,19 +46,14 @@ def digest(path, cap):
 
 def decoder_source_evidence(evidence, common, path, arch, revision, run, attempt):
     require(evidence['runtime_source'] == common, 'release source does not match native platform evidence')
-    if evidence.get('format') == 'fixed-native-v1':
-        require(evidence['architecture'] == arch and evidence['revision'] == revision
-                and evidence['run_id'] == run and evidence['run_attempt'] == attempt
-                and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['decoder_sha256'])
-                and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['source_sha256']),
-                'fixed native source evidence belongs to a different candidate')
-        decoder = evidence['decoder_sha256'][7:]
-        DEBIAN_SOURCE['verify_detached_source'](path, decoder, arch, evidence['source_sha256'][7:])
-        return decoder
-    item = native.handoff.check_receipt(evidence['producer'], arch, revision, run, attempt)
-    require(native.handoff.check_source(path, item['decoder_sha256'], arch) == item['source_sha256'],
-            'FFmpeg release source differs from native producer receipt')
-    return item['decoder_sha256']
+    require(evidence.get('format') == 'fixed-native-v1' and evidence['architecture'] == arch
+            and evidence['revision'] == revision and evidence['run_id'] == run and evidence['run_attempt'] == attempt
+            and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['decoder_sha256'])
+            and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['source_sha256']),
+            'native source evidence belongs to a different candidate')
+    decoder = evidence['decoder_sha256'][7:]
+    DEBIAN_SOURCE['verify_detached_source'](path, decoder, arch, evidence['source_sha256'][7:])
+    return decoder
 
 
 def bind(work, revision, run, attempt, index, archive):
