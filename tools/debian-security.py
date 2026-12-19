@@ -32,7 +32,7 @@ VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 BUILDER_LOCALE_REVIEW = Path(__file__).with_name('debian-builder-locale-review.json')
 GLIBC_DISPUTE_REVIEW = Path(__file__).with_name('debian-glibc-review.json')
 # Exact separately reviewed source record; changes require a new review.
-GLIBC_DISPUTE_REVIEW_SHA256 = 'c5067ffa1c8bc73d6a6087311bf043e7e8cd8683317635cfb6a8bdfe1b103640'
+GLIBC_DISPUTE_REVIEW_SHA256 = '10f4c97ba87103ac55cae50505eafbefb4d8f68564e4ffe52328927556bdf9df'
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
