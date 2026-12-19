@@ -38,6 +38,10 @@ failure. Protected release still requires fresh exact-main full qualification.
 The mandatory `source-security` job runs independently of the media-dependent
 `source-check` job. Full qualification requires both.
 
+Individually reviewed FFmpeg CVE records are bound to their decision fields:
+state, assigner, affected product and versions, and the cited fix commits and
+source locations. Rewording, score or weakness metadata and unrelated links do
+not invalidate a review; any change to those fields requires a new review.
 For native FFmpeg, a source-only advisory record may be explicitly pending
 while both exact native producers collect configuration, linker and binary
 evidence. The aggregate and release gates require a final record for

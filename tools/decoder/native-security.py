@@ -91,41 +91,41 @@ FFMPEG_EXCLUSIONS = {
     'CVE-2026-151044': ('vf_histogram.o', ('HISTOGRAM', 'THISTOGRAM'), '723ffeeaae08b03ccdf247b74741b6a2f4ea3496'),
     'CVE-2026-151045': ('src_movie.o', ('MOVIE', 'AMOVIE'), '887f4aeb04ce588bcd717e85b52f8f905878b12d'),
 }
-# Canonical identities of the primary CVE records individually reviewed for
-# FFmpeg 9.1. The identity covers status, title/descriptions, affected scope,
-# weaknesses, references and metrics; publication/update timestamps and credits
-# are intentionally excluded. A changed record requires a new review.
+# Decision identities of the primary CVE records individually reviewed for
+# FFmpeg 9.1: state, assigner, affected scope and the cited fix commits and
+# source locations (see reviewed_record_identity). A change to any of them
+# requires a new review.
 FFMPEG_REVIEWED_RECORD_SHA256 = {
-    'CVE-2026-151018': 'fe734bdb27167300de869ba7a57f6624d28ac1dcc0df39d886c69279fb47a508',
-    'CVE-2026-151019': '1c3ca769619748b1c8818a9f487899a759042173a3afe2a0cb2816f8583c43b6',
-    'CVE-2026-151020': '08b3aa2e5a522c113e9813fd840b693ed08cca13136b5fa0a1d52783e8691c98',
-    'CVE-2026-151021': 'f1af07a1513e314b16d93bc3d1d2b09f36c69114a3463bd73f2ecab4436e87e2',
-    'CVE-2026-151022': '4f73f85a935dfa01f821946f78a6239a7b607bf97bf62a0c4b4ecda34a00d7b9',
-    'CVE-2026-151023': '379eac72b0e16c761e1ed2563a3b10f342b2dcb67c434f645d5bdbbfb7f26462',
-    'CVE-2026-151024': '13ed2adac0a49e3c9100274a4e900965886b799675537f3bca01cf8b0c49856b',
-    'CVE-2026-151025': 'c8539e8fe4959939f5276f96d4fd396ad4ef75968282a84c80aa884e417a1e26',
-    'CVE-2026-151026': 'b194d5fc00571082ee2af6ebdffe6f55ccfed456ece1c039f818c7a5fce2ce12',
-    'CVE-2026-151027': '985fa29bc45f4ce12eb7a792de1087728cb6d5faaadc16ce14ce79b6889eab08',
-    'CVE-2026-151028': 'b134461effa70744347fbd1752437f2aa5285bc600c283393991f3ba860f5c13',
-    'CVE-2026-151029': '4922f3c96757eb5b3d9a28d423b20c48df5a3483177735fe9f1265397f9c76cf',
-    'CVE-2026-151030': '25fbeaca009b1eefaf62aff1859b5be6c31c1664e3a8473f461287c5f4f07920',
-    'CVE-2026-151031': 'b21be658cf7e1f3a86a372e270597cca087bd915e6dcaab15030a4bbe0c0e215',
-    'CVE-2026-151032': 'e3de6e45894172a21ee70251c3ee1ebd1f2881dd378b2e15d4f56055567f1062',
-    'CVE-2026-151033': '50e4d528d35746f0baa99a46dd76c6e9ce00b5931acadbf1676c735f0247bb78',
-    'CVE-2026-151034': '639ffa5cb7f6dbfeb33212f150a65123e26f4f9d19e5cc1fb57636f863e6b255',
-    'CVE-2026-151035': '3469cd27981f2a5f5bf8d21d6006e76817f21ba0fcdd829d100570b3eefc286d',
-    'CVE-2026-151036': '231558493f7571d3664be9530bafb71140288d49e4b78f3301af0bd236085519',
-    'CVE-2026-151037': '4c89951fb6cd46b670ac0607c3e9eb822149a314b98f2a5f7f26b71b7f453c5e',
-    'CVE-2026-151038': '42f7d010d243cafcbc12fc6a0dc54453110a0fd7b089cf1e29e09084b3590a6f',
-    'CVE-2026-151039': 'f519f279f51193cd1fe731d299a57b0bb35889df8d915f7d2d16bc90a63e16c8',
-    'CVE-2026-151040': '5c5c398303763b420511cf0b16f2348fb58a47e4f992efe544c075dd24e1c4da',
-    'CVE-2026-151041': '1a5f6f9709dc0359a936083795cc3dfc6299ac55ae8460e13e953aa15d4bdd8b',
-    'CVE-2026-151042': '83ac2585012898fbb29e7dac5ac1a9cda079b129b855e2c1eb48ac103af3488d',
-    'CVE-2026-151043': '766d6f68825bf2b5a9b68f584ff65991359fc05f8a6198de67532c9953c492c4',
-    'CVE-2026-151044': '4fd12ae10a899b9094dafd81291c7e0beaaf50a5d8cbd18692022d2828dfac0a',
-    'CVE-2026-151045': '4eda68ff006bf2e40bfb7fa49dd79f92591b2e9e2dbb10275534263b6bd117c7',
-    'CVE-2025-25468': 'abb6fcbfec901f4a545873a6b2adee25aeb913a752fa00998ceca1a9b4648a06',
-    'CVE-2025-25469': '7e21247d4f543ee58f41a43acbdb2f2fbfbe9f1c033431feff0b15d0f8edca27',
+    'CVE-2026-151018': '93f882fc9a55b962e52511a779ddf031e723143c2d820ef08e523026fcb68263',
+    'CVE-2026-151019': '0ede6abf4bb17dcf02680a6bb4ca60a3288f1cdba0ad24e0b9303642bd61274e',
+    'CVE-2026-151020': 'fd1155074c18a1e4b5e91a6f5107f7ecab43d5495df80d18cbad82c6fd3f91f3',
+    'CVE-2026-151021': 'c825a5e12446010bd848561193da3119e58509ee301995f3819d27d38d2fc85b',
+    'CVE-2026-151022': '95efa9eecc3f5786a260970b73b3794beee6028c6ebeeba8fb37ff1c2b77df22',
+    'CVE-2026-151023': 'e333175a761021713e7fc2eba405fca4061e9879912f5be591e5f3834411d306',
+    'CVE-2026-151024': 'e535c2cbfbb002712c2bee84fa8f2b5ffb56035f3672279f32e9b3c04deaea10',
+    'CVE-2026-151025': 'a6fcd5aba67972b2b7250a63d7535ea31801f80ec7bda9c85a3a741a4183c58e',
+    'CVE-2026-151026': '12c4d31e8e90cf1effdc3387da59bac2f7bf3524e14e0221c66d2a1a8626f702',
+    'CVE-2026-151027': 'ea50bc8f1abb061a111e70254600b0c2180958ae3f39cdef6cf24811c047e98f',
+    'CVE-2026-151028': '5cdfc56d880f376a16ef5f1e6a6cbe6bb775fecbff58daa03381c239ef43a3d3',
+    'CVE-2026-151029': '173d495a9ca750932bdb411393ea98eb6663972b27a1da6248bbb9b906deb49b',
+    'CVE-2026-151030': 'be71c5f165996cb52a646d551bf31b8d5e82e7cad9e50781ba8d9568576f3db3',
+    'CVE-2026-151031': 'fb3afb9a361fb71095ac4489822b202302d6aa8edb626258044c59b76a318920',
+    'CVE-2026-151032': '133e3359a93f5bb7d8e030a74e329bdf5decf21e6769f634a751fe9a105b5c6b',
+    'CVE-2026-151033': '5b35c348a5d7f244d98b28a0cf3078a201099947edd909f325d5c6a6aef48f1f',
+    'CVE-2026-151034': '628c1bd9b1927fb4d75eec202cd550bf4755a1ac021578ebf3a8ac4f79c18085',
+    'CVE-2026-151035': '2952ed2615d4fe0d0d4e938b5a3c4ed14092cc3e92de01407b94903ee9389475',
+    'CVE-2026-151036': '1404f982a0684d784eb76589e2d1d6b03bc3bd572cbd77633749d119d2916d39',
+    'CVE-2026-151037': '35021eb201ee0421ebd71b9eecb0e23c15724a458bf80168d0ded3e4c9f06f3a',
+    'CVE-2026-151038': '8341daa53c8454d93543e32dad1d79ee33d7a49eb4a7e0d17ebddcc609740dcb',
+    'CVE-2026-151039': 'b94d95a0403eb42157b29afe72e5ebcf734b94e6b56e17211e0015b33bf99a3d',
+    'CVE-2026-151040': 'afb15c8b84aee39d1786636d0dd3b1560d22d47a62370e55fc1738f562ea3c03',
+    'CVE-2026-151041': '617d5e75f0bd56cd255798ecbb25c65ca3ba7bfe053185b6d6ff3edcd62c4760',
+    'CVE-2026-151042': 'a1fb3199fe136f6974f16fec53a2119cc4f76a44bc96eae939552a62ef580960',
+    'CVE-2026-151043': '4b71c2edeb3c5ecd9741dfe3a1e1e7e4b6c12d02515577af96b1b0f6297c2995',
+    'CVE-2026-151044': '6eb720acd9adf357e9840218795fc988736fc511cd408b434107e20eb86d4dea',
+    'CVE-2026-151045': '67e0ef7426b3974384d4708327752c34aef0601a561cf5de8f0be6ce712e835d',
+    'CVE-2025-25468': '30d25a7d10b297e93e102d7f951dd78f2c9b85d56470c6e96ae066f48f51173b',
+    'CVE-2025-25469': '3cccf8b114e1080fb73a061d9842fb83fe5478cc19c793e6f8feb0418e08dc51',
 }
 EXCLUSION_RATIONALE = 'Reviewed CNA record and cited upstream change; affected object is absent from the exact architecture-specific FFmpeg component.'
 HFLIP_OLD_LINE = b'    s->bayer_plus1    = !!(pix_desc->flags & AV_PIX_FMT_FLAG_BAYER) + 1;\n'
@@ -174,7 +174,13 @@ def ffmpeg_review_matches(version, ids, archive):
 
 
 def reviewed_record_identity(raw, ident):
-    """Hash the material fields of a CVEProject record, excluding metadata churn."""
+    """Hash the decision-relevant fields of a CVEProject record.
+
+    The review decides from the record's state, assigner, affected product and
+    version ranges, and the cited fix commits and affected source locations.
+    Wording, titles, weakness and score metadata, credits, timestamps and
+    other reference links can change without changing that decision.
+    """
     record = json.loads(raw)
     metadata = record.get('cveMetadata')
     cna = record.get('containers', {}).get('cna')
@@ -183,14 +189,10 @@ def reviewed_record_identity(raw, ident):
             and type(cna) is dict and type(cna.get('descriptions')) is list
             and type(cna.get('affected')) is list and type(cna.get('references')) is list,
             'missing or invalid reviewed FFmpeg advisory record')
-    material = {'id': ident, 'state': metadata['state'], 'assigner': metadata['assignerShortName']}
-    if 'title' in cna:
-        require(type(cna['title']) is str, 'invalid reviewed FFmpeg advisory title')
-        material['title'] = cna['title']
     require(cna['descriptions'] and all(type(row) is dict and type(row.get('lang')) is str
             and type(row.get('value')) is str for row in cna['descriptions']),
             'missing or malformed reviewed FFmpeg advisory description')
-    material['descriptions'] = [{'lang': row['lang'], 'value': row['value']} for row in cna['descriptions']]
+    material = {'id': ident, 'state': metadata['state'], 'assigner': metadata['assignerShortName']}
     affected = []
     for row in cna['affected']:
         require(type(row) is dict and type(row.get('versions')) is list and row['versions'],
@@ -198,14 +200,11 @@ def reviewed_record_identity(raw, ident):
         affected.append({key: row[key] for key in ('vendor', 'product', 'repo', 'modules', 'programFiles',
                                                    'versions', 'defaultStatus') if key in row})
     material['affected'] = affected
-    material['problemTypes'] = cna.get('problemTypes', [])
-    require(all(type(row) is dict and type(row.get('url')) is str
-                and type(row.get('tags', [])) is list
-                and all(type(tag) is str for tag in row.get('tags', [])) for row in cna['references']),
+    require(all(type(row) is dict and type(row.get('url')) is str for row in cna['references']),
             'malformed reviewed FFmpeg advisory references')
-    material['references'] = [{'url': row['url'], 'tags': row.get('tags', [])} for row in cna['references']]
-    require(material['references'], 'missing reviewed FFmpeg advisory references')
-    material['metrics'] = cna.get('metrics', [])
+    require(cna['references'], 'missing reviewed FFmpeg advisory references')
+    material['code'] = sorted({row['url'] for row in cna['references']
+                               if re.search(r'/(?:commit|commitdiff|blob)/|[?;]a=commit', row['url'])})
 
     def stable(value):
         if type(value) is list:

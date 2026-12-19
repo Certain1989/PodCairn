@@ -58,8 +58,9 @@ class NativeSecurity(unittest.TestCase):
         current = {'observations': copy.deepcopy(raw), 'retrieved': now.isoformat().replace('+00:00', 'Z')}
         with patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', pins):
             security.compare_observations(previous, current, now, components)
-            # Irrelevant metadata does not change the scoped reviewed CNA identity.
+            # Metadata and wording do not change the reviewed CNA decision identity.
             next(iter(current['observations']['cna'].values()))['cveMetadata']['dateUpdated'] = '2099-01-01'
+            next(iter(current['observations']['cna'].values()))['containers']['cna']['descriptions'][0].update(value='reworded')
             security.compare_observations(previous, current, now, components)
             for mutate in (
                 lambda x: next(iter(x['nvd']['ffmpeg'].values()))['descriptions'][0].update(value='changed'),
@@ -67,7 +68,7 @@ class NativeSecurity(unittest.TestCase):
                 lambda x: x['nvd']['ffmpeg'].clear(),
                 lambda x: x.update(alpine={}),
                 lambda x: x['cna'].clear(),
-                lambda x: next(iter(x['cna'].values()))['containers']['cna']['descriptions'][0].update(value='changed'),
+                lambda x: next(iter(x['cna'].values()))['containers']['cna']['affected'][0]['versions'][0].update(status='unaffected'),
             ):
                 changed = copy.deepcopy(current)
                 mutate(changed['observations'])
@@ -177,7 +178,7 @@ class NativeSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid native upstream'):
             self.query(nvd=lambda _: ['CVE-2099-1234'] * 2)
 
-    def test_primary_record_identity_ignores_unrelated_metadata_but_binds_material(self):
+    def test_primary_record_identity_ignores_wording_but_binds_decision_fields(self):
         record = {
             'cveMetadata': {'cveId': 'CVE-2099-1234', 'state': 'PUBLISHED',
                             'assignerShortName': 'AISLE', 'dateUpdated': '2026-12-01T00:00:00Z'},
@@ -196,15 +197,24 @@ class NativeSecurity(unittest.TestCase):
         churn = json.loads(raw)
         churn['cveMetadata']['dateUpdated'] = '2026-12-14T00:00:00Z'
         churn['containers']['cna']['credits'].append({'value': 'another ignored credit'})
+        churn['containers']['cna']['title'] = 'Reworded title'
+        churn['containers']['cna']['descriptions'][0]['value'] = 'Reworded description'
+        churn['containers']['cna']['problemTypes'][0]['descriptions'][0]['cweId'] = 'CWE-20'
+        churn['containers']['cna']['metrics'][0]['cvssV4_0']['baseScore'] = 1.0
+        churn['containers']['cna']['references'][0]['tags'] = []
+        churn['containers']['cna']['references'].append({'url': 'https://example.invalid/discussion'})
         churn_raw = json.dumps(churn).encode()
         self.assertEqual(identity, security.reviewed_record_identity(churn_raw, 'CVE-2099-1234'))
         for change in (
-            lambda c: c['containers']['cna']['descriptions'][0].update(value='Changed implementation'),
+            lambda c: c['cveMetadata'].update(assignerShortName='other'),
             lambda c: c['containers']['cna']['affected'][0]['versions'][0].update(lessThanOrEqual='9.2'),
             lambda c: c['containers']['cna']['affected'][0]['versions'][0].update(status='unaffected'),
-            lambda c: c['containers']['cna']['references'].append({'url': 'https://example.invalid/fix'}),
-            lambda c: c['containers']['cna']['problemTypes'][0]['descriptions'][0].update(cweId='CWE-20'),
-            lambda c: c['containers']['cna']['metrics'][0]['cvssV4_0'].update(baseScore=1.0),
+            lambda c: c['containers']['cna']['affected'][0].update(programFiles=['libavfilter/other.c']),
+            lambda c: c['containers']['cna']['references'].append(
+                {'url': 'https://github.com/FFmpeg/FFmpeg/commit/' + 'b' * 40}),
+            lambda c: c['containers']['cna']['references'].append(
+                {'url': 'https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavfilter/other.c#L1'}),
+            lambda c: c['containers']['cna'].update(references=[{'url': 'https://example.invalid/fix'}]),
         ):
             changed = json.loads(raw)
             change(changed)
@@ -220,7 +230,7 @@ class NativeSecurity(unittest.TestCase):
                       'references': [{'url': 'https://example.invalid/fix'}]}}}
         expected = security.reviewed_record_identity(json.dumps(record).encode(), ident)
         changed = json.loads(json.dumps(record))
-        changed['containers']['cna']['descriptions'][0]['value'] = 'changed under same identifier'
+        changed['containers']['cna']['affected'][0]['versions'][0]['status'] = 'unaffected'
         with patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', {ident: expected}):
             self.assertEqual(security.reviewed_record_identities(lambda _: json.dumps(record).encode()),
                              {ident: expected})
