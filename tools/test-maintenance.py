@@ -1,13 +1,11 @@
 """Offline input and issue-state tests; no live network or issue writes."""
 import datetime
-import hashlib
 import importlib.util
 import io
 import os
 import subprocess
 import tempfile
 import textwrap
-import tarfile
 from unittest.mock import patch
 from pathlib import Path
 import unittest
@@ -107,50 +105,6 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.upstream_cves(b"<html>unavailable</html>", "3.54.1")
 
-    def test_alpine_drift(self):
-        def archive(entries):
-            data = "\n\n".join(f"P:{name}\nV:{value}" for name, value in entries.items()).encode()
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                info = tarfile.TarInfo("APKINDEX")
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-            return buf.getvalue()
-        pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
-                "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
-        dockerfile = "FROM golang:1.27.5-alpine3.24@sha256:" + "a"*64
-        overlay = "ca_version=20261020-r0\n"
-        branch = report.alpine_branch("version=v3.24\n")
-        apk = b"synthetic APK bytes"
-        digest = hashlib.sha256(apk).hexdigest()
-        lock = "\n".join(f"{arch} {digest} {name} {value}" for arch in report.builder_pins.ARCHES
-                         for name, value in pins.items() if not name.startswith("ca-certificates"))
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
-            self.assertEqual(report.builder_drift(dockerfile, overlay, lock, branch), [])
-            self.assertEqual(report.builder_drift(dockerfile.replace("alpine3.24", "alpine"), overlay, lock, branch), [])
-            with self.assertRaises(ValueError):
-                report.builder_drift(dockerfile.replace("alpine3.24", "alpine3.25"), overlay, lock, branch)
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
-            changes = report.builder_drift(dockerfile, overlay, lock, branch)
-            self.assertEqual(len(changes), 3)
-            self.assertIn("digest changed", changes[0])
-        with self.assertRaises(ValueError):
-            report.apk_versions(archive({"zlib": "1.4-r0"}), pins)
-        # A missing exact package does not hide the other architecture's drift.
-        unavailable = []
-        def fetch(url):
-            if "x86_64" in url:
-                raise OSError("synthetic unavailable")
-            return archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else b"changed"
-        with patch.object(report.subprocess, "check_output", side_effect=OSError()), patch.object(report, "fetch_bytes", side_effect=fetch):
-            changes = report.builder_drift(dockerfile, overlay, lock, branch, unavailable)
-        self.assertEqual(len(changes), 1)
-        self.assertEqual(unavailable, ["Go builder manifest", "Alpine x86_64 index", "Locked Alpine APK aarch64 zlib"])
-        for bad in (lock + "\n" + lock.splitlines()[0], "\n".join(lock.splitlines()[:-1]), lock.replace(digest, "bad", 1), lock.replace("zlib 1.4-r0", "zlib 1.4-r1", 1)):
-            with self.assertRaises(ValueError):
-                report.builder_pins.parse(bad)
-
-
     def test_decoder_release_and_advisory_monitoring(self):
         html = b'<a href="ffmpeg-9.1.tar.xz">old</a><a href="ffmpeg-9.1.2.tar.xz">new</a><a href="ffmpeg-10.0-rc1.tar.xz">rc</a>'
         self.assertEqual(report.ffmpeg_releases(html), "9.1.2")
@@ -160,39 +114,6 @@ class Maintenance(unittest.TestCase):
         self.assertIsNone(report.combine_advisories([], None))
         self.assertEqual(report.combine_advisories(None, ["CVE-2099-1234"]), ["CVE-2099-1234"])
         self.assertEqual(report.combine_advisories([], []), [])
-
-    def test_decoder_builder_drift(self):
-        lock = Path("tools/decoder/apks.lock").read_text()
-        branch = report.alpine_branch(Path("tools/decoder/fetch-apk.sh").read_text())
-        unavailable = []
-        def versions(data, packages):
-            return dict(packages, gcc="99.0-r0")
-        with patch.object(report, "fetch_bytes", return_value=b"synthetic"), patch.object(report, "apk_versions", side_effect=versions):
-            changes = report.decoder_drift(lock, branch, unavailable)
-        self.assertEqual(len(changes), 2)
-        self.assertEqual(unavailable, [])
-        with patch.object(report, "fetch_bytes", side_effect=OSError()):
-            self.assertEqual(report.decoder_drift(lock, branch, unavailable), [])
-        self.assertEqual(len(unavailable), 2)
-
-    def test_shared_alpine_retrieval_pin(self):
-        branch = report.alpine_branch(Path("tools/decoder/fetch-apk.sh").read_text())
-        overlay = Path("tools/patch-builder.sh").read_text()
-        lock = Path("tools/builder-apks.lock").read_text()
-        dockerfile = Path("Dockerfile").read_text()
-        _, digest = report.pinned(r"golang:(\d+\.\d+\.\d+-alpine(?:\d+\.\d+)?)@(sha256:[a-f0-9]{64})", dockerfile)
-        unavailable = []
-        with patch.object(report.subprocess, "check_output", return_value="Digest: " + digest), \
-                patch.object(report, "fetch_bytes", return_value=b"synthetic") as fetch, \
-                patch.object(report, "apk_versions", side_effect=lambda data, packages: packages):
-            self.assertEqual(report.builder_drift(dockerfile, overlay, lock, branch, unavailable), [])
-            self.assertEqual(unavailable, [])
-            self.assertEqual({call.args[0] for call in fetch.call_args_list}, {
-                f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/APKINDEX.tar.gz"
-                for arch in report.builder_pins.ARCHES})
-        for malformed in ("", "version=latest\n", "version=v3.24\nversion=v3.25\n"):
-            with self.assertRaises(ValueError):
-                report.alpine_branch(malformed)
 
     def test_inventory_classification(self):
         unavailable = []

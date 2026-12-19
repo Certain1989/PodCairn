@@ -45,9 +45,10 @@ Uses [Task](https://taskfile.dev) as the build system. Before ordinary Go
 tests, obtain the compatible confined native decoder using the pinned,
 signature-verified [decoder build and qualification](tools/decoder/README.md)
 procedure for the selected checkout and native architecture. For the native
-`decoder-artifacts` export, run `python3 tools/decoder/verify-artifacts.py
-/path/to/new-output amd64` (use `arm64` on arm64). Verify the export
-and use an absolute path to its `podcairn-ffmpeg` executable, readable and
+`debian-decoder-artifacts` export, run `python3 tools/debian-inventory.py
+/path/to/export/evidence amd64 native /path/to/closure.json` and then
+`python3 tools/debian-proof.py /path/to/export /path/to/closure.json amd64`
+(use `arm64` on arm64). Verify the export and use an absolute path to its `podcairn-ffmpeg` executable, readable and
 executable by the non-root test identity, owned by that identity with no
 group/other write permission. For example:
 
@@ -223,30 +224,22 @@ receipts and SBOMs, live main/tag, and tag absence before digest-preserving
 transfer. No `latest` tag is written. Do not retry an occupied tag or partial
 publication blindly; use read-only recovery below.
 
-The OCI build clears the surrounding CI environment before invoking Buildx.
-The inspector rejects embedded CI event metadata and validates the public source
-URL and exact VCS revision in the provenance. It checks the exact pinned minimal
-provenance, descriptor/config/history and rootfs metadata shape; changes to the
-pinned builder or CA bundle require reviewing those expectations as well.
+CI writes the candidate OCI layout directly from the verified native outputs;
+it does not invoke Buildx. The inspector binds both platform images to the
+same assembly revision and native producer evidence, and checks the exact
+layer files, the application, decoder and CA bundle bytes, and every licence
+and notice. Changes to the pinned builder or CA bundle require reviewing
+those expectations as well.
 
 ### Builder security updates
 
-The official Go 1.27.5 Alpine 3.24 image remains pinned by its multiarchitecture
-digest. The builder-base stage installs only the explicit Alpine 3.24
-security updates in `tools/builder-apks.lock`. Each native architecture has
-separately pinned APK SHA-256s; Alpine signatures are checked before offline
-installation. The script checks the pinned CA package versions and fails if other package
-versions or the CA bundle change. The runtime account file comes from a snapshot of the original
-pinned base, unaffected by package-managed builder account changes. Both CI smoke runners build and scan the patched builder
-stage on their native platform and fail on reported vulnerabilities. Do not
-float apk upgrades or suppress findings. Remove the overlay when a reviewed
-official pinned digest includes the fixes, requalifying both architectures.
-If the upstream repository no longer serves an exact APK, review and
-qualify replacement pins rather than relaxing authentication.
-
-The vulnerable original base is used only for authenticated package
-acquisition/installation before module acquisition or application build.
-The scratch runtime does not contain these libraries.
+The Go and native builders install their packages from one authenticated
+snapshot.debian.org archive state pinned in `tools/debian-inputs.json`, on the
+official Debian trixie and Go trixie images pinned by multiarchitecture digest.
+Acquisition and installation are separate steps, and installation runs
+without network access. Update the snapshot and base pins together, then
+requalify both architectures. Do not float package upgrades or suppress
+findings; Debian advisory exceptions need an individually reviewed record.
 
 For the owner-dispatched publication workflow and required repository settings, see [Maintenance](docs/maintenance.md).
 

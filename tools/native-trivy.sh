@@ -32,7 +32,7 @@ timeout 120s "$trivy" image --image-src docker --skip-db-update --scanners vuln 
 timeout 120s "$trivy" image --image-src docker --skip-db-update --format cyclonedx \
     --output "$output/runtime.cdx.json" "$tag"
 test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$image"
-python3 -B tools/check-trivy-report.py "$output/runtime-vulns.json" "$tag" "$image" runtime \
+python3 -B tools/check-trivy-report.py "$output/runtime-vulns.json" "$tag" "$image" \
     "$binary" "$output/runtime.cdx.json"
 python3 -B tools/trivy_evidence.py finish-runtime "$TRIVY_CACHE_DIR/db" "$output/database.json" \
     "$work/db-before.json" "$output/runtime-vulns.json"

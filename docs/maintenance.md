@@ -106,14 +106,14 @@ behavior; refresh the evidence instead of reusing the disposition.
 The weekly **Dependency maintenance inventory** workflow measures the embedded
 SQLite version using the native probe, reports the shared application/probe module pins,
 queries NVD for that exact version and compares fixes in SQLite's own advisory
-table. It compares supported Go patches, Oat, BuildKit, Trivy and govulncheck
-against tracked pins, the current Go builder tag against its pinned multiarch
-digest, and both Alpine architectures' overlay and CA package versions against
-the official repository indexes. Routine version drift is reported for review; a possible SQLite CVE or
+table. It compares supported Go patches, Oat, BuildKit, Trivy, govulncheck,
+Skopeo and FFmpeg releases against tracked pins. Debian builder packages are
+qualified from the pinned snapshot and its advisory gate, not from this
+inventory. Routine version drift is reported for review; a possible SQLite CVE or
 incomplete query fails the monitor; a CPE match is a triage signal, not proof
 of reachable impact, and no matches are not proof of safety. The maintainer
 reviews upstream Podstash changes monthly using the reported head, and checks
-actual builder SBOM and CA digest whenever the base is updated. The inventory
+the shipped CA bundle digest whenever the Debian snapshot or base is updated. The inventory
 does not automatically modify dependency pins. Scheduled failures and recovery update distinct bot-owned incidents for full
 qualification, weekly security qualification, advisory triage and incomplete
 monitoring. Unknown advisory results never close a prior finding; newer completed

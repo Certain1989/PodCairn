@@ -7,10 +7,8 @@ import json
 import sys
 
 FILES = (
-    "Dockerfile", "tools/decoder/Dockerfile.native", "tools/patch-builder.sh",
-    "tools/decoder/fetch-apk.sh", "tools/builder-apks.lock", ".github/workflows/validate.yaml",
+    "Dockerfile", ".github/workflows/validate.yaml",
     ".github/workflows/maintenance.yaml", "tools/decoder/qualify-native.sh",
-    "tools/decoder/build-local.sh",
     "tools/oci-transport.sh", "tools/go-vulndb.py", "tools/release-scan-evidence.py",
     "tools/debian-probe.sh", "tools/debian-inputs.json", "tools/native-trivy.sh", "tools/native-go-sdk.json",
 )
@@ -30,38 +28,23 @@ def values(pattern, text, label):
 
 def check(sources):
     require(set(sources) == set(FILES), "toolchain pin source inventory mismatch")
-    bases = []
-    for path in ("Dockerfile", "tools/decoder/Dockerfile.native"):
-        bases.append(values(r"^FROM(?: --platform=\S+)? golang:(\d+\.\d+\.\d+-alpine\d+\.\d+)@(sha256:[a-f0-9]{64})\s+AS builder-base$",
-                            sources[path], "Go builder base"))
-    require(bases[0] == bases[1] and len(bases[0]) == 1,
-            "application and native Go builder base pins diverge")
-    go_tag, go_digest = bases[0][0]
-    go_version, alpine_branch = re.fullmatch(r"(\d+\.\d+\.\d+)-alpine(\d+\.\d+)", go_tag).groups()
     sdk = json.loads(sources['tools/native-go-sdk.json'])
-    require(sdk['version'] == 'go'+go_version and set(sdk['linux']) == {'amd64', 'arm64'}
+    require(re.fullmatch(r'go[0-9]+\.[0-9]+\.[0-9]+', sdk['version']) and set(sdk['linux']) == {'amd64', 'arm64'}
             and all(re.fullmatch(r'[0-9a-f]{64}', value) for value in sdk['linux'].values()),
-            'official native SDK and workflow Go versions diverge')
+            'invalid official native Go SDK pin')
+    go_version = sdk['version'][2:]
     workflow_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
                                 sources[".github/workflows/validate.yaml"], "validation Go")
     maintenance_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
                                    sources[".github/workflows/maintenance.yaml"], "maintenance Go")
-    builder_versions = values(r'go env GOVERSION\)"\s*=\s*go([0-9]+\.[0-9]+\.[0-9]+)',
-                              sources["tools/patch-builder.sh"], "builder Go")
     debian_versions = values(r'go env GOVERSION\)"\s*=\s*go([0-9]+\.[0-9]+\.[0-9]+)',
                              sources["Dockerfile"], "Debian Go builder")
     debian_spec = json.loads(sources["tools/debian-inputs.json"])
     go_images = [name for name in debian_spec['images'] if name.startswith('docker.io/library/golang:')]
     require(go_images == ['docker.io/library/golang:' + go_version + '-trixie'],
             "Debian Go base and SDK versions diverge")
-    require(set(workflow_versions + maintenance_versions + builder_versions + debian_versions) == {go_version},
-            "Go workflow, builder and shared base versions diverge")
-
-    branch = values(r"^version=v([0-9]+\.[0-9]+)$", sources["tools/decoder/fetch-apk.sh"], "Alpine APK branch")
-    overlay_branch = values(r"^test .*?/etc/alpine-release\)\"? = ([0-9]+\.[0-9]+)$",
-                            sources["tools/patch-builder.sh"], "builder Alpine branch")
-    require(set(branch + overlay_branch) == {alpine_branch},
-            "Go builder base and Alpine overlay branches diverge")
+    require(set(workflow_versions + maintenance_versions + debian_versions) == {go_version},
+            "Go workflow, builder and SDK versions diverge")
 
     buildkit = {}
     for path in BUILDKIT_PATHS:
@@ -88,14 +71,13 @@ def check(sources):
                            sources["tools/debian-probe.sh"], "Debian Trivy")
     require(set(trivy_versions + release_trivy_receipt + debian_trivy) == {trivy_versions[0]},
             "Trivy and receipt versions diverge")
-    return {"go": go_version, "go_base": go_tag + "@" + go_digest,
-            "alpine": alpine_branch, "buildkit": next(iter(set.union(*buildkit.values()))),
+    return {"go": go_version, "buildkit": next(iter(set.union(*buildkit.values()))),
             "govulncheck": go_scanners[0], "trivy": trivy_versions[0]}
 
 
 def check_tree(root=Path(__file__).resolve().parents[1]):
     result = check({path: (root / path).read_text(encoding="utf-8") for path in FILES})
-    print("Shared Go, Alpine, BuildKit and scanner pins agree: "
+    print("Shared Go, BuildKit and scanner pins agree: "
           + ", ".join(f"{key}={value}" for key, value in result.items()))
     return result
 

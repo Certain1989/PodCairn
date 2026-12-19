@@ -66,27 +66,24 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## Mozilla CA certificates (Alpine ca-certificates-bundle 20261020-r0)
+## Mozilla CA certificates (Debian trixie ca-certificates)
 
-The unmodified PEM bundle is copied from the pinned Alpine Go builder.
-Alpine identifies the package as MPL-2.0 AND MIT. The Mozilla certificate
-source data is covered by the Mozilla Public License 2.0:
-https://www.mozilla.org/MPL/2.0/.
+The unmodified PEM bundle `/etc/ssl/certs/ca-certificates.crt` is copied from
+the `ca-certificates` package installed in the pinned Debian trixie builder.
+Both architectures install it from the same authenticated
+snapshot.debian.org archive state recorded in `tools/debian-inputs.json`.
+The exact installed package version and source version are recorded in the
+release's Debian package closure (`debian/package-closure.json` in the
+decoder corresponding-source archive). The Mozilla certificate source data is
+covered by the Mozilla Public License 2.0: https://www.mozilla.org/MPL/2.0/.
 
-Corresponding source and packaging recipe:
-https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/ca-certificates-bundle
-https://gitlab.alpinelinux.org/alpine/aports/-/tree/e78f5987166c6ffbe23f6472e2e8f040298fe2da/main/ca-certificates
-https://gitlab.alpinelinux.org/alpine/ca-certificates/-/archive/20261020/ca-certificates-20261020.tar.bz2
+Corresponding source and packaging recipe for that exact version:
+https://snapshot.debian.org/package/ca-certificates/
 
-The Alpine recipe at that exact commit declares this source archive's
-SHA-512:
-
-`d28eb01751b1a914ffb5d8cb99e662f0a35a95148c21dcf98de1ab3108b54db9714a99472d07715023867f4f76a21f2a79a2bc1c7e9876ce5167fdd865ad2dd7`
-
-The package records for x86_64 and aarch64 identify the same source commit.
-The conversion utilities are not shipped in the scratch image. The certificate data and applicable notices retain their upstream
-license; the application remains MIT. Review the corresponding source
-availability for this exact package before registry distribution.
+The package's conversion utilities are not shipped in the scratch image. The
+certificate data and applicable notices retain their upstream license; the
+application remains MIT. Review the corresponding source availability for
+this exact package before registry distribution.
 
 ## Embedded SQLite driver and linked dependencies
 
