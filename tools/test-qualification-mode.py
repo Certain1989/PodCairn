@@ -69,6 +69,7 @@ class QualificationMode(unittest.TestCase):
                            env=dict(dict(os.environ, EVENT=event, BASE=base, HEAD=head,
                                          GITHUB_OUTPUT=output.name, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
                                          GITHUB_REPOSITORY="Certain1989/PodCairn", GITHUB_REPOSITORY_ID="1476064868",
+                                         HEAD_REPOSITORY="Certain1989/PodCairn",
                                          GITHUB_REF="refs/heads/main", GITHUB_ACTOR="Certain1989",
                                          GITHUB_TRIGGERING_ACTOR="Certain1989", DISPATCH_REVISION=head), **changes),
                            capture_output=True, check=True, timeout=15)
@@ -81,6 +82,17 @@ class QualificationMode(unittest.TestCase):
                     "GITHUB_TRIGGERING_ACTOR", "DISPATCH_REVISION"):
             with self.subTest(key=key), self.assertRaises(subprocess.CalledProcessError):
                 self.workflow_mode("workflow_dispatch", self.base, self.base, **{key: "wrong"})
+
+    def test_fork_pull_request_stops_before_native_builds(self):
+        self.write("main.go", "package main\n")
+        head = self.commit()
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.workflow_mode("pull_request", self.base, head, HEAD_REPOSITORY="someone/PodCairn")
+        self.assertIn(b"forks cannot be qualified", caught.exception.stderr)
+        self.write("README.md", "fork documentation\n")
+        documentation = self.commit()
+        self.assertEqual(self.workflow_mode("pull_request", head, documentation, HEAD_REPOSITORY="someone/PodCairn"),
+                         "mode=documentation")
 
     def test_workflow_guard(self):
         self.write("README.md", "after\n")
