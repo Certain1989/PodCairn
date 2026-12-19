@@ -1,10 +1,8 @@
-# Compile on the build platform, targeting the requested runtime platform.
+# Compile natively on each target with the pinned Debian snapshot builder.
 # Global ARG is required for FROM substitution; scratch fails closed on missing decoder.
 ARG DECODER_IMAGE=scratch
 ARG DEBIAN_BASE=scratch
 ARG DEBIAN_GO_BASE=scratch
-# Temporary selector while the Debian admission review is outstanding.
-ARG APPLICATION_BUILDER=builder-base
 # Native Debian snapshot builder. The caller supplies the architecture-specific
 # image digest and rendered frozen inputs; an absent input fails closed.
 # Only the pinned official SDK is needed from the Go image. Keep the actual
@@ -24,14 +22,7 @@ RUN --network=none test "$(go env GOVERSION)" = go1.27.5 && \
     getent passwd nobody > /tmp/podcairn-runtime-passwd && \
     chmod 0644 /tmp/podcairn-runtime-passwd
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
-COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
-COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh
-RUN sh /tmp/patch-builder.sh fetch
-RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
-RUN --network=none sh /tmp/builder-fingerprint.sh
-
-FROM ${APPLICATION_BUILDER} AS builder
+FROM debian-builder AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./

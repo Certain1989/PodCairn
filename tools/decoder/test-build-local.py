@@ -32,22 +32,29 @@ if name == 'git':
 elif name == 'docker':
     if a[:2] == ['image','inspect']:
         tag = a[-1]
-        if tag not in s['tags']: sys.exit(1)
+        if tag not in s['tags'] and tag not in s['tags'].values(): sys.exit(1)
         if '{{.Architecture}} {{.Config.User}}' in a: output('amd64 nobody')
         elif '--format' in a: output(s['tags'][tag])
     elif a[:2] == ['buildx','create'] or a[:2] == ['buildx','rm']: pass
     elif a[:2] == ['buildx','build']:
-        if 'decoder-artifacts' in a:
+        assert any(x.startswith('debian-inputs=') for x in a) and '--secret' in a
+        if 'debian-decoder-artifacts' in a:
             export = Path(arg('type=local,dest=')); export.mkdir()
             for f in ('podcairn-ffmpeg','sandbox-test','descriptor-test'): (export/f).write_bytes(b'synthetic')
-            output('#1 0.1 PODCAIRN_BUILDER_FINGERPRINT x86_64 ' + 'c'*64)
+            (export/'notices').mkdir(); (export/'notices'/'LICENSE.md').write_bytes(b'synthetic')
         else:
-            Path(a[a.index('--metadata-file')+1]).write_text(json.dumps({'containerimage.digest': 'sha256:'+'d'*64}))
-    elif a[:1] == ['load']:
-        tag = Path(a[-1]).read_text(); s['tags'][tag] = image; save()
-        if s['case'] == 'load-failure': sys.exit(1)
+            assert 'DECODER_IMAGE=native-decoder' in a and '--load' in a
+            if s['case'] == 'load-failure': sys.exit(1)
+            tag = a[a.index('--tag')+1]
+            if s['case'] == 'load-collision': s['tags'][tag] = foreign
+            else: s['tags'][tag] = image
+            save()
+            Path(a[a.index('--metadata-file')+1]).write_text(json.dumps({'containerimage.config.digest': image}))
     elif a[:1] == ['create']: assert a[-1] == image; output('container')
-    elif a[:1] == ['cp']: Path(a[-1]).write_bytes(b'synthetic')
+    elif a[:1] == ['cp']:
+        if a[1].endswith(':/licenses/ffmpeg'):
+            Path(a[-1]).mkdir(); (Path(a[-1])/'LICENSE.md').write_bytes(b'synthetic')
+        else: Path(a[-1]).write_bytes(b'synthetic')
     elif a[:1] == ['rm']: pass
     elif a[:1] == ['run']:
         assert image in a
@@ -62,11 +69,12 @@ elif name == 'docker':
         s['removed'].append(a[-1]); del s['tags'][a[-1]]; save()
     else: raise AssertionError(a)
 elif name == 'python3':
-    if 'tools/inspect-oci.py' in a:
-        tag = a[a.index('--load-tag')+1]
-        Path(a[a.index('--docker-tar')+1]).write_text(tag)
-        output('expected loaded config '+image)
-        if s['case'] == 'load-collision': s['tags'][tag] = foreign; save()
+    if 'tools/debian-inputs.py' in a:
+        assert a[2:4] == ['materialize', 'tools/debian-inputs.json'] and '--verify-https' in a
+        context = Path(a[5]); context.mkdir()
+        (context/'native-base').write_text('debian@sha256:'+'e'*64); (context/'go-base').write_text('golang@sha256:'+'f'*64)
+    elif 'tools/debian-inventory.py' in a: Path(a[-1]).write_text('{}')
+    elif 'tools/debian-proof.py' in a: pass
     elif 'tools/decoder/container-fixtures.py' in a:
         for kind in ('positive','negative'):
             p = Path(a[-1])/kind; p.mkdir(parents=True); (p/'audio').write_bytes(kind.encode())
@@ -126,7 +134,7 @@ class LocalBuild(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 if case in ('existing','target-appeared'):
                     self.assertEqual(final['tags']['example:local'], 'sha256:'+'b'*64)
-                self.assertEqual(len(final['removed']), int(case in ('load-failure','target-appeared')))
+                self.assertEqual(len(final['removed']), int(case == 'target-appeared'))
         result, final = self.run_case('reserved', 'podcairn:candidate')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(final['removed'])

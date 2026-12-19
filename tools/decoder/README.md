@@ -75,7 +75,7 @@ registry publications or durable source distribution.
 
 The workflow keeps the existing source-first release requirements. Protected
 release preparation verifies the exact successful main run and attempt, both
-platform scan receipts, runtime / builder / native SBOMs, native image
+platform scan receipts, runtime / native SBOMs, native image
 receipts, corresponding source packages, pinned source bytes, advisories and
 source binding. Corresponding FFmpeg archives, runtime source bundle, advisory
 record and binding are versioned release assets. The owner-controlled release
@@ -108,29 +108,24 @@ run competing Docker tag operations against the same target during the build.
 Local mode does not require Actions identity and emits no promotable receipt.
 It does not replace exact-head hosted CI qualification or release evidence.
 
-The native `decoder-artifacts` Dockerfile target compiles on its target
-architecture. It uses the pinned Alpine / Go builder base, checks compiler APK
-hashes and Alpine signatures, installs without network access and rejects
-unrelated package changes. Compiler and GnuPG are build-only inputs; none is a
-runtime dependency. The output contains the static CLI, sandbox canary,
-descriptor test, upstream notices and signed source / patch / configuration
-bundle, with linker map, ELF inventory, compiler identity and installed package
-inventory.
-
-The APK fetcher bounds downloads, checks each locked digest and retries only
-recognized transient failures against the same official object. TLS failures,
-unknown transport errors and digest mismatches stop immediately. Installation
-still verifies the complete package lock and Alpine signatures with networking
-disabled. The exact Go / Alpine builder image and BuildKit image are pinned by
-OCI digest; module checksums and APK locks remain the source of truth.
+The native `debian-decoder-artifacts` Dockerfile target compiles on its target
+architecture in the pinned Debian trixie builder. Packages come from the
+authenticated snapshot.debian.org archive state in `tools/debian-inputs.json`
+and are installed without network access. Compiler and GnuPG are build-only
+inputs; none is a runtime dependency. The output contains the static CLI,
+sandbox canary, descriptor test, upstream and Debian package notices and the
+signed source / patch / configuration bundle, with linker map, ELF inventory,
+compiler identity, linked Debian inputs and their exact source packages.
+The Debian builder and BuildKit images are pinned by OCI digest; module
+checksums and the snapshot pins remain the source of truth.
 
 ## Native image qualification
 
 `tools/decoder/qualify-native.sh SOURCE_INPUT_DIR LOCAL_TAG` runs on a native Linux
-Docker / Buildx runner with the pinned Go SDK, verified module cache, Python
-and independent FFmpeg / FFprobe. `SOURCE_INPUT_DIR` must contain the pinned
-archive, detached signature and key. The script builds and verifies the native
-export, builds the service image using its verified bytes, compares the
+Docker / Buildx runner with the pinned Go SDK, verified module cache, Python,
+`jq` and independent FFmpeg / FFprobe. `SOURCE_INPUT_DIR` must contain the pinned
+archive, detached signature and key. The script builds the native Debian
+export, verifies its package closure and source proof, builds the service image using its verified bytes, compares the
 contained executable with the export, and exercises the canary and
 descriptor-only CLI under non-root, read-only, no-network, dropped-capability
 container policy. It tests positive and negative synthetic media without

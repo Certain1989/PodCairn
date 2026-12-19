@@ -11,13 +11,12 @@ RULES = ["**", "!Dockerfile", "!go.mod", "!go.sum", "!main.go", "!LICENSE",
          "!THIRD_PARTY_NOTICES.md", "!pkg/", "!pkg/podcairn/", "!pkg/podcairn/*.go",
          "!pkg/podcairn/VERSION", "!pkg/podcairn/catalogue_v*.sql", "pkg/podcairn/*_test.go",
          "!pkg/podcairn/static/", "!pkg/podcairn/static/**", "!pkg/podcairn/templates/",
-         "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/patch-builder.sh", "!tools/builder-apks.lock", "!tools/builder-fingerprint.sh",
-         "!tools/decoder/", "!tools/decoder/apks.lock", "!tools/decoder/lock.awk",
-         "!tools/decoder/provision.sh", "!tools/decoder/fetch-apk.sh", "!tools/decoder/fetch-source.sh", "!tools/decoder/build.sh",
-         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c", "!tools/decoder/native-notices.lock", "!tools/decoder/native-inputs.lock", "!tools/decoder/native-inputs.sh", "!tools/decoder/Dockerfile.native",
+         "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/decoder/",
+         "!tools/decoder/build.sh", "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h",
+         "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c",
+         "!tools/decoder/relink-glibc.sh", "!tools/decoder/RECIPIENT-REBUILD.md",
          "!tools/debian-inputs.json", "!tools/debian-inputs.py", "!tools/debian-inventory.py",
-         "!tools/debian-provision.sh", "!tools/debian-link-inputs.sh", "!tools/debian-source-material.sh",
-         "!tools/decoder/relink-glibc.sh", "!tools/decoder/RECIPIENT-REBUILD.md"]
+         "!tools/debian-provision.sh", "!tools/debian-link-inputs.sh", "!tools/debian-source-material.sh"]
 TOP = {rule[1:] for rule in RULES if rule.startswith("!") and not rule.endswith("/") and "*" not in rule}
 SCHEMA = re.compile(r"catalogue_v[0-9]+\.sql\Z")
 
@@ -55,70 +54,29 @@ class Context(unittest.TestCase):
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(rules, RULES)
         dockerfile = (ROOT / "Dockerfile").read_text()
-        native_dockerfile = (ROOT / "tools/decoder/Dockerfile.native").read_text()
         self.assertIn("COPY --from=builder /tmp/podcairn-runtime-passwd /etc/passwd\n", dockerfile)
         self.assertNotIn("COPY --from=builder /etc/passwd", dockerfile)
-        self.assertNotIn("decoder-builder", dockerfile)
+        self.assertIn("FROM debian-builder AS builder\n", dockerfile)
         copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
         self.assertEqual(copies, ["COPY tools/debian-provision.sh /debian-provision.sh",
-                                 "COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/",
-                                 "COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh",
                                  "COPY go.mod go.sum ./",
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
                                  "COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/",
                                  "COPY pkg/podcairn/static/ ./pkg/podcairn/static/", "COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/",
                                  "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/",
                                  "COPY --chmod=0555 --from=decoder-runtime /podcairn-ffmpeg /podcairn-ffmpeg"])
-        self.assertIn("FROM builder-base AS decoder-builder", native_dockerfile)
-        self.assertIn("RUN --network=none sh tools/decoder/build.sh", native_dockerfile)
-        self.assertIn("FROM scratch AS decoder-artifacts", native_dockerfile)
 
-    def test_decoder_recipe_copies_have_stage_inputs(self):
-        # Builder-base puts these files in /tmp and removes two of them.
-        # Corresponding-source collection uses paths relative to /src instead.
-        dockerfile = (ROOT / "tools/decoder/Dockerfile.native").read_text()
-        stage = dockerfile.split("FROM builder-base AS decoder-builder\n", 1)[1].split("\nFROM ", 1)[0]
-        self.assertIn("WORKDIR /src\n", stage)
-        staged = set()
-        for line in stage.splitlines():
-            if not line.startswith("COPY "):
-                continue
-            fields = line.split()[1:]
-            if fields[0] == "--from=ffmpeg-source":
-                continue
-            *sources, dest = fields
-            for source in sources:
-                self.assertTrue(admitted(source), source)
-                self.assertTrue((ROOT / source).is_file(), source)
-                target = PurePosixPath(dest) / PurePosixPath(source).name if dest.endswith("/") else PurePosixPath(dest)
-                staged.add(target.as_posix())
-        collected = set()
-        for command in re.findall(r"\bcp (tools/[^&]+?) /decoder/corresponding-source/tools/(?:decoder/)?(?= &&|$)", stage):
-            collected.update(command.split())
-        self.assertTrue({"tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh"} <= collected)
-        self.assertFalse(collected - staged, f"recipe inputs absent from decoder stage: {sorted(collected - staged)}")
-        verify = __import__("runpy").run_path(str(ROOT / "tools/decoder/verify-artifacts.py"))
-        expected = set(verify["RECIPE"])
-        docker_copy = {PurePosixPath(source).name for line in stage.splitlines()
-                       if line.startswith("COPY ") and "--from=ffmpeg-source" not in line
-                       for source in line.split()[1:-1]}
-        expected_context = {PurePosixPath(name).name for name in expected} | {
-            PurePosixPath(name).name for name in verify["BUILDER_RECIPE"]} | {"LICENSE"}
-        self.assertEqual(docker_copy, expected_context,
-                         "decoder Docker COPY closure differs from recipe and source export inventory")
-        exported = {name for name in collected if name.startswith("tools/decoder/")} | {
-            "tools/decoder/build.sh", "tools/decoder/ffmpeg.patch", "tools/decoder/sandbox.h"}
-        self.assertEqual(exported, {"tools/decoder/" + name for name in expected},
-                         "decoder source archive collection differs from verified recipe")
-        self.assertEqual({name for name in collected if name.startswith("tools/") and
-                          not name.startswith("tools/decoder/")}, set(verify["BUILDER_RECIPE"]),
-                         "builder source archive collection differs from verified recipe")
-        self.assertIn("tools/decoder/sandbox-test.c", exported)
-        self.assertIn("tools/decoder/descriptor-test.c", exported)
-        self.assertIn("COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz", stage)
-        self.assertIn("COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz.asc", stage)
-        self.assertIn("COPY --from=ffmpeg-source /ffmpeg-devel.asc", stage)
-        self.assertNotIn("RUN sh fetch-source.sh", stage)
+    def test_admitted_tools_are_exactly_the_copied_build_inputs(self):
+        copied = set()
+        for file in ("Dockerfile", "tools/decoder/Dockerfile.native"):
+            for line in (ROOT / file).read_text().splitlines():
+                if line.startswith("COPY ") and not line.startswith("COPY --from="):
+                    for source in line.split()[1:-1]:
+                        if source.startswith("tools/"):
+                            self.assertTrue(admitted(source), source)
+                            self.assertTrue((ROOT / source).is_file(), source)
+                            copied.add(source)
+        self.assertEqual(copied, {path for path in TOP if path.startswith("tools/")})
 
     def test_debian_stages_share_authenticated_inputs(self):
         for file, role in (("Dockerfile", "go"), ("tools/decoder/Dockerfile.native", "native")):
@@ -126,12 +84,6 @@ class Context(unittest.TestCase):
             self.assertIn("COPY --from=debian-inputs /snapshot.sources /inrelease.sha256 /keyring.sha256 /inputs/", text)
             self.assertIn(f"RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch {role}", text)
             self.assertIn(f"RUN --network=none bash /debian-provision.sh install {role}", text)
-            stage = text.split("FROM --platform=$BUILDPLATFORM golang:", 1)[0]
-            for line in stage.splitlines():
-                if line.startswith("COPY ") and not line.startswith("COPY --from="):
-                    for source in line.split()[1:-1]:
-                        self.assertTrue(admitted(source), source)
-                        self.assertTrue((ROOT / source).is_file(), source)
         dockerfile = (ROOT / "Dockerfile").read_text()
         self.assertIn("FROM ${DEBIAN_GO_BASE} AS debian-sdk\nFROM ${DEBIAN_BASE} AS debian-builder\n", dockerfile)
         self.assertIn("COPY --from=debian-sdk /usr/local/go/ /usr/local/go/\n", dockerfile)

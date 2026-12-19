@@ -129,7 +129,7 @@ mkdir "$work/image"
 install -m 0555 "$work/native/podcairn-ffmpeg" "$work/image/podcairn-ffmpeg"
 cp -r "$work/native/notices" "$work/image/notices"
 if docker image inspect "$tag" >/dev/null 2>&1; then exit 1; fi
-build "${common[@]}" --build-arg "DEBIAN_GO_BASE=$go" --build-arg APPLICATION_BUILDER=debian-builder \
+build "${common[@]}" --build-arg "DEBIAN_GO_BASE=$go" \
     --build-arg DECODER_IMAGE=native-decoder --build-context "native-decoder=$work/image" \
     --load --tag "$tag" --metadata-file "$work/image-metadata.json" .
 expected=$(jq -er ' ."containerimage.config.digest" ' "$work/image-metadata.json")
@@ -155,7 +155,7 @@ opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privi
 bash tools/decoder/qualify-decoder.sh "$expected" "$work/native"
 "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs --format json --output "$evidence/runtime-vulns.json" "$tag"
 "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$evidence/runtime.cdx.json" "$tag"
-if ! python3 -B tools/check-trivy-report.py "$evidence/runtime-vulns.json" "$tag" "$expected" runtime "$work/application" "$evidence/runtime.cdx.json"; then
+if ! python3 -B tools/check-trivy-report.py "$evidence/runtime-vulns.json" "$tag" "$expected" "$work/application" "$evidence/runtime.cdx.json"; then
     scan_failed=1
 fi
 test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$expected"
