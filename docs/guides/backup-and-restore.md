@@ -51,8 +51,8 @@ a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v29. These three identities
-are independent. The separately versioned SQLite local settings store is format 2; verified format-1 settings are accepted as backup evidence and upgraded on a writable destination. Its closed,
+kind `v4`, and the first supported source schema is v30. These three identities
+are independent. The separately versioned SQLite local settings store is format 2. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
 without storing environment credential values; external secrets must be retained

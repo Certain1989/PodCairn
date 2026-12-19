@@ -459,7 +459,9 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 30. The checked forward transition from v29 preserves the existing catalogue and adds durable bounded verification cursors and pass accounting. Startup supports the checked v29-to-v30 transition and refuses older or unknown future schemas rather than resetting them.
+Fresh archives use the canonical catalogue version 30. This baseline does not
+admit catalogues from previous schema versions or unknown future schemas.
+Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
 original archive and its backups. A future supported upgrade must verify an
 exact pre-upgrade database backup, preserve archive identities and retained

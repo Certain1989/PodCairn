@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"strings"
 )
 
@@ -19,13 +18,12 @@ import (
 // BLOB is base64. Future schema transitions can retain this encoding.
 const logicalFormatVersion = 1
 
-// Source-version-specific order; retain every admitted schema inventory.
-// A new schema needs its own complete table list even when the names are shared.
+// Source-version-specific order. A new schema needs its own complete inventory.
 func catalogueLogicalTables(version int) []string {
-	if version != 29 && version != 30 {
+	if version != catalogueVersion {
 		return nil
 	}
-	tables := []string{
+	return []string{
 		"archive",
 		"trusted_network_rules",
 		"catalogue_backup_policy",
@@ -96,13 +94,6 @@ func catalogueLogicalTables(version int) []string {
 		"notification_settings",
 		"notification_incidents",
 	}
-	if version == 29 {
-		index := slices.Index(tables, "companion_declarations")
-		tables = append(tables, "")
-		copy(tables[index+1:], tables[index:])
-		tables[index] = "companion_verification_schedule"
-	}
-	return tables
 }
 
 // Schema fingerprints prove the DDL; the inventory check independently

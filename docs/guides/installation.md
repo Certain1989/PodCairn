@@ -55,7 +55,7 @@ Changing owner/profile in place is not supported.
 ### Deployment configuration
 
 PodCairn supports 32 nonsecret deployment-local preferences. Explicitly saved
-values live in private `/config/settings.sqlite` (local settings format 2; v1 stores upgrade transactionally after preserving an exact private predecessor copy).
+values live in private `/config/settings.sqlite` (local settings format 2).
 Authentication, listeners, proxy/TLS, directory credentials, root paths and numeric
 ownership remain explicit deployment configuration, never browser-editable settings.
 Each preference resolves as built-in default, saved local value, then an explicitly
