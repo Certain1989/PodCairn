@@ -34,22 +34,6 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def native_notice_pins(source=ROOT):
-    expected = {"musl-COPYRIGHT", "gcc-COPYING", "gcc-COPYING3", "gcc-COPYING.LIB",
-                "gcc-COPYING3.LIB", "gcc-COPYING.RUNTIME"}
-    pins = {}
-    for line in regular(source / "tools/decoder/native-notices.lock").decode("ascii").splitlines():
-        fields = line.split()
-        require(len(fields) == 4, "invalid native notice pin")
-        digest, origin, name, commit = fields
-        key = origin + "-" + name
-        require(key in expected and key not in pins and re.fullmatch(r"[a-f0-9]{64}", digest)
-                and re.fullmatch(r"[a-f0-9]{40}", commit), "invalid native notice pin")
-        pins[key] = digest
-    require(set(pins) == expected, "incomplete native notice pins")
-    return pins
-
-
 def static_elf(data, arch):
     require(len(data) >= 64 and data[:7] == b"\x7fELF\x02\x01\x01", "not native ELF64 little endian")
     kind, machine = struct.unpack_from("<HH", data, 16)
@@ -119,34 +103,6 @@ def report_link_inventory(text):
             print("link-" + label + ":", " ".join(sorted(names)))
 
 
-# All externally loaded archives and startup objects, not a count of retained
-# object sections. Pin the conservative set to exact files in signed APKs.
+# The FFmpeg static archives loaded by the decoder link. Debian linked inputs
+# are inventoried and proven separately by debian-proof.py.
 FFMPEG_ARCHIVES = {"libavcodec.a", "libavfilter.a", "libavformat.a", "libavutil.a", "libswresample.a", "libswscale.a"}
-INPUT_OWNERS = {
-    "musl-dev": {"libc.a", "libm.a", "libpthread.a", "libssp_nonshared.a", "crti.o", "crtn.o", "rcrt1.o"},
-    "gcc": {"libatomic.a", "libgcc_eh.a"},
-    "libgcc-static": {"libgcc.a", "crtbeginS.o", "crtendS.o"},
-}
-
-
-def native_input_rows(arch, source=ROOT):
-    require(arch in ARCHES, "invalid link inventory architecture")
-    native = ARCHES[arch][1]
-    apk_rows = [line.split() for line in regular(source / "tools/decoder/apks.lock").decode("ascii").splitlines()]
-    versions = {(target, package): version for target, _, package, version in apk_rows}
-    result, seen = [], set()
-    for line in regular(source / "tools/decoder/native-inputs.lock").decode("ascii").splitlines():
-        fields = line.split()
-        require(len(fields) == 5, "invalid native input lock row")
-        target, digest, package, version, path = fields
-        name = Path(path).name
-        require(target in {"x86_64", "aarch64"} and re.fullmatch(r"[a-f0-9]{64}", digest)
-                and name in INPUT_OWNERS.get(package, set()) and versions.get((target, package)) == version
-                and re.fullmatch(r"usr/lib/(?:[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*/)*[A-Za-z0-9_+-]+\.(?:a|o)", path)
-                and (target, name) not in seen, "invalid native input lock identity")
-        seen.add((target, name))
-        if target == native:
-            result.append(line)
-    expected = {(target, name) for target in ("x86_64", "aarch64") for names in INPUT_OWNERS.values() for name in names}
-    require(seen == expected, "incomplete native input lock")
-    return ("\n".join(result) + "\n").encode("ascii")
