@@ -129,6 +129,8 @@ jobs:
           test "$(go env GOVERSION)" = go1.27.5
           go mod download
           go mod verify
+          # go.sum lists exactly the module versions the build graph uses.
+          go mod tidy -diff
           go list -m all
           go mod graph
           printf '%s\n' '129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b  pkg/podcairn/static/oat.min.css' | sha256sum -c -
