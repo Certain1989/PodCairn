@@ -66,6 +66,20 @@ def identity(info):
             info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def mount_id(fd):
+    """Return the kernel mount ID of an open descriptor, including O_PATH.
+
+    Overlay filesystems report different st_dev values for directories and
+    regular files, so containment is bound to the actual mount instead.
+    """
+    with open('/proc/self/fdinfo/' + str(fd), 'rb') as info:
+        for line in info:
+            key, _, value = line.partition(b':')
+            if key == b'mnt_id':
+                return int(value)
+    raise ValueError('mount identity unavailable')
+
+
 def children(prefix):
     base = prefix + '/' if prefix else ''
     return {name[len(base):] for name in NAMES if name.startswith(base)
@@ -104,9 +118,9 @@ class BoundedSink:
         return self.stream.write(data)
 
 
-def write_tree(tar, fd, prefix, device, pins):
+def write_tree(tar, fd, prefix, mount, pins):
     before = os.fstat(fd)
-    require(stat.S_ISDIR(before.st_mode) and before.st_dev == device
+    require(stat.S_ISDIR(before.st_mode) and mount_id(fd) == mount
             and not before.st_mode & 0o7022, 'unsafe runtime input directory')
     expected = children(prefix)
     inventory(fd, expected)
@@ -116,7 +130,7 @@ def write_tree(tar, fd, prefix, device, pins):
             nested = os.open(child, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             try:
                 tar.addfile(header(name))
-                write_tree(tar, nested, name, device, pins)
+                write_tree(tar, nested, name, mount, pins)
                 require(identity(os.fstat(nested)) == identity(os.stat(child, dir_fd=fd, follow_symlinks=False)),
                         'runtime directory replaced during assembly')
             finally:
@@ -127,7 +141,7 @@ def write_tree(tar, fd, prefix, device, pins):
         held = os.open(child, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
         try:
             info = os.fstat(held)
-            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == device
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and mount_id(held) == mount
                     and stat.S_IMODE(info.st_mode) in (MODES[name] | 0o200, MODES[name] & ~0o200)
                     and 0 < info.st_size <= LIMIT, 'unsafe runtime input file')
             read_fd = os.open('/proc/self/fd/' + str(held), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -226,7 +240,7 @@ def assemble(root_fd, output_fd, pins, arch):
             with gzip.GzipFile(filename='', fileobj=stream, mode='wb', mtime=0, compresslevel=6) as encoded:
                 sink = BoundedSink(encoded)
                 with tarfile.open(fileobj=sink, mode='w|', format=tarfile.USTAR_FORMAT) as tar:
-                    write_tree(tar, root_fd, '', os.fstat(root_fd).st_dev, pins)
+                    write_tree(tar, root_fd, '', mount_id(root_fd), pins)
             stream.flush()
             stream.seek(0)
             layer_digest = 'sha256:' + hashlib.file_digest(stream, 'sha256').hexdigest()

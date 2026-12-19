@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Deduplicate fixed maintenance incidents; never copy arbitrary logs into issues."""
+"""Report fixed maintenance incidents; never copy arbitrary logs into reports.
+
+With repository issues enabled, one deduplicated issue tracks each incident
+key. Otherwise the result is written to the job summary and an incident
+record for upload as a workflow artifact.
+"""
 import json
+import os
+from pathlib import Path
 import re
 import urllib.parse
 import subprocess
@@ -110,8 +117,23 @@ def job_evidence(payload, run, key):
     return {"success": "pass", "failure": "fail"}.get(status)
 
 
+def paginated(path, field, limit=1000):
+    # gh follows each Link rel="next"; total_count is the whole collection.
+    pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"repos/{REPO}/{path}"],
+                                               timeout=60))
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("missing paginated API response")
+    total = pages[0].get("total_count")
+    if type(total) is not int or not 0 <= total <= limit or any(p.get("total_count") != total for p in pages):
+        raise ValueError("inconsistent or excessive API inventory")
+    records = [record for page in pages for record in page[field]]
+    if len(records) != total:
+        raise ValueError("incomplete paginated API inventory")
+    return {"total_count": total, field: records}
+
+
 def relevant_run(run, key):
-    payload = api(f"repos/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    payload = paginated(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs")
     return job_evidence(payload, run, key) is not None
 
 
@@ -123,16 +145,42 @@ def main(key, status, run, attempt):
     if not re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
         raise ValueError("invalid maintenance run timestamp")
     query = urllib.parse.urlencode({"branch": "main", "status": "completed", "created": ">=" + created, "per_page": 100})
-    completed = api(f"repos/{REPO}/actions/workflows/{WORKFLOWS[key]}/runs?{query}")
+    completed = paginated(f"actions/workflows/{WORKFLOWS[key]}/runs?{query}", "workflow_runs")
     if not current_evidence(current, completed, key, run, attempt, relevant_run):
         print("Maintenance incident: newer completed qualification supersedes this run")
+        return
+    link = f"https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}"
+    repository = api(f"repos/{REPO}")
+    if repository.get("id") != REPO_ID or type(repository.get("has_issues")) is not bool:
+        raise ValueError("unexpected repository metadata")
+    if not repository["has_issues"]:
+        record_incident(key, status, link, os.environ)
         return
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
                                               f"repos/{REPO}/issues?state=open&per_page=100"], timeout=30))
     action, number = plan([x for page in pages for x in page], key, status)
-    link = f"https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}"
     publish_incident(key, action, number, link)
     print("Maintenance incident:", action)
+
+
+def record_incident(key, status, link, env):
+    """Report without issues: job summary plus a fixed-format artifact record."""
+    if key not in KEYS or status not in ("pass", "fail"):
+        raise ValueError("invalid incident state")
+    text = (f"### {KEYS[key]}\n\n{REASONS[key]} See [the workflow run]({link}).\n" if status == "fail"
+            else f"### {KEYS[key]}: recovered\n\nThe scheduled check passed: {link}\n")
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text)
+    directory = env.get("INCIDENT_DIR")
+    if directory:
+        Path(directory).mkdir(mode=0o700, exist_ok=True)
+        record = {"key": key, "title": KEYS[key], "status": status, "reason": REASONS[key], "run": link}
+        with open(Path(directory) / f"maintenance-incident-{key}.json", "x", encoding="utf-8") as f:
+            json.dump(record, f, indent=2, sort_keys=True)
+            f.write("\n")
+    print(f"Maintenance incident: {status} recorded in the job summary (repository issues disabled)")
 
 
 def publish_incident(key, action, number, link):

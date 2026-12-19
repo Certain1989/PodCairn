@@ -362,6 +362,22 @@ separate, service-owned directory on a separate mount:
 podcairn inventory-report /backup/catalogue/snapshot-ID /mnt/archive-media /mnt/report/inventory.jsonl
 ```
 
+With the read-only container image, stop the writer and mount the inputs
+read-only and the report directory writable:
+
+```bash
+docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=bind,src=/path/to/private-backup,dst=/backup,readonly \
+  --mount type=bind,src=/path/to/media,dst=/mnt/archive-media,readonly \
+  --mount type=bind,src=/path/to/private-report,dst=/mnt/report \
+  "$image" inventory-report /backup/catalogue/snapshot-ID /mnt/archive-media /mnt/report/inventory.jsonl
+```
+
+The comparison keeps bounded, anonymous SQLite scratch indexes on disk. They
+use `SQLITE_TMPDIR` when set and otherwise the report directory, so the image
+needs no `/tmp` mount. Scratch files are deleted as they are created and never
+appear in the report directory listing.
+
 The command verifies the snapshot manifest and archive identity, takes shared
 read locks, and requires the snapshot parent and actual candidate to share a
 read-only namespace. The media mount must also be read-only. It hashes

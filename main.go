@@ -4,14 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/Certain1989/PodCairn/pkg/podcairn"
 )
 
 func main() {
 	if len(os.Args) == 5 && os.Args[1] == "inventory-report" {
-		// Disposable SQLite indexes belong on system temporary storage.
-		if os.Setenv("SQLITE_TMPDIR", "/tmp") != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
+		if setInventoryScratch(os.Args[4]) != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
 			fmt.Fprintln(os.Stderr, "inventory report unavailable or incomplete")
 			os.Exit(1)
 		}
@@ -110,4 +110,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, podcairn.StartupDiagnostic(err))
 		os.Exit(1)
 	}
+}
+
+// setInventoryScratch keeps an explicit SQLITE_TMPDIR. Otherwise the
+// disposable, anonymous SQLite indexes use the report's private writable
+// directory: the read-only scratch container has no /tmp.
+func setInventoryScratch(output string) error {
+	if os.Getenv("SQLITE_TMPDIR") != "" || !filepath.IsAbs(output) {
+		return nil
+	}
+	return os.Setenv("SQLITE_TMPDIR", filepath.Dir(output))
 }

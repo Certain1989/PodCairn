@@ -393,7 +393,11 @@ args = sys.argv[1:]
 with open(os.environ['COMMAND_LOG'], 'a') as log:
     log.write(json.dumps([name, *args]) + '\\n')
 if name == 'apt-cache':
-    print('  Candidate: ' + ('(none)' if os.environ.get('MISSING') == args[-1] else '1.2.3-1'))
+    print('  Candidate: ' + ('(none)' if os.environ.get('MISSING') == args[-1] else '1.2.3-1'), flush=True)
+    if os.environ.get('LARGE'):
+        # Real policy output continues well past one pipe buffer.
+        for line in range(8192):
+            print('     500 https://archive.invalid/ubuntu synthetic/main amd64 Packages ' + str(line))
 if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
     sys.exit(1)
 """
@@ -423,6 +427,16 @@ if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
                 if extra != {"FAIL_COMMAND": "install"}:
                     self.assertFalse(any("install" in c for c in calls))
             self.assertEqual(run("unknown"), (1, []))
+            # The whole policy is consumed; an early reader exit would break
+            # the pipeline under pipefail.
+            code, calls = run("deep", LARGE="1")
+            self.assertEqual(code, 0)
+            self.assertIn(["sudo", "apt-get", *options, "install", "-y", "--no-install-recommends", "ffmpeg=1.2.3-1"], calls)
+        workflow = (HERE.parent / ".github/workflows/validate.yaml").read_text()
+        for text in (workflow, (HERE / "install-skopeo.sh").read_text(), (HERE / "install-media-packages.sh").read_text()):
+            for line in text.splitlines():
+                if "apt-cache policy" in line:
+                    self.assertNotIn("exit", line)
 
     def test_test_execution_accounting(self):
         def events(name, end="pass", reason=None):
