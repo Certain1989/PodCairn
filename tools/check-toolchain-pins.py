@@ -23,7 +23,7 @@ SEMVER = r"[0-9]+\.[0-9]+\.[0-9]+"
 DIGEST = r"[0-9a-f]{64}"
 # Historical records, synthetic tests and frozen advisory history mention
 # other versions on purpose and are not pins.
-EXEMPT = (re.compile(r"(^|/)test-[^/]*$|_test\.go$|^docs/releases/|^tools/debian-vendor-history\.json$"),)
+EXEMPT = (re.compile(r"(^|/)test-[^/]*$|_test\.go$|^docs/releases/"),)
 # The synthetic fixture generator names its own, separately qualified encoder.
 EXEMPT_FAMILY = {("ffmpeg", "tools/generate-media-fixtures.py")}
 # (manifest key, value transform, pattern). Group 1 of every match must equal
