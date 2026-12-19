@@ -13,11 +13,11 @@ cleanup() {
   sudo rm -rf -- "$root"
 }
 trap cleanup EXIT
-for dir in config media backup report scratch; do
-  sudo mkdir "$root/$dir"
-done
+# The runner account cannot list the private tree, so name every directory.
+dirs=(config media backup report scratch)
+sudo mkdir "${dirs[@]/#/$root/}"
 sudo chown -R 65534:65534 "$root"
-sudo chmod 0700 "$root" "$root"/*
+sudo chmod 0700 "$root" "${dirs[@]/#/$root/}"
 base=(--pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
 roots=(--mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/media,dst=/media")
 docker run --rm "${base[@]}" "${roots[@]}" -e MANAGEMENT_MODE=headless "$image" init-archive >/dev/null
@@ -37,8 +37,8 @@ for attempt in $(seq 1 20); do
   if [[ $(request -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz || true) == 200 ]]; then break; fi
   sleep 1
 done
-page=$(request --fail -D "$root/headers" http://127.0.0.1:8080/backup)
-cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-podcairn-session=[^;]*\);.*/\1/p' "$root/headers" | tr -d '\r')
+page=$(request --fail --include http://127.0.0.1:8080/backup)
+cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-podcairn-session=[^;]*\);.*/\1/p' <<< "$page" | tr -d '\r')
 csrf=$(sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' <<< "$page" | head -n 1)
 [[ -n $cookie && -n $csrf ]]
 request --fail -o /dev/null -H "Cookie: $cookie" -H 'Origin: https://podcairn.invalid' \
