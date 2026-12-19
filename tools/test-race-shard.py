@@ -61,12 +61,14 @@ class Bundle(unittest.TestCase):
                     race.read_bundle(bundle, expected)
 
     def test_isolated_scale_workloads_and_complete_partition(self):
-        names = [("app", name) for name, _ in race.ISOLATED]
-        names += [("app", f"TestOrdinary{i}") for i in range(100)]
+        app = race.DECODER_PACKAGE
+        names = [(app, name) for name, _ in race.ISOLATED]
+        names += [(app, f"TestOrdinary{i}") for i in range(100)]
+        names += [(app, name) for name in sorted(race.DECODER_TESTS - {n for n, _ in race.ISOLATED})]
         shards = race.partition(names, race.SHARD_COUNT)
         self.assertEqual(len(shards), 37)
         for i, (name, timeout) in enumerate(race.ISOLATED):
-            self.assertEqual(shards[i], [("app", name)])
+            self.assertEqual(shards[i], [(app, name)])
             self.assertEqual(timeout, ("15m", "8m", "12m", "8m", "8m")[i])
         self.assertEqual(sorted(t for shard in shards for t in shard), sorted(names))
         self.assertTrue(all(shards))
@@ -74,6 +76,43 @@ class Bundle(unittest.TestCase):
             race.partition(names[1:], race.SHARD_COUNT)
         with self.assertRaises(ValueError):
             race.partition(names + [("other", race.ISOLATED[0][0])], race.SHARD_COUNT)
+
+    def test_decoder_phase_split(self):
+        app = race.DECODER_PACKAGE
+        self.assertEqual(sorted(race.phase_shards("independent") + race.phase_shards("decoder")),
+                         list(range(race.SHARD_COUNT)))
+        self.assertEqual(race.PHASES.count("independent") - sum(
+            name not in race.DECODER_TESTS for name, _ in race.ISOLATED), race.INDEPENDENT_GENERAL)
+        names = [(app, name) for name, _ in race.ISOLATED]
+        names += [(app, f"TestOrdinary{i}") for i in range(60)]
+        names += [("other/package", name) for name in sorted(race.DECODER_TESTS)[:5]]
+        names += [(app, name) for name in sorted(race.DECODER_TESTS - {n for n, _ in race.ISOLATED})]
+        for i, shard in enumerate(race.partition(names, race.SHARD_COUNT)):
+            # Only the listed application tests wait for the decoder.
+            self.assertTrue(all(race.needs_decoder(t) == (race.PHASES[i] == "decoder") for t in shard))
+        race.check_decoder_inventory(names)
+        with self.assertRaisesRegex(ValueError, "missing tests"):
+            race.check_decoder_inventory([t for t in names if t != (app, sorted(race.DECODER_TESTS)[0])])
+        inventory = {app: {n for _, n in names if _ == app}, "other/package": set(sorted(race.DECODER_TESTS)[:5])}
+        independent = race.phase_inventory(inventory, "independent")
+        self.assertFalse(independent[app] & race.DECODER_TESTS)
+        self.assertEqual(independent["other/package"], inventory["other/package"])
+        self.assertEqual(race.phase_inventory(inventory, "decoder"), {app: set(race.DECODER_TESTS)})
+        self.assertEqual(race.phase_inventory(inventory, None), inventory)
+        with patch.dict(os.environ, {}, clear=True):
+            race.decoder_phase_environment("independent")
+            with self.assertRaisesRegex(ValueError, "requires the qualified"):
+                race.decoder_phase_environment("decoder")
+        with patch.dict(os.environ, {"PODCAIRN_TEST_DECODER": "relative/decoder"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "requires the qualified"):
+                race.decoder_phase_environment("decoder")
+        with patch.dict(os.environ, {"PODCAIRN_TEST_DECODER": "/opt/decoder"}, clear=True):
+            race.decoder_phase_environment("decoder")
+            with self.assertRaisesRegex(ValueError, "without a test decoder"):
+                race.decoder_phase_environment("independent")
+        listed = (Path(race.__file__).with_name("decoder-tests.txt")).read_text().splitlines()
+        body = [line for line in listed if line and not line.startswith("#")]
+        self.assertEqual(body, sorted(body))
 
     def test_batch_plan_and_timing_data(self):
         names = [("app", "TestArchiveExplorerLargeCatalogue"), ("other", "TestUnknown")]

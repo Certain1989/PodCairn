@@ -90,7 +90,7 @@ TRACKER_FETCH = '''def fetch(destination):
     require(not destination.exists(), 'security evidence destination exists')
     destination.mkdir(mode=0o700)
     raw = destination / 'debian-tracker.json'
-    raw.write_bytes((Path(os.environ['FIXTURE_REMOTE']) / 'debian-tracker.json').read_bytes())
+    raw.write_bytes((Path(__import__('os').environ['FIXTURE_REMOTE']) / 'debian-tracker.json').read_bytes())
     data = read(raw, LIMIT)
     validate_tracker(decode(data))
     record = {'url': URL, 'suite': SUITE, 'sha256': sha(data), 'bytes': len(data),
@@ -319,7 +319,7 @@ class Preparation(unittest.TestCase):
                 'status': 'resolved', 'fixed_version': version, 'repositories': {debian.SUITE: version}}}}}
         (self.remote/'debian-tracker.json').write_text(json.dumps(tracker))
         tracker_dir = self.root/'tracker'
-        debian.fetch.__globals__['os'].environ['FIXTURE_REMOTE'] = str(self.remote)
+        os.environ['FIXTURE_REMOTE'] = str(self.remote)
         debian.fetch(tracker_dir)
         tracker, retrieval = debian.load_tracker(tracker_dir)
         symbols = sorted({symbol for _, names, _ in security.FFMPEG_EXCLUSIONS.values() for symbol in names})

@@ -125,13 +125,16 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	if s.jobStatus(ids[0]) != "complete" {
 		t.Fatal("subscription job status")
 	}
-	podcasts, e := catalogueIDs(ctx, r.catalogue)
+	// The scheduler may still hold the catalogue briefly after the job
+	// completes; queue for it instead of failing on an immediate try.
+	queued := context.WithValue(ctx, catalogueQueuedContext{}, true)
+	podcasts, e := catalogueIDs(queued, r.catalogue)
 	catMust(t, e)
 	if len(podcasts) != 1 {
 		t.Fatal("subscription count")
 	}
 	id := podcasts[0]
-	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	folder, e := catalogueFolder(queued, r.catalogue, id)
 	catMust(t, e)
 	cover, e := os.ReadFile(filepath.Join(media, folder, coverFilename))
 	catMust(t, e)
@@ -142,7 +145,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	}
 	// A manual refresh brings in a new episode without waiting for the hour.
 	count.Store(4)
-	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	m, e := loadCatalogueMeta(queued, r.catalogue, id)
 	catMust(t, e)
 	_, e = s.enqueue([]schedulerJob{{kind: "refresh", podcastID: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
