@@ -23,6 +23,9 @@ The pinned Go toolchain is 1.27.5; the module targets Go 1.27.
 - Use table-driven tests, `t.TempDir()`, `t.Context()` and targeted injected
   dependencies; benchmark actual access paths where useful. Synthetic data only.
   Run formatting, vet and relevant regression tests; full CI remains separate.
+- List every application test that needs the qualified native decoder in
+  `tools/decoder-tests.txt`; all other tests must pass without a decoder. Keep
+  `go.mod` and `go.sum` tidy.
 
 ## Architecture and invariants
 
