@@ -5,6 +5,11 @@ vars:
   IMAGE: podcairn
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
+  REVISION:
+    sh: git rev-parse HEAD
+  LOCAL_TAG: '{{.IMAGE}}:local-{{.REVISION}}'
+  LOCAL_ARCHIVE_DIR:
+    sh: 'printf "%s/podcairn-dev" "${XDG_STATE_HOME:-$HOME/.local/state}"'
 
 tasks:
   default:
@@ -39,29 +44,29 @@ tasks:
       - go build -o {{.BINARY}} .
 
   docker:build:
-    desc: Build the Docker image
+    desc: Build and qualify a local image from pinned FFmpeg source on a native host
     cmds:
-      - docker build -t {{.IMAGE}}:{{.VERSION}} .
+      - |
+        case "$(uname -m)" in
+          x86_64) arch=amd64 ;;
+          aarch64) arch=arm64 ;;
+          *) echo "native amd64 or arm64 builder required" >&2; exit 1 ;;
+        esac
+        tools/decoder/build-local.sh "{{.LOCAL_TAG}}"
 
   docker:init:
     desc: Explicitly initialize a fresh, empty local development archive (headless)
     deps: [docker:build]
     cmds:
-      - mkdir -p -m 0700 ./temp/config
-      - mkdir -p -m 0700 ./temp/media
-      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" -e MANAGEMENT_MODE=headless {{.IMAGE}}:{{.VERSION}} init-archive
-    vars:
-      PWD:
-        sh: pwd
+      - install -d -m 0700 "{{.LOCAL_ARCHIVE_DIR}}/config" "{{.LOCAL_ARCHIVE_DIR}}/media"
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.LOCAL_ARCHIVE_DIR}}/config,dst=/config" --mount "type=bind,src={{.LOCAL_ARCHIVE_DIR}}/media,dst=/media" -e MANAGEMENT_MODE=headless {{.LOCAL_TAG}} init-archive
 
   docker:run:
     desc: Run the initialized local development archive
     deps: [docker:build]
     cmds:
-      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" {{.IMAGE}}:{{.VERSION}}
-    vars:
-      PWD:
-        sh: pwd
+      - install -d -m 0700 "{{.LOCAL_ARCHIVE_DIR}}/config" "{{.LOCAL_ARCHIVE_DIR}}/media"
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" --mount "type=bind,src={{.LOCAL_ARCHIVE_DIR}}/config,dst=/config" --mount "type=bind,src={{.LOCAL_ARCHIVE_DIR}}/media,dst=/media" {{.LOCAL_TAG}}
 
   clean:
     desc: Remove the build binary (preserve archive data)

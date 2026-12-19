@@ -1,3 +1,5 @@
 /podcairn
 temp/
 .worktrees/
+__pycache__/
+*.pyc

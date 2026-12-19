@@ -8,7 +8,7 @@ baseline uses schema 29 and does not convert earlier archives.
 
 - **Go 1.27.5** (the pinned development and CI toolchain)
 - **[Task](https://taskfile.dev)** — optional task runner; the Go commands below also work directly.
-- Native Linux amd64 or arm64 with Docker/Buildx for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
+- Native Linux amd64 or arm64 with Docker/Buildx and curl 8.4 or newer for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
 
 ## Build and run
 
@@ -20,16 +20,16 @@ UID/GID. Existing directories are not chmodded or chowned; both roots must
 already satisfy the application's ownership, permissions and empty-root checks.
 If initialization refuses an existing root, preserve its contents and diagnose
 the refusal rather than automatically changing its permissions. Start the
-initialized synthetic archive using the same local image and explicit headless
+initialized synthetic archive using the same revision-tagged local image and explicit headless
 bootstrap (run from the same checkout):
 
 ```bash
-version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+image="podcairn:local-$(git rev-parse HEAD)"
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$(pwd)/temp/config,dst=/config" \
   --mount "type=bind,src=$(pwd)/temp/media,dst=/media" \
-  -e MANAGEMENT_MODE=headless "podcairn:$version"
+  -e MANAGEMENT_MODE=headless "$image"
 ```
 
 The current `task docker:run` helper does not supply headless mode or a
@@ -45,9 +45,10 @@ Uses [Task](https://taskfile.dev) as the build system. Before ordinary Go
 tests, obtain the compatible confined native decoder using the pinned,
 signature-verified [decoder build and qualification](tools/decoder/README.md)
 procedure for the selected checkout and native architecture. For the native
-`decoder-artifacts` export, run `python3 tools/decoder/verify-artifacts.py
-/path/to/new-output amd64` (use `arm64` on arm64). Verify the export
-and use an absolute path to its `podcairn-ffmpeg` executable, readable and
+`debian-decoder-artifacts` export, run `python3 tools/debian-inventory.py
+/path/to/export/evidence amd64 native /path/to/closure.json` and then
+`python3 tools/debian-proof.py /path/to/export /path/to/closure.json amd64`
+(use `arm64` on arm64). Verify the export and use an absolute path to its `podcairn-ffmpeg` executable, readable and
 executable by the non-root test identity, owned by that identity with no
 group/other write permission. For example:
 
@@ -124,7 +125,7 @@ The deep archive-scale job runs on integrated main and applicable full dispatche
 not ordinary PRs. Local checks and a compile-only browser check do not replace
 these gates. Validate uses a conservative exact-tree documentation-only route
 for narrowly allowlisted documentation changes, including structural guide and
-screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-admission)
+screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-qualification)
 for the precise path/type boundary. All other changes use the existing application
 checks. Documentation acceptance does not qualify an application
 revision for release. Old-head evidence does not establish exact new-head
@@ -186,86 +187,59 @@ archives, logs or real archive data.
 
 ## Candidate image artifacts
 
-Validation creates one non-published OCI image archive for Linux amd64 and
-arm64, with minimal BuildKit provenance. The inspection tool checks content
-digests, both platform manifests, runtime file inventory, notices and
-configuration before the archive is uploaded as a short-lived workflow
-artifact. Both native smoke jobs download that same artifact, verify the
-archive and index digests, load the corresponding image config/layers, and
-run and scan it. A Docker image ID is a config digest, not an index digest.
+Validation assembles one scratch OCI image archive for Linux AMD64 and ARM64
+from independently authenticated same-attempt native outputs. The inspection
+tool checks the manifests, digests, exact runtime files, notices and
+configuration before upload. Skopeo verifies all-platform transfer. Each native
+smoke job verifies the same archive and index, loads its platform's image and
+runs and scans those bytes. The Docker image ID identifies the configuration.
+Use the OCI index digest when identifying the complete multi-platform archive.
 
 The OCI archive contains public application source-derived binaries and
 notices, not data, configuration from an installation, or credentials.
 No registry login or package publication occurs in validation. Do not
 publish a candidate merely because an artifact exists.
 
-## Manual publication
+## Release verification and recovery
 
-For manual recovery, the maintainer reviews the exact
-OCI index and archive SHA-256, both native runtime checks, current scan
-results and outstanding findings, then separately authorizes the version
-and exact integrated commit. Rebuild/revalidate if the archive expired or
-the accepted source changed; a new digest needs new acceptance.
+For release acceptance, the maintainer reviews the exact OCI index and archive
+SHA-256, both native runtime checks, current scan results and outstanding
+findings, then separately authorizes the version and exact integrated commit.
+Revalidate if the archive expired or the accepted source changed; a new digest
+needs new acceptance.
 
 On a clean checkout of that exact revision, use stable Skopeo 1.13.3 or later from
-a trusted distribution (every executable must pass the full digest-preserving transfer) and run the nonpublishing full-layout copy check:
+a trusted distribution (every executable must pass the full digest-preserving
+transfer) and run the nonpublishing full-layout copy check:
 
 ```sh
 bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
 ```
 
-Only the owner may then create the approved version tag and use the
-interactive `publish` mode with the same arguments plus that tag. First stage
-and explicitly publish the matching source-bearing GitHub release using the
-source-first procedure in Maintenance. The manual publisher refuses a registry
-write unless the exact corresponding-source assets are anonymously retrievable.
-The tag must match `pkg/podcairn/VERSION`; the registry tag omits the leading `v`.
-Provision a restricted, owner-readable-only registry auth file outside
-the checkout (package-write scope only; never in source or logs), and set
-`PODCAIRN_RELEASE_AUTHFILE` to its path. Publication checks the live main
-and version tag, refuses an existing registry version, preserves all OCI
-manifest digests and verifies the complete anonymous registry roundtrip. The operator must
-ensure there is only one publisher; a registry existence check is not an
-atomic tag reservation. No `latest` tag is written, and no publishing
-credential is available to validation jobs.
+The local helper has no registry-writing mode. Only the protected owner-dispatched
+workflow described in [Maintenance](docs/maintenance.md) stages corresponding
+source and publishes the approved image. It independently verifies anonymous
+source downloads, the exact approved canonical main run and attempt, archive,
+receipts and SBOMs, live main/tag, and tag absence before digest-preserving
+transfer. No `latest` tag is written. Do not retry an occupied tag or partial
+publication blindly; use read-only recovery below.
 
-The OCI build clears the surrounding CI environment before invoking
-Buildx. The inspector rejects embedded CI event metadata and validates
-the public source URL and exact VCS revision in the provenance.
-
-The publisher stages a private snapshot before validation and transfers only
-the verified local OCI layout. It rechecks live refs and tag absence after
-confirmation and locks the local checkout; use one authorized publisher
-across hosts. For publication, authenticate `gh` as the repository owner and set
-`PODCAIRN_RELEASE_RUN_ID` and `PODCAIRN_RELEASE_RUN_ATTEMPT` to the explicitly
-approved successful canonical main qualification. The publisher uses the same
-release preflight as Actions: it authenticates the run and job origins, downloads
-and verifies exact archive and receipt/SBOM artifact ZIPs, requires byte-identical
-local and canonical OCI archives, and rechecks the approved run and exact main/tag
-before transfer. It does not trust a manually copied receipt directory. Review
-source, builder and runtime reports. If evidence is stale, rerun qualification
-and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
-descriptor/config/history and rootfs metadata shape; changes to the pinned
-builder or CA bundle require reviewing those expectations as well.
+CI writes the candidate OCI layout directly from the verified native outputs;
+it does not invoke Buildx. The inspector binds both platform images to the
+same assembly revision and native producer evidence, and checks the exact
+layer files, the application, decoder and CA bundle bytes, and every licence
+and notice. Changes to the pinned builder or CA bundle require reviewing
+those expectations as well.
 
 ### Builder security updates
 
-The official Go 1.27.5 Alpine 3.24 image remains pinned by its multiarchitecture
-digest. The builder-base stage installs only the explicit Alpine 3.24
-security updates in `tools/builder-apks.lock`. Each native architecture has
-separately pinned APK SHA-256s; Alpine signatures are checked before offline
-installation. The script checks the pinned CA package versions and fails if other package
-versions or the CA bundle change. The runtime account file comes from a snapshot of the original
-pinned base, unaffected by package-managed builder account changes. Both CI smoke runners build and scan the patched builder
-stage on their native platform and fail on reported vulnerabilities. Do not
-float apk upgrades or suppress findings. Remove the overlay when a reviewed
-official pinned digest includes the fixes, requalifying both architectures.
-If the upstream repository no longer serves an exact APK, review and
-qualify replacement pins rather than relaxing authentication.
-
-The vulnerable original base is used only for authenticated package
-acquisition/installation before module acquisition or application build.
-The scratch runtime does not contain these libraries.
+The Go and native builders install their packages from one authenticated
+snapshot.debian.org archive state pinned in `tools/debian-inputs.json`, on the
+official Debian trixie and Go trixie images pinned by multiarchitecture digest.
+Acquisition and installation are separate steps, and installation runs
+without network access. Update the snapshot and base pins together, then
+requalify both architectures. Do not float package upgrades or suppress
+findings; Debian advisory exceptions need an individually reviewed record.
 
 For the owner-dispatched publication workflow and required repository settings, see [Maintenance](docs/maintenance.md).
 

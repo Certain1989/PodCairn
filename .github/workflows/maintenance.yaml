@@ -45,6 +45,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          python3 -B tools/test-toolchain-pins.py
+          python3 -B tools/check-toolchain-pins.py
           python3 -B tools/maintenance-report.py "$RUNNER_TEMP/sqlite-probe.txt" "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   advisory:

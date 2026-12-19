@@ -15,6 +15,8 @@ import subprocess
 import sys
 import zipfile
 
+import security_policy
+
 SOURCE = "https://vuln.go.dev/vulndb.zip"
 SCANNER = "v1.10.0"
 INDEX = {"index/db.json", "index/modules.json", "index/vulns.json"}
@@ -23,6 +25,9 @@ MAX_ZIP = 128 * 1024 * 1024
 MAX_ENTRY = 32 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 MAX_ENTRIES = 50000
+# Match the bounded runtime Go metadata inventory (1024 module rows),
+# with two additional identities for the standard library and toolchain.
+MAX_SCOPE = 1026
 
 
 def require(ok, message):
@@ -181,6 +186,84 @@ def verify(root):
     return {key: receipt[key] for key in ("source", "retrieved", "modified", "sha256")}
 
 
+def validate_module_scope(scope):
+    """Exact Go build-info module inventory plus standard library/toolchain.
+
+    This is deliberately conservative: the projection includes all advisory
+    versions for each named module. A changed record for another version of
+    the same module requires requalification, rather than a new semver solver.
+    """
+    require(type(scope) is dict and 2 <= len(scope) <= MAX_SCOPE and
+            {'stdlib', 'toolchain'} <= set(scope) and scope['stdlib'] == scope['toolchain'] and
+            re.fullmatch(r'go1\.\d+\.\d+', scope['stdlib']), 'invalid Go module scope')
+    for path, version in scope.items():
+        require(type(path) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._~+/-]{0,255}', path) and
+                all(part not in ('', '.', '..') for part in path.split('/')) and
+                type(version) is str and (version == '(devel)' or
+                    re.fullmatch(r'(?:v|go)\d[A-Za-z0-9.+~-]{0,127}', version)),
+                'invalid Go build-info module identity')
+    return scope
+
+
+def binary_module_scope(binary):
+    metadata = subprocess.check_output(['go', 'version', '-m', str(binary)], text=True, timeout=30)
+    lines = metadata.splitlines()
+    require(0 < len(lines) <= 1024 and len(metadata) <= 256 * 1024,
+            'missing or excessive Go build information')
+    version = lines[0].rsplit(': ', 1)[-1]
+    scope = {'stdlib': version, 'toolchain': version}
+    path_seen = False
+    for line in lines[1:]:
+        fields = line.split('\t')
+        require(len(fields) >= 3 and fields[0] == '', 'malformed Go build information')
+        kind = fields[1]
+        if kind == 'path':
+            require(len(fields) == 3 and fields[2] and not path_seen, 'invalid Go package identity')
+            path_seen = True
+        elif kind in ('mod', 'dep'):
+            require(len(fields) in (4, 5) and fields[2] not in scope, 'duplicate or invalid Go module identity')
+            scope[fields[2]] = fields[3]
+        elif kind == 'build':
+            continue
+        else:
+            # Local or alternate module replacements need their own verified
+            # source identities; never silently project the original module.
+            raise ValueError('unsupported Go build-info replacement or field')
+    require(path_seen, 'missing Go binary package identity')
+    return validate_module_scope(scope)
+
+
+def relevant_records(root, scope):
+    """Return the complete authoritative records for an exact module scope.
+
+    Call only after verify() of the complete authoritative index and reports.
+    Include records even when the binary scanner has no finding for them.
+    """
+    validate_module_scope(scope)
+    index = decode((root / 'db/index/modules.json').read_bytes())
+    ids = {vuln['id'] for row in index if row['path'] in scope for vuln in row['vulns']}
+    require(all(REPORT.fullmatch('ID/' + ident + '.json') for ident in ids),
+            'invalid relevant Go advisory identity')
+    return {ident: decode((root / 'db/ID' / (ident + '.json')).read_bytes()) for ident in sorted(ids)}
+
+
+def record_projection(scope, records):
+    """Fingerprint already collected complete records, not scanner findings."""
+    validate_module_scope(scope)
+    require(type(records) is dict and all(
+        type(ident) is str and REPORT.fullmatch('ID/' + ident + '.json') and
+        type(record) is dict and record.get('id') == ident and
+        any(row['package']['name'] in scope for row in record['affected'])
+        for ident, record in records.items()), 'invalid relevant Go advisory record')
+    return security_policy.fingerprint({'modules': scope, 'records': {
+        ident: security_policy.fingerprint(record) for ident, record in records.items()}})
+
+
+def relevant_projection(root, scope):
+    """Compare complete canonical records for every exact build-info module."""
+    return record_projection(scope, relevant_records(root, scope))
+
+
 def scan(root, scanner, args):
     (root / "scan.json").unlink(missing_ok=True)
     receipt = verify(root)
@@ -192,6 +275,8 @@ def scan(root, scanner, args):
     binary = Path(args[1]) if len(args) == 2 and args[0] == "-mode=binary" else None
     if binary:
         receipt["binary_sha256"] = digest(binary)
+        receipt["module_scope"] = binary_module_scope(binary)
+        receipt["relevant_sha256"] = relevant_projection(root, receipt["module_scope"])
     subprocess.run([str(scanner), "-db", (root / "db").resolve().as_uri(), *args], check=True)
     require(verify(root) == {key: receipt[key] for key in ("source", "retrieved", "modified", "sha256")},
             "Go database snapshot changed during scan")

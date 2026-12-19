@@ -1,13 +1,11 @@
 """Offline input and issue-state tests; no live network or issue writes."""
 import datetime
-import hashlib
 import importlib.util
 import io
 import os
 import subprocess
 import tempfile
 import textwrap
-import tarfile
 from unittest.mock import patch
 from pathlib import Path
 import unittest
@@ -26,6 +24,50 @@ db_age = load("check-db-age")
 
 
 class Maintenance(unittest.TestCase):
+    def test_advisory_fetch_retries_bounded_http_503(self):
+        attempts = 0
+        def retrieve(request, timeout):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 5:
+                raise report.urllib.error.HTTPError(request.full_url, 503, 'unavailable', {}, None)
+            return io.BytesIO(b'synthetic advisory bytes')
+        with patch.object(report.urllib.request, 'urlopen', side_effect=retrieve), \
+                patch.object(report.time, 'sleep') as sleep:
+            self.assertEqual(report.fetch_bytes('https://example.invalid/advisories'), b'synthetic advisory bytes')
+        self.assertEqual(attempts, 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8])
+
+    def test_advisory_fetch_stops_after_bounded_http_503_retries(self):
+        error = report.urllib.error.HTTPError('https://example.invalid/advisories', 503, 'unavailable', {}, None)
+        with patch.object(report.urllib.request, 'urlopen', side_effect=error) as retrieve, \
+                patch.object(report.time, 'sleep'):
+            with self.assertRaises(report.urllib.error.HTTPError):
+                report.fetch_bytes('https://example.invalid/advisories')
+        self.assertEqual(retrieve.call_count, 5)
+
+    def test_runner_apt_update_failure_stops_provisioning(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            log = work / "sudo.log"
+            for name, body in {
+                "dpkg-query": "exit 1\n",
+                "sudo": 'printf "%s\\n" "$*" >> "$TEST_LOG"\nexit 42\n',
+                "apt-cache": "exit 99\n",
+            }.items():
+                path = work / name
+                path.write_text("#!/bin/sh\n" + body)
+                path.chmod(0o700)
+            result = subprocess.run(["bash", str(root / "tools/install-skopeo.sh")],
+                                    env=dict(os.environ, PATH=str(work) + os.pathsep + os.environ["PATH"],
+                                             TEST_LOG=str(log)), capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 42)
+            self.assertEqual(log.read_text().splitlines(),
+                             ["apt-get -o APT::Update::Error-Mode=any update -qq"])
+        workflow = (root / ".github/workflows/validate.yaml").read_text()
+        self.assertIn("sudo apt-get -o APT::Update::Error-Mode=any update -qq", workflow)
+
     def test_db_age(self):
         now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
         for age in (datetime.timedelta(0), datetime.timedelta(days=7)):
@@ -63,49 +105,6 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.upstream_cves(b"<html>unavailable</html>", "3.54.1")
 
-    def test_alpine_drift(self):
-        def archive(entries):
-            data = "\n\n".join(f"P:{name}\nV:{value}" for name, value in entries.items()).encode()
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                info = tarfile.TarInfo("APKINDEX")
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-            return buf.getvalue()
-        pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
-                "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
-        dockerfile = "FROM golang:1.27.5-alpine3.24@sha256:" + "a"*64
-        overlay = "ca_version=20261020-r0\nhttps://example.invalid/alpine/v3.24/main/"
-        apk = b"synthetic APK bytes"
-        digest = hashlib.sha256(apk).hexdigest()
-        lock = "\n".join(f"{arch} {digest} {name} {value}" for arch in report.builder_pins.ARCHES
-                         for name, value in pins.items() if not name.startswith("ca-certificates"))
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
-            self.assertEqual(report.builder_drift(dockerfile, overlay, lock), [])
-            self.assertEqual(report.builder_drift(dockerfile.replace("alpine3.24", "alpine"), overlay, lock), [])
-            with self.assertRaises(ValueError):
-                report.builder_drift(dockerfile.replace("alpine3.24", "alpine3.25"), overlay, lock)
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
-            changes = report.builder_drift(dockerfile, overlay, lock)
-            self.assertEqual(len(changes), 3)
-            self.assertIn("digest changed", changes[0])
-        with self.assertRaises(ValueError):
-            report.apk_versions(archive({"zlib": "1.4-r0"}), pins)
-        # A missing exact package does not hide the other architecture's drift.
-        unavailable = []
-        def fetch(url):
-            if "x86_64" in url:
-                raise OSError("synthetic unavailable")
-            return archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else b"changed"
-        with patch.object(report.subprocess, "check_output", side_effect=OSError()), patch.object(report, "fetch_bytes", side_effect=fetch):
-            changes = report.builder_drift(dockerfile, overlay, lock, unavailable)
-        self.assertEqual(len(changes), 1)
-        self.assertEqual(unavailable, ["Go builder manifest", "Alpine x86_64 index", "Locked Alpine APK aarch64 zlib"])
-        for bad in (lock + "\n" + lock.splitlines()[0], "\n".join(lock.splitlines()[:-1]), lock.replace(digest, "bad", 1), lock.replace("zlib 1.4-r0", "zlib 1.4-r1", 1)):
-            with self.assertRaises(ValueError):
-                report.builder_pins.parse(bad)
-
-
     def test_decoder_release_and_advisory_monitoring(self):
         html = b'<a href="ffmpeg-9.1.tar.xz">old</a><a href="ffmpeg-9.1.2.tar.xz">new</a><a href="ffmpeg-10.0-rc1.tar.xz">rc</a>'
         self.assertEqual(report.ffmpeg_releases(html), "9.1.2")
@@ -115,20 +114,6 @@ class Maintenance(unittest.TestCase):
         self.assertIsNone(report.combine_advisories([], None))
         self.assertEqual(report.combine_advisories(None, ["CVE-2099-1234"]), ["CVE-2099-1234"])
         self.assertEqual(report.combine_advisories([], []), [])
-
-    def test_decoder_builder_drift(self):
-        lock = Path("tools/decoder/apks.lock").read_text()
-        provision = Path("tools/decoder/provision.sh").read_text()
-        unavailable = []
-        def versions(data, packages):
-            return dict(packages, gcc="99.0-r0")
-        with patch.object(report, "fetch_bytes", return_value=b"synthetic"), patch.object(report, "apk_versions", side_effect=versions):
-            changes = report.decoder_drift(lock, provision, unavailable)
-        self.assertEqual(len(changes), 2)
-        self.assertEqual(unavailable, [])
-        with patch.object(report, "fetch_bytes", side_effect=OSError()):
-            self.assertEqual(report.decoder_drift(lock, provision, unavailable), [])
-        self.assertEqual(len(unavailable), 2)
 
     def test_inventory_classification(self):
         unavailable = []
@@ -148,14 +133,23 @@ class Maintenance(unittest.TestCase):
                          {"advisory": "fail", "availability": "fail", "drift": "none"})
 
     def test_nvd_pagination(self):
-        def page(start, ident, total=2):
-            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {"id": ident}}]}
+        def page(start, ident, total=2, status="Analyzed"):
+            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {
+                "id": ident, "vulnStatus": status, "descriptions": [{"lang": "en", "value": "synthetic"}],
+                "configurations": [], "references": []}}]}
         one, two = page(0, "CVE-2099-1234"), page(1, "CVE-2099-1235")
         with patch.object(report, "fetch", side_effect=[one, two]):
             self.assertEqual(report.nvd_matches("synthetic"), ["CVE-2099-1234", "CVE-2099-1235"])
+        with patch.object(report, "fetch", side_effect=[one, page(1, "CVE-2099-1235", status="Rejected")]):
+            records = report.nvd_records("synthetic")
+            self.assertEqual([row['id'] for row in records], ["CVE-2099-1234", "CVE-2099-1235"])
+            self.assertEqual(records[1]['vulnStatus'], 'Rejected')
         for bad in (dict(two, startIndex=0), dict(two, totalResults=3), page(1, "CVE-2099-1234")):
             with patch.object(report, "fetch", side_effect=[one, bad]), self.assertRaises(ValueError):
                 report.nvd_matches("synthetic")
+        with patch.object(report, "fetch", return_value={"totalResults": 1, "startIndex": 0,
+                "vulnerabilities": [{"cve": None}]}), self.assertRaisesRegex(ValueError, "incomplete NVD"):
+            report.nvd_records("synthetic")
 
     def test_incident_categories(self):
         run = {"id": 1, "run_attempt": 2, "head_sha": "1"*40}

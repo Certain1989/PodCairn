@@ -9,14 +9,19 @@ import json
 import os
 import re
 import sys
+import runpy
+import tempfile
 from pathlib import Path
 
 import trivy_evidence
+import security_policy
+
+go_db = runpy.run_path(str(Path(__file__).with_name("go-vulndb.py")))
 
 ARCHES = ("amd64", "arm64")
 FIELDS = {"revision", "index", "archive_sha256", "architecture", "binary_sha256",
           "run_id", "run_attempt", "go_db_modified", "go_db_retrieved", "go_db_source",
-          "go_db_sha256", "go_scan_completed", "scan_completed", "trivy",
+          "go_db_sha256", "go_module_scope", "go_relevant_sha256", "go_scan_completed", "scan_completed", "trivy",
           "go_scanner", "image_scanner", "candidate_builder", "native_builder", "builder_config"}
 
 
@@ -63,6 +68,10 @@ def validate(item, arch, revision, index, archive, binary):
     require(item["go_db_source"] == "https://vuln.go.dev/vulndb.zip" and
             isinstance(item["go_db_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", item["go_db_sha256"]),
             "invalid Go database provenance")
+    go_db["validate_module_scope"](item["go_module_scope"])
+    require("github.com/Certain1989/PodCairn" in item["go_module_scope"],
+            "Go scan scope lacks the application module")
+    require(security_policy.digest(item["go_relevant_sha256"]), "invalid Go advisory projection")
     retrieved = recent(item["go_db_retrieved"])
     go_completed = recent(item["go_scan_completed"])
     completed = recent(item["scan_completed"])
@@ -98,6 +107,7 @@ def record(args):
         "go_db_modified": go["modified"], "go_db_retrieved": go["retrieved"],
         "go_db_source": go["source"], "go_db_sha256": go["sha256"],
         "go_scan_completed": go["completed"],
+        "go_module_scope": go["module_scope"], "go_relevant_sha256": go["relevant_sha256"],
         "scan_completed": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "trivy": load(Path(trivy_db)),
         "candidate_builder": candidate_builder, "native_builder": native_builder, "builder_config": builder_config,
@@ -122,11 +132,39 @@ def check(args):
     print("Exact binary scan receipts current; run", items[0]["run_id"], "attempt", items[0]["run_attempt"])
 
 
+def compare_current_go(items, root, now):
+    # The qualified scan receipt already binds build-info to the exact binary.
+    # The fresh authoritative archive is independently verified before deriving
+    # its relevant projection. No candidate binary is executed or rebuilt.
+    fresh = go_db["verify"](root)
+    for item in items:
+        previous = {"go": {"raw_sha256": item["go_db_sha256"],
+                           "content_sha256": item["go_relevant_sha256"],
+                           "retrieved_at": item["go_db_retrieved"]}}
+        current = {"go": {"raw_sha256": fresh["sha256"],
+                          "content_sha256": go_db["relevant_projection"](root, item["go_module_scope"]),
+                          "retrieved_at": fresh["retrieved"]}}
+        security_policy.current_sources(current, {"go"}, now, release=True, previous=previous)
+
+
+def refresh_go(args):
+    directory, inspection, revision, index, archive = args
+    check(args)
+    items = [load(Path(directory) / (arch + ".json")) for arch in ARCHES]
+    with tempfile.TemporaryDirectory(prefix="podcairn-go-advisories-") as temporary:
+        root = Path(temporary) / "snapshot"
+        go_db["fetch"](root)
+        compare_current_go(items, root, dt.datetime.now(dt.timezone.utc))
+    print("Fresh authoritative Go advisory projections match both qualified binaries")
+
+
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "record":
         record(args)
     elif mode == "check":
         check(args)
+    elif mode == "refresh-go":
+        refresh_go(args)
     else:
         raise SystemExit("unknown scan evidence mode")

@@ -1,0 +1,93 @@
+{
+  "affected": "localedata/charmaps/CP1255 and CP1258 generated LC_CTYPE locale metadata",
+  "architectures": {
+    "amd64": {
+      "go": {
+        "affected_locale_data_absent": true,
+        "build_inputs_sha256": "8cb9c4cb60263994e67ceacbcde1c01d0b9a9fee788af9cb204ee541d0f35318",
+        "locale_entries_sha256": "206c22df7633bc457b24fc00b5f9be463ddfe0e2fe32549c58861779551d5680",
+        "packages": [
+          "c17b78cc2bb72debf599d19281f73c0659c36e669a164afc5ae00fdadbe81f4b",
+          "de3205d76d9dd0ab50aab3f5898608e6641f62b4af54b271b1a088571d252d47"
+        ],
+        "provisioned_packages_sha256": "984ba419f12fe66a769128f383d80677c0723ad72829e412a9179c16a09ec4b6",
+        "recipes": {
+          "Dockerfile": "9b04914ad61817fb9f40107be7ca8c26e3320b1c4e84f3d1b665cbc029e2b3e2",
+          "go.mod": "4cd5c7a868c7cf0fbc2023e1e92314b1fc22e5df5b52a02e89f3e80ed38e0340",
+          "go.sum": "265e3277f3d4d3ed9485bc395f7d1df8993475e615db688d494f484984cedb4b",
+          "tools/debian-provision.sh": "c27198c8ee2797d251655df573c5ce7fa35cebbf4b21b5146e018f37fbc64ff5"
+        },
+        "source_files_sha256": "542b5436402a9bd9b6cf8e9b285e3b6a0f77b59db1133ba0e6c294415e62f420"
+      },
+      "native": {
+        "affected_locale_data_absent": true,
+        "build_inputs_sha256": "d8e06ab5199e95bb14fe8d021826c8e64a015f41353d6709ddbed76700da4c97",
+        "locale_entries_sha256": "206c22df7633bc457b24fc00b5f9be463ddfe0e2fe32549c58861779551d5680",
+        "packages": [
+          "c17b78cc2bb72debf599d19281f73c0659c36e669a164afc5ae00fdadbe81f4b",
+          "dae91f220a30b141b93f37f441173e6067b272047b8d7b01801bc5c2aae1cef7",
+          "de3205d76d9dd0ab50aab3f5898608e6641f62b4af54b271b1a088571d252d47",
+          "ee52d121317ac5ad2adc248d9454e19a9bec1285840b3ca7ba064800736b0ca1"
+        ],
+        "provisioned_packages_sha256": "d73a505d5bb316a0117fd604b225e15a4a62b3eab40cbc1a743fae7cd5db3828",
+        "recipes": {
+          "tools/debian-link-inputs.sh": "d5b87a91154f9f09c01902d4932b78e41a86e2008d38982252b768a6dbc17bd9",
+          "tools/debian-provision.sh": "c27198c8ee2797d251655df573c5ce7fa35cebbf4b21b5146e018f37fbc64ff5",
+          "tools/debian-source-material.sh": "0b24181148d7ae7a9c6400618ade31df1fced52f127c8e64c0536d230d2c9fbb",
+          "tools/decoder/Dockerfile.native": "bf23e98b42cdd3aaac9411f04d71b818292d750652f155a947a23f9676045da6",
+          "tools/decoder/build.sh": "c48d996631bc40be6f8c25021a43d054d34dc03929512a1bdf4d50623063416d",
+          "tools/decoder/ffmpeg.patch": "a7fc0506e9c469bd5271e4c30b2c038e1ee321215f2b619c3e9c9258ac5db144",
+          "tools/decoder/sandbox.h": "4a822875c39c62e3cc07c17fd512469dbdba78d511839ecb4f21cf97514b8beb"
+        },
+        "source_files_sha256": "542b5436402a9bd9b6cf8e9b285e3b6a0f77b59db1133ba0e6c294415e62f420"
+      }
+    },
+    "arm64": {
+      "go": {
+        "affected_locale_data_absent": true,
+        "build_inputs_sha256": "2dd83a90c5b60d3e808646026132b037f71b26d89e582f8f87f78572cbd4cf09",
+        "locale_entries_sha256": "0a5c6586b56b4c3458263d094390818c248918f1b1880b17258239ea8f85ddca",
+        "packages": [
+          "553e86d2c5b706fb315c1c56ab38704cad072a9054bf5bfbf8e392b688d6ff4a",
+          "c108391b5cb8eb15423684e885fe77db2600e032cad5c67c0a2d64ae984bd83e"
+        ],
+        "provisioned_packages_sha256": "161d42eb99837a64c9a508b3d8104e6265059518715b0ca63962e05aeb232e88",
+        "recipes": {
+          "Dockerfile": "9b04914ad61817fb9f40107be7ca8c26e3320b1c4e84f3d1b665cbc029e2b3e2",
+          "go.mod": "4cd5c7a868c7cf0fbc2023e1e92314b1fc22e5df5b52a02e89f3e80ed38e0340",
+          "go.sum": "265e3277f3d4d3ed9485bc395f7d1df8993475e615db688d494f484984cedb4b",
+          "tools/debian-provision.sh": "c27198c8ee2797d251655df573c5ce7fa35cebbf4b21b5146e018f37fbc64ff5"
+        },
+        "source_files_sha256": "542b5436402a9bd9b6cf8e9b285e3b6a0f77b59db1133ba0e6c294415e62f420"
+      },
+      "native": {
+        "affected_locale_data_absent": true,
+        "build_inputs_sha256": "ff23d73451691a5d77d78878f46068c0426626066bdbbadaf96313286b65f520",
+        "locale_entries_sha256": "0a5c6586b56b4c3458263d094390818c248918f1b1880b17258239ea8f85ddca",
+        "packages": [
+          "3ce92bc6d25bb049c0bb384336f1abceff9ccccb5ddad51f29ce6395d5f3db71",
+          "4434088f45c7296ec938fe35cb97174167c91fa4f779f77e48d83656d7f8fffa",
+          "553e86d2c5b706fb315c1c56ab38704cad072a9054bf5bfbf8e392b688d6ff4a",
+          "c108391b5cb8eb15423684e885fe77db2600e032cad5c67c0a2d64ae984bd83e"
+        ],
+        "provisioned_packages_sha256": "2ae293e3f1151f41346884f09ae9bb57a9e45d4e9232d5d081f6f3b84ddd3fea",
+        "recipes": {
+          "tools/debian-link-inputs.sh": "d5b87a91154f9f09c01902d4932b78e41a86e2008d38982252b768a6dbc17bd9",
+          "tools/debian-provision.sh": "c27198c8ee2797d251655df573c5ce7fa35cebbf4b21b5146e018f37fbc64ff5",
+          "tools/debian-source-material.sh": "0b24181148d7ae7a9c6400618ade31df1fced52f127c8e64c0536d230d2c9fbb",
+          "tools/decoder/Dockerfile.native": "bf23e98b42cdd3aaac9411f04d71b818292d750652f155a947a23f9676045da6",
+          "tools/decoder/build.sh": "c48d996631bc40be6f8c25021a43d054d34dc03929512a1bdf4d50623063416d",
+          "tools/decoder/ffmpeg.patch": "a7fc0506e9c469bd5271e4c30b2c038e1ee321215f2b619c3e9c9258ac5db144",
+          "tools/decoder/sandbox.h": "4a822875c39c62e3cc07c17fd512469dbdba78d511839ecb4f21cf97514b8beb"
+        },
+        "source_files_sha256": "542b5436402a9bd9b6cf8e9b285e3b6a0f77b59db1133ba0e6c294415e62f420"
+      }
+    }
+  },
+  "format": 1,
+  "id": "CVE-2026-146838",
+  "reason": "The exact glibc Debian source packaging installs only the C.UTF-8 locale in libc-bin; locales, locales-all and libc-l10n are absent. Actual both-role builder exports contain only C.utf8 locale data and no locale source data or locale archive. Generic conversion modules including CP1255 and CP1258 are installed; the affected generated multibyte metadata is not. The reviewed provisioning and native build recipes set the C locale, and the pinned FFmpeg configure/make/shell sources and pure-Go construction do not generate these locales. Require the exact reviewed locale filesystem, glibc source/package and recipe identities. The linked decoder is reviewed separately. The reviewed provisioning package set and selected base/SDK manifests also match, so changes to maintainer-script inputs or the compiler invalidate this builder-specific review.",
+  "record_sha256": "6051316a2ae3de7b05097468075e70366b55eeeeb95c65b09c0ad48791c3ba58",
+  "source": "glibc",
+  "version": "2.41-12+deb13u6"
+}

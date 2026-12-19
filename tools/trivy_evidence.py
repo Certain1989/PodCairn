@@ -10,7 +10,7 @@ import sys
 
 SOURCE = "mirror.gcr.io/aquasec/trivy-db:2"  # Trivy's published default mirror
 KEYS = {"source", "sha256", "metadata_sha256", "updated", "next_update", "downloaded"}
-REPORT_KEYS = {"runtime_report_sha256", "builder_report_sha256"}
+REPORT_KEYS = {"runtime_report_sha256"}
 
 
 def require(ok, message):
@@ -87,11 +87,10 @@ def snapshot(directory, now):
     return item
 
 
-def finish(directory, previous, runtime, builder, now):
+def finish(directory, previous, runtime, now):
     item = snapshot(directory, now)
     require(item == load(previous), "Trivy database changed during scanning")
-    item.update(runtime_report_sha256=digest(runtime, 64 * 1024 * 1024),
-                builder_report_sha256=digest(builder, 64 * 1024 * 1024))
+    item["runtime_report_sha256"] = digest(runtime, 64 * 1024 * 1024)
     validate(item, now, now)
     return item
 
@@ -101,8 +100,8 @@ if __name__ == "__main__":
     now = dt.datetime.now(dt.timezone.utc)
     if mode == "snapshot" and not args:
         item = snapshot(Path(directory), now)
-    elif mode == "finish" and len(args) == 3:
-        item = finish(Path(directory), *(Path(arg) for arg in args), now)
+    elif mode == "finish-runtime" and len(args) == 2:
+        item = finish(Path(directory), Path(args[0]), Path(args[1]), now)
     else:
         raise SystemExit("invalid Trivy evidence operation")
     with Path(output).open("x") as f:

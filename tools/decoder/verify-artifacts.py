@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check a native decoder export before local execution; not a licence or scan receipt."""
-import argparse
+"""Shared native decoder ELF, link-map and pinned FFmpeg source checks."""
 import hashlib
 import re
 import stat
 import struct
-import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +15,6 @@ SOURCE = {
     "ffmpeg-9.1.tar.xz.asc": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
     "ffmpeg-devel.asc": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
 }
-RECIPE = ("apks.lock", "lock.awk", "provision.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
 NOTICES = ("COPYING.LGPLv2.1", "COPYING.LGPLv3", "LICENSE.md", "CREDITS", "PodCairn-MIT")
 
 
@@ -35,22 +32,6 @@ def regular(path):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def native_notice_pins(source=ROOT):
-    expected = {"musl-COPYRIGHT", "gcc-COPYING", "gcc-COPYING3", "gcc-COPYING.LIB",
-                "gcc-COPYING3.LIB", "gcc-COPYING.RUNTIME"}
-    pins = {}
-    for line in regular(source / "tools/decoder/native-notices.lock").decode("ascii").splitlines():
-        fields = line.split()
-        require(len(fields) == 4, "invalid native notice pin")
-        digest, origin, name, commit = fields
-        key = origin + "-" + name
-        require(key in expected and key not in pins and re.fullmatch(r"[a-f0-9]{64}", digest)
-                and re.fullmatch(r"[a-f0-9]{40}", commit), "invalid native notice pin")
-        pins[key] = digest
-    require(set(pins) == expected, "incomplete native notice pins")
-    return pins
 
 
 def static_elf(data, arch):
@@ -122,127 +103,6 @@ def report_link_inventory(text):
             print("link-" + label + ":", " ".join(sorted(names)))
 
 
-# All externally loaded archives and startup objects, not a count of retained
-# object sections. Pin the conservative set to exact files in signed APKs.
+# The FFmpeg static archives loaded by the decoder link. Debian linked inputs
+# are inventoried and proven separately by debian-proof.py.
 FFMPEG_ARCHIVES = {"libavcodec.a", "libavfilter.a", "libavformat.a", "libavutil.a", "libswresample.a", "libswscale.a"}
-INPUT_OWNERS = {
-    "musl-dev": {"libc.a", "libm.a", "libpthread.a", "libssp_nonshared.a", "crti.o", "crtn.o", "rcrt1.o"},
-    "gcc": {"libatomic.a", "libgcc_eh.a"},
-    "libgcc-static": {"libgcc.a", "crtbeginS.o", "crtendS.o"},
-}
-
-
-def native_input_rows(arch, source=ROOT):
-    require(arch in ARCHES, "invalid link inventory architecture")
-    native = ARCHES[arch][1]
-    apk_rows = [line.split() for line in regular(source / "tools/decoder/apks.lock").decode("ascii").splitlines()]
-    versions = {(target, package): version for target, _, package, version in apk_rows}
-    result, seen = [], set()
-    for line in regular(source / "tools/decoder/native-inputs.lock").decode("ascii").splitlines():
-        fields = line.split()
-        require(len(fields) == 5, "invalid native input lock row")
-        target, digest, package, version, path = fields
-        name = Path(path).name
-        require(target in {"x86_64", "aarch64"} and re.fullmatch(r"[a-f0-9]{64}", digest)
-                and name in INPUT_OWNERS.get(package, set()) and versions.get((target, package)) == version
-                and re.fullmatch(r"usr/lib/(?:[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*/)*[A-Za-z0-9_+-]+\.(?:a|o)", path)
-                and (target, name) not in seen, "invalid native input lock identity")
-        seen.add((target, name))
-        if target == native:
-            result.append(line)
-    expected = {(target, name) for target in ("x86_64", "aarch64") for names in INPUT_OWNERS.values() for name in names}
-    require(seen == expected, "incomplete native input lock")
-    return ("\n".join(result) + "\n").encode("ascii")
-
-
-def check_native_inputs(data, linker_map, arch, source=ROOT):
-    require(data == native_input_rows(arch, source), "native linker input evidence mismatch")
-    names = {Path(line.split()[-1]).name for line in data.decode("ascii").splitlines()}
-    text = linker_map.decode("utf-8")
-    for line in text.splitlines():
-        if line.startswith("LOAD "):
-            require(len(line.split()) == 2 or (arch == "arm64" and line == "LOAD linker stubs"),
-                    "unexpected linker LOAD record shape")
-    observed = link_inventory(text)
-    require(observed["loaded-archives"] == FFMPEG_ARCHIVES | {name for name in names if name.endswith(".a")}
-            and observed["startup-objects"] == {name for name in names if name.endswith(".o")}
-            and observed["referenced-archives"] <= observed["loaded-archives"], "native linker map differs from input lock")
-
-
-def verify(directory, arch, source=ROOT):
-    require(arch in ARCHES and directory.is_dir() and not directory.is_symlink(), "invalid native export")
-    expected = {"podcairn-ffmpeg", "sandbox-test", "descriptor-test"}
-    native_notices = native_notice_pins(source)
-    expected |= {"notices/" + name for name in (*NOTICES, *native_notices)}
-    prefix = "corresponding-source/"
-    expected |= {prefix + name for name in (*SOURCE, "LICENSE", "configure-arguments", "configure-summary",
-                 "binary-sha256", "config.h", "config_components.h", "ffmpeg-link.map", "elf-inventory",
-                 "compiler-version", "linker-version", "config.mak", "installed-apks", "native-inputs")}
-    expected |= {prefix + "tools/decoder/" + name for name in RECIPE}
-    dirs = {str(parent) for name in expected for parent in Path(name).parents if str(parent) != "."}
-    actual = set()
-    for path in directory.rglob("*"):
-        name = path.relative_to(directory).as_posix()
-        require(not path.is_symlink(), "symlink in native export")
-        if path.is_dir():
-            require(name in dirs, "unexpected native export directory")
-        else:
-            require(name in expected, "unexpected native export file")
-            actual.add(name)
-    require(actual == expected, "incomplete native export")
-    for name in expected:
-        regular(directory / name)
-    material = directory / prefix
-    binary = regular(directory / "podcairn-ffmpeg")
-    for name in ("podcairn-ffmpeg", "sandbox-test", "descriptor-test"):
-        path = directory / name
-        require(path.stat().st_mode & 0o111 != 0 and path.stat().st_mode & 0o022 == 0, "unsafe native executable mode")
-        try:
-            static_elf(regular(path), arch)
-        except ValueError as error:
-            raise ValueError(f"{name}: {error}") from None
-    digest = sha(binary)
-    require(regular(material / "binary-sha256") == (digest + "  podcairn-ffmpeg\n").encode(), "decoder digest mismatch")
-    for name, pin in SOURCE.items():
-        require(sha(regular(material / name)) == pin, "signed upstream material hash mismatch")
-    # Notices must match the verified upstream archive, not merely exist.
-    with tarfile.open(material / "ffmpeg-9.1.tar.xz", "r:xz") as archive:
-        for name in NOTICES[:-1]:
-            member = archive.getmember("ffmpeg-9.1/" + name)
-            require(member.isfile() and 0 < member.size <= MAX_FILE, "invalid upstream notice")
-            require(archive.extractfile(member).read() == regular(directory / "notices" / name), "upstream notice mismatch")
-    for name, pin in native_notices.items():
-        require(sha(regular(directory / "notices" / name)) == pin, "native runtime notice mismatch")
-    for name in RECIPE:
-        require(regular(material / "tools/decoder" / name) == regular(source / "tools/decoder" / name), "decoder recipe mismatch")
-    require(regular(material / "LICENSE") == regular(source / "LICENSE") == regular(directory / "notices/PodCairn-MIT"), "MIT notice mismatch")
-    config = regular(material / "config.h").decode("ascii")
-    for flag in ("GPL", "NONFREE", "VERSION3", "NETWORK"):
-        require(re.findall(rf"^#define CONFIG_{flag} (\d+)$", config, re.M) == ["0"], "unexpected decoder licence or network capability")
-    components = regular(material / "config_components.h").decode("ascii")
-    for kind, allowed in (("PROTOCOL", "FD"), ("MUXER", "NULL")):
-        require(re.findall(rf"^#define CONFIG_([A-Z0-9_]+)_{kind} 1$", components, re.M) == [allowed], "unexpected decoder protocol or muxer")
-    summary = regular(material / "configure-summary").decode("utf-8")
-    require("License: LGPL version 2.1 or later" in summary.splitlines(), "unexpected decoder licence summary")
-    inventory = regular(material / "installed-apks").decode("ascii").splitlines()
-    require(len(inventory) == len(set(inventory)) and all(re.fullmatch(r"[a-z0-9][a-z0-9_+.-]*=[0-9][a-z0-9._+~-]*", entry) for entry in inventory), "invalid native package inventory")
-    locked = [line.split() for line in regular(source / "tools/decoder/apks.lock").decode("ascii").splitlines()]
-    pins = {f"{name}={version}" for target, _, name, version in locked if target == ARCHES[arch][1]}
-    require(bool(pins) and pins <= set(inventory), "native build package lock mismatch")
-    check_native_inputs(regular(material / "native-inputs"), regular(material / "ffmpeg-link.map"), arch, source)
-    print(f"native {arch} decoder {digest}; signed-source pins, native ELF, build material and package inventory verified")
-    return digest
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("architecture", choices=ARCHES)
-    args = parser.parse_args()
-    try:
-        verify(args.directory, args.architecture)
-        # Diagnostic availability is not native execution admission. The
-        # separate redistribution gate still needs complete component evidence.
-        report_link_inventory(regular(args.directory / "corresponding-source/ffmpeg-link.map").decode("utf-8", errors="replace"))
-    except (OSError, ValueError, UnicodeError, struct.error) as error:
-        raise SystemExit(f"native artifact verification failed: {error}") from None
