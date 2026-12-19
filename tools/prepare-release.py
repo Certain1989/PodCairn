@@ -332,7 +332,7 @@ def stage_sources(work, artifacts, revision, run, attempt):
     runtime = sources/'runtime'
     runtime.mkdir(parents=True, mode=0o700)
     inputs = work/'ffmpeg-inputs'
-    (inputs/'native-notices').mkdir(parents=True, mode=0o700)
+    inputs.mkdir(parents=True, mode=0o700)
     for item, member, cap in select_artifacts(artifacts, revision, run, attempt, sources=True):
         archive = work/'qualified-source.zip'
         download_artifact(item, archive)
@@ -361,10 +361,10 @@ def check_fixed_source(work, evidence, arch, revision, run, attempt, *, compare_
                     evidence['decoder_sha256'][7:], arch, evidence['source_sha256'][7:], selected=expected)
     runtime = sources/'runtime'
     source_record = ffmpeg['check_source'](runtime, revision, run, attempt, require_fresh=qualified_at is None)
-    require(source_record == evidence['runtime_source'], 'candidate native source identity changed')
+    require(source_record == evidence['ffmpeg_advisory_record'], 'candidate FFmpeg advisory evidence changed')
     dispositions = ffmpeg['final_advisories'](
         ffmpeg['read_json'](runtime/'native-advisories.json'), arch, expected, source_record,
-        {'decoder_sha256': evidence['decoder_sha256'][7:], 'source_sha256': checked}, runtime,
+        {'decoder_sha256': evidence['decoder_sha256'][7:], 'source_sha256': checked},
         require_fresh=qualified_at is None)
     require(dispositions == evidence['ffmpeg'] and not dispositions['unresolved'],
             'FFmpeg build advisory disposition differs from exact source')

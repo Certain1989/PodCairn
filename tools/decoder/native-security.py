@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Conservative advisory evidence for the pinned native decoder inputs.
+"""Conservative advisory evidence for the pinned FFmpeg decoder source.
 
-Use the existing NVD client and the Alpine branch's security fixes, not Go
-binary discovery. A version match requires a reviewed upstream fix or vendor
-backport. Source-only build exclusions remain pending until exact architecture
-configuration and final linker evidence resolve them. Unknown matches fail closed.
-This is not reachability analysis or a guarantee of absence of vulnerabilities.
+Use the existing NVD client and the reviewed CNA records, not Go binary
+discovery. A version match requires a reviewed upstream fix. Source-only build
+exclusions remain pending until exact architecture configuration and final
+linker evidence resolve them. Unknown matches fail closed. The linked Debian
+runtime inputs are assessed separately by debian-security.py. This is not
+reachability analysis or a guarantee of absence of vulnerabilities.
 """
 import argparse
 import datetime as dt
@@ -17,7 +18,6 @@ from pathlib import Path
 import re
 import sys
 import tarfile
-import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -31,10 +31,8 @@ def load(name, path):
     return mod
 
 
-source = load('native_source', HERE / 'native-source.py')
 verify = load('decoder_verify', HERE / 'verify-artifacts.py')
 maintenance = load('maintenance_report', HERE.parent / 'maintenance-report.py')
-SECDB = 'https://secdb.alpinelinux.org/v3.24/main.json'
 CVE = r'CVE-\d{4}-\d{4,}'
 
 import security_policy
@@ -144,7 +142,7 @@ def reviewed_hflip_source(source_bytes):
     return source_bytes.replace(HFLIP_OLD_LINE, HFLIP_NEW_LINE, 1)
 
 
-def ffmpeg_review_matches(version, ids, download=source.fetch, archive=None):
+def ffmpeg_review_matches(version, ids, archive):
     review = FFMPEG_REVIEW
     matches = set(ids) & set(review['advisories'])
     relevant = matches | (set(ids) & set(FFMPEG_EXCLUSIONS))
@@ -154,34 +152,24 @@ def ffmpeg_review_matches(version, ids, download=source.fetch, archive=None):
     if (verify.SOURCE.get(name) != review['source_sha256']
             or verify.sha((HERE / 'ffmpeg.patch').read_bytes()) != review['patch_sha256']):
         return set()
-    # Recheck the exact upstream archive and reviewed source member. Native
+    # Recheck the exact verified archive and reviewed source member. Native
     # build admission additionally verifies the release signature and recipe.
-    temporary = None
-    if archive is None:
-        temporary = tempfile.TemporaryDirectory(prefix='ffmpeg-advisory-')
-        archive = Path(temporary.name) / name
-        download('https://ffmpeg.org/releases/' + name, archive, 'sha256',
-                 review['source_sha256'], verify.MAX_FILE)
-    try:
-        require(verify.sha(verify.regular(archive)) == review['source_sha256'], 'FFmpeg reviewed source hash mismatch')
-        with tarfile.open(archive, 'r:xz') as tar:
-            path, digest = ('libavformat/iamf_parse.c', review['fixed_source_sha256'])
-            member = tar.getmember('ffmpeg-' + version + '/' + path)
-            require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
-            with tar.extractfile(member) as stream:
-                require(hashlib.sha256(stream.read()).hexdigest() == digest,
-                        'FFmpeg reviewed fix source mismatch: iamf_parse.c')
+    require(verify.sha(verify.regular(archive)) == review['source_sha256'], 'FFmpeg reviewed source hash mismatch')
+    with tarfile.open(archive, 'r:xz') as tar:
+        path, digest = ('libavformat/iamf_parse.c', review['fixed_source_sha256'])
+        member = tar.getmember('ffmpeg-' + version + '/' + path)
+        require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
+        with tar.extractfile(member) as stream:
+            require(hashlib.sha256(stream.read()).hexdigest() == digest,
+                    'FFmpeg reviewed fix source mismatch: iamf_parse.c')
 
-            path = 'libavfilter/vf_hflip.c'
-            member = tar.getmember('ffmpeg-' + version + '/' + path)
-            require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
-            with tar.extractfile(member) as stream:
-                patched = reviewed_hflip_source(stream.read())
-                require(hashlib.sha256(patched).hexdigest() == review['hflip_fixed_source_sha256'],
-                        'FFmpeg reviewed fix source mismatch: vf_hflip.c')
-    finally:
-        if temporary is not None:
-            temporary.cleanup()
+        path = 'libavfilter/vf_hflip.c'
+        member = tar.getmember('ffmpeg-' + version + '/' + path)
+        require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
+        with tar.extractfile(member) as stream:
+            patched = reviewed_hflip_source(stream.read())
+            require(hashlib.sha256(patched).hexdigest() == review['hflip_fixed_source_sha256'],
+                    'FFmpeg reviewed fix source mismatch: vf_hflip.c')
     return matches
 
 
@@ -260,53 +248,9 @@ def diagnostic_detail(error):
     return detail
 
 
-def recipe_fixes(data, component):
-    source.manifest(data, component)  # verify exact immutable recipe first
-    lines = data.decode('utf-8').splitlines()
-    require(lines.count('# secfixes:') == 1, 'missing pinned recipe security fixes')
-    version, fixes = None, {}
-    for line in lines[lines.index('# secfixes:') + 1:]:
-        match = re.fullmatch(r'#   ([0-9][A-Za-z0-9._+-]{0,80}):', line)
-        if match:
-            version = match[1]
-            require(version not in fixes, 'duplicate recipe security fix version')
-            fixes[version] = set()
-        elif match := re.fullmatch(r'#     - (' + CVE + r')', line):
-            require(version is not None, 'security fix without version')
-            fixes[version].add(match[1])
-        else:
-            break
-    require(fixes and all(fixes.values()), 'incomplete pinned recipe security fixes')
-    return {(version, ident) for version, ids in fixes.items() for ident in ids}
-
-
-def alpine_fixes(payload, origin):
-    require(payload.get('distroversion') == 'v3.24' and payload.get('reponame') == 'main',
-            'incorrect Alpine security database branch')
-    packages = payload['packages']
-    require(type(packages) is list and 0 < len(packages) <= 10000, 'invalid Alpine security inventory')
-    matches = [row['pkg'] for row in packages if row['pkg']['name'] == origin]
-    require(len(matches) == 1, 'missing or ambiguous native package security entry')
-    result = set()
-    for version, advisories in matches[0]['secfixes'].items():
-        require(re.fullmatch(r'[0-9][A-Za-z0-9._+-]{0,80}', version)
-                and type(advisories) is list and advisories, 'invalid Alpine security fix entry')
-        for ident in advisories:
-            require(type(ident) is str and re.fullmatch(CVE + r'|GHSA-[a-z0-9-]{14}', ident),
-                    'unknown Alpine security advisory identifier')
-            result.add((version, ident))
-    require(result, 'empty native package security inventory')
-    return result
-
-
 def identities():
-    source.check_lock()
-    for arch in verify.ARCHES:
-        verify.native_input_rows(arch)
     ffmpeg = maintenance.pinned(r'/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz', (HERE / 'fetch-source.sh').read_text())
-    return {'ffmpeg': (ffmpeg, 'ffmpeg:ffmpeg', ffmpeg),
-            'musl': (source.COMPONENTS['musl']['version'], 'musl-libc:musl', source.COMPONENTS['musl']['version'].split('-r')[0]),
-            'gcc': (source.COMPONENTS['gcc']['version'], 'gnu:gcc', source.COMPONENTS['gcc']['version'].split('-r')[0])}
+    return {'ffmpeg': (ffmpeg, 'ffmpeg:ffmpeg', ffmpeg)}
 
 
 def nvd_inventory(records):
@@ -323,19 +267,9 @@ def nvd_inventory(records):
     return dict(sorted(result.items()))
 
 
-def vendor_scope(payload, origins):
-    """Keep every original vendor entry for each actual component, not other packages."""
-    for origin in origins:
-        alpine_fixes(payload, origin)
-    return {'distroversion': payload['distroversion'], 'reponame': payload['reponame'],
-            'packages': sorted((row for row in payload['packages'] if row['pkg']['name'] in origins),
-                               key=lambda row: row['pkg']['name'])}
-
-
-def observations(components, raw, *, records=maintenance.nvd_records, fetch_bytes=maintenance.fetch_bytes):
+def observations(components, *, records=maintenance.nvd_records, fetch_bytes=maintenance.fetch_bytes):
     """Complete current scope from the existing authoritative sources."""
-    payload = json.loads(raw)
-    observed = {'alpine': vendor_scope(payload, set(components) - {'ffmpeg'}), 'nvd': {}, 'cna': {}}
+    observed = {'nvd': {}, 'cna': {}}
     for origin, (_, product, upstream) in components.items():
         cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
         observed['nvd'][origin] = nvd_inventory(records(cpe))
@@ -347,14 +281,12 @@ def observations(components, raw, *, records=maintenance.nvd_records, fetch_byte
 def observation_projection(item, components):
     """Validate complete retained scope, and compare material CNA fingerprints.
 
-    NVD records are compared conservatively in full; unrelated Alpine packages
-    and nonmaterial CNA metadata changes do not force a new candidate.
+    NVD records are compared conservatively in full; nonmaterial CNA metadata
+    changes do not force a new candidate.
     """
-    require(type(item) is dict and set(item) == {'alpine', 'nvd', 'cna'} and
+    require(type(item) is dict and set(item) == {'nvd', 'cna'} and
             type(item['nvd']) is dict and set(item['nvd']) == set(components) and
             type(item['cna']) is dict, 'incomplete native raw advisory observations')
-    origins = set(components) - {'ffmpeg'}
-    require(item['alpine'] == vendor_scope(item['alpine'], origins), 'invalid vendor observation scope')
     for rows in item['nvd'].values():
         require(type(rows) is dict and rows == nvd_inventory(list(rows.values())), 'invalid NVD observation scope')
     expected = FFMPEG_REVIEWED_RECORD_SHA256 if ('ffmpeg' in components and
@@ -362,7 +294,7 @@ def observation_projection(item, components):
     require(set(item['cna']) == set(expected), 'incomplete reviewed CNA observations')
     cna = {ident: reviewed_record_identity(json.dumps(record), ident) for ident, record in item['cna'].items()}
     require(cna == expected, 'reviewed CNA observation changed')
-    return {'alpine': item['alpine'], 'nvd': item['nvd'], 'cna': cna}
+    return {'nvd': item['nvd'], 'cna': cna}
 
 
 def compare_observations(previous, current, now, components):
@@ -378,79 +310,59 @@ def compare_observations(previous, current, now, components):
 def refresh(previous, *, records=maintenance.nvd_records, fetch_bytes=maintenance.fetch_bytes, now=None):
     """Fresh read-only comparison; the caller checks exact candidate and source first."""
     components = identities()
-    raw = fetch_bytes(SECDB)
-    current = {'observations': observations(components, raw, records=records, fetch_bytes=fetch_bytes),
+    current = {'observations': observations(components, records=records, fetch_bytes=fetch_bytes),
                'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')}
     compare_observations(previous, current, now or dt.datetime.now(dt.timezone.utc), components)
     return current
 
 
-def query(directory, nvd=None, fetch_bytes=maintenance.fetch_bytes, components=None,
-          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None, ffmpeg_archive=None,
-          records=maintenance.nvd_records):
+def query(ffmpeg_archive, nvd=None, fetch_bytes=maintenance.fetch_bytes, components=None,
+          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None, records=maintenance.nvd_records):
     components = identities() if components is None else components
-    print('Retrieving pinned Alpine v3.24 security inventory', flush=True)
-    raw = fetch_bytes(SECDB)
-    payload = json.loads(raw)
+    require(set(components) == {'ffmpeg'}, 'unexpected native advisory components')
     # Production always retains raw scoped records; the ID-only injection is
     # for offline tests and cannot produce a current admissible receipt.
-    observed = observations(components, raw, records=records, fetch_bytes=reviewed_record_fetch or fetch_bytes) if nvd is None else None
-    results = {}
-    for origin, (version, product, upstream) in components.items():
-        print(f'Querying pinned {origin} {version} advisory inputs', flush=True)
-        cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
-        ids = (sorted(ident for ident, record in observed['nvd'][origin].items()
-                      if record['vulnStatus'] != 'Rejected') if observed is not None else nvd(cpe))
-        require(type(ids) is list and len(ids) == len(set(ids)) and all(re.fullmatch(CVE, ident) for ident in ids),
-                'invalid native upstream advisory inventory')
-        fixed, vendor_only = set(), set()
-        if origin != 'ffmpeg':
-            pinned = recipe_fixes((directory / origin / 'APKBUILD').read_bytes(), source.COMPONENTS[origin])
-            current = alpine_fixes(payload, origin)
-            # Exact recipe history includes downstream backports. An advisory
-            # fixed at a version not present in the pinned recipe is unresolved;
-            # don't implement a second package-manager version comparator.
-            fixed = {ident for _, ident in pinned & current}
-            vendor_only = {ident for _, ident in current - pinned}
-        upstream_fixed = (ffmpeg_review(version, ids, archive=ffmpeg_archive)
-                          if origin == 'ffmpeg' and ffmpeg_archive is not None
-                          else ffmpeg_review(version, ids) if origin == 'ffmpeg' else set())
-        require(upstream_fixed <= set(ids), 'invalid reviewed advisory inventory')
-        patch_matches = (verify.SOURCE.get('ffmpeg-9.1.tar.xz') == FFMPEG_REVIEW['source_sha256']
-                         and verify.sha((HERE / 'ffmpeg.patch').read_bytes()) == FFMPEG_REVIEW['patch_sha256'])
-        pending = (set(ids) & set(FFMPEG_EXCLUSIONS)
-                   if origin == 'ffmpeg' and version == FFMPEG_REVIEW['version'] and patch_matches else set())
-        unresolved = (set(ids) - fixed - upstream_fixed - pending) | vendor_only
-        results[origin] = {'version': version, 'cpe': cpe, 'upstream_matches': sorted(ids),
-                           'vendor_fixed_matches': sorted(set(ids) & fixed),
-                           'upstream_fixed_matches': sorted(upstream_fixed),
-                           'excluded_pending': sorted(pending), 'unresolved': sorted(unresolved)}
-        if origin == 'ffmpeg' and version == FFMPEG_REVIEW['version'] and (
-                observed is not None or reviewed_record_fetch is not None):
-            record_identities = (observation_projection(observed, components)['cna'] if observed is not None
-                                 else reviewed_record_identities(reviewed_record_fetch or fetch_bytes))
-            require(set(record_identities) <= set(ids),
-                    'reviewed FFmpeg advisory applicability changed; independent reassessment required')
-            results[origin]['reviewed_record_sha256'] = record_identities
-        if upstream_fixed or pending:
-            results[origin]['upstream_fix_evidence'] = {key: value for key, value in FFMPEG_REVIEW.items() if key != 'advisories'}
-        print(f'{origin} {version}: upstream matches={len(ids)}, vendor-confirmed fixes={len(set(ids) & fixed)}, reviewed upstream fixes={len(upstream_fixed)}, build exclusions pending={len(pending)}, unresolved={", ".join(sorted(unresolved)) or "none returned"}', flush=True)
-    pending = any(row['excluded_pending'] for row in results.values())
+    observed = observations(components, records=records, fetch_bytes=reviewed_record_fetch or fetch_bytes) if nvd is None else None
+    version, product, upstream = components['ffmpeg']
+    print(f'Querying pinned ffmpeg {version} advisory inputs', flush=True)
+    cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
+    ids = (sorted(ident for ident, record in observed['nvd']['ffmpeg'].items()
+                  if record['vulnStatus'] != 'Rejected') if observed is not None else nvd(cpe))
+    require(type(ids) is list and len(ids) == len(set(ids)) and all(re.fullmatch(CVE, ident) for ident in ids),
+            'invalid native upstream advisory inventory')
+    upstream_fixed = ffmpeg_review(version, ids, ffmpeg_archive)
+    require(upstream_fixed <= set(ids), 'invalid reviewed advisory inventory')
+    reviewed = version == FFMPEG_REVIEW['version']
+    patch_matches = (verify.SOURCE.get('ffmpeg-9.1.tar.xz') == FFMPEG_REVIEW['source_sha256']
+                     and verify.sha((HERE / 'ffmpeg.patch').read_bytes()) == FFMPEG_REVIEW['patch_sha256'])
+    pending = set(ids) & set(FFMPEG_EXCLUSIONS) if reviewed and patch_matches else set()
+    unresolved = set(ids) - upstream_fixed - pending
+    row = {'version': version, 'cpe': cpe, 'upstream_matches': sorted(ids),
+           'upstream_fixed_matches': sorted(upstream_fixed),
+           'excluded_pending': sorted(pending), 'unresolved': sorted(unresolved)}
+    if reviewed and (observed is not None or reviewed_record_fetch is not None):
+        record_identities = (observation_projection(observed, components)['cna'] if observed is not None
+                             else reviewed_record_identities(reviewed_record_fetch))
+        require(set(record_identities) <= set(ids),
+                'reviewed FFmpeg advisory applicability changed; independent reassessment required')
+        row['reviewed_record_sha256'] = record_identities
+    if upstream_fixed or pending:
+        row['upstream_fix_evidence'] = {key: value for key, value in FFMPEG_REVIEW.items() if key != 'advisories'}
+    print(f'ffmpeg {version}: upstream matches={len(ids)}, reviewed upstream fixes={len(upstream_fixed)}, build exclusions pending={len(pending)}, unresolved={", ".join(sorted(unresolved)) or "none returned"}', flush=True)
     return {'state': 'pending' if pending else 'final',
             'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
-            'alpine_source': SECDB, 'alpine_sha256': hashlib.sha256(raw).hexdigest(), 'components': results,
+            'components': {'ffmpeg': row},
             **({'observations': observed} if observed is not None else {})}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', type=Path)
     parser.add_argument('receipt', type=Path)
-    parser.add_argument('--ffmpeg-source', type=Path,
+    parser.add_argument('--ffmpeg-source', type=Path, required=True,
                         help='verified pinned FFmpeg source archive used by the same-run native build')
     args = parser.parse_args()
     try:
-        result = query(args.source, ffmpeg_archive=args.ffmpeg_source)
+        result = query(args.ffmpeg_source)
         encoded = (json.dumps(result, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
         require(0 < len(encoded) <= ADVISORY_LIMIT, 'native advisory evidence exceeds limit')
         with args.receipt.open('xb') as out:

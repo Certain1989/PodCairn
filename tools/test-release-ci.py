@@ -512,7 +512,7 @@ if tool == 'python3':
             (d/'sources/runtime').mkdir(parents=True)
             for name in ('native-source-binding.json','ffmpeg-amd64-source.tar.gz','ffmpeg-arm64-source.tar.gz'):
                 (d/'sources'/name).write_text('synthetic source')
-            for name in ('native-runtime-source.tar','native-advisories.json','native-source-record.json'):
+            for name in ('native-advisories.json','native-source-record.json'):
                 (d/'sources/runtime'/name).write_text('synthetic source')
             for arch in ('amd64','arm64'):
                 for kind in ('runtime.cdx','native.cdx','native-evidence','sbom-binding'):
@@ -562,7 +562,7 @@ elif tool == 'gh':
     assert args[:2] == ['release', 'create'] and '--draft' in args and '--verify-tag' in args
     assert not (root/'push').exists()
     assert any(x.endswith('native-source-binding.json') for x in args)
-    assert any(x.endswith('native-runtime-source.tar') for x in args)
+    assert any(x.endswith('native-advisories.json') for x in args)
     for arch in ('amd64','arm64'):
         for kind in ('runtime.cdx','native.cdx','native-evidence','sbom-binding'):
             assert any(x.endswith(f'{arch}-{kind}.json') for x in args)

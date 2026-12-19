@@ -5,7 +5,7 @@
 Remote Git/Actions, advisory retrieval and the detached Debian source archive
 verifier (tested separately) are replaced by local fixtures. Synthetic pins in
 a disposable copy stand for reviewed upstream material; the direct OCI, scan,
-SBOM, runtime source, FFmpeg and Debian advisory checks still execute.
+SBOM, FFmpeg and Debian advisory checks still execute.
 """
 import contextlib
 import datetime as dt
@@ -160,68 +160,26 @@ class Preparation(unittest.TestCase):
                         GITHUB_SHA=REV, GITHUB_EVENT_NAME='workflow_dispatch',
                         GITHUB_ACTOR='Certain1989', GITHUB_TRIGGERING_ACTOR='Certain1989',
                         GITHUB_RUN_ATTEMPT=ATTEMPT)
-        # The synthetic fixture uses the existing real native source recipe
-        # schema and package versions, substituting only source bytes/pins.
-        original = load(HERE / 'decoder/native-source.py')
         verifier = load(HERE / 'decoder/verify-artifacts.py')
         self.producer = self.root / 'producer'
         runtime = self.producer / 'runtime'
         inputs = self.producer / 'ffmpeg-inputs'
         runtime.mkdir(parents=True)
-        (inputs / 'native-notices').mkdir(parents=True)
+        inputs.mkdir(parents=True)
         ffmpeg = {name: b'synthetic upstream '+name.encode() for name in verifier.SOURCE}
         for name, value in ffmpeg.items():
             (inputs / name).write_bytes(value)
             replace(decoder / 'verify-artifacts.py', verifier.SOURCE[name], sha(value))
         replace(decoder / 'native-security.py', verifier.SOURCE['ffmpeg-9.1.tar.xz'],
                 sha(ffmpeg['ffmpeg-9.1.tar.xz']))
-        notice_pins = verifier.native_notice_pins()
-        for name, pin in notice_pins.items():
-            value = ('synthetic '+name).encode()
-            (inputs / 'native-notices' / name).write_bytes(value)
-            replace(decoder / 'native-notices.lock', pin, sha(value))
-        # Build small but genuinely hashed tar/recipe inventories. Keep all
-        # source validation and the corresponding-source recipe format intact.
-        components = {}
-        downloads = {}
-        for origin, entry in original.COMPONENTS.items():
-            component = dict(entry, entries=1)
-            archive = io.BytesIO()
-            with tarfile.open(fileobj=archive, mode='w:gz') as tar:
-                for name in entry['notices']:
-                    data = (inputs / 'native-notices' / (origin+'-'+name)).read_bytes()
-                    member = tarfile.TarInfo(entry['root']+'/'+name)
-                    member.size = len(data)
-                    tar.addfile(member, io.BytesIO(data))
-            upstream = archive.getvalue()
-            recipe = (f"# secfixes:\n#   {entry['version']}:\n#     - CVE-2099-1234\n"
-                      f"sha512sums=\"\n{hashlib.sha512(upstream).hexdigest()}  {entry['archive']}\n\"\n").encode()
-            component['recipe_sha256'] = sha(recipe)
-            components[origin] = component
-            downloads[entry['archive']] = upstream
-            downloads[entry['commit']] = recipe
-        file = decoder / 'native-source.py'
-        text = file.read_text()
-        start, end = text.index('COMPONENTS = {'), text.index('RECIPE_LIMIT =')
-        file.write_text(text[:start]+'COMPONENTS = '+repr(components)+'\n'+text[end:])
-        source = load(file)
-        def download(url, dest, algorithm, expected, limit):
-            data = next(value for key, value in downloads.items() if hashlib.new(algorithm, value).hexdigest() == expected)
-            self.assertLessEqual(len(data), limit)
-            dest.write_bytes(data)
-            return len(data)
-        material = self.root / 'material'
-        source.collect(material, download=download, components=components)
-        source.pack_bundle(material, runtime / 'native-runtime-source.tar')
         native = load(decoder / 'native-evidence.py')
         now = dt.datetime.now(dt.timezone.utc)
         current = stamp(now-dt.timedelta(seconds=5))
         security = native.security
-        advisory = dict(state='pending', retrieved=current, alpine_source=security.SECDB,
-                        alpine_sha256='a'*64, components={})
+        advisory = dict(state='pending', retrieved=current, components={})
         for origin, (version, product, upstream) in security.identities().items():
             advisory['components'][origin] = dict(version=version, cpe=f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*',
-                upstream_matches=[], vendor_fixed_matches=[], upstream_fixed_matches=[], excluded_pending=[], unresolved=[])
+                upstream_matches=[], upstream_fixed_matches=[], excluded_pending=[], unresolved=[])
         row = advisory['components']['ffmpeg']
         row.update(upstream_matches=sorted(set(security.FFMPEG_REVIEW['advisories']) | set(security.FFMPEG_EXCLUSIONS)),
                    upstream_fixed_matches=sorted(security.FFMPEG_REVIEW['advisories']),
@@ -246,8 +204,6 @@ class Preparation(unittest.TestCase):
     from pathlib import Path
     import os
     root = Path(os.environ['FIXTURE_REMOTE'])
-    if url == 'https://secdb.alpinelinux.org/v3.24/main.json':
-        return (root/'native-vendor.json').read_bytes()
     if url.startswith('https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/'):
         return (root/url.rsplit('/',1)[1]).read_bytes()
     if url.startswith('https://services.nvd.nist.gov/rest/json/cves/2.0?'):
@@ -320,7 +276,7 @@ class Preparation(unittest.TestCase):
             self.add_zip(f'sbom-evidence-{arch}', {f'{arch}-sboms.json': (scans/f'{arch}-sboms.json').read_bytes()})
             self.package_artifacts[arch] = self.add_zip(f'native-ffmpeg-source-{arch}', {'ffmpeg-source.tar.gz': self.packages[arch]})
         self.source_members = {p.relative_to(self.producer).as_posix(): p.read_bytes() for p in self.producer.rglob('*') if p.is_file()}
-        self.assertEqual(len(self.source_members), 12)
+        self.assertEqual(len(self.source_members), 5)
         self.source_artifact = self.add_zip('native-source', self.source_members)
         prepare = load(self.tools/'prepare-release.py')
         self.run_record = dict(id=123, run_attempt=1, repository={'id': prepare.REPO_ID}, head_repository={'id': prepare.REPO_ID},
@@ -414,12 +370,12 @@ class Preparation(unittest.TestCase):
             report = debian.assess(closures[arch], tracker, retrieval, arch, 'native', linked[arch])
             dispositions = native.final_advisories(native.read_json(runtime/'native-advisories.json'), arch,
                 {'config_components.h': config, 'ffmpeg-link.map': link_map}, common,
-                {'decoder_sha256': decoder[7:], 'source_sha256': source[7:]}, runtime)
+                {'decoder_sha256': decoder[7:], 'source_sha256': source[7:]})
             self.evidence[arch] = {
                 'revision': REV, 'tree': oci.assembly['tree'], 'run_id': RUN, 'run_attempt': ATTEMPT,
                 'format': 'fixed-native-v1',
                 'architecture': arch, 'runtime': 'sha256:'+'6'*64, 'workspace': 'sha256:'+'7'*64,
-                'runtime_source': common, 'decoder_sha256': decoder, 'source_sha256': source,
+                'ffmpeg_advisory_record': common, 'decoder_sha256': decoder, 'source_sha256': source,
                 'native_root': producer['materials']['native_root'], 'runtime_image': platforms[arch]['config'],
                 'debian_linked': {'state': 'reviewed', 'unresolved': 0, 'tracker': {
                     **retrieval, 'retrieved': retrieval['retrieved'].replace('Z', '+00:00')}},
@@ -454,7 +410,6 @@ class Preparation(unittest.TestCase):
                               cwd=self.checkout, env=self.env, capture_output=True, text=True, timeout=30)
 
     def write_native_fixture(self, observations):
-        (self.remote/'native-vendor.json').write_text(json.dumps(observations['alpine']))
         for origin, records in observations['nvd'].items():
             (self.remote/('native-nvd-'+origin+'.json')).write_text(json.dumps({
                 'vulnerabilities': [{'cve': record} for record in records.values()],
@@ -505,9 +460,9 @@ class Preparation(unittest.TestCase):
         self.assertNotEqual(self.prepare(target, 'recheck').returncode, 0)
         staged.write_bytes(saved)
         original = self.source_members
-        cases = [({k:v for k,v in original.items() if k!='runtime/native-runtime-source.tar'}, 'missing'),
+        cases = [({k:v for k,v in original.items() if k!='runtime/native-advisories.json'}, 'missing'),
                  (dict(original, extra=b'synthetic'), 'extra'),
-                 (dict(original, **{'ffmpeg-inputs/native-notices/gcc-COPYING': b'tampered'}), 'notice'),
+                 (dict(original, **{'ffmpeg-inputs/ffmpeg-devel.asc': b'tampered'}), 'input'),
                  (dict(original, **{'runtime/native-advisories.json': original['runtime/native-advisories.json'].replace(b'"pending"', b'"final"')}), 'advisory'),
                  (dict(original, **{'runtime/native-source-record.json': original['runtime/native-source-record.json'].replace(b'"attempt":"1"', b'"attempt":"2"')}), 'attempt')]
         for members, label in cases:

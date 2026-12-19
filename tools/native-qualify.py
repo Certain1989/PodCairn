@@ -164,12 +164,12 @@ def verify_linked(arch, revision, build, native_receipt, runtime_file, tracker_d
     ffmpeg = FFMPEG['final_advisories'](
         scan, arch, {name: (source/name).read_bytes() for name in ('config_components.h', 'ffmpeg-link.map')},
         record, {'decoder_sha256': digest(compiled/'podcairn-ffmpeg')[7:],
-                 'source_sha256': digest(build/'ffmpeg-source.tar.gz')[7:]}, source_dir)
+                 'source_sha256': digest(build/'ffmpeg-source.tar.gz')[7:]})
     decoder_sha = digest(compiled/'podcairn-ffmpeg')
     source_sha = digest(build/'ffmpeg-source.tar.gz')
     value = {**context, 'format': 'fixed-native-v1', 'architecture': arch,
              'runtime': digest(runtime_file), 'workspace': digest(native_receipt),
-             'runtime_source': record, 'decoder_sha256': decoder_sha, 'source_sha256': source_sha,
+             'ffmpeg_advisory_record': record, 'decoder_sha256': decoder_sha, 'source_sha256': source_sha,
              'native_root': native['installation']['build_installation']['prepared']['image'],
              'runtime_image': runtime['image'], 'debian_linked': reviewed,
              'debian_advisory_scope': digest_record(report['components']), 'ffmpeg': ffmpeg,

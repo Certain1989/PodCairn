@@ -26,7 +26,7 @@ class SourceRelease(unittest.TestCase):
         self.runtime.mkdir(parents=True)
         self.tag = 'v1.2.3'
         self.revision = '1' * 40
-        self.common = dict(revision=self.revision, run='123', attempt='1', runtime_source_sha256='a'*64, advisories_sha256='b'*64)
+        self.common = dict(revision=self.revision, run='123', attempt='1', advisories_sha256='b'*64)
         (self.work / 'sboms').mkdir()
         for name in s.LIMITS:
             path = (self.runtime if name in s.native.SOURCE_FILES else self.sources) / name
@@ -35,7 +35,7 @@ class SourceRelease(unittest.TestCase):
             package = self.sources / f'ffmpeg-{arch}-source.tar.gz'
             s.native.write_json(self.work / 'sboms' / f'{arch}-native-evidence.json', dict(
                 format='fixed-native-v1', architecture=arch, revision=self.revision, run_id='123', run_attempt='1',
-                decoder_sha256='sha256:'+'3'*64, runtime_source=self.common,
+                decoder_sha256='sha256:'+'3'*64, ffmpeg_advisory_record=self.common,
                 source_sha256='sha256:'+s.digest(package, s.DEBIAN_SOURCE['SOURCE_LIMIT'])['sha256']))
         self.bind()
         self.assets = {}
@@ -208,7 +208,7 @@ class SourceRelease(unittest.TestCase):
             s.public_sources(self.tag, self.work, self.open)
 
     def test_local_source_substitution(self):
-        (self.runtime / 'native-runtime-source.tar').write_bytes(b'changed')
+        (self.runtime / 'native-advisories.json').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'local bound source asset changed'):
             s.public_sources(self.tag, self.work, self.open)
 
@@ -229,10 +229,10 @@ class SourceRelease(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'different candidate'):
                     self.bind()
 
-    def test_inconsistent_runtime_source_binding(self):
+    def test_inconsistent_ffmpeg_advisory_binding(self):
         path = self.work / 'sboms/arm64-native-evidence.json'
         record = s.native.read_json(path)
-        record['runtime_source']['attempt'] = '2'
+        record['ffmpeg_advisory_record']['attempt'] = '2'
         path.write_text(json.dumps(record))
         (self.sources / s.BINDING).unlink()
         with self.assertRaisesRegex(ValueError, 'does not match native platform'):
