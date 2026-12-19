@@ -45,8 +45,8 @@ must not be inferred from successful audio decoding.
 
 The Validate workflow builds FFmpeg and the real application image on standard
 GitHub-hosted amd64 and arm64 runners. It uses no emulation. The source-security
-job verifies pinned FFmpeg archive, signature and key hashes, scans the exact
-runtime sources and advisories, and uploads source-only inputs for the same
+job verifies pinned FFmpeg archive, signature and key hashes, records the
+FFmpeg advisory evidence, and uploads source-only inputs for the same
 revision and workflow attempt. Each native runner downloads those verified
 inputs before compilation. BuildKit receives them as a named source context;
 the Dockerfile does not fetch another FFmpeg copy.
@@ -77,17 +77,18 @@ The workflow keeps the existing source-first release requirements. Protected
 release preparation verifies the exact successful main run and attempt, both
 platform scan receipts, runtime / native SBOMs, native image
 receipts, corresponding source packages, pinned source bytes, advisories and
-source binding. Corresponding FFmpeg archives, runtime source bundle, advisory
-record and binding are versioned release assets. The owner-controlled release
+source binding. Corresponding FFmpeg source packages, the FFmpeg advisory
+record and the binding are versioned release assets. The owner-controlled release
 procedure verifies anonymous source retrieval and exact bytes before any
 application image publication. It publishes only the application image under
 its separately authorized lifecycle; there is no separately published decoder
 component or a decoder admission state.
 
 The Go application, native runtime packages and FFmpeg notices retain their
-existing licensing obligations. Native musl and GCC runtime components are
-qualified from the actual linker map and include applicable notices and source
-obligations, including assessment of the GCC runtime-library exception. This
+existing licensing obligations. The linked Debian glibc and GCC runtime
+inputs are qualified from the actual linker map, and their Debian notices and
+exact source packages ship in each architecture's FFmpeg source package,
+including assessment of the GCC runtime-library exception. This
 build-only export is not proof of compliant redistribution; the exact image,
 source-first checks and release review remain required.
 

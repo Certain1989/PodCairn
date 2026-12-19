@@ -5,7 +5,6 @@
 set -eu
 export LC_ALL=C
 [ "$#" = 1 ] || exit 1
-script=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir "$1"
 cd "$1"
 # curl >= 8.4 enforces --max-filesize also for a response without a
@@ -46,28 +45,12 @@ fetch() (
         sleep 2
     done
 )
-# At most two attempts per file: 60 seconds for the archive, 20 each
-# for the signature, key and six notices. Aggregate transfer/retry time
-# is at most 458 seconds; the workflow also bounds the containing step.
+# At most two attempts per file: 60 seconds for the archive and 20 each
+# for the signature and key. Aggregate transfer/retry time is at most
+# 206 seconds; the workflow also bounds the containing step.
 fetch ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz 67108864 60 \
     1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 fetch ffmpeg-9.1.tar.xz.asc https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc 1048576 20 \
     8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e
 fetch ffmpeg-devel.asc https://ffmpeg.org/ffmpeg-devel.asc 1048576 20 \
     397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5
-# Exact runtime notices are small, pinned release-revision bytes. The native
-# source-availability job independently verifies these against the upstream
-# tar archives selected by the signed Alpine package source recipes.
-test "$(wc -l < "$script/native-notices.lock")" -eq 6
-mkdir native-notices
-while read -r hash origin name commit; do
-    case "$origin/$name" in
-        musl/COPYRIGHT) repo=ifduyue/musl;;
-        gcc/COPYING|gcc/COPYING3|gcc/COPYING.LIB|gcc/COPYING3.LIB|gcc/COPYING.RUNTIME) repo=gcc-mirror/gcc;;
-        *) exit 1;;
-    esac
-    printf '%s\n' "$hash $commit" | grep -Eq '^[0-9a-f]{64} [0-9a-f]{40}$'
-    dest="native-notices/$origin-$name"
-    test ! -e "$dest"
-    fetch "$dest" "https://raw.githubusercontent.com/$repo/$commit/$name" 131072 20 "$hash"
-done < "$script/native-notices.lock"

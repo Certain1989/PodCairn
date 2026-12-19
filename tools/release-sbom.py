@@ -86,12 +86,12 @@ def inspection_digest(inspection, arch, field):
 
 
 NATIVE_FIELDS = {'format', 'revision', 'architecture', 'run_id', 'run_attempt', 'decoder_sha256', 'source_sha256',
-                 'native_root', 'runtime_image', 'debian_linked', 'ffmpeg', 'sbom', 'runtime_source'}
+                 'native_root', 'runtime_image', 'debian_linked', 'ffmpeg', 'sbom', 'ffmpeg_advisory_record'}
 
 
 def check_fixed_native(evidence, expected):
     require(type(evidence) is dict and NATIVE_FIELDS <= set(evidence)
-            and all(type(evidence[k]) is dict for k in ('debian_linked', 'ffmpeg', 'sbom', 'runtime_source')),
+            and all(type(evidence[k]) is dict for k in ('debian_linked', 'ffmpeg', 'sbom', 'ffmpeg_advisory_record')),
             'incomplete native evidence')
     require(evidence['format'] == 'fixed-native-v1'
             and all(evidence[k] == expected[k] for k in ('revision', 'architecture', 'run_id', 'run_attempt'))
@@ -107,7 +107,7 @@ def check_fixed_native(evidence, expected):
     require(component['hashes'] == [{'alg': 'SHA-256', 'content': expected['decoder_sha256']}]
             and {'name': 'podcairn:corresponding-source', 'value': evidence['source_sha256']} in component['properties'],
             'fixed native SBOM does not bind the exact decoder and source')
-    return evidence['runtime_source']
+    return evidence['ffmpeg_advisory_record']
 
 
 def record(directory, inspection, arch, builder_id):
@@ -143,7 +143,7 @@ def check(directory, inspection, output):
         verified[f"{arch}-native.cdx.json"] = (json.dumps(evidence["sbom"], sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-native-evidence.json"] = (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-sbom-binding.json"] = (json.dumps(bundle, sort_keys=True, indent=2) + "\n").encode()
-    require(source_records[0] == source_records[1], "native platforms use different runtime source or advisory evidence")
+    require(source_records[0] == source_records[1], "native platforms use different FFmpeg advisory evidence")
     if output is not None:
         output.mkdir(mode=0o700)
         for name, data in verified.items():

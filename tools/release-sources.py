@@ -23,8 +23,7 @@ _spec.loader.exec_module(native)
 REPO = 'Certain1989/PodCairn'
 BINDING = 'native-source-binding.json'
 DEBIAN_SOURCE = runpy.run_path(str(HERE/'debian-proof.py'))
-LIMITS = {'native-runtime-source.tar': native.source.TOTAL_LIMIT + 1024 * 1024,
-          'native-advisories.json': native.security.ADVISORY_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
+LIMITS = {'native-advisories.json': native.security.ADVISORY_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
           **{f'ffmpeg-{arch}-source.tar.gz': DEBIAN_SOURCE['SOURCE_LIMIT'] for arch in native.handoff.ARCHES}}
 
 
@@ -45,7 +44,7 @@ def digest(path, cap):
 
 
 def decoder_source_evidence(evidence, common, path, arch, revision, run, attempt):
-    require(evidence['runtime_source'] == common, 'release source does not match native platform evidence')
+    require(evidence['ffmpeg_advisory_record'] == common, 'release advisory evidence does not match native platform evidence')
     require(evidence.get('format') == 'fixed-native-v1' and evidence['architecture'] == arch
             and evidence['revision'] == revision and evidence['run_id'] == run and evidence['run_attempt'] == attempt
             and re.fullmatch(r'sha256:[a-f0-9]{64}', evidence['decoder_sha256'])
@@ -99,7 +98,7 @@ def verify_binding(work, revision, run, attempt, index, archive):
         expected_assets[name] = digest(path, LIMITS[name])
     require(value.get('assets') == expected_assets and value.get('decoder_sha256') == expected_decoders,
             'release source assets or decoder identities changed')
-    print('Exact runtime and FFmpeg source binding revalidated')
+    print('Exact advisory and FFmpeg source binding revalidated')
 
 
 class SourceArtifactPending(SourceVerificationError):

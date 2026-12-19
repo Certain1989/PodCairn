@@ -13,9 +13,9 @@ spec.loader.exec_module(s)
 def native_evidence(arch, item):
     """The fixed-native-v1 fields that release SBOM binding relies on."""
     source = dict(revision=item["revision"], run=item["run_id"], attempt=item["run_attempt"],
-                  runtime_source_sha256="c"*64, advisories_sha256="f"*64)
+                  advisories_sha256="f"*64)
     return {"format": "fixed-native-v1", "revision": item["revision"], "architecture": arch,
-            "run_id": item["run_id"], "run_attempt": item["run_attempt"], "runtime_source": source,
+            "run_id": item["run_id"], "run_attempt": item["run_attempt"], "ffmpeg_advisory_record": source,
             "decoder_sha256": "sha256:"+"d"*64, "source_sha256": "sha256:"+"e"*64,
             "native_root": item["builder_config"], "runtime_image": "sha256:"+"2"*64,
             "debian_linked": {"unresolved": 0}, "ffmpeg": {"unresolved": []},
@@ -76,9 +76,9 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     s.check(d, inspect, None)
             bundle = json.loads(original)
-            bundle["native"]["runtime_source"]["runtime_source_sha256"] = "0"*64
+            bundle["native"]["ffmpeg_advisory_record"]["advisories_sha256"] = "0"*64
             path.write_text(json.dumps(bundle))
-            with self.assertRaisesRegex(ValueError, "different runtime source"):
+            with self.assertRaisesRegex(ValueError, "different FFmpeg advisory evidence"):
                 s.check(d, inspect, None)
             for change in ({"format": "other"}, {"native_root": "sha256:"+"9"*64}, {"runtime_image": "sha256:"+"9"*64},
                            {"debian_linked": {"unresolved": 1}}, {"ffmpeg": {"unresolved": ["CVE-2099-0001"]}}):

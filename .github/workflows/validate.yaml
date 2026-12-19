@@ -322,25 +322,20 @@ jobs:
           # Exact static amd64/arm64 builds and binary scans are qualified by
           # the candidate and native image jobs; do not rebuild host copies.
           git diff --exit-code
-      - name: Verify pinned native runtime source availability
+      - name: Verify pinned FFmpeg source and advisory evidence
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         timeout-minutes: 10
         env:
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/test-native-source.py
-          work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
           mkdir -p "$RUNNER_TEMP/native-source-evidence/runtime"
           evidence="$RUNNER_TEMP/native-source-evidence"
           python3 -B tools/decoder/test-native-security.py
           python3 -B tools/decoder/test-native-evidence.py
-          python3 -B tools/decoder/test-fetch-apk.py
           ffmpeg_source="$evidence/ffmpeg-inputs"
           bash tools/decoder/fetch-source.sh "$ffmpeg_source"
-          python3 -B tools/decoder/native-source.py "$work/material" --bundle "$evidence/runtime/native-runtime-source.tar"
-          python3 -B tools/decoder/native-security.py "$work/material" "$evidence/runtime/native-advisories.json" \
+          python3 -B tools/decoder/native-security.py "$evidence/runtime/native-advisories.json" \
             --ffmpeg-source "$ffmpeg_source/ffmpeg-9.1.tar.xz"
           python3 -B tools/decoder/native-evidence.py record-source "$evidence/runtime"
           python3 -B tools/decoder/source-artifact.py "$evidence"

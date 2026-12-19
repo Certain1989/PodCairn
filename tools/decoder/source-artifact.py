@@ -9,7 +9,6 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 RUNTIME_LIMITS = {
-    'native-runtime-source.tar': 321 * 1024 * 1024,
     'native-advisories.json': runpy.run_path(str(HERE / 'native-security.py'))['ADVISORY_LIMIT'],
     'native-source-record.json': 128 * 1024,
 }
@@ -23,13 +22,10 @@ def require(ok, message):
 def specification():
     verifier = runpy.run_path(str(HERE / 'verify-artifacts.py'))
     pins = verifier['SOURCE']
-    notices = verifier['native_notice_pins']()
     return {
         **{f'runtime/{name}': (cap, None) for name, cap in RUNTIME_LIMITS.items()},
         **{f'ffmpeg-inputs/{name}': (64 * 1024 * 1024 if name.endswith('.tar.xz') else 1024 * 1024, digest)
            for name, digest in pins.items()},
-        **{f'ffmpeg-inputs/native-notices/{name}': (128 * 1024, digest)
-           for name, digest in notices.items()},
     }
 
 
