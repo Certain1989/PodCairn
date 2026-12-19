@@ -10,6 +10,7 @@ from pathlib import Path
 import runpy
 import threading
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 A = runpy.run_path(str(Path(__file__).with_name('native-role-advisories.py')))
 SEEN = []
@@ -25,6 +26,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header('Location', f'http://127.0.0.1:{FOREIGN.server_port}/collect')
             self.end_headers()
+        elif self.server.name == 'origin' and self.path.startswith('/repos/paged/'):
+            page = int(parse_qs(urlsplit(self.path).query).get('page', ['1'])[0])
+            body = json.dumps([{'ghsa_id': f'GHSA-{page:04d}-{n:04d}-aaaa'} for n in range(100 if page < 3 else 7)]).encode()
+            self.send_response(200)
+            if page < 3:
+                self.send_header('Link', f'<{API}/repos/paged/name/security-advisories?state=published&per_page=100&page={page + 1}>; rel="next"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.server.name == 'origin' and self.path.startswith('/repos/escape/'):
+            body = b'[]'
+            self.send_response(200)
+            self.send_header('Link', f'<http://127.0.0.1:{FOREIGN.server_port}/collect?page=2>; rel="next"')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.server.name == 'origin' and self.path.startswith('/repos/limited/'):
             self.send_response(429)
             self.end_headers()
@@ -70,6 +87,17 @@ class Fetch(unittest.TestCase):
             A['fetch']('limited/name', api=API, pause=0)
         self.assertEqual(len(SEEN), 2)
 
+    def test_follows_every_page(self):
+        rows = A['fetch']('paged/name', api=API)
+        self.assertEqual(len(rows), 207)
+        self.assertEqual(len({row['ghsa_id'] for row in rows}), 207)
+        self.assertEqual(len(SEEN), 3)
+
+    def test_next_page_must_stay_on_the_endpoint(self):
+        with self.assertRaisesRegex(ValueError, 'unexpected vendor advisory page'):
+            A['fetch']('escape/name', api=API)
+        self.assertEqual([name for name, _, _ in SEEN], ['origin'])
+
     def test_default_endpoint_is_fixed(self):
         self.assertEqual(A['API'], 'https://api.github.com')
 
@@ -98,6 +126,22 @@ class Review(unittest.TestCase):
             with self.subTest(observed=observed), self.assertRaisesRegex(ValueError, 'changed since the recorded role review'), \
                     contextlib.redirect_stdout(io.StringIO()):
                 A['check_review'](self.observed(**{'moby/moby': observed}), self.review({'moby/moby': base}), self.NOW)
+
+    def test_ordinary_validation_holds_only_on_unreviewed_advisories(self):
+        base = {'GHSA-aaaa-bbbb-cccc': '1' * 64}
+        old = '2026-08-01T00:00:00+00:00'
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            # Changed or withdrawn content and an overdue review are swept on schedule.
+            for observed in ({'GHSA-aaaa-bbbb-cccc': '3' * 64}, {}):
+                A['check_review'](self.observed(**{'moby/moby': observed}),
+                                  self.review({'moby/moby': base}, reviewed=old), self.NOW, sweep=False)
+        self.assertIn('scheduled sweep', out.getvalue())
+        with self.assertRaisesRegex(ValueError, 'changed since the recorded role review'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            A['check_review'](self.observed(**{'moby/moby': {**base, 'GHSA-dddd-eeee-ffff': '2' * 64}}),
+                              self.review({'moby/moby': base}), self.NOW, sweep=False)
+        with self.assertRaisesRegex(ValueError, 'future-dated'):
+            A['check_review'](self.observed(), self.review(reviewed='2027-01-01T00:00:00+00:00'), self.NOW, sweep=False)
 
     def test_expired_review_and_vendor_scope_hold(self):
         with self.assertRaisesRegex(ValueError, 'expired'):
