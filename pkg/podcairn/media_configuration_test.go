@@ -298,7 +298,8 @@ func mp4SampleEntryRate(t *testing.T, b []byte, kind string) int {
 // zero. Only a codec configuration that states the same rate as the track
 // clock proves such a rate; a zero field never stands in for ordinary rates.
 func TestMP4HighSampleRateProof(t *testing.T) {
-	inspect := func(b []byte) error {
+	inspect := func(t *testing.T, b []byte) error {
+		t.Helper()
 		path := filepath.Join(t.TempDir(), "synthetic.m4a")
 		catMust(t, os.WriteFile(path, b, 0600))
 		f, e := os.Open(path)
@@ -308,7 +309,8 @@ func TestMP4HighSampleRateProof(t *testing.T) {
 		_, e = inspectMP4(t.Context(), f, int64(len(b)), &meta)
 		return e
 	}
-	generate := func(rate string, args ...string) []byte {
+	generate := func(t *testing.T, rate string, args ...string) []byte {
+		t.Helper()
 		path := filepath.Join(t.TempDir(), "synthetic.mp4")
 		mediaTool(t, "ffmpeg", append(append([]string{"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5", "-ar", rate}, args...), path)...)
 		b, e := os.ReadFile(path)
@@ -326,17 +328,17 @@ func TestMP4HighSampleRateProof(t *testing.T) {
 		{"aac-96000", "mp4a", "96000", []string{"-c:a", "aac"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := generate(tc.rate, tc.args...)
+			b := generate(t, tc.rate, tc.args...)
 			rate := mp4SampleEntryRate(t, b, tc.kind)
 			if binary.BigEndian.Uint32(b[rate:]) != 0 {
 				t.Fatal("generated sample entry states the rate")
 			}
-			catMust(t, inspect(b))
+			catMust(t, inspect(t, b))
 			// A fractional or contradictory explicit rate remains invalid.
 			for _, v := range []uint32{1, 48000 << 16} {
 				bad := bytes.Clone(b)
 				binary.BigEndian.PutUint32(bad[rate:], v)
-				if inspect(bad) == nil {
+				if inspect(t, bad) == nil {
 					t.Fatalf("sample entry rate %#x admitted", v)
 				}
 			}
@@ -344,7 +346,7 @@ func TestMP4HighSampleRateProof(t *testing.T) {
 				at := tc.config(b)
 				bad := bytes.Clone(b)
 				binary.BigEndian.PutUint32(bad[at:], 48000)
-				if inspect(bad) == nil {
+				if inspect(t, bad) == nil {
 					t.Fatal("contradictory codec rate admitted")
 				}
 			}
@@ -352,10 +354,10 @@ func TestMP4HighSampleRateProof(t *testing.T) {
 	}
 	// Ordinary rates must be stated by the sample entry itself.
 	for _, tc := range []struct{ kind, codec string }{{"alac", "alac"}, {"fLaC", "flac"}, {"mp4a", "aac"}} {
-		b := generate("48000", "-c:a", tc.codec, "-strict", "experimental")
-		catMust(t, inspect(b))
+		b := generate(t, "48000", "-c:a", tc.codec, "-strict", "experimental")
+		catMust(t, inspect(t, b))
 		binary.BigEndian.PutUint32(b[mp4SampleEntryRate(t, b, tc.kind):], 0)
-		if inspect(b) == nil {
+		if inspect(t, b) == nil {
 			t.Fatal("zero sample entry rate admitted at 48 kHz:", tc.codec)
 		}
 	}
