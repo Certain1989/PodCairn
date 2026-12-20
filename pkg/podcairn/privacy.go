@@ -242,16 +242,48 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, guid bool, add, addUR
 	if u.Fragment != "" && !add(u.Fragment) {
 		return false
 	}
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return false
-	}
-	for key, values := range query {
-		for _, v := range values {
-			if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
-				continue
+	return visitQueryValues(u.RawQuery, func(key, v string) bool {
+		if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
+			return true
+		}
+		return add(v)
+	})
+}
+
+// Publisher links often carry a literal semicolon in the query, for example
+// from a doubly escaped "&amp;" in show notes. url.ParseQuery rejects those,
+// which previously abandoned classification of the whole podcast. Protect a
+// superset instead: every '&'-separated value, and also every value after
+// splitting on ';'. A component that cannot be unescaped is protected in its
+// raw form, so a malformed query never narrows the protected set.
+func visitQueryValues(raw string, visit func(key, value string) bool) bool {
+	pair := func(part string) bool {
+		if part == "" {
+			return true
+		}
+		k, v, _ := strings.Cut(part, "=")
+		key, e := url.QueryUnescape(k)
+		if e != nil {
+			key = k
+			if !visit("", k) {
+				return false
 			}
-			if !add(v) {
+		}
+		value, e := url.QueryUnescape(v)
+		if e != nil {
+			value = v
+		}
+		return visit(key, value)
+	}
+	for _, part := range strings.Split(raw, "&") {
+		if !pair(part) {
+			return false
+		}
+		if !strings.Contains(part, ";") {
+			continue
+		}
+		for _, sub := range strings.Split(part, ";") {
+			if !pair(sub) {
 				return false
 			}
 		}
