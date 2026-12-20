@@ -37,12 +37,26 @@ for attempt in $(seq 1 20); do
   if [[ $(request -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz || true) == 200 ]]; then break; fi
   sleep 1
 done
-page=$(request --fail --include http://127.0.0.1:8080/backup)
+# Management reads and writes refuse rather than queue while the catalogue
+# is busy (for example during the first scheduler pass), so retry a bounded
+# number of times on that explicit refusal only.
+page=""
+for attempt in $(seq 1 20); do
+  if page=$(request --fail --include http://127.0.0.1:8080/backup); then break; fi
+  page=""
+  sleep 1
+done
 cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-podcairn-session=[^;]*\);.*/\1/p' <<< "$page" | tr -d '\r')
 csrf=$(sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' <<< "$page" | head -n 1)
 [[ -n $cookie && -n $csrf ]]
-request --fail -o /dev/null -H "Cookie: $cookie" -H 'Origin: https://podcairn.invalid' \
-  --data-urlencode "csrf=$csrf" --data-urlencode action=now --data-urlencode confirm=yes http://127.0.0.1:8080/backup
+status=""
+for attempt in $(seq 1 20); do
+  status=$(request -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" -H 'Origin: https://podcairn.invalid' \
+    --data-urlencode "csrf=$csrf" --data-urlencode action=now --data-urlencode confirm=yes http://127.0.0.1:8080/backup || true)
+  if [[ $status != 409 ]]; then break; fi
+  sleep 1
+done
+[[ $status == 303 ]]
 snapshot=""
 for attempt in $(seq 1 60); do
   snapshot=$(sudo find "$root/backup/catalogue" -mindepth 1 -maxdepth 1 -type d -name 'snapshot-*' -printf '%f\n' 2>/dev/null || true)
