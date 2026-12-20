@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // Inspect the original MP3 rather than synthesize a replacement tag. Unknown
@@ -165,12 +166,12 @@ func (p *originalID3) frame(f inspectedID3Frame) error {
 		return p.metadata.ctx.Err()
 	}
 	if f.opaque && !p.metadata.meta.retentionOnly {
-		return errMediaHeld
+		return errMediaMetadata
 	}
 	switch f.id {
 	case "APIC", "PIC":
 		if len(f.data) < 6 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		enc, rest := f.data[0], f.data[1:]
 		var mime string
@@ -181,75 +182,100 @@ func (p *originalID3) frame(f inspectedID3Frame) error {
 			case "JPG":
 				mime = "image/jpeg"
 			default:
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			rest = rest[3:]
 		} else {
 			at := bytes.IndexByte(rest, 0)
 			if at < 1 || at > 32 {
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			mime = strings.ToLower(string(rest[:at]))
 			rest = rest[at+1:]
 		}
 		if len(rest) < 2 || rest[0] > 20 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		desc, img, e := id3String(enc, rest[1:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		return p.metadata.picture(mime, img, 0, 0)
 	case "COMM", "COM", "USLT", "ULT":
 		if len(f.data) < 5 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
+		// ISO 639-2 codes are case-insensitive identifiers; publishers and
+		// ad-insertion services commonly write them in upper case ("ENG").
+		// A protected original keeps the publisher's bytes as received.
 		for _, b := range f.data[1:4] {
-			if b < 'a' || b > 'z' {
-				return errMediaHeld
+			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && !p.metadata.meta.retentionOnly {
+				return errMediaMetadata
 			}
 		}
 		desc, rest, e := id3String(f.data[0], f.data[4:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		s, e := id3FollowingString(f.data[0], f.data[4:], rest)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	case "TXXX", "TXX", "WXXX", "WXX":
 		desc, rest, e := id3String(f.data[0], f.data[1:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		enc := f.data[0]
 		if f.id[0] == 'W' {
 			enc = 0
 		}
 		s, e := id3FollowingString(enc, f.data[1:], rest)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	if f.id[0] == 'T' {
 		s, e := id3FollowingString(f.data[0], f.data[1:], f.data[1:])
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	if f.id[0] == 'W' {
 		s, e := id3FollowingString(0, f.data, f.data)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	// Uninterpreted metadata is retained only inside the protected archive.
 	if p.metadata.meta.retentionOnly {
 		return nil
 	}
-	return errMediaHeld
+	return errMediaMetadata
+}
+
+// Distinguish a publisher text field that would disclose a protected value
+// (for example an episode identifier) from one that is otherwise unqualified.
+func (p *originalID3) note(s string) error {
+	if p.metadata.notes(s) {
+		return nil
+	}
+	m := p.metadata.meta
+	if !m.retentionOnly && m.metadataClassified && utf8.ValidString(s) && metadataContainsSecret(p.metadata.ctx, m, strings.ToLower(s)) {
+		return errMediaPrivacy
+	}
+	return errMediaMetadata
 }

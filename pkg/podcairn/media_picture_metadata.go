@@ -44,76 +44,105 @@ func (p *passthroughMetadata) imageEXIF(b []byte) bool {
 		return true
 	}
 	mark(0, 8)
-	at := int(order.Uint32(b[4:]))
-	if at < 8 || at > len(b)-6 {
-		return false
-	}
-	n := int(order.Uint16(b[at:]))
-	if n > 64 || !mark(at, 2+n*12+4) {
-		return false
-	}
-	if order.Uint32(b[at+2+n*12:]) != 0 {
-		return false
-	}
-	seen := map[uint16]bool{}
-	for i := 0; i < n; i++ {
-		v := b[at+2+i*12 : at+14+i*12]
-		tag, typ, c := order.Uint16(v), order.Uint16(v[2:]), uint64(order.Uint32(v[4:]))
-		if seen[tag] || c == 0 || c > 4096 {
+	// Walk one IFD. The primary IFD may point once to an Exif sub-IFD that
+	// holds only numeric colour-space and pixel-dimension fields, as image
+	// services commonly write; any other Exif field remains unqualified.
+	exifIFD := -1
+	walk := func(at int, sub bool) bool {
+		if at < 8 || at > len(b)-6 {
 			return false
 		}
-		seen[tag] = true
-		var width uint64
-		switch typ {
-		case 2:
-			width = 1
-		case 3:
-			width = 2
-		case 4:
-			width = 4
-		case 5:
-			width = 8
-		default:
+		n := int(order.Uint16(b[at:]))
+		if n > 64 || !mark(at, 2+n*12+4) {
 			return false
 		}
-		size := int(c * width)
-		var d []byte
-		if size <= 4 {
-			d = v[8 : 8+size]
-			if !mp4Zero(v[8+size:]) {
-				return false
-			}
-		} else {
-			offset := int(order.Uint32(v[8:]))
-			if offset < 8 || !mark(offset, size) {
-				return false
-			}
-			d = b[offset : offset+size]
-		}
-		switch tag {
-		case 0x010e, 0x010f, 0x0110, 0x0131, 0x0132, 0x013b, 0x8298: // description, make, model, software, date, artist, copyright
-			if typ != 2 || d[len(d)-1] != 0 || bytes.IndexByte(d[:len(d)-1], 0) >= 0 || !p.imageText(string(d[:len(d)-1])) {
-				return false
-			}
-		case 0x0112:
-			if typ != 3 || c != 1 || order.Uint16(d) < 1 || order.Uint16(d) > 8 {
-				return false
-			}
-		case 0x011a, 0x011b:
-			if typ != 5 || c != 1 || order.Uint32(d[4:]) == 0 {
-				return false
-			}
-		case 0x0128:
-			if typ != 3 || c != 1 || order.Uint16(d) < 1 || order.Uint16(d) > 3 {
-				return false
-			}
-		case 0x0100, 0x0101:
-			if c != 1 || (typ != 3 && typ != 4) {
-				return false
-			}
-		default:
+		if order.Uint32(b[at+2+n*12:]) != 0 {
 			return false
 		}
+		seen := map[uint16]bool{}
+		for i := 0; i < n; i++ {
+			v := b[at+2+i*12 : at+14+i*12]
+			tag, typ, c := order.Uint16(v), order.Uint16(v[2:]), uint64(order.Uint32(v[4:]))
+			if seen[tag] || c == 0 || c > 4096 {
+				return false
+			}
+			seen[tag] = true
+			var width uint64
+			switch typ {
+			case 2:
+				width = 1
+			case 3:
+				width = 2
+			case 4:
+				width = 4
+			case 5:
+				width = 8
+			default:
+				return false
+			}
+			size := int(c * width)
+			var d []byte
+			if size <= 4 {
+				d = v[8 : 8+size]
+				if !mp4Zero(v[8+size:]) {
+					return false
+				}
+			} else {
+				offset := int(order.Uint32(v[8:]))
+				if offset < 8 || !mark(offset, size) {
+					return false
+				}
+				d = b[offset : offset+size]
+			}
+			if sub {
+				switch tag {
+				case 0xa001: // colour space: sRGB or uncalibrated
+					if typ != 3 || c != 1 || order.Uint16(d) != 1 && order.Uint16(d) != 0xffff {
+						return false
+					}
+				case 0xa002, 0xa003: // pixel dimensions
+					if c != 1 || (typ != 3 && typ != 4) {
+						return false
+					}
+				default:
+					return false
+				}
+				continue
+			}
+			switch tag {
+			case 0x010e, 0x010f, 0x0110, 0x0131, 0x0132, 0x013b, 0x8298: // description, make, model, software, date, artist, copyright
+				if typ != 2 || d[len(d)-1] != 0 || bytes.IndexByte(d[:len(d)-1], 0) >= 0 || !p.imageText(string(d[:len(d)-1])) {
+					return false
+				}
+			case 0x0112:
+				if typ != 3 || c != 1 || order.Uint16(d) < 1 || order.Uint16(d) > 8 {
+					return false
+				}
+			case 0x011a, 0x011b:
+				if typ != 5 || c != 1 || order.Uint32(d[4:]) == 0 {
+					return false
+				}
+			case 0x0128:
+				if typ != 3 || c != 1 || order.Uint16(d) < 1 || order.Uint16(d) > 3 {
+					return false
+				}
+			case 0x0100, 0x0101:
+				if c != 1 || (typ != 3 && typ != 4) {
+					return false
+				}
+			case 0x8769:
+				if typ != 4 || c != 1 {
+					return false
+				}
+				exifIFD = int(order.Uint32(d))
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !walk(int(order.Uint32(b[4:])), false) || exifIFD >= 0 && !walk(exifIFD, true) {
+		return false
 	}
 	for i, v := range b {
 		if !used[i] && v != 0 {
