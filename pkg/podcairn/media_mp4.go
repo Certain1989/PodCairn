@@ -1375,7 +1375,8 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	if audio == nil || chap == nil && audio.ref != 0 || chap != nil && (audio.ref != chap.id || chap.ref != 0 || audio.id == chap.id || chap.count > maxID3Chapters) {
 		return errMediaHeld
 	}
-	if p.scale == 0 || p.duration > uint64(maxEpisodeBytes)*uint64(p.scale) {
+	// The product can exceed 64 bits; an overflowing bound cannot be exceeded.
+	if hi, lo := bits.Mul64(uint64(maxEpisodeBytes), uint64(p.scale)); p.scale == 0 || hi == 0 && p.duration > lo {
 		return errMediaHeld
 	}
 	// The existing two-track bound also permits two independent audio

@@ -51,7 +51,7 @@ func reopenJournal(ctx context.Context, c *catalogue, v acquisitionIntent) error
 				if e := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(reserved_bytes),0) FROM intents WHERE kind='repair' AND held_reason IS NULL`).Scan(&count, &total); e != nil {
 					return e
 				}
-				if count >= 2 || total > maxPassBytes-reserved {
+				if count >= 2 || total > maxRepairReservationBytes-reserved {
 					return errBudget
 				}
 			}

@@ -230,7 +230,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			if e != nil {
 				return e
 			}
-			if count >= 2 || total > maxPassBytes-size {
+			if count >= 2 || total > maxRepairReservationBytes-size {
 				return errBudget
 			}
 			proof := companionBlobRepairProof{

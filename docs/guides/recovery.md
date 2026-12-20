@@ -84,11 +84,11 @@ Durable class cursors and a round-robin rotor cover archived audio, owned covers
 and retained companions. Each pass is limited by the configured byte, observation,
 and elapsed-time budgets; each object turn has a 10-minute deadline and stable-read checks.
 When the first audio object in a pass exceeds its remaining byte budget, it may receive an
-isolated turn of up to 2 GiB with the same deadline and stable-read checks. A
+isolated turn of up to 4 GiB with the same deadline and stable-read checks. A
 partially used pass defers an object that exceeds its remaining byte budget; its
 cursor is retained for a later pass. A manual podcast pass uses
 oldest observations first with the same limits and isolated-file allowance.
-A manual single episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
+A manual single episode check can read up to 4 GiB in 10 minutes. Cancelled or incomplete reads
 never create a verified observation. Use the authenticated Verify buttons and
 job status/cancel links, or the offline `verify` management action with an
 opaque archive ID and optional episode ID from `show`. A partial pass is not
@@ -148,7 +148,7 @@ final digest and size. The backup itself is not changed. Select `repair_source:
 "upstream"` to consider the current accepted, corroborated enclosure for this
 episode. A plan does not promise that upstream media remains available. Preview
 uses checked transport and qualified media preparation. The supported upstream
-episode repair input ceiling is fixed at 2 GiB; lowering the incoming episode
+episode repair input ceiling is fixed at the 4 GiB episode ceiling; lowering the incoming episode
 size or acquisition-pass budget for new downloads does not lower this repair
 ceiling. Repair remains subject to its own bounds, current disk reserve and
 reservation checks, and independent structure, full decoding, disclosure and

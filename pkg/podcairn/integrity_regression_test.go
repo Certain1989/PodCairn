@@ -299,7 +299,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 		if e := c.QueryRowContext(ctx, `SELECT count(*),sum(reserved_bytes) FROM intents WHERE kind='repair'`).Scan(&n, &reserved); e != nil {
 			return e
 		}
-		if n != 2 || reserved != maxPassBytes {
+		if n != 2 || reserved != maxRepairReservationBytes {
 			return errors.New("wrong durable budget")
 		}
 		return nil

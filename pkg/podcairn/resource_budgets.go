@@ -21,7 +21,7 @@ func defaultResourceBudgets() resourceBudgets {
 	return resourceBudgets{
 		OPMLBytes: maxOPMLSize, OPMLFeeds: maxOPMLFeeds,
 		FeedBytes: 64 << 20, FeedItems: 100000, FeedWorkers: 1,
-		EpisodeMiB: int(maxEpisodeBytes >> 20), ArtworkKiB: int(maxCoverBytes >> 10), CompanionMiB: int(maxLargeCompanionBytes >> 20),
+		EpisodeMiB: int(defaultEpisodeBytes >> 20), ArtworkKiB: int(maxCoverBytes >> 10), CompanionMiB: int(maxLargeCompanionBytes >> 20),
 		PassMiB: int(maxPassBytes >> 20), PassAttempts: maxPassAttempts, PollFeeds: 25, QueueJobs: maxQueuedJobs,
 		RSSCacheEntries: rssFileLimit, RSSPartialEntries: rssPartialLimit, RSSRequestsPerSecond: 8,
 		RSSRequests: 32, RSSStreams: 16, RSSLongAssemblies: 2, RSSProofWorkers: 2,
