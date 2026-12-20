@@ -561,7 +561,7 @@ func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error
 			return e
 		}
 		if p.privateIdentity.inode != "" {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_deletion_dirs VALUES(?,?,?,?)`, p.id, p.privateIdentity.mount, p.privateIdentity.device, p.privateIdentity.inode); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_deletion_dirs(podcast_id,folder_mount,folder_device,folder_inode) VALUES(?,?,?,?)`, p.id, p.privateIdentity.mount, p.privateIdentity.device, p.privateIdentity.inode); e != nil {
 				return e
 			}
 		}

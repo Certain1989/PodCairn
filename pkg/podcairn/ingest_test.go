@@ -41,13 +41,13 @@ func TestCatalogueIngestQualifiedMP3(t *testing.T) {
 		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": []string{"audio/mpeg"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, job))
-	var name, finalHash, rawHash, phase string
+	var name, finalHash, phase string
 	catMust(t, r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.raw_sha256,e.phase FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id`).Scan(&name, &finalHash, &rawHash, &phase)
+		return conn.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.phase FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id`).Scan(&name, &finalHash, &phase)
 	}))
 	final, e := os.ReadFile(filepath.Join(media, "Example", name))
 	catMust(t, e)
-	if name != "2026-01-05-a-synthetic-episode.mp3" || phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
+	if name != "2026-01-05-a-synthetic-episode.mp3" || phase != "archived" || finalHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
 		t.Fatal("invalid recorded publication")
 	}
 	catalogueCount(t, r.catalogue, "intents", 0)
@@ -69,13 +69,13 @@ func TestCatalogueAdvisoryLengthIsNotTransportLength(t *testing.T) {
 		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": []string{"audio/mpeg"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, job))
-	var name, finalHash, rawHash, phase string
+	var name, finalHash, phase string
 	catMust(t, r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.raw_sha256,e.phase FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id`).Scan(&name, &finalHash, &rawHash, &phase)
+		return conn.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.phase FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id`).Scan(&name, &finalHash, &phase)
 	}))
 	final, e := os.ReadFile(filepath.Join(media, "Example", name))
 	catMust(t, e)
-	if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
+	if phase != "archived" || finalHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
 		t.Fatal("invalid recorded publication")
 	}
 	catalogueCount(t, r.catalogue, "intents", 0)

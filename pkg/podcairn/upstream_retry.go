@@ -85,7 +85,7 @@ func writeRetry(ctx context.Context, tx *sql.Tx, id, operation string, state ret
 		return e
 	}
 	at := catalogueDeadline(state.next)
-	_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry VALUES(?,?,?,?) ON CONFLICT(podcast_id,operation) DO UPDATE SET failures=excluded.failures,retry_at=excluded.retry_at`, id, operation, state.failures, at)
+	_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) VALUES(?,?,?,?) ON CONFLICT(podcast_id,operation) DO UPDATE SET failures=excluded.failures,retry_at=excluded.retry_at`, id, operation, state.failures, at)
 	return e
 }
 func (s *archiveScheduler) recordRetry(id, operation string, e error) {

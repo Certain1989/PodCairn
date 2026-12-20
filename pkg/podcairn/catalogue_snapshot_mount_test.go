@@ -161,7 +161,7 @@ func prepareInventoryComparisonFixture(t *testing.T, r *archiveRoots, media stri
 		}
 		for i, v := range objects {
 			id := fmt.Sprintf("%032x", 200+i)
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, v.podcast, id, v.ordinal, digest, len(body), digest); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',?,'mp3',?,?,'acquired_final','verified')`, id, v.podcast, id, v.ordinal, len(body), digest); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, v.podcast, v.name, foldName(v.name), claimStem(v.name), id); e != nil {

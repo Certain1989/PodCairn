@@ -18,11 +18,11 @@ import (
 // expectation. The cache is in memory, so a policy change or restart starts
 // from no evidence. Keep four full feeds' evidence, independent of hash progress.
 type rssProofKey struct {
-	digest          rssDigestKey
-	mime            string
-	published       publicationDate
-	tag, contextKey string
-	ordinal         uint32
+	digest     rssDigestKey
+	mime       string
+	published  publicationDate
+	contextKey string
+	ordinal    uint32
 }
 
 type rssProofEvidence struct {
@@ -44,7 +44,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.tag, item.proofContext, item.ordinal}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
@@ -200,7 +200,7 @@ func archiveProofContext(meta *PodcastMeta) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
-	if item.tag != "passthrough" || item.proofMeta == nil || item.restricted {
+	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}
 	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name, meta: *item.proofMeta})

@@ -141,7 +141,7 @@ func newCompanionBatch() *companionBatch {
 	return &companionBatch{locators: map[string]bool{}}
 }
 func markCompanionLimit(ctx context.Context, tx feedMutationQuery, podcast string) error {
-	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits VALUES(?) ON CONFLICT DO NOTHING`, podcast)
+	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits(podcast_id) VALUES(?) ON CONFLICT DO NOTHING`, podcast)
 	return e
 }
 func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, d companionDeclaration, parent string, inline []byte) error {
@@ -325,7 +325,7 @@ func recordEpisodeCompanions(ctx context.Context, tx feedMutationQuery, batch *c
 	// transcript's immutable bytes or ID. Conflicting roles cannot assert captions.
 	for id, captions := range captionRelations {
 		if captions {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_caption_declarations VALUES(?) ON CONFLICT DO NOTHING`, id); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_caption_declarations(declaration_id) VALUES(?) ON CONFLICT DO NOTHING`, id); e != nil {
 				return e
 			}
 		} else if _, e := tx.ExecContext(ctx, `DELETE FROM companion_caption_declarations WHERE declaration_id=?`, id); e != nil {

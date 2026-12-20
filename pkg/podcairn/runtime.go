@@ -429,7 +429,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
 			return e
 		}
 		return retainPrivateLocators(ctx, tx, id, map[string]bool{locator: true, effective: true})
@@ -1256,7 +1256,7 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 			var owner sql.NullString
 			e := scanCatalogueRow(ctx, batch, `SELECT exact_name,reason,podcast_id FROM folder_claims WHERE claim_key=?`, []any{key}, &exact, &reason, &owner)
 			if errors.Is(e, sql.ErrNoRows) {
-				if _, e = batch.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,NULL,'unknown')`, key, name); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,NULL,'unknown')`, key, name); e != nil {
 					return e
 				}
 				return nil
@@ -1378,7 +1378,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 				// openable path. Keep a comparable valid stem for collision
 				// checks, including a foreign extension on an owned stem.
 				key, stem := inventoryName(name), inventoryStemKey(name)
-				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
 					return e
 				}
 				return nil
@@ -1406,7 +1406,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 				}
 			}
 			if exact != name || protected {
-				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'portable-alias') ON CONFLICT DO NOTHING`, id, name, key, stem); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'portable-alias') ON CONFLICT DO NOTHING`, id, name, key, stem); e != nil {
 					return e
 				}
 				if owner.Valid {

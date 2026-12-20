@@ -61,14 +61,14 @@ func TestNativePassthrough(t *testing.T) {
 				return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": {tc.mime}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 			})
 			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-			var name, finalHash, rawHash, phase, format, tag string
+			var name, finalHash, phase, format string
 			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-				return c.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.raw_sha256,e.phase,e.format,e.tag_status FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&name, &finalHash, &rawHash, &phase, &format, &tag)
+				return c.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.phase,e.format FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&name, &finalHash, &phase, &format)
 			}))
 			out := filepath.Join(media, j.folder, name)
 			final, e := os.ReadFile(out)
 			catMust(t, e)
-			if phase != "archived" || format != tc.format || tag != "passthrough" || filepath.Ext(name) != "."+tc.format || rawHash != catalogueDigest(raw) || finalHash != rawHash || !bytes.Equal(raw, final) {
+			if phase != "archived" || format != tc.format || filepath.Ext(name) != "."+tc.format || finalHash != catalogueDigest(raw) || !bytes.Equal(raw, final) {
 				t.Fatal("invalid passthrough")
 			}
 			catalogueCount(t, r.catalogue, "intents", 0)

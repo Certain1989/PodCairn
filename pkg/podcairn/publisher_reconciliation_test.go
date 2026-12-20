@@ -245,7 +245,7 @@ func TestPublisherReconciliationScopedPlans(t *testing.T) {
 		if e := check(feedIdentitySeek("locator"), []any{testPodcastID, items[0].Enclosure.URL, "locator"}, "episode_locator", "(podcast_id=? AND kind=? AND value=?)"); e != nil {
 			return e
 		}
-		return check(reconciliationWitnessSeek, []any{testPodcastID, items[0].Enclosure.URL, dbTime(ParsePubDate(items[0].PubDate)), dbSubms(ParsePubDate(items[0].PubDate)), items[0].Title}, "episode_reconciliation_locator", "episode_reconciliation_current_locator", "publisher_identity_locator", "episode_reconciliation_date", "(podcast_id=? AND locator=? AND episode_id=?)")
+		return check(reconciliationWitnessSeek, []any{testPodcastID, items[0].Enclosure.URL, dbTime(ParsePubDate(items[0].PubDate)), dbSubms(ParsePubDate(items[0].PubDate)), items[0].Title}, "episode_locator", "episode_reconciliation_current_locator", "publisher_identity_locator", "episode_reconciliation_date", "(podcast_id=? AND locator=? AND episode_id=?)")
 	}))
 }
 

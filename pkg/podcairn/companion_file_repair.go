@@ -161,7 +161,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 		if e != nil {
 			return e
 		}
-		if count >= 2 || total > maxPassBytes-v.size {
+		if count >= 2 || total > maxRepairReservationBytes-v.size {
 			return errBudget
 		}
 		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_repairs(txn_id,asset_id,podcast_id,generation,source_generation,expected_sha256,size,mode,dir_mount,dir_device,dir_inode,old_mount,old_device,old_inode,old_sha256,old_size,backup_manifest_sha256,authority,phase) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'receiving')`, v.txn, v.id, v.podcast, v.generation, v.source, v.hash, v.size, v.mode, v.parent.mount, v.parent.device, v.parent.inode, dbText(v.old.mount), dbText(v.old.device), dbText(v.old.inode), dbText(v.oldHash), companionRepairOldSize(v), v.manifest, v.authority))
@@ -288,7 +288,7 @@ func resumeCompanionRepair(ctx context.Context, r *archiveRoots, v *companionFil
 		if e != nil {
 			return e
 		}
-		if count >= 2 || total > maxPassBytes-v.size {
+		if count >= 2 || total > maxRepairReservationBytes-v.size {
 			return errBudget
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_repairs SET held=0 WHERE txn_id=? AND restored=0 AND held=1`, v.txn))
@@ -419,7 +419,7 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) VALUES(?,?,'verified',?) ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, v.id, v.hash, now)); e != nil {
 				return e
 			}
-			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_repair_history VALUES(?,?,?,?,?,?,?,?,?,?)`, v.txn, v.id, v.hash, v.size, v.mode, dbText(v.oldHash), companionRepairOldSize(v), v.manifest, v.authority, now)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_repair_history(txn_id,asset_id,expected_sha256,size,mode,observed_sha256,observed_size,backup_manifest_sha256,authority,repaired_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, v.txn, v.id, v.hash, v.size, v.mode, dbText(v.oldHash), companionRepairOldSize(v), v.manifest, v.authority, now)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_repairs SET phase='cleanup' WHERE txn_id=? AND phase='approved' AND restored=0`, v.txn))

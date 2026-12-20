@@ -37,7 +37,7 @@ initialization precedes normal operation; existing archives are never reset.
 
 - `archive_roots.go`, `archive_config.go`, `permissions.go`: separate roots,
   bound ownership, exclusive locks and checked deployment settings.
-- `catalogue.go`, `catalogue_v30.sql`, `catalogue_upgrade.go`: one canonical
+- `catalogue.go`, `catalogue_v31.sql`, `catalogue_upgrade.go`: one canonical
   SQLite catalogue, checked transactions and future forward transitions.
 - `feed_catalogue.go`, `runtime.go`, `scheduler.go`, `acquisition.go`, `ingest.go`:
   accepted observations, durable acquisition and no-replace publication.

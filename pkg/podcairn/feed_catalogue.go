@@ -901,7 +901,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			if e != nil || len(raw) > maxAcceptedItem {
 				return errXMLBounds
 			}
-			if _, e = writes.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {
+			if _, e = writes.ExecContext(ctx, `INSERT INTO accepted_items(podcast_id,item_ordinal,raw_item) VALUES(?,?,?)`, podcast, i, raw); e != nil {
 				return e
 			}
 		}
@@ -913,11 +913,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_scans VALUES(?) ON CONFLICT DO NOTHING`, podcast); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_scans(podcast_id) VALUES(?) ON CONFLICT DO NOTHING`, podcast); e != nil {
 			return e
 		}
 
-		if _, e = tx.ExecContext(ctx, `INSERT INTO publisher_show_origin VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id) DO NOTHING`, podcast, p.source, p.generation+1, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO publisher_show_origin(podcast_id,source_generation,generation,title,author,description) VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id) DO NOTHING`, podcast, p.source, p.generation+1, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description); e != nil {
 			return e
 		}
 		image := feed.Channel.ImageURL()
@@ -1038,7 +1038,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 	if e != nil || restricted {
 		return e
 	}
-	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`)
+	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value) VALUES(?,?) ON CONFLICT DO NOTHING`)
 	if e != nil {
 		return e
 	}

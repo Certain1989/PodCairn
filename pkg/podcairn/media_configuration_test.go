@@ -281,3 +281,84 @@ func TestContainerPacketQualification(t *testing.T) {
 		}
 	}
 }
+
+// mp4SampleEntryRate returns the offset of the 16.16 rate field of the first
+// sample entry of the given kind.
+func mp4SampleEntryRate(t *testing.T, b []byte, kind string) int {
+	t.Helper()
+	stsd := bytes.Index(b, []byte("stsd"))
+	at := bytes.Index(b[max(stsd, 0):], []byte(kind))
+	if stsd < 0 || at < 0 || stsd+at+32 > len(b) {
+		t.Fatal("sample entry missing")
+	}
+	return stsd + at + 28
+}
+
+// Rates above 65535 Hz leave the integer part of the sample entry rate at
+// zero. Only a codec configuration that states the same rate as the track
+// clock proves such a rate; a zero field never stands in for ordinary rates.
+func TestMP4HighSampleRateProof(t *testing.T) {
+	inspect := func(t *testing.T, b []byte) error {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "synthetic.m4a")
+		catMust(t, os.WriteFile(path, b, 0600))
+		f, e := os.Open(path)
+		catMust(t, e)
+		defer f.Close()
+		meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
+		_, e = inspectMP4(t.Context(), f, int64(len(b)), &meta)
+		return e
+	}
+	generate := func(t *testing.T, rate string, args ...string) []byte {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "synthetic.mp4")
+		mediaTool(t, "ffmpeg", append(append([]string{"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5", "-ar", rate}, args...), path)...)
+		b, e := os.ReadFile(path)
+		catMust(t, e)
+		return b
+	}
+	for _, tc := range []struct {
+		name, kind, rate string
+		args             []string
+		config           func([]byte) int // offset of the configured rate
+	}{
+		{"alac-88200", "alac", "88200", []string{"-c:a", "alac", "-sample_fmt", "s16p"}, func(b []byte) int { return bytes.Index(b, []byte{0, 0, 0, 36, 'a', 'l', 'a', 'c'}) + 32 }},
+		{"alac-96000", "alac", "96000", []string{"-c:a", "alac", "-sample_fmt", "s32p"}, func(b []byte) int { return bytes.Index(b, []byte{0, 0, 0, 36, 'a', 'l', 'a', 'c'}) + 32 }},
+		{"flac-96000", "fLaC", "96000", []string{"-c:a", "flac", "-strict", "experimental"}, nil},
+		{"aac-96000", "mp4a", "96000", []string{"-c:a", "aac"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := generate(t, tc.rate, tc.args...)
+			rate := mp4SampleEntryRate(t, b, tc.kind)
+			if binary.BigEndian.Uint32(b[rate:]) != 0 {
+				t.Fatal("generated sample entry states the rate")
+			}
+			catMust(t, inspect(t, b))
+			// A fractional or contradictory explicit rate remains invalid.
+			for _, v := range []uint32{1, 48000 << 16} {
+				bad := bytes.Clone(b)
+				binary.BigEndian.PutUint32(bad[rate:], v)
+				if inspect(t, bad) == nil {
+					t.Fatalf("sample entry rate %#x admitted", v)
+				}
+			}
+			if tc.config != nil {
+				at := tc.config(b)
+				bad := bytes.Clone(b)
+				binary.BigEndian.PutUint32(bad[at:], 48000)
+				if inspect(t, bad) == nil {
+					t.Fatal("contradictory codec rate admitted")
+				}
+			}
+		})
+	}
+	// Ordinary rates must be stated by the sample entry itself.
+	for _, tc := range []struct{ kind, codec string }{{"alac", "alac"}, {"fLaC", "flac"}, {"mp4a", "aac"}} {
+		b := generate(t, "48000", "-c:a", tc.codec, "-strict", "experimental")
+		catMust(t, inspect(t, b))
+		binary.BigEndian.PutUint32(b[mp4SampleEntryRate(t, b, tc.kind):], 0)
+		if inspect(t, b) == nil {
+			t.Fatal("zero sample entry rate admitted at 48 kHz:", tc.codec)
+		}
+	}
+}

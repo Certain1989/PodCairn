@@ -153,7 +153,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,?,?,?,?,?,?,?,'receiving')`, a.podcast, a.id, stageName, dirID.mount, dirID.device, dirID.inode, a.source, a.generation, effective)
 		if e == nil && a.representation != "" {
-			_, e = tx.ExecContext(ctx, `INSERT INTO companion_intent_mimes VALUES(?,?)`, a.podcast, a.representation)
+			_, e = tx.ExecContext(ctx, `INSERT INTO companion_intent_mimes(podcast_id,mime) VALUES(?,?)`, a.podcast, a.representation)
 		}
 		return e
 	})
@@ -436,11 +436,11 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) SELECT ?,podcast_id,episode_id,kind,locator,mime,language,parent_id,?,?,'retained',NULL,?,?,'file' FROM companion_declarations WHERE declaration_id=?`, v.asset, v.source, v.generation, v.hash, v.effective, v.declaration); e != nil {
 				return e
 			}
-			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files VALUES(?,?)`, v.asset, v.size); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, v.asset, v.size); e != nil {
 				return e
 			}
 			if v.representation != "" {
-				if _, e := tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, v.asset, v.representation); e != nil {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes(asset_id,mime) VALUES(?,?)`, v.asset, v.representation); e != nil {
 					return e
 				}
 			}

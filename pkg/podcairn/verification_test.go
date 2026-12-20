@@ -302,7 +302,7 @@ func TestArchiveVerificationCoverageAndOutcomes(t *testing.T) {
 			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE checked_at IS NOT NULL`).Scan(&n); e != nil {
 				return e
 			}
-			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE final_sha256<>? OR raw_sha256<>?`, baseline, baseline).Scan(&changed); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE final_sha256<>?`, baseline).Scan(&changed); e != nil {
 				return e
 			}
 			if n != observed || changed != 0 {

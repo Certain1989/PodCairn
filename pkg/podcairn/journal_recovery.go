@@ -51,7 +51,7 @@ func reopenJournal(ctx context.Context, c *catalogue, v acquisitionIntent) error
 				if e := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(reserved_bytes),0) FROM intents WHERE kind='repair' AND held_reason IS NULL`).Scan(&count, &total); e != nil {
 					return e
 				}
-				if count >= 2 || total > maxPassBytes-reserved {
+				if count >= 2 || total > maxRepairReservationBytes-reserved {
 					return errBudget
 				}
 			}
@@ -74,7 +74,7 @@ func reopenJournal(ctx context.Context, c *catalogue, v acquisitionIntent) error
 // both private names and the reserved final name (if any), against anchored
 // stable directory identities. No unlink, adoption or digest rebaseline.
 func proveEmptyAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIntent) bool {
-	if v.kind != "acquire" || v.phase != "acquiring" || v.stageID.inode != "" || v.rawID.inode != "" || v.hash != "" || v.raw != "" || v.episodePhase != "held" && v.episodePhase != "acquiring" {
+	if v.kind != "acquire" || v.phase != "acquiring" || v.stageID.inode != "" || v.rawID.inode != "" || v.hash != "" || v.episodePhase != "held" && v.episodePhase != "acquiring" {
 		return false
 	}
 	if checkFolderName(ctx, r.media, v.folder) != nil {
@@ -147,7 +147,7 @@ func abandonRestoredEmptyAcquisition(ctx context.Context, r *archiveRoots, v acq
 		if code != "" {
 			phase = "held"
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=?,error_code=NULLIF(?,'') WHERE episode_id=? AND phase IN ('acquiring','held') AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, code, v.episode))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=?,error_code=NULLIF(?,'') WHERE episode_id=? AND phase IN ('acquiring','held') AND final_sha256 IS NULL`, phase, code, v.episode))
 	})
 }
 

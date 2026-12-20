@@ -269,6 +269,12 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 3, 2
 	case "companion_versions", "companion_version_links":
 		return -1, 2
+	case "companion_overflow":
+		return 1, 0
+	case "companion_blob_repair_previews", "companion_file_repairs":
+		return -1, 2
+	case "companion_file_intents", "companion_intent_mimes":
+		return -1, 0
 	case "intents":
 		return 1, -1
 	case "path_claims":
@@ -286,13 +292,22 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 	}
 }
 
+// invariantAssetPosition is the companion asset identifier's position in
+// tables that name exactly one asset, or -1.
+func invariantAssetPosition(table string) int {
+	switch table {
+	case "companion_assets", "companion_file_observations", "companion_files", "companion_verifications", "wavpack_correction_proofs", "companion_representation_mimes":
+		return 0
+	case "companion_versions", "companion_version_links", "companion_blob_repair_previews", "companion_blob_repair_history", "companion_file_repairs", "companion_file_repair_history":
+		return 1
+	default:
+		return -1
+	}
+}
+
 func (m *catalogueMutation) observeKeys(data sqlite.SQLitePreUpdateData) {
 	episode, podcast := invariantKeyPositions(data.TableName)
-	asset := -1
-	switch data.TableName {
-	case "companion_assets", "companion_file_observations", "companion_files", "companion_verifications":
-		asset = 0
-	}
+	asset := invariantAssetPosition(data.TableName)
 	if episode < 0 && podcast < 0 && asset < 0 {
 		return
 	}

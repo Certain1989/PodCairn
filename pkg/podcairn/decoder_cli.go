@@ -149,7 +149,7 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	if result == decoderBudget {
 		reason = errMediaInspectionLimit
 	}
-	if !allowProtected || q.tagStatus != "passthrough" {
+	if !allowProtected || q.format == "" {
 		return qualifiedMedia{}, reason
 	}
 	q.protected = true

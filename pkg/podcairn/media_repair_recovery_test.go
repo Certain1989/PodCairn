@@ -120,12 +120,12 @@ func testPassthroughReplacementRecovery(t *testing.T, formats []replacementRecov
 						catalogueCount(t, rr.catalogue, "intents", 0)
 						catalogueCount(t, rr.catalogue, "repair_history", 1)
 						catMust(t, rr.catalogue.read(ctx, func(c *sql.Conn) error {
-							var f, tag, hash, rawHash, origin, previous, previousRaw, candidate, damagedHash string
-							e := c.QueryRowContext(ctx, `SELECT e.format,e.tag_status,e.final_sha256,e.raw_sha256,e.hash_origin,h.previous_sha256,h.previous_raw_sha256,h.candidate_raw_sha256,h.damaged_sha256 FROM episodes e JOIN repair_history h ON h.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&f, &tag, &hash, &rawHash, &origin, &previous, &previousRaw, &candidate, &damagedHash)
+							var f, hash, origin, previous, candidate, damagedHash string
+							e := c.QueryRowContext(ctx, `SELECT e.format,e.final_sha256,e.hash_origin,h.previous_sha256,h.candidate_sha256,h.damaged_sha256 FROM episodes e JOIN repair_history h ON h.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&f, &hash, &origin, &previous, &candidate, &damagedHash)
 							if e != nil {
 								return e
 							}
-							if f != format || tag != "passthrough" || hash != catalogueDigest(changed) || rawHash != hash || candidate != hash || origin != "approved_replacement" || previous != catalogueDigest(raw) || previousRaw != previous || damagedHash != catalogueDigest(damaged) {
+							if f != format || hash != catalogueDigest(changed) || candidate != hash || origin != "approved_replacement" || previous != catalogueDigest(raw) || damagedHash != catalogueDigest(damaged) {
 								t.Fatal("replacement provenance changed")
 							}
 							return nil

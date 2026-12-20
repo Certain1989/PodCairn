@@ -15,15 +15,10 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
 	}
-	var allowed bool
-	var e error
-	if item.tag == "passthrough" {
-		// All original formats share the acquisition inspector. An empty
-		// disclosure context proves only context-independent metadata.
-		q, err := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name})
-		e = err
-		allowed = e == nil && rssMIME(q.format) == item.mime
-	}
+	// All original formats share the acquisition inspector. An empty
+	// disclosure context proves only context-independent metadata.
+	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name})
+	allowed := e == nil && rssMIME(q.format) == item.mime
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

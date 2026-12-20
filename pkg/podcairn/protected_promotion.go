@@ -24,7 +24,7 @@ type protectedPromotion struct {
 func loadProtectedPromotion(ctx context.Context, c *catalogue, episode string) (protectedPromotion, error) {
 	v := protectedPromotion{episode: episode}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT e.podcast_id,p.folder_name,n.exact_name,e.format,i.sha256,i.size,i.private_mount,i.private_device,i.private_inode,i.public_mount,i.public_device,i.public_inode,i.file_mount,i.file_device,i.file_inode,i.restored FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE i.episode_id=? AND e.phase='archived' AND e.final_sha256=i.sha256 AND e.final_size=i.size AND e.tag_status='passthrough'`, episode).Scan(&v.podcast, &v.folder, &v.name, &v.format, &v.hash, &v.size, &v.privateID.mount, &v.privateID.device, &v.privateID.inode, &v.publicID.mount, &v.publicID.device, &v.publicID.inode, &v.fileID.mount, &v.fileID.device, &v.fileID.inode, &v.restored)
+		return q.QueryRowContext(ctx, `SELECT e.podcast_id,p.folder_name,n.exact_name,e.format,i.sha256,i.size,i.private_mount,i.private_device,i.private_inode,i.public_mount,i.public_device,i.public_inode,i.file_mount,i.file_device,i.file_inode,i.restored FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE i.episode_id=? AND e.phase='archived' AND e.final_sha256=i.sha256 AND e.final_size=i.size`, episode).Scan(&v.podcast, &v.folder, &v.name, &v.format, &v.hash, &v.size, &v.privateID.mount, &v.privateID.device, &v.privateID.inode, &v.publicID.mount, &v.publicID.device, &v.publicID.inode, &v.fileID.mount, &v.fileID.device, &v.fileID.inode, &v.restored)
 	})
 	return v, e
 }
@@ -128,7 +128,7 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 	if e != nil {
 		return e
 	}
-	if !v0.protected || v0.held || v0.tag != "passthrough" || v0.size <= 0 || v0.size > maxEpisodeBytes {
+	if !v0.protected || v0.held || v0.size <= 0 || v0.size > maxEpisodeBytes {
 		return nil
 	}
 	v := protectedPromotion{episode: episode, podcast: podcast, folder: v0.folder, name: v0.name, format: v0.format, hash: v0.hash, size: v0.size}

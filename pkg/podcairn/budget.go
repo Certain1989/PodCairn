@@ -11,10 +11,21 @@ import (
 )
 
 const (
-	maxEpisodeBytes int64 = 2 << 30
-	maxCoverBytes   int64 = 5 << 20
-	maxPassBytes    int64 = 4 << 30
-	maxPassAttempts       = 100
+	// maxEpisodeBytes is the supported format ceiling for one episode media
+	// object: every layer that qualifies, stores, verifies, serves, repairs
+	// or restores archived media accepts objects up to this size. It keeps
+	// 32-bit container offsets valid. The deployment's acquisition limit
+	// (ACQUISITION_MAX_EPISODE_MIB) selects what new work may fetch, with
+	// defaultEpisodeBytes as its conservative default; lowering it never
+	// invalidates retained originals.
+	maxEpisodeBytes     int64 = 4 << 30
+	defaultEpisodeBytes int64 = 2 << 30
+	maxCoverBytes       int64 = 5 << 20
+	maxPassBytes        int64 = 4 << 30
+	// At most two repair previews hold durable reservations at once; each
+	// may need one complete supported episode.
+	maxRepairReservationBytes = 2 * maxEpisodeBytes
+	maxPassAttempts           = 100
 )
 
 var errBudget = errors.New("acquisition resource budget exhausted")
@@ -38,7 +49,7 @@ type diskReservePolicy struct {
 	absolute, percent int64
 }
 
-func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{maxEpisodeBytes, 5} }
+func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{defaultEpisodeBytes, 5} }
 
 func (p diskReservePolicy) effective() diskReservePolicy {
 	if p.absolute == 0 {

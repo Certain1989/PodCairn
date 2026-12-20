@@ -50,7 +50,7 @@ func (p *localPreferences) fields() []preferenceField {
 		{name: "VERIFY_RSS_HINTS", boolean: &p.verifyRSSHints},
 		{name: "LOG_FORMAT", text: &p.logFormat},
 		{name: "DIRECTORY_APPLE", boolean: &p.directoryApple},
-		{name: "DISK_RESERVE_BYTES", wide: &p.reserve.absolute, minimum: maxEpisodeBytes, maximum: math.MaxInt64},
+		{name: "DISK_RESERVE_BYTES", wide: &p.reserve.absolute, minimum: defaultEpisodeBytes, maximum: math.MaxInt64},
 		{name: "DISK_RESERVE_PERCENT", wide: &p.reserve.percent, maximum: 99},
 	}
 	for _, f := range p.budgets.fields() {

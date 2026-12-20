@@ -66,7 +66,7 @@ func TestConfinedDecoderInheritedAS(t *testing.T) {
 	if outcome != decoderIndeterminate && outcome != decoderInterrupted {
 		t.Fatal("ambiguous resource refusal classified as", outcome)
 	}
-	if _, e := qualifyDecodedCandidate(ctx, dir, filepath.Base(path), input.file, qualifiedMedia{tagStatus: "passthrough"}, false); e == nil || failureReason(e) != "unqualified-media" {
+	if _, e := qualifyDecodedCandidate(ctx, dir, filepath.Base(path), input.file, qualifiedMedia{}, false); e == nil || failureReason(e) != "unqualified-media" {
 		t.Fatal("non-retention qualification misclassified resource refusal", e)
 	}
 	checkConstrainedRetention(t, original, raw, "audio.m4a", "audio/mp4", "unqualified-media")

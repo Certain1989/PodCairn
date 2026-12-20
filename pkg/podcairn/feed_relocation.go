@@ -79,7 +79,7 @@ func storeRelocationHint(ctx context.Context, tx *sql.Tx, podcast string, source
 			return e
 		}
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO publisher_relocation_hints VALUES(?,?,?,?,?) ON CONFLICT(podcast_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,status=excluded.status,target=excluded.target WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR status!=excluded.status OR target IS NOT excluded.target`, podcast, source, generation, h.status, dbText(h.target))
+	_, e := tx.ExecContext(ctx, `INSERT INTO publisher_relocation_hints(podcast_id,source_generation,generation,status,target) VALUES(?,?,?,?,?) ON CONFLICT(podcast_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,status=excluded.status,target=excluded.target WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR status!=excluded.status OR target IS NOT excluded.target`, podcast, source, generation, h.status, dbText(h.target))
 	return e
 }
 func currentRelocationHint(ctx context.Context, q catalogueQuery, podcast string, p feedControl) (relocationHint, error) {

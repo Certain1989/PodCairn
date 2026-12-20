@@ -25,9 +25,13 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 30
+const catalogueVersion = 31
 
-//go:embed catalogue_v30.sql
+// SQLite application identifier "PCC1", distinct from local settings "PCS1".
+// It identifies the file format; it is not an authentication boundary.
+const catalogueApplicationID = 0x50434331
+
+//go:embed catalogue_v31.sql
 var catalogueBaseline string
 
 // The current baseline is the only admitted schema.
@@ -126,11 +130,15 @@ func catalogueHeaderOK(f *os.File) bool {
 // including before SQLite can replay a journal belonging to an older writer.
 // This header is only an admission check, not a substitute for schema proof.
 func catalogueHeaderVersion(f *os.File) (int, error) {
-	var raw [4]byte
+	var raw [12]byte
 	if _, err := f.ReadAt(raw[:], 60); err != nil {
 		return 0, errCatalogue
 	}
-	return int(binary.BigEndian.Uint32(raw[:])), nil
+	// Offset 68 holds the application identifier; refuse foreign files.
+	if binary.BigEndian.Uint32(raw[8:]) != catalogueApplicationID {
+		return 0, errCatalogue
+	}
+	return int(binary.BigEndian.Uint32(raw[:4])), nil
 }
 
 func catalogueJournalSafe(dir *os.File) bool {
@@ -582,19 +590,23 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg'))`, "a.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ (p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)))`, "p.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (p.generation!=d.generation OR p.paused!=1 OR p.retired!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id)))`, "d.podcast_id"),
-		globalInvariant(deletionClaimInvariant()),
+		podcastInvariant(deletionClaimInvariant(), "f.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key)))`, "d.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE /*affected*/ (d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed')))`, "d.podcast_id"),
 	)
 	checks = append(checks,
-		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`, "e.episode_id"),
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (e.phase='archived' AND (e.format IS NULL OR substr(n.exact_name,-length(e.format)-1)!='.'||e.format)))`, "e.episode_id"),
+		// Composite foreign keys already bind an asset to its episode's podcast
+		// and a chapter image to its parent's podcast; the remaining scope and
+		// kind relations are checked per affected podcast or asset.
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE /*affected*/ (a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art'))`, "a.podcast_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets WHERE /*affected*/ ((kind='chapter-art')!=(parent_id IS NOT NULL)))`, "asset_id"),
 		globalInvariant(`SELECT EXISTS(SELECT 1 FROM repair_alternate_sources a JOIN intents i ON i.txn_id=a.txn_id WHERE i.kind<>'repair' OR i.repair_source_kind<>'upstream')`),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE /*affected*/ (e.phase NOT IN ('prepared','archived','held')))`, "e.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id)))`, "e.episode_id"),
-		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))))`, "e.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i WHERE /*affected*/ (i.kind='repair' AND i.cancel_stage_mode IS NOT NULL AND ((i.prepared_sha256 IS NOT NULL OR i.phase='repair_preview') AND i.cancel_stage_mode != CASE WHEN EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) THEN 384 ELSE (SELECT CASE permission_profile WHEN 'shared' THEN 416 ELSE 384 END FROM archive WHERE singleton=1) END OR (EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) OR EXISTS(SELECT 1 FROM archive WHERE permission_profile='private')) AND i.cancel_stage_mode!=384)))`, "i.episode_id"),
-		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status)))`, "i.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (i.kind='repair' AND i.prepared_format IS NOT NULL AND i.prepared_format IS NOT e.format))`, "i.episode_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id)))`, "i.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM rss_grants WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>8)`, "podcast_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE /*affected*/ (e.podcast_id!=v.podcast_id))`, "e.episode_id"),
@@ -602,22 +614,35 @@ func catalogueInvariantQueries() []catalogueInvariant {
 	)
 	checks = append(checks, assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR v.checked_at IS NULL))`, "v.asset_id"))
 	checks = append(checks,
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN episodes e ON e.episode_id=d.episode_id LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE (d.episode_id IS NOT NULL AND e.podcast_id IS NOT d.podcast_id) OR (d.parent_id IS NOT NULL AND (p.podcast_id IS NOT d.podcast_id OR p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id)))`),
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE /*affected*/ ((d.parent_id IS NOT NULL AND (p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.podcast_id=d.podcast_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id))))`, "d.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.state!='retained' OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id))`, "v.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_version_links l WHERE /*affected*/ (NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=l.declaration_id AND v.asset_id=l.asset_id)))`, "l.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id WHERE /*affected*/ (v.podcast_id!=d.podcast_id OR v.source_generation>d.source_generation OR v.last_generation>d.generation))`, "v.podcast_id"),
 	)
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`), assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE /*affected*/ (a.state!='retained' OR a.storage_kind!='file' OR a.body IS NOT NULL OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id)))`, "f.asset_id"), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.storage_kind='file' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`), assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (v.checked_at IS NULL OR ((v.status IN ('verified','mismatch')) != (v.observed_sha256 IS NOT NULL)) OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256)))`, "v.asset_id"))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR v.expires_at IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR h.repaired_at IS NULL)`))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND v.expires_at IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR h.repaired_at IS NULL)`))
+	// Per-write scope: rows joined here share the anchor by equality or by a
+	// composite foreign key, so a change can only violate an invariant under
+	// a podcast or asset key captured from the changed row. A changed table
+	// without such a key selects the complete query.
+	checks = append(checks, podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE /*affected*/ (o.source_generation>p.source_generation))`, "o.podcast_id"))
+	checks = append(checks,
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE /*affected*/ (NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`, "a.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE /*affected*/ (a.state!='retained' OR a.storage_kind!='file' OR a.body IS NOT NULL OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id)))`, "f.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE /*affected*/ (a.storage_kind='file' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id)))`, "a.asset_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_intents i WHERE /*affected*/ (EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id)))`, "i.podcast_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (v.checked_at IS NULL OR ((v.status IN ('verified','mismatch')) != (v.observed_sha256 IS NOT NULL)) OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256)))`, "v.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.state!='retained' OR a.sha256!=v.expected_sha256 OR v.expires_at IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id)))`, "v.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE /*affected*/ (a.sha256!=h.expected_sha256 OR a.state!='retained' OR h.repaired_at IS NULL))`, "h.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE /*affected*/ (a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND v.expires_at IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id)))`, "v.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE /*affected*/ (a.sha256!=h.expected_sha256 OR f.size!=h.size OR h.repaired_at IS NULL))`, "h.asset_id"),
+	)
 
 	checks = append(checks,
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`),
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`),
-		globalInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`))
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE /*affected*/ (d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator))`, "d.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE /*affected*/ (d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation))))`, "d.podcast_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE /*affected*/ (a.kind!='wavpack-correction' OR a.state!='retained'))`, "w.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE /*affected*/ (a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id)))`, "a.asset_id"))
+	checks = append(checks, assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE /*affected*/ (a.kind!='transcript' OR a.state!='retained'))`, "m.asset_id"), podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE /*affected*/ (d.kind!='transcript'))`, "m.podcast_id"))
+	checks = append(checks, podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE /*affected*/ (d.kind!='transcript'))`, "d.podcast_id"))
 	checks = append(checks,
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id WHERE /*affected*/ (r.source_generation>p.source_generation OR r.last_generation>p.generation))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r WHERE /*affected*/ (r.fallback_asset_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artwork_roles old JOIN companion_versions v ON v.declaration_id=old.declaration_id AND v.podcast_id=old.podcast_id AND v.source_generation=old.source_generation WHERE old.podcast_id=r.podcast_id AND old.episode_key=r.episode_key AND old.role=r.role AND old.first_generation<=r.fallback_generation AND old.last_generation>=r.fallback_generation AND v.asset_id=r.fallback_asset_id)))`, "r.podcast_id"),
@@ -682,6 +707,14 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	return nil
 }
 
+// SQLite creates these planner statistics tables itself (ANALYZE, PRAGMA
+// optimize). Only their exact built-in definitions are outside the canonical
+// schema identity; any other schema object, including a variant, is not.
+var sqliteStatisticsTables = map[string]string{
+	"sqlite_stat1": "CREATE TABLE sqlite_stat1(tbl,idx,stat)",
+	"sqlite_stat4": "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)",
+}
+
 func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 	rows, err := q.QueryContext(ctx, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
 	if err != nil {
@@ -693,7 +726,13 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 	for rows.Next() {
 		var a, b, d string
 		var s sql.NullString
-		if rows.Scan(&a, &b, &d, &s) != nil || enc.Encode([]any{a, b, d, s}) != nil {
+		if rows.Scan(&a, &b, &d, &s) != nil {
+			return "", errCatalogue
+		}
+		if want, ok := sqliteStatisticsTables[b]; ok && a == "table" && d == b && s.Valid && s.String == want {
+			continue
+		}
+		if enc.Encode([]any{a, b, d, s}) != nil {
 			return "", errCatalogue
 		}
 	}
@@ -762,7 +801,8 @@ func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
 func validateCatalogueStructure(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool, version int, want string) error {
 	var actual int
 	var id, state string
-	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != version || want == "" {
+	var application int64
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != version || want == "" || conn.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application) != nil || application != catalogueApplicationID {
 		return errCatalogue
 	}
 	got, err := schemaDigest(ctx, conn)
@@ -872,7 +912,7 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 }
 
 func deletionClaimInvariant() string {
-	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
-	query = strings.Replace(query, " WHERE p.claim_key IS NULL OR", " WHERE NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
+	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE /*affected*/ p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
+	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
 	return query + ")"
 }

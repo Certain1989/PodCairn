@@ -170,6 +170,12 @@ func TestAdditionalPublicationVariants(t *testing.T) {
 		{"mp2.mka", "audio/x-matroska", []string{"-c:a", "mp2"}, false},
 		{"low.mp3", "audio/mpeg", []string{"-ar", "8000", "-c:a", "libmp3lame", "-b:a", "8k"}, false},
 		{"96k.aac", "audio/aac", []string{"-ar", "96000", "-c:a", "aac"}, false},
+		// MP4 sample entries cannot state rates above 65535 Hz; the codec
+		// configuration and track clock carry them instead.
+		{"hires-alac.m4a", "audio/mp4", []string{"-ar", "96000", "-ac", "2", "-c:a", "alac", "-sample_fmt", "s32p"}, false},
+		{"alac-88k.m4a", "audio/mp4", []string{"-ar", "88200", "-c:a", "alac", "-sample_fmt", "s16p"}, false},
+		{"hires-flac.mp4", "audio/mp4", []string{"-ar", "96000", "-c:a", "flac", "-sample_fmt", "s32", "-strict", "experimental"}, false},
+		{"96k.m4a", "audio/mp4", []string{"-ar", "96000", "-c:a", "aac"}, false},
 		{"stereo-aac.m4a", "audio/mp4", []string{"-ac", "2", "-c:a", "aac", "-movflags", "faststart"}, false},
 		{"long-pcm.mp4", "audio/mp4", []string{"-c:a", "pcm_s16le", "-af", "apad=pad_dur=48"}, false},
 	})

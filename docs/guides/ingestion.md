@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -16,7 +16,7 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 |---|---|
 | Management jobs | 200 queued jobs; adjustable |
 | Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer; adjustable |
-| Incoming episode | 2 GiB; adjustable downward; worst-case disk reservation three times the configured limit |
+| Incoming episode | 2 GiB; adjustable from 1 MiB up to the supported 4 GiB episode ceiling; worst-case disk reservation three times the configured limit |
 | Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
 | Feed | 64 MiB / 100,000 items; adjustable |
 | OPML import | 2 MiB / 200 feeds; adjustable |
@@ -29,6 +29,15 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
 | Password hashing | Two Argon2id slots; adjustable; fixed 64 MiB, 3 passes, 2 lanes per hash |
 | Rate limiting | Finite global/client limits, 256 client buckets; RSS rate adjustable |
+
+Episodes above the 2 GiB default are supported up to 4 GiB. To accept them, raise
+`ACQUISITION_MAX_EPISODE_MIB` and, if needed, `ACQUISITION_PASS_MIB` so that one
+pass still covers its feed refreshes plus one full acquisition turn. Each episode
+transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB). Full
+decoding validation has a fixed CPU budget of 240 seconds per object. Long
+lossless episodes fit within it on typical hardware, while very long low-bitrate
+lossy files can exceed it at any size. An object that exceeds a bound is deferred
+or held for review, never accepted unvalidated.
 
 See the [deployment resource budgets](installation.md#deployment-resource-budgets)
 for ranges and coupled validation. These are operation and working-set limits,

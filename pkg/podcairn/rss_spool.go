@@ -19,7 +19,7 @@ const rssSpoolMemory = 1 << 20
 const rssSpoolReservation = 4 << 20
 const maxRSSOutputBytes = 64 << 20 // fallback if anonymous staging is unavailable
 // A single projected companion remains individually bounded.
-const maxCompanionProjectionBytes = maxEpisodeBytes
+const maxCompanionProjectionBytes = 2 << 30
 
 type rssSpool struct {
 	ctx            context.Context
