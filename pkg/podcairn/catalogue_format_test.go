@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,5 +128,34 @@ func TestCatalogueReasonCodeConstraints(t *testing.T) {
 	catMust(t, db.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='path_aliases'").Scan(&aliases))
 	if !strings.Contains(aliases, "CHECK(reason IN ('nonportable-name','portable-alias'))") {
 		t.Error("path alias reasons are not enumerated")
+	}
+}
+
+// Every recorded file size or byte reservation carries the structural
+// ceiling (or a tighter bound); Go enforces the operational limits. The
+// verification byte total is a per-pass counter over many files, not a size.
+func TestCatalogueSizeColumnsHaveStructuralCeiling(t *testing.T) {
+	ctx := t.Context()
+	db, _, _ := openCatalogueCopy(t)
+	rows, err := db.QueryContext(ctx, `SELECT m.name,m.sql,c.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+		WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' AND (c.name LIKE '%size' OR c.name LIKE '%\_bytes' ESCAPE '\')`)
+	catMust(t, err)
+	defer rows.Close()
+	columns := 0
+	for rows.Next() {
+		var table, ddl, column string
+		catMust(t, rows.Scan(&table, &ddl, &column))
+		if table == "archive" && column == "verification_bytes" {
+			continue
+		}
+		columns++
+		bound := regexp.MustCompile(`\b` + regexp.QuoteMeta(column) + `\s*(<=\s*(1099511627776|10485760)\b|BETWEEN\s+\d+\s+AND\s+(1099511627776\b|10485760\b|reserved_bytes\b))`)
+		if !bound.MatchString(ddl) {
+			t.Errorf("%s.%s has no structural size ceiling", table, column)
+		}
+	}
+	catMust(t, rows.Err())
+	if columns < 20 {
+		t.Fatalf("size column inventory too small: %d", columns)
 	}
 }
