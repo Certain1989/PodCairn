@@ -313,10 +313,16 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid storage cursor", 400)
 		return
 	}
-	v, e := readStorageOverview(r.Context(), app.Roots, order, after, key)
+	var v storageView
+	for attempt := 0; attempt < managementCaptureAttempts; attempt++ {
+		v, e = readStorageOverview(r.Context(), app.Roots, order, after, key)
+		if !errors.Is(e, errManagementChanged) {
+			break
+		}
+	}
 	if e != nil {
 		if errors.Is(e, errManagementChanged) {
-			http.Error(w, "catalogue changed; retry storage overview", 409)
+			app.changedPage(w, r, "The catalogue changed while storage was read; retry")
 		} else {
 			app.unavailablePage(w, r, "complete storage overview unavailable; retry")
 		}

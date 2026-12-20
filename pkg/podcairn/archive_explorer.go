@@ -436,7 +436,7 @@ func (app *App) handleArchiveExplorer(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		switch {
 		case errors.Is(e, errManagementChanged), errors.Is(e, sql.ErrNoRows):
-			http.Error(w, "catalogue changed; return to first page and retry", 409)
+			app.changedPage(w, r, "The catalogue changed while this page was read; return to the first page and retry")
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
 		case errors.Is(e, errSettings):

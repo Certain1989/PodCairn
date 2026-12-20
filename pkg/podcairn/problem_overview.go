@@ -315,11 +315,17 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	v, e := readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
+	var v problemOverview
+	for attempt := 0; attempt < managementCaptureAttempts; attempt++ {
+		v, e = readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
+		if !errors.Is(e, errManagementChanged) {
+			break
+		}
+	}
 	if e != nil {
 		switch {
 		case errors.Is(e, errManagementChanged):
-			http.Error(w, "catalogue changed; retry problem overview", 409)
+			app.changedPage(w, r, "The catalogue changed while problems were read; retry")
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid problem filter", 400)
 		default:
