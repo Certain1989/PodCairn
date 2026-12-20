@@ -310,6 +310,7 @@ SEPARATE = {
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
     "TestCollisionScansBeyondHistoricalDirectoryLimit": "opt-in large physical directory stress",
     "TestDeletionBeyondHistoricalDirectoryLimit": "deep directory qualification",
+    "TestLargeEpisodeEndToEnd": "requires locally supplied multi-GiB media files",
 }
 FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquisitionLinkCollisionAtSyscall",
               "TestCompanionFileNoClobber", "TestCompanionFileIntentRecovery", "TestCompanionActualFilesystemRepair",

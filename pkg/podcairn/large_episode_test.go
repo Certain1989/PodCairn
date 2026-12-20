@@ -48,7 +48,7 @@ func TestEpisodeLimitBounds(t *testing.T) {
 func TestLargeEpisodeEndToEnd(t *testing.T) {
 	fixtures := os.Getenv("PODCAIRN_LARGE_EPISODES")
 	if fixtures == "" {
-		t.Skip("set PODCAIRN_LARGE_EPISODES to multi-GiB media files")
+		t.Skip("set PODCAIRN_LARGE_EPISODES: requires locally supplied multi-GiB media files")
 	}
 	if os.Getenv("PODCAIRN_TEST_DECODER") == "" {
 		t.Fatal("large-episode proof requires the decoder")
