@@ -40,9 +40,9 @@ The mandatory `source-security` job runs independently of the media-dependent
 
 Go tests run in two phases. Tests that need no decoder and most race shards
 start at once, without the decoder. The application tests listed in
-`tools/decoder-tests.txt` and the real browser forms run afterwards in
-`source-decoder` and the remaining race shards, against the exact qualified
-native decoder. The early
+`tools/decoder-tests.txt` run afterwards in `source-decoder` and the remaining
+race shards, and the real browser forms run beside them in `browser-forms`,
+all against the exact qualified native decoder. The early
 phase refuses a test decoder in its environment, so an unlisted test that needs
 one fails there. A listed name that no longer exists also fails. Add a new
 decoder-dependent test to the list in the same change.
