@@ -69,9 +69,9 @@
       <p class="form-hint">Paste the complete HTTPS RSS feed URL. Private subscription URLs are not displayed after submission.</p>
       <label class="source-change-confirm"><input type="checkbox" name="strict_metadata" value="yes"><span>Conservative metadata redaction (optional)</span></label>
       <p class="form-hint">By default, public and premium feeds use readable titles with targeted credential filtering. Enable this for sensitive subscriptions to also redact ordinary URL path matches; names may become generic.</p>
-      {{if .PreviewAvailable}}<button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>
-      <p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
-      <button type="submit">Add Podcast</button>
+      {{if .PreviewAvailable}}<p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
+      <button type="submit">Add Podcast</button>{{if .PreviewAvailable}}
+      <button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>{{end}}
     </form>
   </section>
   <section class="card management-panel add-panel" aria-labelledby="opml-heading">
