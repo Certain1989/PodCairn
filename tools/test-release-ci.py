@@ -573,13 +573,18 @@ elif tool == 'skopeo':
         assert sys.stdin.read() == 'synthetic-token'
         Path(args[args.index('--authfile')+1]).write_text('{}')
     elif args[0] == 'inspect':
+        if args[-1].startswith('docker://') and not (root/'push').exists() and '--no-creds' in args:
+            assert (root/'checked-tag').exists()
+            if scenario == 'late-public-existing': print('already exists'); sys.exit(0)
+            print('unauthorized: denied' if scenario == 'private' else 'manifest unknown', file=sys.stderr); sys.exit(1)
         if args[-1].startswith('docker://') and not (root/'push').exists():
             if scenario == 'existing' or (scenario == 'late-existing' and (root/'checked-tag').exists()): print('already exists'); sys.exit(0)
             (root/'checked-tag').touch()
-            print('unauthorized' if scenario == 'uncertain' else 'manifest unknown', file=sys.stderr); sys.exit(1)
+            absent = 'name unknown' if scenario.startswith('new-package') else 'manifest unknown'
+            print('unauthorized' if scenario == 'uncertain' else absent, file=sys.stderr); sys.exit(1)
         if args[-1].startswith('docker://'):
             assert '--no-creds' in args
-            if scenario == 'private': sys.exit(1)
+            if scenario == 'new-package-private': sys.exit(1)
         sys.stdout.write('synthetic index')
     elif args[0] == 'copy' and args[-1].startswith('docker://'):
         assert '--preserve-digests' in args
@@ -608,7 +613,7 @@ else: raise AssertionError(tool)
 
 
 class Orchestration(unittest.TestCase):
-    def run_case(self, scenario, mode, ok, pushed, draft, tag=TAG):
+    def run_case(self, scenario, mode, ok, pushed, draft, tag=TAG, message=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             checkout = root / "checkout"
@@ -626,6 +631,8 @@ class Orchestration(unittest.TestCase):
             r = subprocess.run(["bash", str(HERE / "publish-release-ci.sh"), mode, tag, *ARGS[1:]],
                                cwd=checkout, env=env, capture_output=True, timeout=20)
             self.assertEqual(r.returncode == 0, ok, r.stderr.decode())
+            if message:
+                self.assertIn(message, (r.stdout + r.stderr).decode())
             self.assertEqual((root / "push").exists(), pushed)
             self.assertEqual((root / "draft").exists(), draft)
             if draft:
@@ -644,11 +651,17 @@ class Orchestration(unittest.TestCase):
         self.run_case("normal", "stage-source", True, False, True, tag="v1.2.3-beta.1")
         self.run_case("normal", "publish", True, True, False, tag="v1.2.3-beta.1")
 
+    def test_new_package_publishes(self):
+        self.run_case("new-package", "publish", True, True, False, message="does not exist yet")
+
+    def test_private_package_refused_before_push(self):
+        self.run_case("private", "publish", False, False, False, message="not anonymously readable")
+
     def test_refusals(self):
-        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale", "source-unavailable"):
+        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale", "source-unavailable", "private", "late-public-existing"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, False, False)
-        for scenario in ("partial", "private", "roundtrip-copy"):
+        for scenario in ("partial", "new-package-private", "roundtrip-copy"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, True, False)
 

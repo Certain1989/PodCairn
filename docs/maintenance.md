@@ -227,5 +227,11 @@ monitoring between reconstructions. The exact source packages outlive their
 binary recipients by at least one hour, verified after each binary upload.
 Registry publication still requires durable anonymous access to the exact source
 assets and a fresh release preflight.
+The `ghcr.io/certain1989/podcairn` package must be public. GHCR creates a new
+package private, so the publish job refuses before any registry write when the
+package exists but is not anonymously readable. A package that does not exist
+yet cannot be checked in advance: its first publication fails the final
+anonymous check after the push. Then make the package public in its settings
+and verify the published version with `tools/publish-oci.sh verify-published`.
 If registry publication partially succeeds, inspect the existing tag and recover
 manually; do not rerun the dispatch blindly.
