@@ -116,9 +116,9 @@ reconstruction of an older tagging algorithm.
 | CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting; mono/stereo Opus with fixed packet duration and checked packet table |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
-| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
+| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded metadata attributes (see publisher disclosure below), complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
-| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
+| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags and bounded other elements (see publisher disclosure below) |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media, including independently tested ID3v2.3/v2.4 chapter-local
@@ -135,8 +135,10 @@ and WebM elements, ASF attributes and APEv2 items). **Conservative metadata
 redaction** subscriptions keep the strict structural allow-list. Unknown data
 inside the audio stream structure itself (for example AC-3 auxiliary data,
 WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
-and stays private. Bounded opaque metadata, including other picture representations
-and long notes, can be retained without being qualified for delivery. Where audio
+and stays private. On Conservative-redaction subscriptions, bounded opaque
+metadata, including other picture representations, is retained without being
+qualified for delivery; notes beyond the qualified size bound are retained
+privately on every subscription. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
 metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
