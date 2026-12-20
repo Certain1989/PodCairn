@@ -135,7 +135,7 @@
         "GHSA-v95c-p5hm-xq8f": "976beee4d90a6c50880b8400e5311bdd9739138a363ffa2b1d2d02384382bbb3",
         "GHSA-xjvp-4fhw-gc47": "27ca0d851e1052c7535b4b091139be6ad471b04aada78eb6308070051b744d4d",
         "GHSA-xr7r-f8xq-vfvv": "c549ced088dc8b2b103ced8fd93dfe9f4c6210d3713bd29160c55357dfdb30a7",
-        "GHSA-xvf6-j2xc-68w3": "c274fe989cf45a9877d14145fd0f2f972f9bea3c74bc81ff4e6506d29972371b"
+        "GHSA-xvf6-j2xc-68w3": "0dadde1bf16eb78a1e6c9fe7d432da9980fcc6ebb35f25944172c3257e116627"
       }
     },
     "podman-container-tools/skopeo": {
