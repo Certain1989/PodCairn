@@ -77,9 +77,10 @@ class Inspector(unittest.TestCase):
                        dict(expected=digest(b'other')), dict(origin='https://github.com/example/synthetic.git')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.inspect(**change)
-        (self.source / 'pkg/podcairn/VERSION').write_text('9.9.9\n')
-        with self.assertRaises(ValueError):
-            self.inspect()
+        for version in ('9.9.9', '9.9.9-beta.1', self.assembly['version'] + '-beta', self.assembly['version'] + '-preview.1'):
+            (self.source / 'pkg/podcairn/VERSION').write_text(version + '\n')
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                self.inspect()
 
     def test_changed_notice_refused(self):
         (self.source / 'LICENSE').write_text('changed')

@@ -64,7 +64,7 @@ def contract(assembly, producers, layers):
     require(matches(assembly['job_id'], r'[1-9][0-9]{0,19}')
             and matches(assembly['origin'], r'https://github\.com/[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}')
             and not assembly['origin'].endswith('.git')
-            and matches(assembly['version'], r'(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})')
+            and matches(assembly['version'], r'(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})(?:-(?:alpha|beta|rc)\.[1-9][0-9]{0,3})?')
             and digest_id(assembly['tools']), 'invalid assembly identity')
     require(type(producers) is dict and 0 < len(producers) <= 2 and producers.keys() <= ARCHES,
             'invalid native platform inventory')

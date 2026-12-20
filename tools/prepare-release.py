@@ -41,6 +41,9 @@ SKIPPED_MATRIX_FAMILIES = {
     "image-smoke": {f"image-smoke {platform}" for platform in PLATFORMS},
 }
 LIMIT = 128 * 1024 * 1024
+# Semantic version, optionally an alpha, beta or release-candidate pre-release
+# (published as a GitHub pre-release, never as the latest release).
+VERSION_PATTERN = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[1-9][0-9]{0,3})?"
 SOURCE_ARTIFACT = runpy.run_path(str(Path(__file__).with_name("decoder") / "source-artifact.py"))
 SOURCE_MEMBERS = SOURCE_ARTIFACT["specification"]()
 SOURCE_ARTIFACT_LIMIT = sum(cap for cap, _ in SOURCE_MEMBERS.values())
@@ -56,7 +59,7 @@ def require(condition, message):
 
 
 def inputs(tag, revision, run, attempt, index, archive):
-    for value, pattern in ((tag, r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"),
+    for value, pattern in ((tag, "v" + VERSION_PATTERN),
                            (revision, r"[a-f0-9]{40}"), (run, r"[1-9][0-9]{0,19}"),
                            (attempt, r"[1-9][0-9]{0,8}"), (index, r"sha256:[a-f0-9]{64}"),
                            (archive, r"[a-f0-9]{64}")):

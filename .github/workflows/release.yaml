@@ -10,7 +10,7 @@ on:
         default: stage-source
         options: [stage-source, publish]
       tag:
-        description: 'Owner-created version tag (vX.Y.Z) at exact main'
+        description: 'Owner-created version tag (vX.Y.Z or vX.Y.Z-beta.N) at exact main'
         required: true
         type: string
       revision:

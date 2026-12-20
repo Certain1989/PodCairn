@@ -58,6 +58,12 @@ class Admission(unittest.TestCase):
             a[i] = value
             with self.subTest(value=value), self.assertRaises(p.PreflightError):
                 p.inputs(*a)
+        for tag in ("v2.0.0-beta.1", "v2.0.0-alpha.3", "v2.0.0-rc.12"):
+            p.inputs(tag, *ARGS[1:])
+        for tag in ("v2.0.0-beta", "v2.0.0-beta.0", "v2.0.0-beta.01", "v2.0.0-preview.1", "v2.0.0-BETA.1",
+                    "v2.0.0+build.1", "v2.0.0-beta.1.2", "2.0.0-beta.1"):
+            with self.subTest(tag=tag), self.assertRaises(p.PreflightError):
+                p.inputs(tag, *ARGS[1:])
 
     def test_version(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +73,11 @@ class Admission(unittest.TestCase):
             p.release_version(TAG, source)
             with self.assertRaises(p.PreflightError):
                 p.release_version("v1.2.4", source)
+            (source / "pkg/podcairn/VERSION").write_text("2.0.0-beta.1\n")
+            p.release_version("v2.0.0-beta.1", source)
+            for tag in ("v2.0.0", "v2.0.0-beta.2"):
+                with self.subTest(tag=tag), self.assertRaises(p.PreflightError):
+                    p.release_version(tag, source)
 
     def test_context(self):
         p.context(CTX, REV)
@@ -573,7 +584,7 @@ elif tool == 'skopeo':
     elif args[0] == 'copy' and args[-1].startswith('docker://'):
         assert '--preserve-digests' in args
         assert (root/'source-verified').exists()
-        assert args[-1] == 'docker://ghcr.io/certain1989/podcairn:1.2.3'
+        assert args[-1] == 'docker://ghcr.io/certain1989/podcairn:' + os.environ['MOCK_VERSION']
         (root/'push').touch()
         if scenario == 'partial': sys.exit(1)
     elif args[0] == 'copy' and args[-2].startswith('docker://'):
@@ -590,18 +601,19 @@ elif tool == 'gh':
     for arch in ('amd64','arm64'):
         for kind in ('runtime.cdx','native.cdx','native-evidence','sbom-binding'):
             assert any(x.endswith(f'{arch}-{kind}.json') for x in args)
-    (root/'draft').touch()
+    assert args.count('--latest=false') == 1 and args.count('--prerelease') == ('-' in os.environ['MOCK_VERSION'])
+    (root/'draft').write_text('prerelease' if '--prerelease' in args else 'final')
 else: raise AssertionError(tool)
 '''
 
 
 class Orchestration(unittest.TestCase):
-    def run_case(self, scenario, mode, ok, pushed, draft):
+    def run_case(self, scenario, mode, ok, pushed, draft, tag=TAG):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             checkout = root / "checkout"
             (checkout / "docs/releases").mkdir(parents=True)
-            (checkout / f"docs/releases/{TAG}.md").write_text("Synthetic notes")
+            (checkout / f"docs/releases/{tag}.md").write_text("Synthetic notes")
             tools = root / "bin"
             tools.mkdir()
             for name in ("python3", "skopeo", "git", "gh"):
@@ -609,13 +621,15 @@ class Orchestration(unittest.TestCase):
                 exe.write_text("#!" + sys.executable + "\n" + MOCK)
                 exe.chmod(0o700)
             env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"],
-                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, RUNNER_TEMP=tmp,
+                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, MOCK_VERSION=tag[1:], RUNNER_TEMP=tmp,
                        GITHUB_ACTOR="Certain1989", GH_TOKEN="synthetic-token")
-            r = subprocess.run(["bash", str(HERE / "publish-release-ci.sh"), mode, *ARGS],
+            r = subprocess.run(["bash", str(HERE / "publish-release-ci.sh"), mode, tag, *ARGS[1:]],
                                cwd=checkout, env=env, capture_output=True, timeout=20)
             self.assertEqual(r.returncode == 0, ok, r.stderr.decode())
             self.assertEqual((root / "push").exists(), pushed)
             self.assertEqual((root / "draft").exists(), draft)
+            if draft:
+                self.assertEqual((root / "draft").read_text(), "prerelease" if "-" in tag else "final")
 
     def test_verify(self):
         self.run_case("normal", "verify", True, False, False)
@@ -625,6 +639,10 @@ class Orchestration(unittest.TestCase):
 
     def test_stage_source_only(self):
         self.run_case("normal", "stage-source", True, False, True)
+
+    def test_prerelease_stages_github_prerelease(self):
+        self.run_case("normal", "stage-source", True, False, True, tag="v1.2.3-beta.1")
+        self.run_case("normal", "publish", True, True, False, tag="v1.2.3-beta.1")
 
     def test_refusals(self):
         for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale", "source-unavailable"):

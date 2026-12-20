@@ -205,7 +205,11 @@ def anonymous_open(url):
 
 
 def public_sources(tag, work, open_url=anonymous_open):
-    require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag), 'invalid release tag')
+    require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[1-9][0-9]{0,3})?', tag),
+            'invalid release tag')
+    # A pre-release version is public only as a GitHub pre-release; a final
+    # version only as an ordinary release.
+    prerelease = '-' in tag
     sources = work / 'sources'
     manifest = native.read_json(sources / BINDING)
     require(set(manifest['assets']) == set(LIMITS), 'invalid source binding inventory')
@@ -214,8 +218,8 @@ def public_sources(tag, work, open_url=anonymous_open):
         raw = response.read(2 * 1024 * 1024 + 1)
     require(len(raw) <= 2 * 1024 * 1024, 'oversize release metadata')
     release = native.handoff.oci.decode(raw)
-    require(release['tag_name'] == tag and release['draft'] is False and release['prerelease'] is False
-            and release['published_at'], 'source release is not public and stable')
+    require(release['tag_name'] == tag and release['draft'] is False and release['prerelease'] is prerelease
+            and release['published_at'], 'source release is not public with the expected stability')
     assets = release['assets']
     require(type(assets) is list and len(assets) <= 100 and len({a['name'] for a in assets}) == len(assets),
             'invalid public release asset inventory')

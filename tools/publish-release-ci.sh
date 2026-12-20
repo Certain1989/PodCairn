@@ -25,7 +25,9 @@ if [[ $mode == stage-source ]]; then
     # before a separate dispatch is authorized to publish the container.
     cp "docs/releases/$tag.md" "$work/notes.md"
     printf '\n## Corresponding source and qualified container\n\nThe source assets accompany the separately invoked LGPL-2.1-or-later FFmpeg CLI and native runtime inputs. See `native-source-binding.json` for exact hashes. Container publication requires a separate owner-approved operation.\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$version" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
-    gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json" "$work/candidate/sboms/"*.json "$work/candidate/sources/"*.json "$work/candidate/sources/"*.tar.gz "$work/candidate/sources/runtime/"*
+    stability=()
+    if [[ $version == *-* ]]; then stability=(--prerelease); fi
+    gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft "${stability[@]}" --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json" "$work/candidate/sboms/"*.json "$work/candidate/sources/"*.json "$work/candidate/sources/"*.tar.gz "$work/candidate/sources/runtime/"*
     printf 'Draft source release staged for %s; no registry write.\n' "$tag"
     exit 0
 fi

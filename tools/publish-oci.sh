@@ -33,7 +33,7 @@ fi
 [[ $# == 6 ]] || fail "an explicit version tag is required"
 tag=$6
 [[ $origin == https://github.com/Certain1989/PodCairn ]] || fail "published verification requires canonical source origin"
-[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "only an explicit stable version tag is allowed"
+[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]{0,3})?$ ]] || fail "only an explicit release or pre-release version tag is allowed"
 version=${tag#v}
 [[ $(cat pkg/podcairn/VERSION) == "$version" ]] || fail "version tag does not match application version"
 target="docker://ghcr.io/certain1989/podcairn:$version"
