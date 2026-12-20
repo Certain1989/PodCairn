@@ -209,10 +209,11 @@ func (p *originalID3) frame(f inspectedID3Frame) error {
 			return errMediaMetadata
 		}
 		// ISO 639-2 codes are case-insensitive identifiers; publishers and
-		// ad-insertion services commonly write them in upper case ("ENG").
-		// A protected original keeps the publisher's bytes as received.
+		// ad-insertion services commonly write them in upper case ("ENG"),
+		// and some taggers write NUL or space bytes for an unspecified
+		// language. A protected original keeps the publisher's bytes as received.
 		for _, b := range f.data[1:4] {
-			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && !p.metadata.meta.retentionOnly {
+			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && b != 0 && b != ' ' && !p.metadata.meta.retentionOnly {
 				return errMediaMetadata
 			}
 		}

@@ -60,6 +60,8 @@ func TestPublisherID3TagForms(t *testing.T) {
 	// little-endian, upper-case language code.
 	lyrics := publisherTagFrame("USLT", append([]byte{1, 'E', 'N', 'G', 0xfe, 0xff, 0, 0}, utf16Text("Summary placeholder 42")...))
 	badLanguage := publisherTagFrame("USLT", append([]byte{0, 'E', '1', 'G', 0}, "Synthetic notes"...))
+	unspecified := publisherTagFrame("COMM", append([]byte{0, 0, 0, 0, 0}, "Synthetic comment"...))
+	blank := publisherTagFrame("COMM", append([]byte{0, ' ', ' ', ' ', 0}, "Synthetic comment"...))
 	// Picture whose declared type is incomplete and whose payload is text.
 	brokenPicture := publisherTagFrame("APIC", append([]byte{0}, "image/\x00\x00image\x00\xc3\xbf\xc3\x98synthetic"...))
 	guid := publisherTagFrame("TGID", append([]byte{0}, "synthetic-episode-guid-7d1e"...))
@@ -72,6 +74,8 @@ func TestPublisherID3TagForms(t *testing.T) {
 	}{
 		{"upper-case language", [][]byte{title, lyrics}, nil, nil, nil},
 		{"invalid language", [][]byte{title, badLanguage}, nil, errMediaMetadata, nil},
+		{"unspecified language", [][]byte{title, unspecified}, nil, nil, nil},
+		{"blank language", [][]byte{title, blank}, nil, nil, nil},
 		{"undecodable picture", [][]byte{title, lyrics, brokenPicture}, nil, errMediaPicture, nil},
 		{"protected identifier", [][]byte{title, guid}, []string{"synthetic-episode-guid-7d1e"}, errMediaPrivacy, nil},
 		{"public identifier", [][]byte{title, guid}, nil, nil, nil},
