@@ -133,12 +133,15 @@ func asfMetadata(p *passthroughMetadata, id string, b []byte) error {
 			if c.bad {
 				return errMediaMetadata
 			}
-			// Unknown attributes and binary artwork remain intact but private.
+			// Unknown attributes and binary values remain intact; they are
+			// delivered only under the owner rule without a known private value.
 			if !p.meta.retentionOnly {
 				switch strings.ToLower(name) {
 				case "wm/encodingsettings", "wm/albumtitle", "wm/albumartist", "wm/genre", "wm/year", "wm/tracknumber", "wm/composer", "wm/publisher", "wm/language", "wm/description", "title", "author", "copyright", "description":
 				default:
-					return errMediaMetadata
+					if !p.ownerOpaque(raw) {
+						return errMediaMetadata
+					}
 				}
 				if !p.text(name) {
 					return errMediaMetadata
@@ -150,7 +153,7 @@ func asfMetadata(p *passthroughMetadata, id string, b []byte) error {
 					return e
 				}
 			case 1:
-				if !p.meta.retentionOnly {
+				if !p.meta.retentionOnly && !p.ownerOpaque(raw) {
 					return errMediaMetadata
 				}
 			case 2, 3:

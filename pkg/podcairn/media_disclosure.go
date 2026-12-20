@@ -15,12 +15,21 @@ import (
 // episode's own GUID is not a disclosure of that episode. Unclassified and
 // conservative-redaction subscriptions keep the strict allow-list, and
 // protected retention is unaffected.
-// activeScheme matches a scriptable or local reference, not prose such as "Data: 2020".
-var activeScheme = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data|file):\S`)
-
 func (p *passthroughMetadata) ownerRule() bool {
 	m := p.meta
 	return !m.retentionOnly && m.metadataClassified && m.descriptiveMetadata
+}
+
+// activeScheme matches a scriptable or local reference, not prose such as "Data: 2020".
+var activeScheme = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data|file):\S`)
+
+// ownerOpaque applies the owner rule to bounded publisher metadata that no
+// structural parser interprets (unknown tag items, attributes, user-data
+// boxes, container elements): it is delivered with the original when it holds
+// no known private value. Callers keep every structural and size check, and
+// retention keeps its own path.
+func (p *passthroughMetadata) ownerOpaque(b []byte) bool {
+	return p.ownerRule() && len(b) <= maxTagBytes && !p.knownPrivate(b)
 }
 
 // knownPrivate scans raw publisher bytes for the subscription's private values

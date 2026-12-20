@@ -200,9 +200,21 @@ func (p *ebmlInspector) text(e ebmlElement) (string, error) {
 	}
 	return s, nil
 }
+
+// Unknown elements stay intact: privately under retention, and for delivery
+// under the owner rule when the bounded element holds no known private value.
 func (p *ebmlInspector) opaque(e ebmlElement) error {
 	if !p.p.meta.retentionOnly {
-		return errMediaHeld
+		if !p.p.ownerRule() || e.end-e.start > maxTagBytes {
+			return errMediaHeld
+		}
+		b, er := p.data(e, maxTagBytes)
+		if er != nil {
+			return er
+		}
+		if !p.p.ownerOpaque(b) {
+			return errMediaHeld
+		}
 	}
 	return p.p.budget(int(e.end - e.start))
 }

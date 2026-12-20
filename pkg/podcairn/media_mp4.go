@@ -1106,7 +1106,7 @@ func (p *mp4Inspector) userData(b []byte) error {
 			// QuickTime software name: exact length, language code and
 			// bounded text subject to the same disclosure policy as tags.
 			if !p.quicktime {
-				if !p.meta.meta.retentionOnly {
+				if !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(a.data) {
 					return errMediaMetadata
 				}
 				if e := p.meta.budget(len(a.data)); e != nil {
@@ -1132,9 +1132,10 @@ func (p *mp4Inspector) userData(b []byte) error {
 				return errMediaHeld
 			}
 		default:
-			// Unknown, bounded user data is not a codec failure. Never
-			// use it to qualify public disclosure.
-			if !p.meta.meta.retentionOnly {
+			// Unknown, bounded user data is not a codec failure. It is
+			// delivered only under the owner rule, never used to qualify
+			// anything else.
+			if !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(a.data) {
 				return errMediaMetadata
 			}
 			if e := p.meta.budget(len(a.data)); e != nil {
@@ -1219,7 +1220,7 @@ func (p *mp4Inspector) items(b []byte) error {
 			switch name {
 			case "iTunSMPB", "iTunNORM", "replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak":
 			default:
-				if !p.meta.meta.retentionOnly {
+				if !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(a.data) {
 					return errMediaMetadata
 				}
 			}
@@ -1259,7 +1260,7 @@ func (p *mp4Inspector) items(b []byte) error {
 					return errMediaMetadata
 				}
 			default:
-				if !p.meta.meta.retentionOnly || len(d) > maxTagBytes {
+				if len(d) > maxTagBytes || !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(a.data) {
 					return errMediaMetadata
 				}
 			}

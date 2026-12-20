@@ -377,7 +377,7 @@ func (p *passthroughMetadata) apeTag(b []byte) error {
 			}
 		case 2:
 			if !strings.HasPrefix(upper, "COVER ART (") {
-				if !p.meta.retentionOnly {
+				if !p.meta.retentionOnly && !p.ownerOpaque(value) {
 					return errMediaHeld
 				}
 				continue
@@ -395,7 +395,9 @@ func (p *passthroughMetadata) apeTag(b []byte) error {
 				return e
 			}
 		default:
-			if !p.meta.retentionOnly {
+			// An external locator is a link: it follows the link checks of
+			// publisher notes under the owner rule.
+			if !p.meta.retentionOnly && !(p.ownerRule() && p.notes(string(value))) {
 				return errMediaHeld
 			}
 		}

@@ -113,7 +113,7 @@ func (p *mp4Inspector) indexedMetadata(keys, items []byte) error {
 					return errMediaMetadata
 				}
 			default:
-				if !p.meta.meta.retentionOnly {
+				if !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(v.data) {
 					return errMediaMetadata
 				}
 			}

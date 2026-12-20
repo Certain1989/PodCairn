@@ -129,9 +129,13 @@ it contains a known private value of that feed, such as a token, a credentialed
 URL or a private identifier, in plain, case-folded or UTF-16 form. The
 episode's own GUID is not private for its file. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
-ID3 pictures, stay refused. **Conservative metadata redaction** subscriptions keep
-the strict structural allow-list. MP4 and Matroska metadata outside the
-inspected forms stays strict. Bounded opaque metadata, including other picture representations
+ID3 pictures, stay refused. The same applies to unknown bounded tag items in
+every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska
+and WebM elements, ASF attributes and APEv2 items). **Conservative metadata
+redaction** subscriptions keep the strict structural allow-list. Unknown data
+inside the audio stream structure itself (for example AC-3 auxiliary data,
+WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
+and stays private. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
 metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
