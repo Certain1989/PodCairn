@@ -65,7 +65,7 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {
 				return e
 			}
-			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, testPodcastID, guid); e != nil {
+			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator') ON CONFLICT DO NOTHING`, testPodcastID, guid); e != nil {
 				return e
 			}
 		}
@@ -80,7 +80,7 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 			if _, e := tx.Exec(`INSERT INTO rss_scale_representations VALUES(?,?,?,?)`, n, locator, body, catalogueDigest(body)); e != nil {
 				return e
 			}
-			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, testPodcastID, locator); e != nil {
+			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator') ON CONFLICT DO NOTHING`, testPodcastID, locator); e != nil {
 				return e
 			}
 		}

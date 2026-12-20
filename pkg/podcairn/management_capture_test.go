@@ -31,7 +31,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 					return e
 				}
 				for i := 0; i < 130; i++ {
-					if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, fmt.Sprintf("https://example.invalid/synthetic/%04d", i)); e != nil {
+					if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, fmt.Sprintf("https://example.invalid/synthetic/%04d", i)); e != nil {
 						return e
 					}
 				}
@@ -39,7 +39,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 				if tc.malformed {
 					locator = "https://example.invalid/zzz?token=%XX"
 				}
-				_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, locator)
+				_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, locator)
 				return e
 			}))
 			var read metadataPageReader
@@ -67,7 +67,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 				go func() {
 					result <- c.write(ctx, func(tx *sql.Tx) error {
 						if tc.relevant {
-							_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/zzzz?token=synthetic-new-credential")
+							_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, "https://example.invalid/zzzz?token=synthetic-new-credential")
 							return e
 						}
 						_, e := tx.Exec(`UPDATE episodes SET checked_at=1767312000000 WHERE episode_id=?`, testEpisodeID)
@@ -134,7 +134,7 @@ func TestManagementCaptureWriteObservation(t *testing.T) {
 	check("activity timestamp", true, statement(`UPDATE podcasts SET last_changed_at=1767312000000 WHERE podcast_id=?`, testPodcastID))
 	check("verification outcome", true, statement(`UPDATE episodes SET checked_at=1767312000000,verification_status='missing' WHERE episode_id=?`, testEpisodeID))
 	check("retry", true, statement(`INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) VALUES(?,'feed',1,42)`, testPodcastID))
-	check("private evidence", true, statement(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/late?key=synthetic"))
+	check("private evidence", true, statement(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, "https://example.invalid/late?key=synthetic"))
 	check("mixed validator and title", true, statement(`UPDATE podcasts SET etag='different',title='Different publisher' WHERE podcast_id=?`, testPodcastID))
 	// Prepared trigger actions cannot inherit the initiating write exemption.
 	check("trigger definition", true, statement(`CREATE TRIGGER synthetic_management_change AFTER UPDATE OF etag ON podcasts BEGIN UPDATE podcasts SET title='Trigger changed title' WHERE podcast_id=NEW.podcast_id; END;`))

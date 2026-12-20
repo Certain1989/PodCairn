@@ -65,9 +65,9 @@ def synthetic_tag():
         frame("COMM", b"\x00\x00\x00\x00" + b"\x00" + b"Synthetic comment"),
         frame("PRIV", b"com.example.synthetic.timestamp\x00" + bytes(range(8))),
         frame("TGID", b"\x00" + GUID.encode()),
-        # A public reference that is not one of the feed's own locators;
-        # links the feed itself published stay private under every rule.
-        frame("TXXX", b"\x00Ref\x00https://reference.example/notes?a=1&b=2"),
+        # The show-note link the feed itself published: an ordinary
+        # published link, not one of the feed's private locators.
+        frame("TXXX", b"\x00Ref\x00https://" + HOST.encode() + b"/notes?a=1&b=2"),
         frame("APIC", b"\x00image/\x00\x00image\x00\xc3\xbf\xc3\x98synthetic"),
     ])
     size = len(body)

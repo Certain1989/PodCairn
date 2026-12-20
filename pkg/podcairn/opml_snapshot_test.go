@@ -22,7 +22,7 @@ func TestOPMLPagedSnapshotRejectsChangedEvidence(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET title='synthetic-late-credential' WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?,?||printf('%08x',x) FROM seq`, n, testPodcastID, "https://example.invalid/synthetic/"+strings.Repeat("q", 300))
+		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?,?||printf('%08x',x),'locator' FROM seq`, n, testPodcastID, "https://example.invalid/synthetic/"+strings.Repeat("q", 300))
 		return e
 	}))
 	baseline, e := buildCatalogueOPML(ctx, r.catalogue)
@@ -67,7 +67,7 @@ func TestOPMLPagedSnapshotRejectsChangedEvidence(t *testing.T) {
 	// A change in the last private evidence page must invalidate even an
 	// already captured title and source. No partially mixed export is usable.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/zzz?token=synthetic-late-credential")
+		_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, "https://example.invalid/zzz?token=synthetic-late-credential")
 		return e
 	}))
 	_, _, e = partial.page(ctx, r.catalogue, "")
@@ -246,7 +246,7 @@ func TestOPMLWriteObservation(t *testing.T) {
 	check("requalification-delete", false, statement(`DELETE FROM requalification_retry WHERE podcast_id=?`, testPodcastID))
 	check("source", true, statement(`UPDATE podcasts SET source_url='https://example.invalid/other',source_generation=source_generation+1,generation=generation+1 WHERE podcast_id=?`, testPodcastID))
 	check("mixed-title", true, statement(`UPDATE podcasts SET last_changed_at=1767398400000,title='Different publisher' WHERE podcast_id=?`, testPodcastID))
-	check("late-private-locator", true, statement(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/late?key=synthetic"))
+	check("late-private-locator", true, statement(`INSERT INTO private_locators VALUES(?,?,'locator')`, testPodcastID, "https://example.invalid/late?key=synthetic"))
 	check("identity-role", true, statement(`INSERT INTO observations(observation_id,podcast_id,source_generation,kind,fingerprint,private_data,reason,identity_guid) VALUES(?,?,1,'unresolved',?,X'','synthetic',?)`, strings.Repeat("a", 32), testPodcastID, strings.Repeat("b", 64), "synthetic"))
 	check("history-restriction", true, statement(`UPDATE episodes SET locator_history_unknown=1 WHERE episode_id=?`, testEpisodeID))
 	check("restriction", true, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") })

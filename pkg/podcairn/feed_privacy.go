@@ -20,11 +20,22 @@ const maxFeedContextEntries = 200000
 type feedReferenceKind uint8
 
 const (
-	feedLink      feedReferenceKind = 1 << iota // a potentially sensitive link
-	feedLocator                                 // explicit resource declaration
-	feedGUID                                    // publisher identity declaration
-	feedKnownLink                               // an understood presentation reference
+	feedLink          feedReferenceKind = 1 << iota // a potentially sensitive link
+	feedLocator                                     // explicit resource declaration
+	feedGUID                                        // publisher identity declaration
+	feedKnownLink                                   // an understood presentation reference
+	feedPublishedLink                               // an ordinary publisher link with a query or fragment
 )
+
+// The durable role of a retained address. A value that holds any locator
+// or identity role is a locator; only a value that is nothing but an
+// ordinary published link is stored as a link.
+func (k feedReferenceKind) role() string {
+	if k&^feedPublishedLink == 0 && k != 0 {
+		return locatorRoleLink
+	}
+	return locatorRoleLocator
+}
 
 // The presentation rules identify understood reference fields; the broader
 // evidence-only names also protect unprojected resource and extension roles.
@@ -312,10 +323,41 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 		}
 		return
 	}
-	if kind&feedLocator != 0 || sensitivePublisherLink(u) {
+	switch {
+	case kind&feedLocator != 0 || credentialPublisherLink(u):
 		r.add(raw, feedLocator)
 		r.add(u.String(), feedLocator)
+	case sensitivePublisherLink(u):
+		r.add(raw, feedPublishedLink)
+		r.add(u.String(), feedPublishedLink)
 	}
+}
+
+// A publisher link is retained as a locator when anything in it could be a
+// private value: user information, a credential-named or opaque path
+// segment, query or fragment value, a nested address or a malformed escape.
+// Otherwise only its query or fragment made it noteworthy, and it is kept
+// as an ordinary published link.
+func credentialPublisherLink(u *url.URL) bool {
+	if u.User != nil || u.Opaque != "" {
+		return true
+	}
+	for _, form := range decodedForms(u.EscapedPath()) {
+		for _, seg := range strings.Split(form, "/") {
+			key, _, _ := strings.Cut(seg, "=")
+			if credentialKey(key) || opaquePathComponent(seg) {
+				return true
+			}
+		}
+	}
+	ordinary := func(key, value string) bool {
+		if credentialKey(key) || opaquePathComponent(key) || opaquePathComponent(value) {
+			return false
+		}
+		lower := strings.ToLower(value)
+		return !strings.Contains(lower, "://") && !strings.ContainsAny(value, "=&;?#@") && !strings.Contains(lower, "%")
+	}
+	return !visitQueryValues(u.RawQuery, ordinary) || !visitQueryValues(u.EscapedFragment(), ordinary)
 }
 
 // Typed callers without the XML preflight must collect the same evidence
@@ -468,7 +510,9 @@ func classifyFeedPrivacy(meta *PodcastMeta, r *feedReferenceEvidence) {
 	}
 	idx := &EpisodeIndex{Episodes: make([]EpisodeEntry, 0, len(r.refs))}
 	for raw, kind := range r.refs {
-		if kind&feedGUID != 0 {
+		if kind.role() == locatorRoleLink {
+			idx.links = append(idx.links, raw)
+		} else if kind&feedGUID != 0 {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: raw, IdentityKind: "guid"})
 		} else {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: raw})
@@ -482,13 +526,22 @@ func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedR
 		return r.refusal
 	}
 	values := make(map[string]bool, len(r.refs)+len(previous))
-	for raw := range r.refs {
-		values[raw] = true
+	links := map[string]bool{}
+	for raw, kind := range r.refs {
+		if kind.role() == locatorRoleLink {
+			links[raw] = true
+		} else {
+			values[raw] = true
+		}
 	}
 	for _, raw := range previous {
 		values[raw] = true
+		delete(links, raw)
 	}
 	if e := retainPrivateLocators(ctx, tx, podcast, values); e != nil {
+		return e
+	}
+	if e := retainLocatorRole(ctx, tx, podcast, links, locatorRoleLink); e != nil {
 		return e
 	}
 	if r.incomplete {

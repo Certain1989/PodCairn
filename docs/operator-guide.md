@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 31), a pre-release for testing, not the published v1.0.0 release. For
+schema 32), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Earlier archive formats are not admitted, and the format may still change
@@ -484,7 +484,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 31. This baseline does not
+Fresh archives use the canonical catalogue version 32. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the

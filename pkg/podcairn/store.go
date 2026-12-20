@@ -88,6 +88,9 @@ type EpisodeIndex struct {
 	// Sticky: a feed observation may have been saved without all of its
 	// known private locator context. Never clear on refresh or restart.
 	MetadataHistoryUnknown bool `json:"metadata_history_unknown,omitzero"`
+	// Ordinary published links of a feed being classified before it is
+	// retained; never serialized.
+	links []string
 }
 
 // podcastMutexes provides per-podcast locking to prevent concurrent writes.

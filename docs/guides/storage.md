@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -127,7 +127,12 @@ pictures and comments. Publisher material in a structurally valid original
 publisher's own disclosure: for ordinary subscriptions it is delivered unless
 it contains a known private value of that feed, such as a token, a credentialed
 URL or a private identifier, in plain, case-folded or UTF-16 form. The
-episode's own GUID is not private for its file. Links carrying user
+episode's own GUID is not private for its file. The catalogue records a role
+for every retained feed address: ordinary links the publisher showed in its
+notes or link fields (for example a show-note page with a tracking query) may
+appear in tags, while fetchable addresses (feed, media, artwork, companions,
+redirects), identities and links with credential-named or opaque parts stay
+private; an address seen in both roles is private. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
 ID3 pictures, stay refused. The same applies to unknown bounded tag items in
 every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska

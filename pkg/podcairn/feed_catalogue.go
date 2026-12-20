@@ -1026,6 +1026,17 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 // the existing restricted-context policy: an interrupted or incomplete
 // history remains restricted and receives no new locator records.
 func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool) error {
+	return retainLocatorRole(ctx, tx, podcast, values, locatorRoleLocator)
+}
+
+const (
+	locatorRoleLocator = "locator"
+	locatorRoleLink    = "link"
+)
+
+// A retained address only ever becomes stricter: a locator observation
+// upgrades an earlier link, and a later link observation never relaxes it.
+func retainLocatorRole(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool, role string) error {
 	for v := range values {
 		if len(v) > maxLocatorBytes {
 			return errXMLBounds
@@ -1038,7 +1049,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 	if e != nil || restricted {
 		return e
 	}
-	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value) VALUES(?,?) ON CONFLICT DO NOTHING`)
+	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,?) ON CONFLICT(podcast_id,value) DO UPDATE SET role='locator' WHERE excluded.role='locator' AND role<>'locator'`)
 	if e != nil {
 		return e
 	}
@@ -1047,7 +1058,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 		if v == "" {
 			continue
 		}
-		if _, e = stmt.ExecContext(ctx, podcast, v); e != nil {
+		if _, e = stmt.ExecContext(ctx, podcast, v, role); e != nil {
 			return e
 		}
 	}

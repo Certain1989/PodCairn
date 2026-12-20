@@ -124,7 +124,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	total := 0
 	seen := map[string]bool{}
 	noteURLs := map[string]bool{}
-	rawSeen := map[string]bool{} // true means processed with GUID protection
+	rawSeen := map[string]locatorEvidence{} // the strongest role processed
 	rawBytes := 0
 	inputLimit, byteLimit := redactionInputLimits(meta.descriptiveMetadata)
 	secretLimit, secretBytes := maxRedactionInputs, maxRedactionBytes
@@ -144,14 +144,14 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 			return true
 		})
 	}
-	addRaw := func(raw string, guid bool) bool {
+	addRaw := func(raw string, kind locatorEvidence) bool {
 		if raw == "" {
 			return true
 		}
-		// A value used in both roles must receive the stronger protection,
-		// even if it was first encountered as an ordinary locator.
-		if protected, exists := rawSeen[raw]; exists {
-			if protected || !guid {
+		// A value used in several roles must receive the strongest
+		// protection, whichever role was encountered first.
+		if previous, exists := rawSeen[raw]; exists {
+			if !kind.stronger(previous) {
 				return true
 			}
 		} else {
@@ -160,14 +160,19 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 				return false
 			}
 		}
-		rawSeen[raw] = guid
-		return collectMetadataLocator(meta, raw, guid, add, func(v string) bool {
+		rawSeen[raw] = kind
+		return collectMetadataLocator(meta, raw, kind, add, func(v string) bool {
 			noteURLs[v] = true
 			return true
 		})
 	}
-	if !addRaw(meta.FeedURL, false) || !addRaw(meta.ImageURL, false) {
+	if !addRaw(meta.FeedURL, evidenceLocator) || !addRaw(meta.ImageURL, evidenceLocator) {
 		return
+	}
+	for _, raw := range idx.links {
+		if !addRaw(raw, evidenceLink) {
+			return
+		}
 	}
 	for _, e := range idx.Episodes {
 		if e.LocatorHistoryUnknown {
@@ -175,7 +180,11 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		}
 		// A native GUID-less identity uses the enclosure as its fallback
 		// identifier; it is not an independently supplied RSS GUID.
-		if !addRaw(e.EnclosureURL, false) || !addRaw(e.GUID, e.IdentityKind != "locator") {
+		guid := evidenceLocator
+		if e.IdentityKind != "locator" {
+			guid = evidenceGUID
+		}
+		if !addRaw(e.EnclosureURL, evidenceLocator) || !addRaw(e.GUID, guid) {
 			return
 		}
 	}
@@ -186,13 +195,43 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.metadataClassified = true
 }
 
+// The role in which a retained value was observed.
+type locatorEvidence uint8
+
+const (
+	evidenceLocator locatorEvidence = iota // fetched or fetchable address
+	evidenceGUID                           // publisher identity
+	evidenceLink                           // ordinary published link
+)
+
+// Links are the weakest role; an identity is the strongest.
+func (k locatorEvidence) stronger(than locatorEvidence) bool {
+	rank := func(v locatorEvidence) int {
+		switch v {
+		case evidenceLink:
+			return 0
+		case evidenceGUID:
+			return 2
+		}
+		return 1
+	}
+	return rank(k) > rank(than)
+}
+
 // Keep locator recognition identical for bounded legacy and streamed native
 // contexts. Both collectors retain the complete union of protected forms.
-func collectMetadataLocator(meta *PodcastMeta, raw string, guid bool, add, addURL func(string) bool) bool {
+func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence, add, addURL func(string) bool) bool {
 	if raw == "" {
 		return true
 	}
+	guid := kind == evidenceGUID
 	u, err := url.Parse(raw)
+	// A link the publisher itself published, without anything credential-
+	// like in it, is not a private value for descriptive subscriptions.
+	// Anything else in a stored link keeps the full locator protection.
+	if kind == evidenceLink && meta.descriptiveMetadata && err == nil && u.IsAbs() && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") && !credentialPublisherLink(u) {
+		return true
+	}
 	// Complete HTTP(S) URLs are rejected structurally by publicText, even
 	// when signed. Non-URL GUIDs remain protected, except ordinary numeric
 	// identifiers in descriptive mode. Never deliberately copy a GUID.

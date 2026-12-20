@@ -27,15 +27,15 @@ func TestMetadataIndexEquivalentAndScoped(t *testing.T) {
 			b := newMetadataBuilder(ctx, descriptive)
 			defer b.close()
 			b.limit = 1
-			add := func(raw string, guid bool) {
-				if !collectMetadataLocator(&disk, raw, guid, b.secret, func(v string) bool { return b.add(v, true) }) {
+			add := func(raw string, kind locatorEvidence) {
+				if !collectMetadataLocator(&disk, raw, kind, b.secret, func(v string) bool { return b.add(v, true) }) {
 					t.Fatal("index build failed", b.err)
 				}
 			}
-			add(disk.FeedURL, false)
+			add(disk.FeedURL, evidenceLocator)
 			for _, v := range entries {
-				add(v.EnclosureURL, false)
-				add(v.GUID, true)
+				add(v.EnclosureURL, evidenceLocator)
+				add(v.GUID, evidenceGUID)
 			}
 			catMust(t, b.finish(&disk))
 			if disk.metadataIndex == nil || !disk.metadataClassified {
@@ -88,7 +88,7 @@ func TestRSSLargeCompletePrivateEvidence(t *testing.T) {
 	cred := g.action(t, path, "create", "", 200)
 	const label = "Synthetic Late Credential"
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?, 'https://example.invalid/synthetic/?token=synthetic'||printf('%08x',x) FROM seq`, maxDescriptiveSecrets+1, testPodcastID); e != nil {
+		if _, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?, 'https://example.invalid/synthetic/?token=synthetic'||printf('%08x',x), 'locator' FROM seq`, maxDescriptiveSecrets+1, testPodcastID); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Readable archive' WHERE podcast_id=?`, testPodcastID); e != nil {

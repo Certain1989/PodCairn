@@ -1,8 +1,9 @@
 # Unreleased
 
 Changes since the [2.0.0-beta.1 notes](v2.0.0-beta.1.md), from the first real
-beta installation. Catalogue schema 31 and local settings format 3 are
-unchanged; archives created with 2.0.0-beta.1 remain usable in place.
+beta installation. The catalogue moves to schema 32 (local settings format 3
+is unchanged). There is no conversion: archives created with 2.0.0-beta.1 are
+refused, so testers reinstall into empty roots and subscribe again.
 
 - Podcast and episode titles are kept when a show-note link query contains
   `;`; such feeds previously fell back to generic names and the folder
@@ -14,9 +15,12 @@ unchanged; archives created with 2.0.0-beta.1 remain usable in place.
   supported tag system, artwork and its embedded metadata) is delivered unless
   it contains a known private value of the feed; credential-bearing or active
   links and linked ID3 pictures stay refused, and **Conservative metadata
-  redaction** keeps the strict allow-list. Previously protected originals that
-  now qualify are published by local reconciliation without changing bytes or
-  paths. See [storage](../guides/storage.md).
+  redaction** keeps the strict allow-list. See [storage](../guides/storage.md).
+- Schema 32 records whether each retained feed address is a private locator
+  or an ordinary published link, so tags that repeat the publisher's own
+  show-note or website links (for example with a tracking query) are
+  delivered; feed, media, artwork, companion and redirect addresses and
+  credential-like links stay private.
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).

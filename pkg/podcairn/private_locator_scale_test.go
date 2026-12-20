@@ -20,7 +20,7 @@ func TestPrivateLocatorRetentionBeyondHistoricalLimits(t *testing.T) {
 	late := "https://example.invalid/synthetic/latest?token=synthetic-late-credential"
 	afterRestriction := "https://example.invalid/synthetic/after-restriction"
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?,?||printf('%08x',x) FROM seq`, n, testPodcastID, prefix)
+		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?,?||printf('%08x',x),'locator' FROM seq`, n, testPodcastID, prefix)
 		return e
 	}))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
