@@ -411,7 +411,6 @@ type rssFile struct {
 	restricted                          bool
 	proofMeta                           *PodcastMeta
 	proofContext                        string
-	tag                                 string
 }
 
 func rssMIME(format string) string {
@@ -469,7 +468,7 @@ func rssMIME(format string) string {
 }
 func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile, error) {
 	var f rssFile
-	var format, tag string
+	var format string
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
 		meta, e := catalogueMeta(ctx, c, podcast)
 		if e != nil {
@@ -481,16 +480,15 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		f.restricted = meta.MetadataContextRestricted
 		f.proofMeta = &meta
 		f.proofContext = archiveProofContext(&meta)
-		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.ordinal,e.published,e.published_subms FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag, &f.ordinal, &f.published.ms, &f.published.subms)
+		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms)
 	})
 	if e != nil {
 		return f, e
 	}
-	if !validQualifiedMedia(format, tag, f.name) {
+	if !validQualifiedMedia(format, f.name) {
 		return f, errAcquisitionHeld
 	}
 	f.mime = rssMIME(format)
-	f.tag = tag
 	return f, nil
 }
 func (d *rssDelivery) open(ctx context.Context, item rssFile) (*intentFile, error) {
@@ -719,26 +717,25 @@ type rssDocument struct {
 
 func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, meta *PodcastMeta, proofContext string, after uint32) (files []rssFile, result error) {
 	result = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var f rssFile
-			var format, tag string
+			var format string
 			f.folder = folder
 			f.restricted = meta.MetadataContextRestricted
 			f.proofMeta = meta
 			f.proofContext = proofContext
-			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published.ms, &f.published.subms, &f.ordinal); e != nil {
+			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &f.title, &f.published.ms, &f.published.subms, &f.ordinal); e != nil {
 				return e
 			}
-			if !validQualifiedMedia(format, tag, f.name) {
+			if !validQualifiedMedia(format, f.name) {
 				return errAcquisitionHeld
 			}
 			f.mime = rssMIME(format)
-			f.tag = tag
 			f.title = episodeLabel(meta, &EpisodeEntry{Title: f.title})
 			files = append(files, f)
 		}

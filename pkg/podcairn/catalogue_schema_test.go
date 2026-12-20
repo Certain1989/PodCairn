@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "13f417148d35c1a767385cd9b12b19fe9a1a09067067188c0aa8e05b7121f745"
+	const want = "b165b29b10b8d3d8762ccbf1cf416bdc143d80b6c93b8fc7d293caebd48f81e7"
 	ctx := t.Context()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -25,7 +25,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}
@@ -175,7 +175,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			args      []any
 		}{
 			{"zero file size", `UPDATE companion_files SET size=0 WHERE asset_id=?`, []any{id(27)}},
-			{"oversize file", `UPDATE companion_files SET size=268435457 WHERE asset_id=?`, []any{id(27)}},
+			{"size beyond the structural ceiling", `UPDATE companion_files SET size=1099511627777 WHERE asset_id=?`, []any{id(27)}},
 			{"file with empty BLOB sentinel", `UPDATE companion_assets SET body=x'' WHERE asset_id=?`, []any{id(27)}},
 			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(28)}},
 			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(28)}},
@@ -249,24 +249,24 @@ func TestOriginalOnlyMediaSQL(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	hash := catalogueDigest([]byte("synthetic original"))
-	other := catalogueDigest([]byte("synthetic transformed"))
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		tx, e := q.BeginTx(ctx, nil)
 		if e != nil {
 			return e
 		}
 		defer tx.Rollback()
-		const archive = `UPDATE episodes SET phase='archived',format='mp3',ordinal=1,tag_status=?,raw_sha256=?,final_size=18,final_sha256=?,hash_origin='acquired_final' WHERE episode_id=?`
-		for _, probe := range [][]any{{"verified", hash, hash, testEpisodeID}, {"passthrough", hash, other, testEpisodeID}, {"passthrough", nil, hash, testEpisodeID}} {
+		// An archived recording has exactly one recorded digest and size.
+		const archive = `UPDATE episodes SET phase='archived',format=?,ordinal=1,final_size=?,final_sha256=?,hash_origin=? WHERE episode_id=?`
+		for _, probe := range [][]any{{"mp3", 18, nil, nil, testEpisodeID}, {nil, 18, hash, "acquired_final", testEpisodeID}, {"mp3", nil, hash, "acquired_final", testEpisodeID}, {"mp3", 18, hash, nil, testEpisodeID}} {
 			if _, e = tx.Exec(archive, probe...); e == nil {
-				t.Fatal("SQL admitted a non-original archived baseline")
+				t.Fatalf("SQL admitted an incomplete archived baseline %v", probe)
 			}
 		}
-		_, e = tx.Exec(archive, "passthrough", hash, hash, testEpisodeID)
+		_, e = tx.Exec(archive, "mp3", 18, hash, "acquired_final", testEpisodeID)
 		return e
 	}))
-	if validQualifiedMedia("mp3", "verified", "example.mp3") || !validQualifiedMedia("mp3", "passthrough", "example.mp3") {
-		t.Fatal("runtime accepted an obsolete qualification")
+	if !validQualifiedMedia("mp3", "example.mp3") || validQualifiedMedia("mp3", "example.flac") || validQualifiedMedia("unknown", "example.mp3") {
+		t.Fatal("runtime accepted an unqualified media name")
 	}
 }
 

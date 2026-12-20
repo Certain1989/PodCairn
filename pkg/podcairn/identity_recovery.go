@@ -47,9 +47,9 @@ func clearMatchedObservationState(ctx context.Context, tx feedMutationQuery, pod
 		phase = "skipped"
 	}
 	if !acceptMetadata {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, m.id, m.errorCode))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL`, phase, m.id, m.errorCode))
 	}
-	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,published_subms=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
+	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,published_subms=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
 }
 
 // Use only internal constant aliases.
@@ -62,7 +62,7 @@ func locatorEligibilitySQL(episode, podcast string) string {
 // transaction accepting that snapshot, rechecking its exact quiet scope,
 // or separately proving an unchanged accepted locator in a capacity rejection.
 func recordLocatorRevalidation(ctx context.Context, tx feedMutationQuery, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
-	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations(episode_id,source_generation,generation,locator) SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
 		return e
 	}
 	return nil
@@ -254,7 +254,7 @@ func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, so
 		if limit >= 0 && budget.compactCount >= limit {
 			return errIdentityCapacity
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?,?,?,?,?,?,?,?)`, podcast, key, next.title, next.date, next.partialLocator, next.length, next.source, next.partialSource, next.ambiguous)
+		_, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow(podcast_id,identity_sha256,title_sha256,published_sha256,partial_locator_sha256,advisory_length,source_generation,partial_source_generation,ambiguous) VALUES(?,?,?,?,?,?,?,?,?)`, podcast, key, next.title, next.date, next.partialLocator, next.length, next.source, next.partialSource, next.ambiguous)
 		if e == nil && limit >= 0 {
 			budget.compactCount++
 		}

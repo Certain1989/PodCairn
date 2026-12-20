@@ -286,7 +286,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) VALUES(?,?,?,'verified',?) ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, asset, expected, expected, now.UnixMilli())); e != nil {
 				return e
 			}
-			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_history VALUES(?,?,?,?,?,?,?,?,?)`, req.Transaction, asset, expected, observed, oldSize, len(candidate), manifest, authority, now.UnixMilli())); e != nil {
+			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_history(txn_id,asset_id,expected_sha256,observed_sha256,observed_size,restored_size,backup_manifest_sha256,authority,repaired_at) VALUES(?,?,?,?,?,?,?,?,?)`, req.Transaction, asset, expected, observed, oldSize, len(candidate), manifest, authority, now.UnixMilli())); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews WHERE txn_id=?`, req.Transaction))

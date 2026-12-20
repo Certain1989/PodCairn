@@ -132,7 +132,7 @@ func TestSnapshotExpectedMediaIndexUsesCanonicalOwnedClaims(t *testing.T) {
 		if _, err := tx.Exec(`DELETE FROM episodes WHERE episode_id=?`, episode); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',1,'mp3','passthrough',?,?,?,'acquired_final','verified')`, episode, testPodcastID, "synthetic-guid", digest, len(original), digest); err != nil {
+		if _, err := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',1,'mp3',?,?,'acquired_final','verified')`, episode, testPodcastID, "synthetic-guid", len(original), digest); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), episode)

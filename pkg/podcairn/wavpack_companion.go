@@ -73,7 +73,7 @@ func recordWavPackCorrections(ctx context.Context, tx feedMutationQuery, batch *
 		if e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO wavpack_correction_bindings VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, source, baseLocator); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO wavpack_correction_bindings(declaration_id,source_generation,base_locator) VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, source, baseLocator); e != nil {
 			return e
 		}
 		batch.locators[loc] = true
@@ -100,7 +100,7 @@ func recordWavPackBaseProof(ctx context.Context, tx *sql.Tx, v acquisitionIntent
 	if !validNewLocator(loc) {
 		return errAcquisitionHeld
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO wavpack_base_proofs VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, v.episode, hash, v.source, loc, envelope)
+	_, e := tx.ExecContext(ctx, `INSERT INTO wavpack_base_proofs(episode_id,sha256,source_generation,locator,envelope) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, v.episode, hash, v.source, loc, envelope)
 	return e
 }
 
@@ -108,7 +108,7 @@ func recordWavPackCorrectionProof(ctx context.Context, tx *sql.Tx, id, envelope 
 	if envelope == "" {
 		return errMediaHeld
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO wavpack_correction_proofs VALUES(?,?) ON CONFLICT DO NOTHING`, id, envelope)
+	_, e := tx.ExecContext(ctx, `INSERT INTO wavpack_correction_proofs(asset_id,envelope) VALUES(?,?) ON CONFLICT DO NOTHING`, id, envelope)
 	if e != nil {
 		return e
 	}

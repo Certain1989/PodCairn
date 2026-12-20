@@ -344,7 +344,7 @@ func deferredEvidenceAgrees(ctx context.Context, q *sql.Stmt, podcast string, en
 // admission refusal, not truncation or permission to forget an older hold.
 func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast string, source, generation int64, entry reconciliationEntry) error {
 	ep := entry.observation.ep
-	if _, err := tx.ExecContext(ctx, `INSERT INTO publisher_deferrals VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, entry.kind, entry.value, source, generation, entry.reason); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO publisher_deferrals(podcast_id,kind,value,source_generation,generation,reason) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, entry.kind, entry.value, source, generation, entry.reason); err != nil {
 		return err
 	}
 	witness, err := json.Marshal(struct {
@@ -367,7 +367,7 @@ func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast 
 	if count >= reconciliationWitnessLimit {
 		return errIdentityCapacity
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO publisher_deferral_witnesses VALUES(?,?,?,?,?,?,?,?,?)`, podcast, entry.kind, entry.value, digest, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength))
+	_, err = tx.ExecContext(ctx, `INSERT INTO publisher_deferral_witnesses(podcast_id,kind,value,digest,locator,title,published,published_subms,advisory_length) VALUES(?,?,?,?,?,?,?,?,?)`, podcast, entry.kind, entry.value, digest, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength))
 	return err
 }
 

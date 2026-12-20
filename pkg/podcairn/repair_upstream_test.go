@@ -74,12 +74,12 @@ func TestUpstreamExactRepair(t *testing.T) {
 	repairBytes(t, path, final)
 	catalogueCount(t, r.catalogue, "intents", 0)
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-		var mode, source, origin, previousRaw, candidateRaw string
-		e := c.QueryRowContext(ctx, `SELECT h.mode,h.source_kind,e.hash_origin,h.previous_raw_sha256,h.candidate_raw_sha256 FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id`).Scan(&mode, &source, &origin, &previousRaw, &candidateRaw)
+		var mode, source, origin, previous, candidate string
+		e := c.QueryRowContext(ctx, `SELECT h.mode,h.source_kind,e.hash_origin,h.previous_sha256,h.candidate_sha256 FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id`).Scan(&mode, &source, &origin, &previous, &candidate)
 		if e != nil {
 			return e
 		}
-		if mode != "exact" || source != "upstream" || origin != "acquired_final" || previousRaw != catalogueDigest(raw) || candidateRaw != previousRaw {
+		if mode != "exact" || source != "upstream" || origin != "acquired_final" || previous != catalogueDigest(raw) || candidate != previous {
 			t.Fatal("bad exact provenance")
 		}
 		return nil
@@ -148,12 +148,12 @@ func TestUpstreamReplacementRecovery(t *testing.T) {
 					catalogueCount(t, reopened.catalogue, "intents", 0)
 					catalogueCount(t, reopened.catalogue, "repair_history", 1)
 					catMust(t, reopened.catalogue.read(ctx, func(c *sql.Conn) error {
-						var origin, hash, rawHash, mode, source, previous, previousRaw, candidateRaw string
-						e := c.QueryRowContext(ctx, `SELECT e.hash_origin,e.final_sha256,e.raw_sha256,h.mode,h.source_kind,h.previous_sha256,h.previous_raw_sha256,h.candidate_raw_sha256 FROM episodes e JOIN repair_history h ON h.episode_id=e.episode_id WHERE e.episode_id=?`, episode).Scan(&origin, &hash, &rawHash, &mode, &source, &previous, &previousRaw, &candidateRaw)
+						var origin, hash, mode, source, previous, candidate string
+						e := c.QueryRowContext(ctx, `SELECT e.hash_origin,e.final_sha256,h.mode,h.source_kind,h.previous_sha256,h.candidate_sha256 FROM episodes e JOIN repair_history h ON h.episode_id=e.episode_id WHERE e.episode_id=?`, episode).Scan(&origin, &hash, &mode, &source, &previous, &candidate)
 						if e != nil {
 							return e
 						}
-						if origin != "approved_replacement" || hash != p.Candidate || rawHash != catalogueDigest(changed) || mode != "replacement" || source != "upstream" || previous != catalogueDigest(original) || previousRaw != catalogueDigest(raw) || candidateRaw != rawHash {
+						if origin != "approved_replacement" || hash != p.Candidate || hash != catalogueDigest(changed) || mode != "replacement" || source != "upstream" || previous != catalogueDigest(original) || previous != catalogueDigest(raw) || candidate != hash {
 							t.Fatal("replacement provenance lost")
 						}
 						return nil

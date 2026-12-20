@@ -64,7 +64,6 @@ type qualifiedMedia struct {
 	family            mediaFamily
 	extension         string
 	format            string
-	tagStatus         string
 	protected         bool
 	protectedReason   string
 	selectedAlternate string
@@ -163,56 +162,56 @@ func mediaResponseDeclaration(resp *http.Response) (mediaFamily, error) {
 func mediaForFormat(format string) qualifiedMedia {
 	switch format {
 	case "webm", "mka":
-		return qualifiedMedia{family: mediaMatroska, extension: "." + format, format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaMatroska, extension: "." + format, format: format}
 	case "wv":
-		return qualifiedMedia{family: mediaWV, extension: ".wv", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaWV, extension: ".wv", format: format}
 	case "au":
-		return qualifiedMedia{family: mediaAU, extension: ".au", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAU, extension: ".au", format: format}
 	case "mp1":
-		return qualifiedMedia{family: mediaMP1, extension: ".mp1", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaMP1, extension: ".mp1", format: format}
 	case "mp2":
-		return qualifiedMedia{family: mediaMP2, extension: ".mp2", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaMP2, extension: ".mp2", format: format}
 	case "mp3":
-		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3", tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3"}
 	case "m4a", "m4b", "mp4", "mov", "3gp", "3g2":
-		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format}
 	case "flac":
-		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac", tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac"}
 	case "oga":
-		return qualifiedMedia{family: mediaOggFLAC, extension: ".oga", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaOggFLAC, extension: ".oga", format: format}
 	case "ogg":
-		return qualifiedMedia{family: mediaVorbis, extension: ".ogg", format: "ogg", tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaVorbis, extension: ".ogg", format: "ogg"}
 	case "spx":
-		return qualifiedMedia{family: mediaSpeex, extension: ".spx", format: "spx", tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaSpeex, extension: ".spx", format: "spx"}
 	case "opus":
-		return qualifiedMedia{family: mediaOpus, extension: ".opus", format: "opus", tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaOpus, extension: ".opus", format: "opus"}
 	case "wav", "w64":
-		return qualifiedMedia{family: mediaWAV, extension: "." + format, format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaWAV, extension: "." + format, format: format}
 	case "aac", "loas":
-		return qualifiedMedia{family: mediaAAC, extension: "." + format, format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAAC, extension: "." + format, format: format}
 	case "ac3":
-		return qualifiedMedia{family: mediaAC3, extension: ".ac3", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAC3, extension: ".ac3", format: format}
 	case "eac3":
-		return qualifiedMedia{family: mediaEAC3, extension: ".eac3", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaEAC3, extension: ".eac3", format: format}
 	case "amr":
-		return qualifiedMedia{family: mediaAMR, extension: ".amr", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAMR, extension: ".amr", format: format}
 	case "awb":
-		return qualifiedMedia{family: mediaAMRWB, extension: ".awb", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAMRWB, extension: ".awb", format: format}
 	case "aiff":
-		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format}
 	case "wma", "asf":
-		return qualifiedMedia{family: mediaASF, extension: "." + format, format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaASF, extension: "." + format, format: format}
 	case "tta":
-		return qualifiedMedia{family: mediaTTA, extension: ".tta", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaTTA, extension: ".tta", format: format}
 	case "caf":
-		return qualifiedMedia{family: mediaCAF, extension: ".caf", format: format, tagStatus: "passthrough"}
+		return qualifiedMedia{family: mediaCAF, extension: ".caf", format: format}
 	default:
 		return qualifiedMedia{}
 	}
 }
-func validQualifiedMedia(format, tag, name string) bool {
+func validQualifiedMedia(format, name string) bool {
 	q := mediaForFormat(format)
-	return visibleComponent(name) && q.format != "" && q.tagStatus == tag && filepath.Ext(name) == q.extension
+	return visibleComponent(name) && q.format != "" && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
@@ -437,7 +436,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return qualifiedMedia{}, e
 		}
 	}
-	if j.reserved != "" && !validQualifiedMedia(q.format, q.tagStatus, j.reserved) {
+	if j.reserved != "" && !validQualifiedMedia(q.format, j.reserved) {
 		return qualifiedMedia{}, errMediaHeld
 	}
 	return q, nil
@@ -468,51 +467,52 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 	if e != nil {
 		return qualifiedMedia{}, e
 	}
-	if q.tagStatus == "passthrough" {
-		// Historical tag-named fault hooks now exercise the original-byte copy
-		// and readback boundaries. Keep their labels stable for fault tests.
-		if e := tripAcquisition(fault, "before-tag-write"); e != nil {
-			return qualifiedMedia{}, e
+	if q.format == "" {
+		return qualifiedMedia{}, errMediaHeld
+	}
+	// Historical tag-named fault hooks now exercise the original-byte copy
+	// and readback boundaries. Keep their labels stable for fault tests.
+	if e := tripAcquisition(fault, "before-tag-write"); e != nil {
+		return qualifiedMedia{}, e
+	}
+	r := io.NewSectionReader(src, 0, size)
+	var buf [64 << 10]byte
+	for left := size; left > 0; {
+		if ctx.Err() != nil {
+			return qualifiedMedia{}, ctx.Err()
 		}
-		r := io.NewSectionReader(src, 0, size)
-		var buf [64 << 10]byte
-		for left := size; left > 0; {
-			if ctx.Err() != nil {
-				return qualifiedMedia{}, ctx.Err()
-			}
-			n, e := io.ReadFull(r, buf[:min(int64(len(buf)), left)])
-			if e != nil {
-				return qualifiedMedia{}, errBodyRead
-			}
-			if written, e := dst.Write(buf[:n]); e != nil || written != n {
-				return qualifiedMedia{}, errBodyRead
-			}
-			left -= int64(n)
+		n, e := io.ReadFull(r, buf[:min(int64(len(buf)), left)])
+		if e != nil {
+			return qualifiedMedia{}, errBodyRead
 		}
-		if e := tripAcquisition(fault, "after-tag-prefix"); e != nil {
-			return qualifiedMedia{}, e
+		if written, e := dst.Write(buf[:n]); e != nil || written != n {
+			return qualifiedMedia{}, errBodyRead
 		}
-		if e := tripAcquisition(fault, "before-tag-readback"); e != nil {
-			return qualifiedMedia{}, e
+		left -= int64(n)
+	}
+	if e := tripAcquisition(fault, "after-tag-prefix"); e != nil {
+		return qualifiedMedia{}, e
+	}
+	if e := tripAcquisition(fault, "before-tag-readback"); e != nil {
+		return qualifiedMedia{}, e
+	}
+	st, e := dst.Stat()
+	if e != nil || st.Size() != size {
+		return qualifiedMedia{}, errMediaHeld
+	}
+	var got [64 << 10]byte
+	for pos := int64(0); pos < size; {
+		if ctx.Err() != nil {
+			return qualifiedMedia{}, ctx.Err()
 		}
-		st, e := dst.Stat()
-		if e != nil || st.Size() != size {
+		n := min(int64(len(buf)), size-pos)
+		if _, e := src.ReadAt(buf[:n], pos); e != nil {
+			return qualifiedMedia{}, errBodyRead
+		}
+		if _, e := dst.ReadAt(got[:n], pos); e != nil || !bytes.Equal(buf[:n], got[:n]) {
 			return qualifiedMedia{}, errMediaHeld
 		}
-		var got [64 << 10]byte
-		for pos := int64(0); pos < size; {
-			if ctx.Err() != nil {
-				return qualifiedMedia{}, ctx.Err()
-			}
-			n := min(int64(len(buf)), size-pos)
-			if _, e := src.ReadAt(buf[:n], pos); e != nil {
-				return qualifiedMedia{}, errBodyRead
-			}
-			if _, e := dst.ReadAt(got[:n], pos); e != nil || !bytes.Equal(buf[:n], got[:n]) {
-				return qualifiedMedia{}, errMediaHeld
-			}
-			pos += n
-		}
+		pos += n
 	}
 	return q, nil
 }

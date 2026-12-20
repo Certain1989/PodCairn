@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
@@ -55,7 +55,7 @@ Changing owner/profile in place is not supported.
 ### Deployment configuration
 
 PodCairn supports 32 nonsecret deployment-local preferences. Explicitly saved
-values live in private `/config/settings.sqlite` (local settings format 2).
+values live in private `/config/settings.sqlite` (local settings format 3).
 Authentication, listeners, proxy/TLS, directory credentials, root paths and numeric
 ownership remain explicit deployment configuration, never browser-editable settings.
 Each preference resolves as built-in default, saved local value, then an explicitly

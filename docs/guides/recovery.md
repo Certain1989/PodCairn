@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -233,8 +233,8 @@ occupant or unproven topology stays held. A verified prepublication repair
 backup preserves its recorded damaged or missing target without changing the
 original baseline. Other mismatched file-backed companion claims fail backup
 qualification. Full-bundle inventory digests verify the bytes actually copied;
-for archived audio, this is distinct from verification against the original
-acquired digest. A successful backup does not repair damaged media or certify
+for archived audio, this is distinct from verification against the recorded
+original digest. A successful backup does not repair damaged media or certify
 that every audio object still matches that baseline. The copied-companion
 reconciliation commands, including their full backup verification scans, are
 cancellable with SIGINT or SIGTERM, not subject to a fixed whole-operation

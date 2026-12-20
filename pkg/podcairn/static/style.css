@@ -304,6 +304,7 @@ button:not([data-variant]), button[data-variant=primary] {
 
 /* Settings and confirmations: maintain visible scope, evidence and consequences. */
 .confirmation-form { display: grid; gap: .75rem; justify-items: start; margin-block: .9rem; }
+.inline-confirmation { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0; }
 .confirmation-panel { border-inline-start: .25rem solid var(--warning); }
 .confirmation-block { background: var(--background); padding: .8rem 1rem; margin-block: 1rem; border-radius: .35rem; }
 .danger-zone { border-color: var(--danger); margin-top: 1rem; }

@@ -52,7 +52,7 @@ func recordAudioAlternate(ctx context.Context, tx feedMutationQuery, episode str
 		_, e = tx.ExecContext(ctx, `DELETE FROM audio_alternates WHERE episode_id=?`, episode)
 		return e
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO audio_alternates VALUES(?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator,advisory_length=excluded.advisory_length`, episode, source, generation, loc, size)
+	_, e = tx.ExecContext(ctx, `INSERT INTO audio_alternates(episode_id,source_generation,generation,locator,advisory_length) VALUES(?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator,advisory_length=excluded.advisory_length`, episode, source, generation, loc, size)
 	return e
 }
 func loadAudioAlternate(ctx context.Context, q catalogueQuery, j *catalogueJob) error {

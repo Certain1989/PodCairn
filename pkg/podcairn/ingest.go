@@ -197,7 +197,7 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 	return qualifiedCatalogueFilename(ctx, r, j, mediaForFormat("mp3"))
 }
 func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob, q qualifiedMedia) (string, error) {
-	if !validQualifiedMedia(q.format, q.tagStatus, "episode"+q.extension) {
+	if !validQualifiedMedia(q.format, "episode"+q.extension) {
 		return "", errMediaHeld
 	}
 	if j.reserved != "" {

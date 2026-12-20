@@ -400,7 +400,7 @@ func TestScheduledVerificationRepresentativeProfiles(t *testing.T) {
 				hash := catalogueDigest(body)
 				catMust(t, os.WriteFile(filepath.Join(media, "Example", fmt.Sprintf("synthetic-%d.mp3", item.ordinal)), body, os.FileMode(r.permissions.fileMode(false))))
 				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					_, e := tx.ExecContext(ctx, `UPDATE episodes SET raw_sha256=?,final_sha256=?,final_size=? WHERE podcast_id=? AND ordinal=?`, hash, hash, len(body), testPodcastID, item.ordinal)
+					_, e := tx.ExecContext(ctx, `UPDATE episodes SET final_sha256=?,final_size=? WHERE podcast_id=? AND ordinal=?`, hash, len(body), testPodcastID, item.ordinal)
 					return e
 				}))
 			}

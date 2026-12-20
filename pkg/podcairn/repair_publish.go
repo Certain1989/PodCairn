@@ -97,23 +97,23 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 	if repairDamaged(v.mode) {
 		oldHash, oldSize = v.oldHash, v.oldSize
 	}
-	mode, outcome, newOrigin, newRaw := "exact", "restored", v.origin, v.oldRaw
+	mode, outcome, newOrigin := "exact", "restored", v.origin
 	if repairReplacement(v.mode) {
-		mode, outcome, newOrigin, newRaw = "replacement", "replaced", "approved_replacement", v.raw
+		mode, outcome, newOrigin = "replacement", "replaced", "approved_replacement"
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UnixMilli(), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=?`, time.Now().UnixMilli(), v.hash, v.size, newOrigin, v.episode, v.expected, v.expectedSize, v.origin)); e != nil {
 			return e
 		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
 				return e
 			}
-			if _, e := tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources SELECT ?,locator,source_generation FROM repair_alternate_sources WHERE txn_id=?`, v.episode, v.id); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources(episode_id,locator,source_generation) SELECT ?,locator,source_generation FROM repair_alternate_sources WHERE txn_id=?`, v.episode, v.id); e != nil {
 				return e
 			}
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UnixMilli()); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UnixMilli()); e != nil {
 			return e
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='repair' AND phase=? AND held_reason IS NULL`, v.stageID.mount, v.stageID.device, v.stageID.inode, v.id, v.phase))
@@ -127,7 +127,7 @@ func verifyRepairHistory(ctx context.Context, c *catalogue, v repairIntent) erro
 	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN repair_history h ON h.txn_id=i.txn_id AND h.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair' AND i.phase='published_cleanup' AND i.held_reason IS NULL AND i.final_mount=i.stage_mount AND i.final_device=i.stage_device AND i.final_inode=i.stage_inode AND h.mode=? AND h.previous_sha256=i.expected_old_sha256 AND h.previous_size=i.expected_old_size AND h.previous_origin=? AND h.candidate_sha256=i.approved_sha256 AND h.candidate_size=i.prepared_size AND h.source_kind=i.repair_source_kind AND h.previous_raw_sha256=i.expected_old_raw_sha256 AND h.candidate_raw_sha256 IS i.raw_sha256 AND h.private_source_ref=i.repair_source_ref AND h.damaged_sha256 IS i.damaged_sha256 AND h.damaged_size IS i.damaged_size AND h.outcome=?)`, v.id, mode, v.origin, outcome).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN repair_history h ON h.txn_id=i.txn_id AND h.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair' AND i.phase='published_cleanup' AND i.held_reason IS NULL AND i.final_mount=i.stage_mount AND i.final_device=i.stage_device AND i.final_inode=i.stage_inode AND h.mode=? AND h.previous_sha256=i.expected_old_sha256 AND h.previous_size=i.expected_old_size AND h.previous_origin=? AND h.candidate_sha256=i.approved_sha256 AND h.candidate_size=i.prepared_size AND h.source_kind=i.repair_source_kind AND h.private_source_ref=i.repair_source_ref AND h.damaged_sha256 IS i.damaged_sha256 AND h.damaged_size IS i.damaged_size AND h.outcome=?)`, v.id, mode, v.origin, outcome).Scan(&valid)
 		if e != nil {
 			return e
 		}

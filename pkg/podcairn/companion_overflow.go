@@ -73,7 +73,7 @@ func reconcileCompanionOverflow(ctx context.Context, tx feedMutationQuery, podca
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_overflow VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, episode, source, fingerprint, key); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_overflow(podcast_id,episode_id,source_generation,fingerprint,base_key) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, episode, source, fingerprint, key); e != nil {
 			return e
 		}
 	}

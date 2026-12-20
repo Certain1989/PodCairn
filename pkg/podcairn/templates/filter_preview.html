@@ -8,7 +8,7 @@
 <section class="card management-panel" aria-labelledby="preview-results">
 <h2 id="preview-results">Combined filter effect</h2>
 <p>{{.PatternSummary}} · {{.DateSummary}} · settings generation {{.Meta.Generation}}</p>
-<p>Observed {{formatTime .Observed}} UTC · proposed cutoff {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}none{{end}} · {{.ProposedPatterns}} private patterns</p>
+<p>Observed {{formatTime .Observed}} · proposed cutoff {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}none{{end}} · {{.ProposedPatterns}} private patterns</p>
 <dl>
 <dt>Known episodes</dt><dd>{{.Counts.Total}}</dd>
 <dt>Excluded by existing rules</dt><dd>{{.Counts.Before}} ({{.Counts.BeforeUnknown}} undetermined)</dd>

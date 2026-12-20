@@ -280,7 +280,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',tag_status='passthrough',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, hash, size, hash, testEpisodeID); e != nil {
+		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, size, hash, testEpisodeID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), testEpisodeID)

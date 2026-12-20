@@ -259,3 +259,20 @@ func TestSettingsStoreForeignJournal(t *testing.T) {
 		t.Fatal("foreign evidence modified")
 	}
 }
+
+func TestSettingsStoreValidatesPolicyRangesOnLoad(t *testing.T) {
+	s, dir := testSettingsStore(t)
+	ctx := t.Context()
+	conn, err := s.connection(ctx)
+	catMust(t, err)
+	// The file schema only states structure; an out-of-policy saved value
+	// written by another writer must still be refused when loaded.
+	_, err = conn.ExecContext(ctx, "UPDATE preferences SET poll_interval=1")
+	catMust(t, err)
+	catMust(t, conn.Close())
+	catMust(t, s.Close())
+	if reopened, err := openSettingsStore(ctx, dir, settingsTestID, false); err == nil {
+		reopened.Close()
+		t.Fatal("out-of-policy saved preference admitted")
+	}
+}

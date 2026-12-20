@@ -110,18 +110,18 @@ func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (s
 }
 
 type acquisitionIntent struct {
-	id, episode, podcast, folder, kind, phase, stage, final, hash, raw, format, tag, hold, episodePhase string
-	stageID, rawID                                                                                      intentIdentity
-	size, source, generation                                                                            int64
-	currentSource, currentGeneration                                                                    int64
-	paused, protected                                                                                   bool
-	podcastHold                                                                                         string
+	id, episode, podcast, folder, kind, phase, stage, final, hash, format, hold, episodePhase string
+	stageID, rawID                                                                            intentIdentity
+	size, source, generation                                                                  int64
+	currentSource, currentGeneration                                                          int64
+	paused, protected                                                                         bool
+	podcastHold                                                                               string
 }
 
 func loadAcquisitionIntent(ctx context.Context, c *catalogue, id string) (acquisitionIntent, error) {
 	var v acquisitionIntent
 	err := c.read(ctx, func(conn *sql.Conn) error {
-		e := conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.raw_sha256,''),coalesce(i.prepared_format,''),coalesce(i.prepared_tag_status,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.raw, &v.format, &v.tag, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
+		e := conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.prepared_format,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.format, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
 		if e != nil {
 			return e
 		}
@@ -291,7 +291,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
 		return errAcquisitionHeld
 	}
-	if !safeComponent(name) || !validQualifiedMedia(q.format, q.tagStatus, name) || (v.final == "" && len(name) > 180) {
+	if !safeComponent(name) || !validQualifiedMedia(q.format, name) || (v.final == "" && len(name) > 180) {
 		return errAcquisitionHeld
 	}
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
@@ -369,7 +369,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if q.format == "wv" && (unix.Fstat(int(st2.file.Fd()), &after) != nil || !statStable(before, after)) {
 		return errAcquisitionHeld
 	}
-	if q.tagStatus == "passthrough" && hash != raw {
+	if hash != raw {
 		return errMediaHeld
 	}
 	if e = tripAcquisition(fault, "before-final-close"); e != nil {
@@ -398,7 +398,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		}
 		if q.selectedAlternate != "" {
 
-			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources SELECT episode_id,locator,source_generation FROM audio_alternates WHERE episode_id=? AND source_generation=? AND generation=? AND locator=?`, v.episode, v.source, v.generation, q.selectedAlternate)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources(episode_id,locator,source_generation) SELECT episode_id,locator,source_generation FROM audio_alternates WHERE episode_id=? AND source_generation=? AND generation=? AND locator=?`, v.episode, v.source, v.generation, q.selectedAlternate)); e != nil {
 				return e
 			}
 		}
@@ -415,7 +415,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format=?,prepared_tag_status=?,raw_sha256=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, q.format, q.tagStatus, raw, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, q.format, id)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-prepared-commit")
@@ -618,7 +618,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.size, v.hash, v.episode)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))
@@ -996,7 +996,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 			} else if !errors.Is(e, sql.ErrNoRows) {
 				return e
 			}
-			_, e = batch.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name)
+			_, e = batch.ExecContext(ctx, `INSERT INTO staging_holds(basename,reason) VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name)
 			return e
 		}); e != nil {
 			return e

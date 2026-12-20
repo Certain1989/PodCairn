@@ -227,7 +227,7 @@ func seedReconciliationScaleFiles(t *testing.T, r *archiveRoots, id, media, fold
 		catMust(t, os.WriteFile(filepath.Join(media, folder, o.name), raw, 0640))
 	}
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format='mp3',tag_status='passthrough',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified' WHERE podcast_id=?`, hash, len(raw), hash, id); e != nil {
+		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format='mp3',final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified' WHERE podcast_id=?`, len(raw), hash, id); e != nil {
 			return e
 		}
 		for _, o := range old {

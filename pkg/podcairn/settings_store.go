@@ -21,12 +21,12 @@ import (
 
 const (
 	settingsName              = "settings.sqlite"
-	settingsVersion           = 2
+	settingsVersion           = 3
 	settingsApplicationID     = 0x50435331 // PCS1
 	settingsMaxBytes          = 1 << 20
 	settingsJournalMaxBytes   = 2 << 20
 	settingsWriteHeadroom     = 4 << 20
-	settingsSchemaFingerprint = "0ec191287aa4353d26bdac0a9286e95d318cc690ee815a74111505a3af1a0e0a"
+	settingsSchemaFingerprint = "f9e918bd8fa19416ce1874bb20b8ea12c1b375c1eb6be4f64a36766c97ada18c"
 )
 
 var (
@@ -49,11 +49,9 @@ func (f preferenceField) columnDDL() string {
 	if f.boolean != nil {
 		return name + " INTEGER CHECK(" + name + " IN (0,1))"
 	}
-	condition := fmt.Sprintf("%s BETWEEN %d AND %d", name, f.minimum, f.maximum)
-	if f.allowOff {
-		condition = name + "=0 OR " + condition
-	}
-	return name + " INTEGER CHECK(" + condition + ")"
+	// Operator-adjustable ranges are policy, validated on save and load; the
+	// stored format records only the type so a range change needs no migration.
+	return name + " INTEGER CHECK(" + name + ">=0)"
 }
 
 func settingsSchema() string {
