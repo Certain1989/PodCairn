@@ -39,14 +39,25 @@ func publisherTaggedMP3(t *testing.T, frames ...[]byte) string {
 	return name
 }
 
-func inspectPublisherTag(t *testing.T, name string, retention bool, private ...string) error {
+type publisherTagMode int
+
+const (
+	publisherDescriptive publisherTagMode = iota
+	publisherStrict
+	publisherProtected
+)
+
+func inspectPublisherTag(t *testing.T, name string, mode publisherTagMode, guid string, private ...string) error {
 	t.Helper()
 	f, e := os.Open(name)
 	catMust(t, e)
 	defer f.Close()
 	st, e := f.Stat()
 	catMust(t, e)
-	j := catalogueJob{meta: PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: private, retentionOnly: retention}}
+	j := catalogueJob{meta: PodcastMeta{metadataClassified: true, descriptiveMetadata: mode != publisherStrict, privateMetadata: private, retentionOnly: mode == publisherProtected}}
+	if guid != "" {
+		j.ep = EpisodeEntry{GUID: guid, IdentityKind: "guid"}
+	}
 	q, e := inspectCatalogueMedia(t.Context(), f, st.Size(), mediaMPEG, j)
 	if e == nil && q.format != "mp3" {
 		t.Fatalf("qualified format %q", q.format)
@@ -54,9 +65,12 @@ func inspectPublisherTag(t *testing.T, name string, retention bool, private ...s
 	return e
 }
 
+// The owner rule delivers publisher material that the structural allow-list
+// does not interpret unless it carries a known private value; conservative
+// redaction keeps the strict allow-list and retention accepts every form.
 func TestPublisherID3TagForms(t *testing.T) {
 	title := publisherTagFrame("TIT2", append([]byte{1}, utf16Text("3. A Synthetic Collapse")...))
-	// Descriptor in big-endian UTF-16 with a byte-order mark, text in
+	// Comment-style lyrics frame as written by an ad-insertion service: UTF-16
 	// little-endian, upper-case language code.
 	lyrics := publisherTagFrame("USLT", append([]byte{1, 'E', 'N', 'G', 0xfe, 0xff, 0, 0}, utf16Text("Summary placeholder 42")...))
 	badLanguage := publisherTagFrame("USLT", append([]byte{0, 'E', '1', 'G', 0}, "Synthetic notes"...))
@@ -64,28 +78,44 @@ func TestPublisherID3TagForms(t *testing.T) {
 	blank := publisherTagFrame("COMM", append([]byte{0, ' ', ' ', ' ', 0}, "Synthetic comment"...))
 	// Picture whose declared type is incomplete and whose payload is text.
 	brokenPicture := publisherTagFrame("APIC", append([]byte{0}, "image/\x00\x00image\x00\xc3\xbf\xc3\x98synthetic"...))
-	guid := publisherTagFrame("TGID", append([]byte{0}, "synthetic-episode-guid-7d1e"...))
+	const ownGUID = "synthetic-episode-guid-7d1e"
+	guid := publisherTagFrame("TGID", append([]byte{0}, ownGUID...))
+	private := publisherTagFrame("PRIV", append([]byte("com.example.synthetic\x00"), 0, 1, 2, 3, 0xfe, 0x80))
+	privateSecret := publisherTagFrame("PRIV", append([]byte("com.example.synthetic\x00"), utf16Text("listener-SYNTHETIC-TOKEN-91")...))
+	upperSecret := publisherTagFrame("TXXX", append([]byte{0}, "Ref\x00LISTENER-SYNTHETIC-TOKEN-91"...))
+	geob := publisherTagFrame("GEOB", append([]byte{0}, "application/octet-stream\x00\x00\x00\x01\x02\x03"...))
+	token := "listener-synthetic-token-91"
 
 	for _, tc := range []struct {
-		name            string
-		frames          [][]byte
-		private         []string
-		public, protect error
+		name       string
+		frames     [][]byte
+		guid       string
+		private    []string
+		public     error
+		strictHeld bool
 	}{
-		{"upper-case language", [][]byte{title, lyrics}, nil, nil, nil},
-		{"invalid language", [][]byte{title, badLanguage}, nil, errMediaMetadata, nil},
-		{"unspecified language", [][]byte{title, unspecified}, nil, nil, nil},
-		{"blank language", [][]byte{title, blank}, nil, nil, nil},
-		{"undecodable picture", [][]byte{title, lyrics, brokenPicture}, nil, errMediaPicture, nil},
-		{"protected identifier", [][]byte{title, guid}, []string{"synthetic-episode-guid-7d1e"}, errMediaPrivacy, nil},
-		{"public identifier", [][]byte{title, guid}, nil, nil, nil},
+		{"upper-case language", [][]byte{title, lyrics}, "", nil, nil, true},
+		{"invalid language", [][]byte{title, badLanguage}, "", nil, nil, true},
+		{"unspecified language", [][]byte{title, unspecified}, "", nil, nil, true},
+		{"blank language", [][]byte{title, blank}, "", nil, nil, true},
+		{"undecodable picture", [][]byte{title, lyrics, brokenPicture}, "", nil, nil, true},
+		{"undecodable picture with private value", [][]byte{title, publisherTagFrame("APIC", append([]byte{0}, "image/\x00\x00x\x00"+token...))}, "", []string{token}, errMediaPrivacy, true},
+		{"another episode identifier", [][]byte{title, guid}, "other-guid", []string{ownGUID}, errMediaPrivacy, true},
+		{"own episode identifier", [][]byte{title, guid}, ownGUID, []string{ownGUID}, nil, true},
+		{"public identifier", [][]byte{title, guid}, "", nil, nil, true},
+		{"proprietary frame", [][]byte{title, private, geob}, "", []string{token}, nil, true},
+		{"proprietary frame with UTF-16 private value", [][]byte{title, privateSecret}, "", []string{token}, errMediaPrivacy, true},
+		{"user text with upper-case private value", [][]byte{title, upperSecret}, "", []string{token}, errMediaPrivacy, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := publisherTaggedMP3(t, tc.frames...)
-			if e := inspectPublisherTag(t, name, false, tc.private...); !errors.Is(e, tc.public) {
-				t.Fatalf("public inspection: %v, want %v", e, tc.public)
+			if e := inspectPublisherTag(t, name, publisherDescriptive, tc.guid, tc.private...); !errors.Is(e, tc.public) || tc.public == nil && e != nil {
+				t.Fatalf("descriptive inspection: %v, want %v", e, tc.public)
 			}
-			if e := inspectPublisherTag(t, name, true, tc.private...); e != tc.protect {
+			if e := inspectPublisherTag(t, name, publisherStrict, tc.guid, tc.private...); tc.strictHeld != errors.Is(e, errMediaHeld) {
+				t.Fatalf("conservative inspection: %v", e)
+			}
+			if e := inspectPublisherTag(t, name, publisherProtected, tc.guid, tc.private...); e != nil {
 				t.Fatalf("protected inspection: %v", e)
 			}
 		})
@@ -161,5 +191,24 @@ func TestImageExifTechnicalSubIFD(t *testing.T) {
 	picture := append(append([]byte{0xff, 0xd8}, segment...), encoded.Bytes()[2:]...)
 	if e := p.picture("image/jpeg", picture, 0, 0); e != nil {
 		t.Fatalf("picture with technical Exif: %v", e)
+	}
+	// Camera metadata is the publisher's own disclosure under the owner rule,
+	// unless it carries a private value; conservative redaction refuses it.
+	camera := func(extra string) []byte {
+		exif := append(append([]byte("Exif\x00\x00"), syntheticExif(binary.BigEndian, []uint16{0xa002, 0x9003})...), extra...)
+		segment := append([]byte{0xff, 0xe1, 0, 0}, exif...)
+		binary.BigEndian.PutUint16(segment[2:], uint16(len(exif)+2))
+		return append(append([]byte{0xff, 0xd8}, segment...), encoded.Bytes()[2:]...)
+	}
+	if e := p.picture("image/jpeg", camera(""), 0, 0); e != nil {
+		t.Fatalf("picture with camera Exif: %v", e)
+	}
+	p.meta.privateMetadata = []string{"synthetic-private-path"}
+	if e := p.picture("image/jpeg", camera("SYNTHETIC-PRIVATE-PATH"), 0, 0); !errors.Is(e, errMediaPrivacy) {
+		t.Fatalf("picture with private value: %v", e)
+	}
+	strict := passthroughMetadata{ctx: t.Context(), meta: &PodcastMeta{metadataClassified: true}}
+	if e := strict.picture("image/jpeg", camera(""), 0, 0); e == nil {
+		t.Fatal("conservative redaction delivered camera Exif")
 	}
 }

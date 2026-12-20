@@ -217,6 +217,12 @@ func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
 func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+	// Only an independently supplied RSS GUID identifies the episode itself;
+	// a locator fallback identity is not exempt from private-value checks.
+	j.meta.episodeGUID = ""
+	if j.ep.IdentityKind == "guid" {
+		j.meta.episodeGUID = j.ep.GUID
+	}
 	var h [12]byte
 	if size < 4 || size > maxEpisodeBytes {
 		return qualifiedMedia{}, errMediaHeld

@@ -59,8 +59,9 @@ type PodcastMeta struct {
 	metadataIndex       *metadataIndex  // immutable disk-backed context for large native histories
 	metadataClassified  bool
 	metadataAttempted   bool
-	retentionOnly       bool // structural inspection for protected original storage, never public qualification
-	Invalid             bool `json:"-"`
+	retentionOnly       bool   // structural inspection for protected original storage, never public qualification
+	episodeGUID         string // the inspected episode's own publisher GUID; never serialized
+	Invalid             bool   `json:"-"`
 }
 
 // EpisodeEntry holds an episode observation and its archival evidence.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -161,7 +162,21 @@ func id3FollowingString(enc byte, first, rest []byte) (string, error) {
 	return s, e
 }
 
+// frame applies the structural allow-list first. A structurally delimited
+// frame it does not interpret (an unknown, proprietary or unusual frame) then
+// follows the owner rule: delivered unless it carries a known private value.
 func (p *originalID3) frame(f inspectedID3Frame) error {
+	e := p.strictFrame(f)
+	if (errors.Is(e, errMediaMetadata) || errors.Is(e, errMediaPicture)) && p.metadata.ctx.Err() == nil && p.metadata.ownerRule() {
+		if p.metadata.knownPrivate(f.data) {
+			return errMediaPrivacy
+		}
+		return p.metadata.ctx.Err()
+	}
+	return e
+}
+
+func (p *originalID3) strictFrame(f inspectedID3Frame) error {
 	if p.metadata.ctx.Err() != nil {
 		return p.metadata.ctx.Err()
 	}
