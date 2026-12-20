@@ -702,9 +702,18 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		return errMediaHeld
 	}
 	entryDepth := uint32(binary.BigEndian.Uint16(d[18:]))
-	entryRate := mp4U32(d[24:]) // 16.16 fixed-point sample rate, in Hz
-	if entryRate == 0 || entryRate&65535 != 0 || entryRate>>16 == 0 {
+	// 16.16 fixed-point sample rate, in Hz. Rates above 65535 Hz do not fit
+	// the integer part, so writers store zero; only codec configurations
+	// that state the rate themselves may then prove it (see entryClock).
+	entryRate := mp4U32(d[24:])
+	if entryRate&65535 != 0 || entryRate == 0 && t.scale <= 65535 {
 		return errMediaHeld
+	}
+	entryClock := entryRate >> 16
+	// highRate reports whether rate, stated independently by the codec
+	// configuration, agrees with the sample entry and the track clock.
+	highRate := func(rate uint32) bool {
+		return rate == t.scale && (entryClock == rate || entryClock == 0 && rate > 65535)
 	}
 	children, e := p.boxes(d[28:])
 	if e != nil {
@@ -717,7 +726,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			rate = 16000
 			t.codec = "amr-wb"
 		}
-		if entryChannels != 1 || entryDepth != 16 || entryRate>>16 != rate || t.scale != rate || len(children) > 1 {
+		if entryChannels != 1 || entryDepth != 16 || entryClock != rate || t.scale != rate || len(children) > 1 {
 			return errMediaCodec
 		}
 		t.amrFrames, t.amrModes = 1, 0xffff
@@ -748,7 +757,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		switch c.kind {
 		case "esds":
 			if object, ok := mp4MPEGObject(c.data); ok {
-				if a.kind != "mp4a" || entryDepth != 16 || entryChannels > 2 || entryRate>>16 != t.scale {
+				if a.kind != "mp4a" || entryDepth != 16 || entryChannels > 2 || entryClock != t.scale {
 					return errMediaCodec
 				}
 				t.codec, t.mpegObject, t.mpegChannels = "mpeg3", object, int(entryChannels)
@@ -761,7 +770,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			config, ok := mp4AAC(c.data)
 			// ISO sample entries may use the conventional two-channel
 			// placeholder for AAC; the ASC defines the actual channels.
-			if a.kind != "mp4a" || !ok || !config.validClock(t.scale) || !config.validClock(entryRate>>16) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
+			if a.kind != "mp4a" || !ok || !config.validClock(t.scale) || !(config.validClock(entryClock) || entryClock == 0 && t.scale > 65535) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
 				return errMediaCodec
 			}
 			// An implicitly signalled SBR stream can carry only the AAC-LC
@@ -789,7 +798,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			if c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels {
 				return errMediaHeld
 			}
-			if mp4U32(c.data[24:]) != t.scale || entryRate>>16 != t.scale {
+			if !highRate(mp4U32(c.data[24:])) {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])
@@ -797,7 +806,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			// ISO Opus configuration consists solely of technical fields;
 			// the shared mapping parser rejects surplus opaque bytes. The
 			// confined decoder validates the actual compressed packets.
-			if a.kind != "Opus" || len(c.data) < 11 || c.data[0] != 0 || uint32(c.data[1]) != entryChannels || entryDepth != 16 || entryRate>>16 != 48000 || t.scale != 48000 {
+			if a.kind != "Opus" || len(c.data) < 11 || c.data[0] != 0 || uint32(c.data[1]) != entryChannels || entryDepth != 16 || entryClock != 48000 || t.scale != 48000 {
 				return errMediaCodec
 			}
 			if _, ok := opusMapping(int(entryChannels), c.data[10:]); !ok {
@@ -806,7 +815,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			t.codec, t.frameLimit = "opus", 5760
 		case "dac3":
 			cfg, ok := parseDAC3(c.data)
-			if a.kind != "ac-3" || !ok || p.fragmented || uint32(cfg.rate) != t.scale || entryRate>>16 != t.scale || uint32(cfg.channels) != entryChannels || entryDepth != 16 {
+			if a.kind != "ac-3" || !ok || p.fragmented || uint32(cfg.rate) != t.scale || entryClock != t.scale || uint32(cfg.channels) != entryChannels || entryDepth != 16 {
 				return errMediaCodec
 			}
 			if !p.meta.meta.retentionOnly {
@@ -820,7 +829,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 				return errMediaCodec
 			}
 			stream, err := parseFLACStreamInfo(c.data[8:])
-			if err != nil || uint32(stream.channels) != entryChannels || uint32(stream.rate) != t.scale || entryRate>>16 != t.scale || uint32(stream.bits) != entryDepth {
+			if err != nil || uint32(stream.channels) != entryChannels || !highRate(uint32(stream.rate)) || uint32(stream.bits) != entryDepth {
 				return errMediaCodec
 			}
 			t.codec, t.frameLimit, t.frameBytes = "flac", uint32(stream.maxBlock), uint32(stream.maxFrame)
