@@ -41,7 +41,6 @@ type directoryLookup struct {
 	slots     chan struct{}
 	mu        sync.Mutex
 	next      map[string]time.Time
-	choices   map[string]directoryChoice
 }
 
 type directoryResult struct {
@@ -180,6 +179,9 @@ func directoryContainsSecret(value string, secrets ...string) bool {
 }
 
 func (d *directoryLookup) providerSecrets() []string {
+	if d == nil {
+		return nil
+	}
 	var secrets []string
 	for _, p := range d.providers {
 		secrets = append(secrets, p.key, p.secret)

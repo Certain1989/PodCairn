@@ -132,19 +132,20 @@ func TestDirectoryCredentialAndChoiceBounds(t *testing.T) {
 	if newDirectoryLookup(cfg) != nil {
 		t.Fatal("symlink credential accepted")
 	}
+	var choices feedChoices
 	for i := 0; i < directoryChoiceLimit+1; i++ {
-		_, e := d.putChoice("session", "https://publisher.example/rss", false)
+		_, e := choices.putChoice("session", "https://publisher.example/rss", false, false)
 		catMust(t, e)
 	}
-	if len(d.choices) != directoryChoiceLimit {
+	if len(choices.choices) != directoryChoiceLimit {
 		t.Fatal("unbounded transient choices")
 	}
-	token, e := d.putChoice("other", "https://publisher.example/rss", true)
+	token, e := choices.putChoice("other", "https://publisher.example/rss", true, false)
 	catMust(t, e)
-	p := d.choices[token]
+	p := choices.choices[token]
 	p.expires = time.Now().Add(-time.Second)
-	d.choices[token] = p
-	if _, ok := d.takeChoice("other", token, true); ok {
+	choices.choices[token] = p
+	if _, ok := choices.takeChoice("other", token, true); ok {
 		t.Fatal("expired choice admitted")
 	}
 	if _, e = d.search(t.Context(), "Field Notes", "DE", "unconfigured"); e == nil {

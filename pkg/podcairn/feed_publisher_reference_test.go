@@ -377,7 +377,7 @@ func TestDirectoryPreviewPublisherReferencePrivacy(t *testing.T) {
 				}
 				return syntheticResponse(req, []byte(referenceFixture(tc.title, tc.declaration)), "application/rss+xml"), nil
 			})
-			token, e := app.directory.putChoice(s.token, source, false)
+			token, e := app.choices.putChoice(s.token, source, false, false)
 			catMust(t, e)
 			w := request(h, postRequest("/add/preview", s, url.Values{"choice": {token}}))
 			if w.Code != 200 || calls != 1 || strings.Contains(w.Body.String(), referenceFixtureTitle) || tc.name == "ordinary" && !strings.Contains(w.Body.String(), tc.title) {

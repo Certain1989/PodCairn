@@ -28,6 +28,7 @@ type App struct {
 	backup          *snapshotScheduler
 	notifications   *notificationWorker
 	directory       *directoryLookup
+	choices         feedChoices
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
 	filterPreviews  filterPreviewStore
@@ -96,7 +97,8 @@ type AddData struct {
 	DirectoryProviders, DirectoryUnavailable []string
 	DirectorySearched                        bool
 	DirectoryResults                         []directoryChoiceView
-	DirectoryPreview                         *directoryPreviewView
+	Preview                                  *feedPreviewView
+	PreviewAvailable                         bool
 	CSRF, Error, Success                     string
 	Jobs                                     []string
 	Cancellable                              bool
@@ -124,7 +126,7 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	case errArchiveNotFound:
 		http.NotFound(w, r)
 	default:
-		http.Error(w, "archive unavailable", 503)
+		app.unavailablePage(w, r, "archive unavailable")
 	}
 	return "", false
 }

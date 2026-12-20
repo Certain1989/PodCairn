@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -12,26 +13,47 @@ const directoryChoiceLimit = 256
 
 type directoryChoice struct {
 	session, locator string
-	confirm          bool
+	confirm, strict  bool
 	expires          time.Time
 }
 type directoryChoiceView struct {
 	Provider, Title, Author, Token string
 	Existing                       bool
 }
-type directoryPreviewView struct {
-	Title, Author, Token string
-	Episodes             int
+
+// feedChoices holds short-lived, session-bound public feed selections between
+// search, preview and confirmation. Its zero value is ready for use, so a
+// direct preview does not depend on an enabled external directory.
+type feedChoices struct {
+	mu      sync.Mutex
+	busy    bool
+	choices map[string]directoryChoice
 }
 
-func (d *directoryLookup) expireChoices(now time.Time) {
+// enter admits one preview fetch at a time for the whole management server.
+func (d *feedChoices) enter() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.busy {
+		return false
+	}
+	d.busy = true
+	return true
+}
+func (d *feedChoices) leave() {
+	d.mu.Lock()
+	d.busy = false
+	d.mu.Unlock()
+}
+
+func (d *feedChoices) expireChoices(now time.Time) {
 	for id, p := range d.choices {
 		if !now.Before(p.expires) {
 			delete(d.choices, id)
 		}
 	}
 }
-func (d *directoryLookup) clearSession(session string) {
+func (d *feedChoices) clearSession(session string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.expireChoices(time.Now())
@@ -41,8 +63,8 @@ func (d *directoryLookup) clearSession(session string) {
 		}
 	}
 }
-func (d *directoryLookup) putChoice(session, locator string, confirm bool) (string, error) {
-	if session == "" || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, d.providerSecrets()...) {
+func (d *feedChoices) putChoice(session, locator string, confirm, strict bool, secrets ...string) (string, error) {
+	if session == "" || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, secrets...) {
 		return "", errDirectory
 	}
 	id, e := randomName("")
@@ -66,10 +88,10 @@ func (d *directoryLookup) putChoice(session, locator string, confirm bool) (stri
 		}
 		delete(d.choices, oldest)
 	}
-	d.choices[id] = directoryChoice{session: session, locator: locator, confirm: confirm, expires: time.Now().Add(directoryChoiceTTL)}
+	d.choices[id] = directoryChoice{session: session, locator: locator, confirm: confirm, strict: strict, expires: time.Now().Add(directoryChoiceTTL)}
 	return id, nil
 }
-func (d *directoryLookup) takeChoice(session, id string, confirm bool) (directoryChoice, bool) {
+func (d *feedChoices) takeChoice(session, id string, confirm bool) (directoryChoice, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.expireChoices(time.Now())
@@ -89,7 +111,7 @@ func (app *App) directoryDuplicate(ctx context.Context, loc string) (bool, error
 	return existing, e
 }
 func (app *App) directoryAddData(r *http.Request) AddData {
-	return AddData{CSRF: csrfToken(r), DirectoryProviders: app.directory.names()}
+	return AddData{CSRF: csrfToken(r), DirectoryProviders: app.directory.names(), PreviewAvailable: true}
 }
 
 // Search and preview are authenticated POSTs, with no persistent query history
@@ -114,18 +136,18 @@ func (app *App) handleDirectorySearch(w http.ResponseWriter, r *http.Request) {
 	data := app.directoryAddData(r)
 	data.DirectorySearched = true
 	data.DirectoryUnavailable = report.Unavailable
-	app.directory.clearSession(data.CSRF)
+	app.choices.clearSession(data.CSRF)
 	for _, v := range report.Results {
 		view := directoryChoiceView{Provider: v.Provider, Title: v.Title, Author: v.Author}
 		if v.locator != "" {
 			existing, e := app.directoryDuplicate(r.Context(), v.locator)
 			if e != nil {
-				http.Error(w, "archive unavailable", 503)
+				app.unavailablePage(w, r, "archive unavailable")
 				return
 			}
 			view.Existing = existing
 			if !existing {
-				view.Token, e = app.directory.putChoice(data.CSRF, v.locator, false)
+				view.Token, e = app.choices.putChoice(data.CSRF, v.locator, false, false, app.directory.providerSecrets()...)
 				if e != nil {
 					http.Error(w, "directory result unavailable", 503)
 					return
@@ -160,61 +182,21 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "invalid directory selection", 400, "/add")
 		return
 	}
-	if !app.directory.enter() {
+	if !app.choices.enter() {
 		app.managementRefusal(w, r, "directory busy", 429, "/add")
 		return
 	}
-	defer app.directory.leave()
-	choice, ok := app.directory.takeChoice(csrfToken(r), field(r, "choice"), false)
+	defer app.choices.leave()
+	choice, ok := app.choices.takeChoice(csrfToken(r), field(r, "choice"), false)
 	if !ok {
 		app.managementRefusal(w, r, "directory selection expired", 409, "/add")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), directoryTimeout)
-	defer cancel()
-	existing, e := app.directoryDuplicate(ctx, choice.locator)
-	if e != nil || existing {
-		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
-		return
-	}
-	// This is the ordinary checked feed parser and observation validator, not
-	// directory-supplied metadata or a new acquisition implementation.
-	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), choice.locator)
-	defer feed.releaseCapacity()
-	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
-		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
-		return
-	}
-	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
-		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
-		return
-	}
-	if _, _, _, e = validatedFeedObservations(feed); e != nil {
-		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
-		return
-	}
-	// The preview contains only independently qualified publisher metadata.
-	meta := PodcastMeta{FeedURL: choice.locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: true}
-	privacy := collectFeedPrivacy(feed, choice.locator, effective)
-	if privacy.refusal != nil {
-		app.managementRefusal(w, r, "original RSS feed exceeds supported capacity", 422, "/add")
-		return
-	}
-	classifyFeedPrivacy(&meta, privacy)
-	data := app.directoryAddData(r)
-	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
-	if e != nil {
-		app.managementRefusal(w, r, "directory selection unavailable", 503, "/add")
-		return
-	}
-	data.DirectoryPreview = &directoryPreviewView{Title: publicText(&meta, feed.Channel.Title, "Podcast"), Author: publicText(&meta, feed.Channel.Author(), ""), Episodes: len(feed.Channel.Items), Token: token}
-	app.render(w, r, "add.html", data)
+	app.previewFeed(w, r, choice.locator, false, "directory")
 }
+
+// handleDirectoryConfirm confirms a previewed directory or direct public feed.
 func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
-	if app.directory == nil {
-		http.NotFound(w, r)
-		return
-	}
 	if !app.requireBoundManagement(w) {
 		return
 	}
@@ -222,7 +204,7 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "explicit confirmation required", 400, "/add")
 		return
 	}
-	choice, ok := app.directory.takeChoice(csrfToken(r), field(r, "choice"), true)
+	choice, ok := app.choices.takeChoice(csrfToken(r), field(r, "choice"), true)
 	if !ok {
 		app.managementRefusal(w, r, "directory preview expired", 409, "/add")
 		return
@@ -232,5 +214,5 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.strict}})
 }

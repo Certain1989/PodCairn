@@ -15,6 +15,25 @@
 </div>
 {{end}}
 
+{{with .Preview}}
+<section class="card management-panel feed-preview" id="feed-preview" aria-labelledby="feed-preview-heading">
+  <h2 id="feed-preview-heading">Original RSS preview</h2>
+  <p class="form-hint">Read from the publisher's original feed{{if eq .Source "directory"}} selected in the directory{{end}}. Nothing has been subscribed or archived yet.</p>
+  <h3>{{.Title}}</h3>
+  {{if .TitleMissing}}<p>The feed supplies no title; a generic name will be used.</p>{{end}}
+  <dl class="feed-preview-facts">
+    <dt>Author</dt><dd>{{if .Author}}{{.Author}}{{else}}Not supplied{{end}}</dd>
+    <dt>Feed items</dt><dd>{{.Episodes}}{{if lt .Dated .Episodes}} ({{.Dated}} dated){{end}}</dd>
+    {{if .Dated}}<dt>Published</dt><dd>{{if eq (formatDate .Oldest) (formatDate .Newest)}}{{formatDate .Newest}}{{else}}{{formatDate .Oldest}} to {{formatDate .Newest}}{{end}}</dd>{{end}}
+    <dt>Artwork</dt><dd>{{if .Artwork}}Declared by the feed; retrieved and checked after subscription{{else}}None declared{{end}}</dd>
+  </dl>
+  {{if .Description}}<p class="feed-preview-description">{{.Description}}</p>{{else if not .Strict}}<p>No description supplied.</p>{{end}}
+  {{if .Strict}}<p>Conservative metadata redaction is selected; descriptive text is not shown.</p>{{end}}
+  {{if .Recent}}<h4>Most recent items</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{formatDate .Date}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
+  <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
+</section>
+{{end}}
+
 {{if .DirectoryProviders}}
 <section class="card management-panel" aria-labelledby="directory-heading">
   <h2 id="directory-heading">Find a public podcast feed</h2>
@@ -38,11 +57,6 @@
       {{else}}<p>Original public RSS unavailable</p>{{end}}
     </li>{{end}}</ul>{{else}}<p>No results available.</p>{{end}}
   {{end}}
-  {{with .DirectoryPreview}}
-    <div class="directory-preview" id="directory-preview"><h3>Original RSS preview</h3>
-    <p><strong>{{.Title}}</strong>{{if .Author}} — {{.Author}}{{end}} ({{.Episodes}} feed items)</p>
-    <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button></form></div>
-  {{end}}
 </section>
 {{end}}
 <div class="add-panels">
@@ -55,6 +69,8 @@
       <p class="form-hint">Paste the complete HTTPS RSS feed URL. Private subscription URLs are not displayed after submission.</p>
       <label class="source-change-confirm"><input type="checkbox" name="strict_metadata" value="yes"><span>Conservative metadata redaction (optional)</span></label>
       <p class="form-hint">By default, public and premium feeds use readable titles with targeted credential filtering. Enable this for sensitive subscriptions to also redact ordinary URL path matches; names may become generic.</p>
+      {{if .PreviewAvailable}}<button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>
+      <p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
       <button type="submit">Add Podcast</button>
     </form>
   </section>

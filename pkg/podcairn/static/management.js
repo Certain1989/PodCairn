@@ -212,6 +212,8 @@
   document.addEventListener('submit', async event => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-inline]')) return;
+    // A submitter with its own page target (such as a preview) navigates normally.
+    if (event.submitter?.hasAttribute('formaction')) return;
     event.preventDefault();
     if (submitting) { finishNote(notice(''), 'Another management request is being submitted.', true); return; }
     const submitter = event.submitter;
