@@ -156,7 +156,7 @@ func TestSizeSettingsManagementRoundTrip(t *testing.T) {
 		t.Fatalf("size settings not all presented: %v", covered)
 	}
 	body := page("/settings")
-	if !strings.Contains(body, "≈ 1.00 GiB (1,073,741,825 bytes)") || !strings.Contains(body, "64 MiB – 64 GiB") {
+	if !strings.Contains(body, "≈ 1.00 GiB (1,073,741,825 bytes)") || !strings.Contains(body, "64 MiB – 64 GiB") || !strings.Contains(page("/settings/storage"), "2 GiB or more") {
 		t.Fatal("exact odd value or readable range missing")
 	}
 	for _, tc := range []struct {

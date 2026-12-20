@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -226,6 +227,9 @@ func sizeRow(row *settingsFieldView, f preferenceField, base sizeBase) {
 		lo, _ := sizeText(strconv.FormatInt(f.minimum, 10), base)
 		hi, _ := sizeText(strconv.FormatInt(f.maximum, 10), base)
 		row.Range = lo + " – " + hi
+		if f.maximum == math.MaxInt64 {
+			row.Range = lo + " or more"
+		}
 	}
 }
 
