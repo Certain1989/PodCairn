@@ -29,7 +29,7 @@ RACE_JOBS = RACE_EARLY_JOBS | RACE_DECODER_JOBS
 PLATFORMS = {f"({runner}, {arch})" for runner, arch in
              (("ubuntu-26.04", "amd64"), ("ubuntu-26.04-arm", "arm64"))}
 NATIVE_JOBS = {f"qualification {platform}" for platform in PLATFORMS}
-CORE_JOBS = {"classify", "source-check", "source-decoder", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
+CORE_JOBS = {"classify", "source-check", "source-decoder", "browser-forms", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
              *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
              *(f"image-smoke {platform}" for platform in PLATFORMS)}
 WEEKLY_JOB = "weekly-security"

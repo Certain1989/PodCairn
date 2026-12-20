@@ -92,7 +92,7 @@ jobs:
           esac
           printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"
   # Decoder-independent ordinary tests and coverage start without waiting for
-  # the native build; source-decoder runs the rest and the browser forms.
+  # the native build; source-decoder runs the rest.
   source-check:
     needs: classify
     if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
@@ -208,8 +208,50 @@ jobs:
           decoder=$(python3 -B tools/race-shard.py --selector decoder)
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=780s -json -run "$decoder" ./pkg/podcairn | tee "$RUNNER_TEMP/decoder-tests.jsonl"
           CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --phase decoder --check-events "$RUNNER_TEMP/decoder-tests.jsonl"
+  # The real browser forms run beside the decoder-dependent tests, against the
+  # same exact qualified decoder, so neither waits for the other.
+  browser-forms:
+    needs: [classify, qualification]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Verify source and toolchain
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test "$(go env GOVERSION)" = go1.27.5
+          go mod download
+          go mod verify
+      - name: Install required independent media tools
+        timeout-minutes: 25
+        run: bash tools/install-test-media.sh "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.qualification.outputs.decoder-id }}
+          path: ${{ runner.temp }}/test-decoder-input
+          digest-mismatch: error
+      - name: Install exact qualified test decoder
+        env:
+          DECODER_DIGEST: ${{ needs.qualification.outputs.decoder-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DECODER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          input="$RUNNER_TEMP/test-decoder-input/podcairn-ffmpeg"
+          test -f "$input" && test ! -L "$input"
+          printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
+          install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
+          printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Real browser management forms
-        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -625,7 +667,7 @@ jobs:
 
   # Stable admission name; every required family must succeed.
   check:
-    needs: [classify, source-check, source-decoder, source-security, race-compile, race-early, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]
+    needs: [classify, source-check, source-decoder, browser-forms, source-security, race-compile, race-early, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -639,8 +681,8 @@ jobs:
           CLASSIFY_ORIGIN: ${{ needs.classify.outputs.origin }}
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           QUALIFICATION_MODE: ${{ needs.classify.outputs.mode }}
-          # Each split family reports one result only when both phases agree.
-          SOURCE_RESULT: ${{ needs.source-check.result == needs.source-decoder.result && needs.source-check.result || 'mixed' }}
+          # Each split family reports one result only when all its parts agree.
+          SOURCE_RESULT: ${{ needs.source-check.result == needs.source-decoder.result && needs.source-check.result == needs.browser-forms.result && needs.source-check.result || 'mixed' }}
           SOURCE_SECURITY_RESULT: ${{ needs.source-security.result }}
           RACE_COMPILE_RESULT: ${{ needs.race-compile.result }}
           RACE_RESULT: ${{ needs.race-early.result == needs.race.result && needs.race.result || 'mixed' }}
