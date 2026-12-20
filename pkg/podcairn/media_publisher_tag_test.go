@@ -58,7 +58,7 @@ func TestPublisherID3TagForms(t *testing.T) {
 	title := publisherTagFrame("TIT2", append([]byte{1}, utf16Text("3. A Synthetic Collapse")...))
 	// Descriptor in big-endian UTF-16 with a byte-order mark, text in
 	// little-endian, upper-case language code.
-	lyrics := publisherTagFrame("USLT", append(append([]byte{1, 'E', 'N', 'G', 0xfe, 0xff, 0, 0}, utf16Text("Summary placeholder 42")...)))
+	lyrics := publisherTagFrame("USLT", append([]byte{1, 'E', 'N', 'G', 0xfe, 0xff, 0, 0}, utf16Text("Summary placeholder 42")...))
 	badLanguage := publisherTagFrame("USLT", append([]byte{0, 'E', '1', 'G', 0}, "Synthetic notes"...))
 	// Picture whose declared type is incomplete and whose payload is text.
 	brokenPicture := publisherTagFrame("APIC", append([]byte{0}, "image/\x00\x00image\x00\xc3\xbf\xc3\x98synthetic"...))
