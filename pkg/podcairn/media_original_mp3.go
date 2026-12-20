@@ -164,19 +164,32 @@ func id3FollowingString(enc byte, first, rest []byte) (string, error) {
 
 // frame applies the structural allow-list first. A structurally delimited
 // frame it does not interpret (an unknown, proprietary or unusual frame) then
-// follows the owner rule: delivered unless it carries a known private value.
+// follows the owner rule for opaque publisher metadata. Refusals the owner
+// rule itself made (text, links, pictures and their bounds) are final.
 func (p *originalID3) frame(f inspectedID3Frame) error {
 	e := p.strictFrame(f)
-	if errors.Is(e, errMediaLinkedPicture) {
+	if !errors.Is(e, errMediaMetadata) || p.metadata.ctx.Err() != nil || !p.metadata.ownerRule() {
 		return e
 	}
-	if (errors.Is(e, errMediaMetadata) || errors.Is(e, errMediaPicture)) && p.metadata.ctx.Err() == nil && p.metadata.ownerRule() {
-		if p.metadata.knownPrivate(f.data) {
-			return errMediaPrivacy
-		}
-		return p.metadata.ctx.Err()
+	if id3Interpreted(f.id) {
+		// Artwork and text frames have a structural reading and bounds of
+		// their own; a frame that fails them is not opaque metadata.
+		return e
 	}
-	return e
+	if !p.metadata.ownerOpaque(f.data) {
+		return errMediaPrivacy
+	}
+	return nil
+}
+
+// id3Interpreted reports whether strictFrame reads the frame's structure
+// (artwork, comments, lyrics, user text and URL frames, text and URL frames).
+func id3Interpreted(id string) bool {
+	switch id {
+	case "APIC", "PIC", "COMM", "COM", "USLT", "ULT", "TXXX", "TXX", "WXXX", "WXX":
+		return true
+	}
+	return id[0] == 'T' || id[0] == 'W'
 }
 
 func (p *originalID3) strictFrame(f inspectedID3Frame) error {
@@ -234,9 +247,10 @@ func (p *originalID3) strictFrame(f inspectedID3Frame) error {
 		// ISO 639-2 codes are case-insensitive identifiers; publishers and
 		// ad-insertion services commonly write them in upper case ("ENG"),
 		// and some taggers write NUL or space bytes for an unspecified
-		// language. A protected original keeps the publisher's bytes as received.
+		// language. A protected original keeps the publisher's bytes as
+		// received, and the owner rule does not judge the code itself.
 		for _, b := range f.data[1:4] {
-			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && b != 0 && b != ' ' && !p.metadata.meta.retentionOnly {
+			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && b != 0 && b != ' ' && !p.metadata.meta.retentionOnly && !p.metadata.ownerRule() {
 				return errMediaMetadata
 			}
 		}
@@ -296,6 +310,13 @@ func (p *originalID3) strictFrame(f inspectedID3Frame) error {
 func (p *originalID3) note(s string) error {
 	if p.metadata.notes(s) {
 		return nil
+	}
+	if p.metadata.ownerRule() {
+		// The owner rule has already judged this text and its links.
+		if len(s) > maxMediaNoteBytes || !utf8.ValidString(s) {
+			return errMediaMetadata
+		}
+		return errMediaPrivacy
 	}
 	m := p.metadata.meta
 	if !m.retentionOnly && m.metadataClassified && utf8.ValidString(s) && metadataContainsSecret(p.metadata.ctx, m, strings.ToLower(s)) {
