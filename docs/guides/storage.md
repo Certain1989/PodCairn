@@ -122,7 +122,16 @@ reconstruction of an older tagging algorithm.
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media, including independently tested ID3v2.3/v2.4 chapter-local
-pictures and comments. Bounded opaque metadata, including other picture representations
+pictures and comments. Publisher material in a structurally valid original
+(ID3 and Vorbis-comment frames, artwork and its embedded image metadata) is the
+publisher's own disclosure: for ordinary subscriptions it is delivered unless
+it contains a known private value of that feed, such as a token, a credentialed
+URL or a private identifier, in plain, case-folded or UTF-16 form. The
+episode's own GUID is not private for its file. Links carrying user
+information, credential parameters or active schemes, and linked (not embedded)
+ID3 pictures, stay refused. **Conservative metadata redaction** subscriptions keep
+the strict structural allow-list. MP4 and Matroska metadata outside the
+inspected forms stays strict. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
 metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;

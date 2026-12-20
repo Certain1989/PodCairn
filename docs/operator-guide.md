@@ -105,6 +105,14 @@ session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.
 
+Direct RSS Add offers the same **Preview public feed** step for a public HTTPS
+feed URL: one checked fetch shows the escaped title, author, description, item
+count, first and latest publication dates and whether the feed names artwork,
+then **Confirm subscription** queues the subscription with the chosen
+redaction mode. Directory and direct previews use one preview model. No
+remote image is embedded. Private or credentialed feed URLs are not previewed;
+subscribe to them directly.
+
 The adapters use fixed [Apple iTunes Search](https://performance-partners.apple.com/search-api)
 and [Podcast Index Search](https://podcastindex-org.github.io/docs-api/) endpoints,
 no redirects, no public proxy, no crawling, and no retry loop. At most 25 results
@@ -591,7 +599,11 @@ re-enablement. Podcast titles are excluded by default; opt in only if the
 receiver is authorized to receive them. External liveness, storage and backup
 monitoring remain necessary, including when PodCairn cannot access its catalogue.
 Expired or stale management previews provide a themed refusal and safe return
-navigation; they do not automatically repeat or authorize an action.
+navigation; they do not automatically repeat or authorize an action. Browser
+management pages wait up to five seconds for catalogue access while background
+work writes; if it stays busy, a themed **temporarily unavailable** page (HTTP
+503 with `Retry-After: 5`) is shown, and a view that changed while it was being
+read returns a themed notice with a link back to the current view.
 
 ## Detailed reference and previous section links
 
