@@ -167,6 +167,9 @@ func id3FollowingString(enc byte, first, rest []byte) (string, error) {
 // follows the owner rule: delivered unless it carries a known private value.
 func (p *originalID3) frame(f inspectedID3Frame) error {
 	e := p.strictFrame(f)
+	if errors.Is(e, errMediaLinkedPicture) {
+		return e
+	}
 	if (errors.Is(e, errMediaMetadata) || errors.Is(e, errMediaPicture)) && p.metadata.ctx.Err() == nil && p.metadata.ownerRule() {
 		if p.metadata.knownPrivate(f.data) {
 			return errMediaPrivacy
@@ -196,6 +199,11 @@ func (p *originalID3) strictFrame(f inspectedID3Frame) error {
 				mime = "image/png"
 			case "JPG":
 				mime = "image/jpeg"
+			case "-->":
+				if !p.metadata.meta.retentionOnly {
+					return errMediaLinkedPicture
+				}
+				return errMediaMetadata
 			default:
 				return errMediaMetadata
 			}

@@ -77,7 +77,7 @@ func TestRepairRawRemovalContention(t *testing.T) {
 	check()
 	// The initial ordinary partial-cleanup read also sees real contention.
 	truncated := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": {"audio/mpeg"}}, Body: &repairCloseHook{Reader: bytes.NewReader(raw[:len(raw)/2]), hook: func() { occupy(100 * time.Millisecond) }}}, nil
+		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": {"audio/mpeg"}}, Body: &repairCloseHook{Reader: bytes.NewReader(raw[:len(raw)/2]), hook: func() { occupy(catalogueRequestWait + time.Second) }}}, nil
 	})
 	if _, e := preview(ctx, truncated, nil); !errors.Is(e, errBodyRead) {
 		t.Fatalf("truncated transfer: %v", e)

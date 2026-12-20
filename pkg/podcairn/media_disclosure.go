@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,6 +15,9 @@ import (
 // episode's own GUID is not a disclosure of that episode. Unclassified and
 // conservative-redaction subscriptions keep the strict allow-list, and
 // protected retention is unaffected.
+// activeScheme matches a scriptable or local reference, not prose such as "Data: 2020".
+var activeScheme = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data|file):\S`)
+
 func (p *passthroughMetadata) ownerRule() bool {
 	m := p.meta
 	return !m.retentionOnly && m.metadataClassified && m.descriptiveMetadata
@@ -77,10 +81,30 @@ func (p *passthroughMetadata) disclosableText(s string) bool {
 		if metadataContainsSecret(p.ctx, p.meta, strings.ToLower(form)) {
 			return false
 		}
+		// A credential-bearing or unparsable link may carry a private value
+		// that the feed itself never showed; an active scheme is not prose.
 		for _, link := range noteLink.FindAllString(form, -1) {
-			if u, e := url.Parse(strings.TrimRight(link, ".,;!:")); e == nil && u.Host != "" && metadataKnownURL(p.ctx, p.meta, noteURLKey(u)) {
+			u, e := url.Parse(strings.TrimRight(link, ".,;!:"))
+			if e != nil || u.Host == "" || u.User != nil || metadataKnownURL(p.ctx, p.meta, noteURLKey(u)) {
 				return false
 			}
+			q, e := url.ParseQuery(u.RawQuery)
+			if e != nil && !strings.Contains(u.RawQuery, ";") {
+				return false
+			}
+			for key := range q {
+				if credentialKey(key) {
+					return false
+				}
+			}
+			for _, seg := range strings.Split(u.Path, "/") {
+				if key, _, _ := strings.Cut(seg, "="); credentialKey(key) {
+					return false
+				}
+			}
+		}
+		if activeScheme.MatchString(form) {
+			return false
 		}
 	}
 	return !p.knownPrivate([]byte(s))

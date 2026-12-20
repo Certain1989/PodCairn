@@ -23,8 +23,11 @@ type mediaFamily string
 var errMediaUnrecognized = fmt.Errorf("unrecognized audio representation: %w", errMediaHeld)
 
 var (
-	errMediaMetadata        = fmt.Errorf("metadata field not qualified: %w", errMediaHeld)
-	errMediaPicture         = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
+	errMediaMetadata = fmt.Errorf("metadata field not qualified: %w", errMediaHeld)
+	errMediaPicture  = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
+	// A linked picture makes players fetch an external resource. It is an
+	// active reference, not publisher material, so the owner rule never admits it.
+	errMediaLinkedPicture   = fmt.Errorf("linked picture: %w", errMediaPicture)
 	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
 	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)

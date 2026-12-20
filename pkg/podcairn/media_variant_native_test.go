@@ -522,7 +522,8 @@ func TestFLACChannelMaskQualification(t *testing.T) {
 	}{
 		{"standard", string(tag), false},
 		{"inconsistent", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x03", true},
-		{"unknown", "SYNTHETIC_UNQUALIFIED_FIELD______=0x3f", true},
+		// An unknown publisher comment holds no private value: owner rule.
+		{"unknown", "SYNTHETIC_UNQUALIFIED_FIELD______=0x3f", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := bytes.Replace(original, tag, []byte(tc.replacement), 1)

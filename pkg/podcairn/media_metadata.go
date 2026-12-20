@@ -198,6 +198,9 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	if len(data) == 0 || int64(len(data)) > maxCoverBytes || p.pictures >= maxID3Pictures {
 		return errMediaPicture
 	}
+	if mime == "-->" && !p.meta.retentionOnly {
+		return errMediaLinkedPicture
+	}
 	before := p.pictures
 	e := p.strictPicture(mime, data, w, h)
 	if (errors.Is(e, errMediaPicture) || errors.Is(e, errMediaPrivacy)) && p.ctx.Err() == nil && p.ownerRule() {
