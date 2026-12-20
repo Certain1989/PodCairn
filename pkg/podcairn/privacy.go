@@ -254,24 +254,21 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, guid bool, add, addUR
 // from a doubly escaped "&amp;" in show notes. url.ParseQuery rejects those,
 // which previously abandoned classification of the whole podcast. Protect a
 // superset instead: every '&'-separated value, and also every value after
-// splitting on ';'. A component that cannot be unescaped is protected in its
-// raw form, so a malformed query never narrows the protected set.
+// splitting on ';'. A malformed escape still abandons classification.
 func visitQueryValues(raw string, visit func(key, value string) bool) bool {
 	pair := func(part string) bool {
 		if part == "" {
 			return true
 		}
+		// A malformed escape still fails closed, as url.ParseQuery does.
 		k, v, _ := strings.Cut(part, "=")
 		key, e := url.QueryUnescape(k)
 		if e != nil {
-			key = k
-			if !visit("", k) {
-				return false
-			}
+			return false
 		}
 		value, e := url.QueryUnescape(v)
 		if e != nil {
-			value = v
+			return false
 		}
 		return visit(key, value)
 	}

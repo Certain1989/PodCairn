@@ -64,8 +64,7 @@ func TestVisitQueryValuesProtectsSuperset(t *testing.T) {
 	}{
 		{"a=1&amp;b=2", []string{"1", "2", "", "2"}},
 		{"x=1;token=secret", []string{"1;token=secret", "1", "secret"}},
-		{"bad=%zz&ok=v%20w", []string{"%zz", "v w"}},
-		{"%zz=v", []string{"%zz", "v"}},
+		{"ok=v%20w", []string{"v w"}},
 		{"", nil},
 	} {
 		var got []string
@@ -74,6 +73,11 @@ func TestVisitQueryValuesProtectsSuperset(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("%q: values %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"bad=%zz&ok=v", "%zz=v", "a=1;b=%zz"} {
+		if visitQueryValues(bad, func(string, string) bool { return true }) {
+			t.Fatalf("%q: malformed escape accepted", bad)
 		}
 	}
 	calls := 0
