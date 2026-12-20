@@ -37,6 +37,7 @@ printf '%s' "$GH_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_AC
 chmod 600 "$auth"
 target="docker://ghcr.io/certain1989/podcairn:$version"
 require_tag_absent "$target" "$auth" "$work"
+require_public_package "$target" "$work"
 python3 -B tools/release-scan-evidence.py check "$work/candidate/scans" "$work/candidate/inspection.txt" "$revision" "$index" "$archive"
 # Check anonymous downloads, not merely authenticated metadata or a draft.
 python3 -B tools/release-sources.py public "$tag" "$work/candidate"

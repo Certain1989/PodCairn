@@ -45,3 +45,18 @@ require_tag_absent() {
     fi
     grep -Eiq 'manifest unknown|name unknown' "$work/error" || fail 'Cannot establish tag absence'
 }
+
+# GHCR creates a package private on its first push, and a private package
+# fails the anonymous check only after the version tag has been written.
+# An existing package must already be anonymously readable before any push.
+require_public_package() {
+    local target=$1 work=$2
+    if grep -Eiq 'name unknown' "$work/error"; then
+        printf 'Registry package does not exist yet; make it public after this first push\n'
+        return
+    fi
+    if skopeo inspect --raw --no-creds "$target" > "$work/anonymous-existing" 2> "$work/anonymous-error"; then
+        fail 'Version tag exists; no overwrite'
+    fi
+    grep -Eiq 'manifest unknown' "$work/anonymous-error" || fail 'Registry package is not anonymously readable; make it public before publishing'
+}
