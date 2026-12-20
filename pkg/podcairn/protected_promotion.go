@@ -80,6 +80,7 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 	var meta PodcastMeta
+	var ep EpisodeEntry
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
 		meta, e = catalogueMeta(ctx, q, v.podcast)
@@ -93,6 +94,9 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 		if meta.Invalid || !eligible {
 			return errAcquisitionHeld
 		}
+		if e = q.QueryRowContext(ctx, `SELECT identity_kind,coalesce(guid,'') FROM episodes WHERE episode_id=?`, v.episode).Scan(&ep.IdentityKind, &ep.GUID); e != nil {
+			return e
+		}
 		return classifyCatalogue(ctx, q, v.podcast, &meta)
 	})
 	if e != nil {
@@ -102,7 +106,7 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
 	}
-	j := catalogueJob{reserved: v.name, meta: meta}
+	j := catalogueJob{reserved: v.name, meta: meta, ep: ep}
 	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
