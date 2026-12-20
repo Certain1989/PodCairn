@@ -318,7 +318,7 @@ func (app *App) archiveOPML(w http.ResponseWriter, r *http.Request) {
 	}
 	spool, e := stageCatalogueOPML(r.Context(), app.Roots.catalogue, app.rss.origin)
 	if e != nil {
-		http.Error(w, "archive list unavailable", 503)
+		app.unavailablePage(w, r, "archive list unavailable")
 		return
 	}
 	defer spool.close()

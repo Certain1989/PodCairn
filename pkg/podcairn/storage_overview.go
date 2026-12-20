@@ -318,7 +318,7 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(e, errManagementChanged) {
 			http.Error(w, "catalogue changed; retry storage overview", 409)
 		} else {
-			http.Error(w, "complete storage overview unavailable; retry", 503)
+			app.unavailablePage(w, r, "complete storage overview unavailable; retry")
 		}
 		return
 	}

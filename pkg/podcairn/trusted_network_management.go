@@ -83,7 +83,7 @@ func (app *App) handleTrustedNetwork(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		p, e := loadTrustedNetworkPolicy(ctx, c)
 		if e != nil {
-			http.Error(w, "network settings unavailable", http.StatusServiceUnavailable)
+			app.unavailablePage(w, r, "network settings unavailable")
 			return
 		}
 		app.render(w, r, "network.html", trustedNetworkPage{csrfToken(r), p.revision(), p, len(p.Rules) < maxTrustedNetworkRules})

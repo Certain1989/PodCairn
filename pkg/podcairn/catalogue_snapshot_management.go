@@ -32,7 +32,7 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		s, e := loadSnapshotSchedule(r.Context(), app.Roots.catalogue)
 		if e != nil {
-			http.Error(w, "backup status unavailable", 503)
+			app.unavailablePage(w, r, "backup status unavailable")
 			return
 		}
 		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil, PolicyPage: policyPage}

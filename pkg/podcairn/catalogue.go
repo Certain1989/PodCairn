@@ -372,8 +372,16 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 		defer cancel()
 		return c.mu.lock(wait)
 	}
-	return c.mu.TryLock()
+	// Archive work holds the catalogue only for short transactions. A
+	// foreground request (a management page or the redirect after a
+	// successful save) waits for the current one to finish rather than
+	// failing at once, within the same bound SQLite uses for busy locks.
+	wait, cancel := context.WithTimeout(ctx, catalogueRequestWait)
+	defer cancel()
+	return c.mu.lock(wait)
 }
+
+const catalogueRequestWait = 5 * time.Second
 
 // Read access checks file identity and connection settings. Close all query
 // cursors before returning; do not nest a second catalogue read.

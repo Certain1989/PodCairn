@@ -175,7 +175,7 @@ func (app *App) handleProblemDetail(w http.ResponseWriter, r *http.Request, q ur
 		case errors.Is(e, errManagementChanged):
 			http.Error(w, "catalogue changed; retry problem detail", 409)
 		default:
-			http.Error(w, "complete problem detail unavailable; retry", 503)
+			app.unavailablePage(w, r, "complete problem detail unavailable; retry")
 		}
 		return
 	}

@@ -323,7 +323,7 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid problem filter", 400)
 		default:
-			http.Error(w, "complete problem overview unavailable; retry", 503)
+			app.unavailablePage(w, r, "complete problem overview unavailable; retry")
 		}
 		return
 	}

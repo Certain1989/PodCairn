@@ -79,7 +79,7 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 			return e
 		})
 		if e != nil {
-			http.Error(w, "notification settings unavailable", 503)
+			app.unavailablePage(w, r, "notification settings unavailable")
 			return
 		}
 		app.render(w, r, "notifications.html", view)

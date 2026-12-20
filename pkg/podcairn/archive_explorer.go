@@ -442,7 +442,7 @@ func (app *App) handleArchiveExplorer(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid explorer filters", 400)
 		default:
-			http.Error(w, "complete explorer results unavailable; retry", 503)
+			app.unavailablePage(w, r, "complete explorer results unavailable; retry")
 		}
 		return
 	}

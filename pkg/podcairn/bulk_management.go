@@ -477,7 +477,7 @@ func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	v, e := readBulkPage(ctx, c, state, label, after)
 	if e != nil {
-		http.Error(w, "Bulk view unavailable; retry", 503)
+		app.unavailablePage(w, r, "Bulk view unavailable; retry")
 		return
 	}
 	v.CSRF = session
