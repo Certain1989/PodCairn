@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Experimental development version.** This documentation describes the unreleased schema-31 baseline (source version 1.1.0), not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this development build.
+> **Beta for testing (2.0.0-beta.1).** This documentation describes the schema-31 2.0.0 beta, a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
 
@@ -59,7 +59,7 @@ Actual browser captures of synthetic fixtures on the schema-29 development basel
 | Version | Start here |
 | --- | --- |
 | Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| Unreleased development source | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Development notes and release status](docs/releases/README.md) |
+| 2.0.0 beta (pre-release) | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
 
 ### Run a fresh headless archive with Docker Compose
 

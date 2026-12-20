@@ -39,7 +39,7 @@ elif tool == 'skopeo':
     elif args[0] == 'inspect':
         target = args[-1]
         if target.startswith('docker://'):
-            assert '--no-creds' in args and target == 'docker://ghcr.io/certain1989/podcairn:1.0.0'
+            assert '--no-creds' in args and target == 'docker://ghcr.io/certain1989/podcairn:' + os.environ['MOCK_VERSION']
             if scenario == 'private': sys.exit(1)
             if scenario == 'remote-index': sys.stdout.buffer.write(b'other index'); sys.exit(0)
         elif target.endswith(':candidate'):
@@ -68,7 +68,7 @@ class Verification(unittest.TestCase):
             root = Path(tmp)
             checkout = root / 'checkout'
             (checkout / 'pkg/podcairn').mkdir(parents=True)
-            (checkout / 'pkg/podcairn/VERSION').write_text('1.0.1\n' if scenario == 'version' else '1.0.0\n')
+            (checkout / 'pkg/podcairn/VERSION').write_text('1.0.1\n' if scenario == 'version' else tag[1:] + '\n' if tag and tag.startswith('v1.0.0-') else '1.0.0\n')
             bindir = root / 'bin'; bindir.mkdir()
             for name in ('git', 'skopeo', 'python3'):
                 exe = bindir / name
@@ -77,7 +77,8 @@ class Verification(unittest.TestCase):
             archive = root / 'input.tar'; archive.write_bytes(b'synthetic archive')
             checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
             if scenario == 'checksum': checksum = '0'*64
-            env = dict(os.environ, PATH=str(bindir)+':'+os.environ['PATH'], MOCK_ROOT=tmp, MOCK_SCENARIO=scenario)
+            env = dict(os.environ, PATH=str(bindir)+':'+os.environ['PATH'], MOCK_ROOT=tmp, MOCK_SCENARIO=scenario,
+                       MOCK_VERSION=tag[1:] if tag and tag.startswith('v') else '1.0.0')
             args = ['bash', str(SCRIPT), mode, str(archive), checksum, INDEX, REV]
             if tag is not None: args.append(tag)
             r = subprocess.run(args, cwd=checkout, env=env, capture_output=True, text=True, timeout=20)
@@ -96,6 +97,7 @@ class Verification(unittest.TestCase):
         self.run_case(mode='verify', tag=None, reason='no registry write')
         self.run_case(reason='no writes performed')
         self.run_case('replace', reason='no writes performed')
+        self.run_case(tag='v1.0.0-beta.1', reason='no writes performed')
 
     def test_removed_write_route(self):
         self.run_case(mode='publish', ok=False, reason='invalid mode')
@@ -107,7 +109,9 @@ class Verification(unittest.TestCase):
                                  ('revision','checkout is not the exact clean source revision'), ('dirty','checkout is not the exact clean source revision'),
                                  ('origin','published verification requires canonical source origin')):
             with self.subTest(scenario=scenario): self.run_case(scenario, ok=False, reason=reason)
-        self.run_case(tag='latest', ok=False, reason='only an explicit stable version tag')
+        self.run_case(tag='latest', ok=False, reason='only an explicit release or pre-release version tag')
+        for tag in ('v1.0.0-beta', 'v1.0.0-preview.1', 'v1.0.0+build.1'):
+            self.run_case(tag=tag, ok=False, reason='only an explicit release or pre-release version tag')
         self.run_case(tag=None, ok=False, reason='an explicit version tag is required')
         self.run_case(mode='verify', ok=False, reason='verify does not take a tag')
 

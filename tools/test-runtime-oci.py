@@ -230,11 +230,13 @@ class RuntimeOCI(unittest.TestCase):
     def test_malformed_context_and_hidden_metadata_refused(self):
         for field,value in (('origin','https://github.com/example/..'),('origin','https://github.com/example/synthetic.git'),
                             ('origin','https://github.com/example/synthetic?key=synthetic'),('version','01.2.3'),
+                            ('version','1.2.3-beta'),('version','1.2.3-preview.1'),('version','1.2.3+build.1'),
                             ('job_id','0'),('tools','not-a-digest')):
             with self.subTest(field=field,value=value), self.assertRaises(ValueError):
                 R['plan']({**self.assembly,field:value},self.producers,self.layers)
         with self.assertRaises(ValueError):
             R['plan']({**self.assembly,'environment':'synthetic'},self.producers,self.layers)
+        R['plan']({**self.assembly,'version':'1.2.3-beta.1'},self.producers,self.layers)
 
     def test_bad_material_or_extra_producer_field_refused(self):
         for change in ('missing','extra','bad-digest','admission'):

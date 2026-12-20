@@ -8,7 +8,7 @@ import (
 )
 
 func TestVersionIdentity(t *testing.T) {
-	if !regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(Version()) || versionFile != Version()+"\n" {
+	if !regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]{0,3})?$`).MatchString(Version()) || versionFile != Version()+"\n" {
 		t.Fatal("invalid release version")
 	}
 	var out bytes.Buffer

@@ -192,6 +192,20 @@ class SourceRelease(unittest.TestCase):
                 s.public_sources(self.tag, self.work, self.open)
             self.release[key] = False
 
+    def test_prerelease_version_requires_github_prerelease(self):
+        tag = 'v1.2.3-beta.1'
+        self.release['tag_name'] = tag
+        for asset in self.release['assets']:
+            asset['browser_download_url'] = asset['browser_download_url'].replace(self.tag, tag)
+        self.tag = tag
+        with self.assertRaisesRegex(ValueError, 'not public'):
+            s.public_sources(tag, self.work, self.open)
+        self.release['prerelease'] = True
+        s.public_sources(tag, self.work, self.open)
+        for bad in ('v1.2.3-beta', 'v1.2.3-preview.1'):
+            with self.subTest(tag=bad), self.assertRaisesRegex(ValueError, 'invalid release tag'):
+                s.public_sources(bad, self.work, self.open)
+
     def test_wrong_public_asset_bytes(self):
         name = 'ffmpeg-amd64-source.tar.gz'
         self.assets[name] = b'X' * len(self.assets[name])

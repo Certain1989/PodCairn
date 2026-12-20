@@ -2,11 +2,12 @@
 
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
-**Development documentation.** This guide describes the unreleased canonical
-schema-31 baseline, not the published v1.0.0 release. For v1.0.0 use the
+**Beta documentation.** This guide describes the 2.0.0 beta (canonical
+schema 31), a pre-release for testing, not the published v1.0.0 release. For
+v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
-The current development version is experimental; earlier archive formats are
-not admitted. Do not initialize over existing data or attempt an implicit
+Earlier archive formats are not admitted, and the format may still change
+during the beta. Do not initialize over existing data or attempt an implicit
 conversion. Preserve both roots and their backups.
 
 [Project overview and attribution](../README.md#development-maintenance-and-licensing).
