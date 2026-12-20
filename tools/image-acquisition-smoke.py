@@ -44,6 +44,12 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, text=True, capture_output=True, **kw).stdout.strip()
 
 
+def logs(cid):
+    # The application logs to stderr; failures must show it.
+    r = subprocess.run(("docker", "logs", cid), text=True, capture_output=True)
+    return (r.stdout + r.stderr)[-6000:]
+
+
 def frame(fid, data):
     return fid.encode() + struct.pack(">I", len(data)) + b"\0\0" + data
 
@@ -59,7 +65,9 @@ def synthetic_tag():
         frame("COMM", b"\x00\x00\x00\x00" + b"\x00" + b"Synthetic comment"),
         frame("PRIV", b"com.example.synthetic.timestamp\x00" + bytes(range(8))),
         frame("TGID", b"\x00" + GUID.encode()),
-        frame("TXXX", b"\x00Ref\x00https://" + HOST.encode() + b"/notes?a=1&b=2"),
+        # A public reference that is not one of the feed's own locators;
+        # links the feed itself published stay private under every rule.
+        frame("TXXX", b"\x00Ref\x00https://reference.example/notes?a=1&b=2"),
         frame("APIC", b"\x00image/\x00\x00image\x00\xc3\xbf\xc3\x98synthetic"),
     ])
     size = len(body)
@@ -220,7 +228,7 @@ def main():
                     break
             time.sleep(1)
         else:
-            raise SystemExit("management unavailable:\n" + run("docker", "logs", cid))
+            raise SystemExit("management unavailable:\n" + logs(cid))
 
         # Ordinary operator steps: allow the private test publisher, preview,
         # confirm.
@@ -238,7 +246,7 @@ def main():
             if os.path.isdir(folder):
                 archived = next((f for f in os.listdir(folder) if f.endswith(".mp3")), None)
             time.sleep(2)
-        assert archived and "smoke-episode-one" in archived, ("not archived publicly", run("docker", "logs", cid))
+        assert archived and "smoke-episode-one" in archived, ("not archived publicly", logs(cid))
         assert open(f"{folder}/{archived}", "rb").read() == served, "archived bytes differ"
         home = c.page("/")
         assert TITLE in home and "protected" not in home.split(TITLE, 1)[1][:600], "title or public archival"

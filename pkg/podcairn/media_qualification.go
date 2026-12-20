@@ -27,10 +27,7 @@ var (
 	errMediaPicture  = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
 	// A linked picture makes players fetch an external resource. It is an
 	// active reference, not publisher material, so the owner rule never admits it.
-	errMediaLinkedPicture = fmt.Errorf("linked picture: %w", errMediaPicture)
-	// A note beyond the qualified size or encoding bound is not opaque
-	// metadata; the owner rule's frame fallback must not admit it.
-	errMediaNoteBound       = fmt.Errorf("publisher note outside the qualified bound: %w", errMediaMetadata)
+	errMediaLinkedPicture   = fmt.Errorf("linked picture: %w", errMediaPicture)
 	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
 	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
