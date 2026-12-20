@@ -10,5 +10,5 @@ supported platforms, compatibility, limitations and verified image identity.
 The release workflow records the exact OCI index digest and corresponding
 source evidence. A successful CI run, a version file or prepared notes do not
 establish release publication or deployment. The published v1.0.0 archive
-format and the current development baseline are incompatible; do not use
-development setup instructions to convert an existing archive.
+format and the 2.0.0 beta baseline are incompatible; do not use the beta
+setup instructions to convert an existing archive.

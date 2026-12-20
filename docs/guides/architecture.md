@@ -2,7 +2,7 @@
 
 [Project overview](../../README.md) · [Development](../../DEVELOPMENT.md) · [Operator guide](../operator-guide.md)
 
-This describes the unreleased development architecture, not the published v1.0.0 implementation or a release qualification. The development storage baseline is incompatible with that release. See the [release index](../releases/README.md) and the development warning in the project overview before operating an archive. These decisions explain the present design and its constraints; they are not a promise that the implementation will never change.
+This describes the 2.0.0 beta architecture, not the published v1.0.0 implementation or a release qualification. The beta storage baseline is incompatible with that release. See the [release index](../releases/README.md) and the beta warning in the project overview before operating an archive. These decisions explain the present design and its constraints; they are not a promise that the implementation will never change.
 
 ## At a glance
 
@@ -104,7 +104,7 @@ See [authentication and network policy](authentication.md), [private RSS](privat
 
 Maintain a canonical development schema and explicit forward transition machinery from a supported baseline, with refusal of incompatible earlier formats rather than automatic conversion or downgrade. Full stopped-writer backups preserve both roots with physical and independently versioned portable logical representations. Optional scheduled catalogue-only snapshots use a separate private backup location and are not copies of media. Restore checks identity, inventory and permissions; changing service UID/GID or permission profile requires explicit remapping. External deployment secrets must be retained separately. Catalogue-only recovery needs independent roots and conservative reconciliation, not blind replacement of a newer catalogue.
 
-Catalogue schema 31 and local settings format 3 are distinct from the full backup bundle (4), portable logical representation (1) and catalogue snapshot format (2). Version the representations independently; an application schema change need not redefine the portable backup encoding. This development baseline registers no predecessor transition; earlier archive formats are refused.
+Catalogue schema 31 and local settings format 3 are distinct from the full backup bundle (4), portable logical representation (1) and catalogue snapshot format (2). Version the representations independently; an application schema change need not redefine the portable backup encoding. This beta baseline registers no predecessor transition; earlier archive formats are refused.
 
 **Consequences.** Recovery can require an administrator, additional disk space and a verified backup. No automatic reset or conversion is implied by a new schema. Snapshot retention concerns owned successful snapshots, not archive retention. A SQLite database and its rollback journal must be preserved as one recovery unit; native recovery of correctly paired files is distinct from manually combining files from different copies or points in time. Archive binding and integrity checks cannot guarantee detection of every mismatched generation. Such recombination is unsupported. Use the documented backup and restore procedures; test recovery, including failure and interruption, rather than assuming a copied database is a complete recovery plan.
 

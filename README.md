@@ -59,7 +59,7 @@ Actual browser captures of synthetic fixtures on the schema-29 development basel
 | Version | Start here |
 | --- | --- |
 | Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| Unreleased development source | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Development notes and release status](docs/releases/README.md) |
+| 2.0.0 beta (pre-release) | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
 
 ### Run a fresh headless archive with Docker Compose
 
