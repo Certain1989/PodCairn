@@ -921,6 +921,8 @@ jobs:
           bash tools/install-media-packages.sh deep
           python3 -B tools/decoder/container-fixtures.py "$RUNNER_TEMP/decoder-fixtures"
           bash tools/decoder/application-image-smoke.sh "$CANDIDATE_IMAGE" "$RUNNER_TEMP/decoder-fixtures"
+      - name: Acquire a synthetic publisher feed through the packaged image
+        run: sudo python3 -B tools/image-acquisition-smoke.py "$CANDIDATE_IMAGE" "$RUNNER_TEMP/decoder-fixtures/positive/episode.mp3"
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail
