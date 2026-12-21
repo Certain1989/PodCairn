@@ -453,6 +453,9 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		return "", privacy.refusal
 	}
 	classifyFeedPrivacy(meta, privacy)
+	if titleWithheld(meta) {
+		noteWithheldTitle(id)
+	}
 	base := publicFolderName(meta)
 	if !validPodcastFolder(base) {
 		base = "podcast"

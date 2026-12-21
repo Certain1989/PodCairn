@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"log/slog"
 	"net/url"
 	"strings"
 	"unicode"
@@ -420,6 +421,17 @@ func publicTextContext(ctx context.Context, meta *PodcastMeta, text, fallback st
 	return strings.TrimSpace(text)
 }
 func podcastLabel(meta *PodcastMeta) string { return publicText(meta, meta.Title, "Podcast") }
+
+// titleWithheld reports that the publisher named the podcast, but the name is
+// replaced because it cannot be told apart from a private feed value.
+func titleWithheld(meta *PodcastMeta) bool {
+	return strings.TrimSpace(meta.Title) != "" && podcastLabel(meta) != strings.TrimSpace(meta.Title)
+}
+
+func noteWithheldTitle(podcast string) {
+	slog.Warn("podcast title replaced by a general one", "podcast", publicID(podcast), "reason", "the title matches a private address or value of this podcast's feed", "action", "the original title stays archived; please report it if the title is harmless")
+}
+
 func episodeLabel(meta *PodcastMeta, ep *EpisodeEntry) string {
 	return publicText(meta, ep.Title, "Episode")
 }

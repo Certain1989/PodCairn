@@ -163,6 +163,29 @@ func (f *oidcFixture) serve(w http.ResponseWriter, r *http.Request) {
 		case "provider-error":
 			http.Error(w, "synthetic-sensitive-error "+syntheticOIDCSecret, 500)
 			return
+		case "client-refused":
+			w.WriteHeader(401)
+			_, _ = io.WriteString(w, `{"error":"invalid_client","error_description":"synthetic-sensitive-error"}`)
+			return
+		case "code-refused":
+			w.WriteHeader(400)
+			_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"synthetic-sensitive-error"}`)
+			return
+		case "no-id-token":
+			_, _ = io.WriteString(w, `{"access_token":"synthetic-access-token","token_type":"Bearer"}`)
+			return
+		case "unreadable-id-token":
+			_, _ = io.WriteString(w, `{"access_token":"synthetic-access-token","token_type":"Bearer","id_token":"synthetic.encrypted.token.of.five"}`)
+			return
+		case "shared-secret-signature":
+			k, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: []byte(syntheticOIDCSecret)}, nil)
+			if e != nil {
+				http.Error(w, "sign unavailable", 500)
+				return
+			}
+			signer = k
+		case "group-case":
+			claims["groups"] = []string{"Archive-Admins"}
 		case "short-expiry":
 			claims["exp"] = now.Add(20 * time.Second).Unix()
 		}
@@ -432,7 +455,7 @@ func TestOIDCDiscoveryAndCallbackBounds(t *testing.T) {
 	flow, callback := oidcStart(t, h, f)
 	before := f.exchanges.Load()
 	// Multiple malformed callbacks never consume the valid transaction.
-	for _, p := range []string{callback + "&code=duplicate", callback + "&unknown=x", callback + "&state=duplicate", strings.Replace(callback, oidcCallbackPath, "/auth/oidc/%63allback", 1)} {
+	for _, p := range []string{callback + "&code=duplicate", callback + "&unknown=x&unknown=y", callback + "&state=duplicate", strings.Replace(callback, oidcCallbackPath, "/auth/oidc/%63allback", 1)} {
 		if w := request(h, oidcRequest("GET", p, nil, flow)); w.Code != 401 && w.Code != 400 {
 			t.Fatalf("malformed callback accepted: %d", w.Code)
 		}

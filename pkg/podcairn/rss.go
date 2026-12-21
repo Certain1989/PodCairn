@@ -174,7 +174,7 @@ func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podc
 	case rssGrantBusy:
 		rssUnavailable(w, "archive busy")
 	default:
-		cred.deny(w)
+		d.denyGrant(w, cred)
 	}
 	return false
 }
@@ -215,6 +215,16 @@ func (d *rssDelivery) checkGrant(ctx context.Context, podcast string, cred rssCr
 		}
 	}
 }
+
+// denyGrant reports a well-formed credential that opens nothing. A client's
+// first request without any is ordinary and not logged.
+func (d *rssDelivery) denyGrant(w http.ResponseWriter, cred rssCredential) {
+	if cred.valid() && d.limiter.logDue("credential/"+cred.kind, time.Minute) {
+		slog.Warn("private feed access denied", "reason", "unknown, revoked or replaced credential", "action", "compare the podcast client's login or address with the podcast's Private RSS page")
+	}
+	cred.deny(w)
+}
+
 func rssDenied(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="PodCairn archive", charset="UTF-8"`)
 	http.Error(w, "Unauthorized", 401)
@@ -891,7 +901,7 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 	defer unlock()
 	switch d.checkGrant(ctx, podcast, cred) {
 	case rssGrantDenied:
-		cred.deny(w)
+		d.denyGrant(w, cred)
 		return ""
 	case rssGrantBusy:
 		return "archive busy"
@@ -1000,6 +1010,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 
 	base := cred.base(d.origin, podcast)
 	title := podcastLabel(&meta)
+	if titleWithheld(&meta) && d.limiter.logDue(podcast+"/title", 24*time.Hour) {
+		noteWithheldTitle(podcast)
+	}
 	doc := rssDocument{Version: "2.0", PodcastNS: podcastNamespace, ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Block: "Yes"}}
 	companionContext := archiveProofContext(&meta)
 	roles, rssGeneration, knownRoles, e := d.showArtwork(ctx, podcast, base, &meta, companionContext)

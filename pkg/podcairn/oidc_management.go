@@ -11,6 +11,7 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -54,25 +55,26 @@ type oidcTransport struct {
 
 func (t *oidcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !oidcHTTPS(r.URL.String()) {
-		return nil, errors.New("OIDC endpoint denied")
+		return nil, errors.New("provider endpoint is not plain HTTPS")
 	}
 	select {
 	case t.slots <- struct{}{}:
 		defer func() { <-t.slots }()
 	default:
-		return nil, errors.New("OIDC transport busy")
+		return nil, errors.New("too many provider requests at once")
 	}
 	resp, err := t.base.RoundTrip(r)
 	if err != nil {
-		return nil, errors.New("OIDC transport unavailable")
+		// The original error can contain addresses; keep only its category.
+		return nil, errors.New(oidcTransportReason(err))
 	}
 	defer resp.Body.Close()
 	if resp.ContentLength > oidcResponseLimit {
-		return nil, errors.New("OIDC response too large")
+		return nil, errors.New("provider response too large or truncated")
 	}
 	raw, err := readBounded(resp.Body, oidcResponseLimit)
 	if err != nil {
-		return nil, errors.New("OIDC response unavailable")
+		return nil, errors.New("provider response too large or truncated")
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	return resp, nil
@@ -436,7 +438,7 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 		defer cancel()
 		ctx = oidc.ClientContext(ctx, o.client)
 		if p == oidcLoginPath {
-			o.begin(w, r.WithContext(ctx))
+			o.begin(w, r.WithContext(ctx), g)
 		} else {
 			o.callback(w, r.WithContext(ctx), g, ip)
 		}
@@ -445,7 +447,7 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 	}
 	return true
 }
-func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
+func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGate) {
 	now := time.Now()
 	previous := oidcPriorFlow(r)
 	o.mu.Lock()
@@ -459,6 +461,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	}
 	provider, err := oidc.NewProvider(r.Context(), o.issuer)
 	if err != nil {
+		g.noteSignIn(oidcDiscoveryRefusal(err))
 		o.show(w, r, 503, "Identity provider unavailable. Archiving and private RSS are unaffected.")
 		return
 	}
@@ -469,12 +472,14 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	}
 	endpoint := provider.Endpoint()
 	if provider.Claims(&meta) != nil || !oidcHTTPS(meta.JWKS) || !oidcHTTPS(endpoint.AuthURL) || !oidcHTTPS(endpoint.TokenURL) || len(meta.Challenges) > 0 && !slices.Contains(meta.Challenges, "S256") {
+		g.noteSignIn(oidcRefusal{oidcStageDiscovery, "the provider's endpoints or PKCE method are not supported", "the provider must publish HTTPS authorization, token and key endpoints and support PKCE with S256"})
 		o.show(w, r, 503, "Identity provider configuration is incompatible.")
 		return
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader
 	if len(meta.AuthMethods) > 0 && !slices.Contains(meta.AuthMethods, "client_secret_basic") {
 		if !slices.Contains(meta.AuthMethods, "client_secret_post") {
+			g.noteSignIn(oidcRefusal{oidcStageDiscovery, "no supported client authentication method", "allow client_secret_basic or client_secret_post for this client at the provider"})
 			o.show(w, r, 503, "Identity provider configuration is incompatible.")
 			return
 		}
@@ -509,30 +514,38 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusSeeOther)
 }
 func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) {
-	// Validate the entire query before any exchange; no query values are echoed.
-	deny := func() { o.show(w, r, 401, "Sign-in refused or expired. Start a new sign-in.") }
+	// Validate the entire query before any exchange; no query values are
+	// echoed or logged.
+	deny := func(why oidcRefusal) {
+		g.noteSignIn(why)
+		o.show(w, r, 401, "Sign-in refused or expired. Start a new sign-in.")
+	}
+	malformed := oidcRefusal{oidcStageCallback, "unexpected callback parameters", "check that only the provider and the reverse proxy change this address, and that OIDC_ISSUER matches the provider"}
 	if len(r.URL.RawQuery) > 8192 {
-		deny()
+		deny(malformed)
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		deny()
+		deny(malformed)
 		return
 	}
-	for k, v := range q {
-		if len(v) != 1 || !slices.Contains([]string{"state", "code", "iss", "session_state", "error", "error_description", "error_uri"}, k) {
-			deny()
+	// A repeated parameter is refused; one that is not known here is ignored,
+	// as the protocol requires (RFC 6749, section 4.1.2).
+	for _, v := range q {
+		if len(v) != 1 {
+			deny(malformed)
 			return
 		}
 	}
 	if !oidcHandle(q.Get("state")) || q.Has("iss") && q.Get("iss") != o.issuer {
-		deny()
+		deny(malformed)
 		return
 	}
+	unknown := oidcRefusal{oidcStageCallback, "no matching sign-in was started in this browser, or it expired or was already used", "start again at PUBLIC_ORIGIN within five minutes, with cookies allowed; a restart also ends open sign-ins"}
 	c := r.CookiesNamed(oidcTransactionCookie)
 	if len(c) != 1 || !oidcHandle(c[0].Value) {
-		deny()
+		deny(unknown)
 		return
 	}
 	key := sha256.Sum256([]byte(c[0].Value))
@@ -546,37 +559,42 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	}
 	o.mu.Unlock()
 	if !ok {
-		deny()
+		deny(unknown)
 		return
 	}
 	expireOIDCCookie(w, oidcTransactionCookie, http.SameSiteLaxMode)
 	if q.Has("error") || q.Has("error_description") || q.Has("error_uri") || !oidcText(q.Get("code"), 4096) {
-		deny()
+		deny(oidcProviderRefusal(q.Get("error")))
 		return
 	}
 	token, err := f.oauth.Exchange(r.Context(), q.Get("code"), oauth2.VerifierOption(f.verifier))
 	if err != nil {
-		deny()
+		deny(oidcExchangeRefusal(err))
 		return
 	}
 	raw, ok := token.Extra("id_token").(string)
 	if !ok || len(raw) > 64<<10 {
-		deny()
+		deny(oidcRefusal{oidcStageParsing, "the token response has no usable ID token", "keep openid in OIDC_SCOPES and allow it for this client at the provider"})
 		return
 	}
 	id, err := f.verify.Verify(r.Context(), raw)
-	if err != nil || !o.acceptID(id, f, token.AccessToken) {
-		deny()
+	if err != nil {
+		deny(oidcVerifyRefusal(err))
+		return
+	}
+	if why, ok := o.acceptID(id, f, token.AccessToken); !ok {
+		deny(why)
 		return
 	}
 	now := time.Now()
 	until := minTime(now.Add(sessionTTL), id.Expiry)
 	if !now.Before(until) {
-		deny()
+		deny(oidcRefusal{oidcStageTime, "the ID token has expired", "synchronize the clocks of this host and the provider, and check the provider's token lifetime"})
 		return
 	}
 	cookie, form, err := g.newSession(ip, now)
 	if err != nil {
+		g.noteSignIn(oidcRefusal{oidcStageSession, "no session could be created", "restart the service if this repeats"})
 		o.show(w, r, 503, "Sign-in unavailable.")
 		return
 	}
@@ -590,11 +608,13 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	}
 	if len(o.sessions) >= oidcSessionLimit {
 		o.mu.Unlock()
+		g.noteSignIn(oidcRefusal{oidcStageSession, "too many active sessions", "sign out elsewhere or wait until older sessions end"})
 		o.show(w, r, 429, "Too many active sessions. Try again shortly.")
 		return
 	}
 	o.sessions[sha256.Sum256([]byte(form))] = until
 	o.mu.Unlock()
+	slog.Info("signed in through the identity provider", "session", until.Sub(now).Round(time.Second).String())
 	// Lax is required for the top-level cross-site callback redirect to the
 	// application. All unsafe operations still require the existing Origin
 	// and CSRF checks.
@@ -608,35 +628,61 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	w.Header().Set("Location", destination)
 	w.WriteHeader(http.StatusSeeOther)
 }
-func (o *oidcManagement) acceptID(id *oidc.IDToken, f oidcFlow, accessToken string) bool {
-	if id == nil || id.Issuer != o.issuer || !oidcText(id.Subject, 255) || !oidcEqual(id.Nonce, f.nonce) || id.IssuedAt.IsZero() || id.IssuedAt.After(time.Now().Add(time.Minute)) || id.IssuedAt.Before(time.Now().Add(-oidcTransactionTTL-time.Minute)) || !id.Expiry.After(time.Now()) {
-		return false
+func (o *oidcManagement) acceptID(id *oidc.IDToken, f oidcFlow, accessToken string) (oidcRefusal, bool) {
+	refuse := func(stage, reason, action string) (oidcRefusal, bool) {
+		return oidcRefusal{stage, reason, action}, false
+	}
+	now := time.Now()
+	switch {
+	case id == nil || !oidcText(id.Subject, 255):
+		return refuse(oidcStageParsing, "the ID token has no usable subject", "check the subject mode of this application at the provider")
+	case id.Issuer != o.issuer:
+		return refuse(oidcStageIssuer, "the ID token names a different issuer", "set OIDC_ISSUER to the issuer the provider puts into its tokens, including a trailing slash")
+	case !oidcEqual(id.Nonce, f.nonce):
+		return refuse(oidcStageNonce, "the ID token does not belong to this sign-in", "start a new sign-in; if it repeats, the provider does not return the nonce")
+	case id.IssuedAt.IsZero() || id.IssuedAt.After(now.Add(time.Minute)) || id.IssuedAt.Before(now.Add(-oidcTransactionTTL-time.Minute)):
+		return refuse(oidcStageTime, "the ID token's issue time is missing or too far from this host's clock", "synchronize the clocks of this host and the provider")
+	case !id.Expiry.After(now):
+		return refuse(oidcStageTime, "the ID token has expired", "synchronize the clocks of this host and the provider, and check the provider's token lifetime")
 	}
 	var claims map[string]json.RawMessage
 	if id.Claims(&claims) != nil {
-		return false
+		return refuse(oidcStageParsing, "the ID token's claims are not readable", "check this application's claim mappings at the provider")
 	}
 	// The verifier validates membership of audience; enforce authorized party
 	// as well, including multi-audience tokens. No unsigned UserInfo claims.
 	if raw, ok := claims["azp"]; ok {
 		var party string
 		if json.Unmarshal(raw, &party) != nil || party != o.clientID {
-			return false
+			return refuse(oidcStageAudience, "the ID token was issued to another client", "check OIDC_CLIENT_ID")
 		}
 	} else if len(id.Audience) != 1 {
-		return false
+		return refuse(oidcStageAudience, "the ID token has several audiences and no authorized party", "limit the audience to this client at the provider")
 	}
 	if id.AccessTokenHash != "" && id.VerifyAccessToken(accessToken) != nil {
-		return false
+		return refuse(oidcStageSignature, "the access token does not belong to the ID token", "look at the provider's own log for this sign-in")
 	}
 	if o.subject != "" && !oidcEqual(o.subject, id.Subject) {
-		return false
+		return refuse(oidcStageAuthorize, "the signed-in account is not the allowed subject", "compare OIDC_ALLOWED_SUBJECT with the subject the provider sends for this account")
 	}
 	if o.group != "" {
+		raw, present := claims[o.groupClaim]
+		if !present {
+			return refuse(oidcStageAuthorize, "the ID token has no group claim", "include the group claim named by OIDC_GROUP_CLAIM in the ID token at the provider, and its scope in OIDC_SCOPES")
+		}
 		var groups []string
-		if json.Unmarshal(claims[o.groupClaim], &groups) != nil || !slices.Contains(groups, o.group) {
-			return false
+		if json.Unmarshal(raw, &groups) != nil {
+			return refuse(oidcStageAuthorize, "the group claim is not a list of names", "check the group mapping at the provider")
+		}
+		if !slices.Contains(groups, o.group) {
+			same := func(v string) bool {
+				return strings.EqualFold(strings.Trim(strings.TrimSpace(v), `"'`), strings.Trim(strings.TrimSpace(o.group), `"'`))
+			}
+			if slices.ContainsFunc(groups, same) {
+				return refuse(oidcStageAuthorize, "the required group differs from the account's group only in upper and lower case, spaces or quotes", "write OIDC_REQUIRED_GROUP exactly as the provider does")
+			}
+			return refuse(oidcStageAuthorize, "the signed-in account is not in the required group", "add the account to the group, or correct OIDC_REQUIRED_GROUP")
 		}
 	}
-	return true
+	return oidcRefusal{}, true
 }
