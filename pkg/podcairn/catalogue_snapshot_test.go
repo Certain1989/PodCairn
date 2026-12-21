@@ -264,7 +264,7 @@ func TestCatalogueSnapshotRetention(t *testing.T) {
 }
 
 func TestCatalogueSnapshotPruneFaults(t *testing.T) {
-	for _, point := range []string{"snapshot-prune-renamed", "snapshot-prune-database", "snapshot-prune-manifest"} {
+	for _, point := range []string{"snapshot-prune-renamed", "snapshot-prune-database", "snapshot-prune-settings", "snapshot-prune-manifest"} {
 		t.Run(point, func(t *testing.T) {
 			ctx := t.Context()
 			r, _, _ := syntheticArchive(t)

@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 )
 
@@ -159,7 +160,19 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 // Only the explicit startup option may provision. Existing or uncertain state
 // takes the normal validated open path, never an initialize-on-error fallback.
 // An empty root paired with any nonempty root is always refused.
+//
+// A config root that holds only one catalogue backup folder is an operator's
+// request to move that archive here, with or without the option.
 func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmpty bool) (*archiveRoots, Config, error) {
+	if name, e := movedSnapshot(cfg, requireMount); e != nil {
+		return nil, cfg, e
+	} else if name != "" {
+		if e = restoreCatalogueSnapshot(ctx, cfg, filepath.Join(cfg.ConfigDir, name), requireMount, nil); e != nil {
+			return nil, cfg, &movedArchiveError{e}
+		}
+		slog.Info("catalogue backup restored", "next", "review network rules and RSS credentials, then resume the podcasts", "cleanup", "the backup folder in the config directory can be removed")
+		return openRuntimeArchive(ctx, cfg, requireMount)
+	}
 	if !initIfEmpty {
 		return openRuntimeArchive(ctx, cfg, requireMount)
 	}
@@ -180,6 +193,21 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 		return nil, cfg, errOccupied
 	}
 	return openRuntimeArchive(ctx, cfg, requireMount)
+}
+
+// movedArchiveError marks a refused move, which has its own instructions.
+type movedArchiveError struct{ cause error }
+
+func (e *movedArchiveError) Error() string { return "move to this installation refused" }
+func (e *movedArchiveError) Unwrap() error { return e.cause }
+
+func movedSnapshot(cfg Config, requireMount bool) (string, error) {
+	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return "", e
+	}
+	defer r.Close()
+	return placedSnapshot(r.config)
 }
 
 // Normal open never recreates missing local settings.

@@ -161,9 +161,9 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 		return e
 	}
 	defer d.Close()
-	var files [2]*os.File
-	var stats [2]unix.Stat_t
-	names := [2]string{catalogueName, catalogueSnapshotManifest}
+	var files [3]*os.File
+	var stats [3]unix.Stat_t
+	names := [3]string{catalogueName, settingsName, catalogueSnapshotManifest}
 	for i, name := range names {
 		f, e := openRegularAt(d, name, unix.O_RDONLY, 0)
 		if e != nil {
@@ -199,7 +199,7 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	if e = s.check(); e != nil {
 		return e
 	}
-	if ctx.Err() != nil || !sameDir(m.name()) || !sameFile(0) || !sameFile(1) {
+	if ctx.Err() != nil || !sameDir(m.name()) || !sameFile(0) || !sameFile(1) || !sameFile(2) {
 		return errSnapshotPrune
 	}
 	deleting := "pruning-" + m.SnapshotID
@@ -226,7 +226,10 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 			return e
 		}
 		point := "snapshot-prune-database"
-		if i == 1 {
+		switch i {
+		case 1:
+			point = "snapshot-prune-settings"
+		case 2:
 			point = "snapshot-prune-manifest"
 		}
 		if e = tripAcquisition(fault, point); e != nil {
