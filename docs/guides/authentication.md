@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -23,7 +23,7 @@ RSS URL grants are independent: do not put OIDC authentication in front of
 | `OIDC_CLIENT_ID` | Confidential client ID |
 | `OIDC_CLIENT_SECRET_FILE` | Absolute private secret file outside both archive roots |
 | `OIDC_ALLOWED_SUBJECT` | Optional exact stable `sub` claim |
-| `OIDC_REQUIRED_GROUP` | Optional exact member of the signed group claim array |
+| `OIDC_REQUIRED_GROUP` | Optional exact member of the signed group claim array; upper and lower case and spaces count, and quotes in a Compose list entry become part of the value |
 | `OIDC_GROUP_CLAIM` | Group claim name; default `groups` |
 | `OIDC_SCOPES` | Space-separated scopes; default `openid profile`, `openid` required, no `offline_access` |
 | `OIDC_PROVIDER_NAME` | Login button label; default `OpenID Connect` |
@@ -94,9 +94,33 @@ restrict egress to the intended service. Endpoint URLs with query strings are
 not supported. Suppress request query logging for the callback and redact
 OIDC credentials/cookies in reverse-proxy and provider diagnostics.
 
+### Sign-in problems
+
+The browser only says that a sign-in was refused. The container log has one
+`sign-in failed` line with the `stage`, a `reason` and an `action`, never a
+secret, code, token or claim value:
+
+| Stage | Usual cause |
+|---|---|
+| provider discovery | Provider unreachable, certificate not trusted, or `OIDC_ISSUER` differs from the provider's issuer, often only by the final `/` |
+| callback validation | Sign-in expired, was started in another browser, or the provider returned an error |
+| token exchange | Wrong client ID or secret, or a different redirect URI registered |
+| token parsing | ID token encryption is on, or `openid` is not in the scopes |
+| signature verification | No asymmetric signing key selected for the application |
+| issuer, audience, nonce | The token is for another issuer, client or sign-in |
+| timestamps | The clocks of the two hosts differ by more than a minute |
+| group or subject authorization | The account is not in `OIDC_REQUIRED_GROUP`, the name differs in upper and lower case, or the group claim is not in the ID token |
+| session creation | Too many active sessions |
+
+A provider certificate from a private CA needs a bundle with that CA mounted
+into the container and named by `SSL_CERT_FILE`.
+
 Login transactions expire after five minutes. Local authenticated sessions
 expire no later than 30 minutes or the ID token expiry, whichever is earlier,
-and are bound to the trusted client IP. Restart invalidates all transactions
+and are bound to the trusted client IP. If the provider issues ID tokens that
+are valid for only a few minutes, PodCairn asks for a new sign-in just as
+often; an hour is a sensible token validity for this application. The log shows
+the length of each new session. Restart invalidates all transactions
 and sessions. Signing out revokes the local session; it does not sign out of
 the identity provider. Group or subject permission changes take effect on
 next login (existing sessions can remain valid until expiry); recreate the

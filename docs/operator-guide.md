@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 34), a pre-release for testing, not the published v1.0.0 release. For
+schema 35), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Earlier archive formats are not admitted, and the format may still change
@@ -61,6 +61,12 @@ saved actions and completed jobs refresh the currently selected read-only
 view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
+Counts, episode states, verification and backup results keep themselves
+current while the page is visible: every five seconds while work is running,
+otherwise every minute, for up to 30 minutes after you last used the page. A
+section is never replaced while you are typing, selecting text or using a
+control in it. Each section shows the time it describes and a **Refresh** link,
+which is also how it works without JavaScript.
 Recorded problem counts are not a live filesystem scan or a certificate of
 unobserved files. The Archive page links to authenticated operational status, storage reserve
 settings and catalogue backup status. Use Settings → Backups to edit the
@@ -178,6 +184,29 @@ retains its compact staging and catalogue-recovery indication. None of these
 reads downloads media, contacts an identity provider as part of the status
 operation, starts work or inventories the archive. Authentication itself
 continues to use the configured management trust boundary.
+
+### Reading the log
+
+The container log says what failed, why and, where there is something to do,
+what to do. `LOG_FORMAT=json` writes the same fields as JSON. Lines name a
+podcast by its opaque archive ID, the one in the address of its page. They never contain
+passwords, tokens, private feed addresses, show notes or titles.
+
+| Message | Meaning |
+|---|---|
+| `sign-in failed` | A sign-in through the identity provider was refused; see [sign-in problems](guides/authentication.md#sign-in-problems) |
+| `management access denied` | Wrong password, or a request that did not come through the configured host, proxy or HTTPS |
+| `management action not completed` | A button or form was refused; the reason is the one shown on the page |
+| `private feed not delivered` | A podcast client got a 503; the reason says whether the archive was busy or files were still being checked |
+| `private feed access denied` | A client uses an unknown, revoked or replaced credential |
+| `item left out of the private feed` | Show notes, chapters or a transcript were withheld; the original stays archived |
+| `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
+| `media acquisition incomplete`, `feed refresh incomplete` | A download or poll failed and is retried; `reason` names the category |
+| `verification ended`, `scheduled verification turn incomplete` | The result of a requested check, or a scheduled check that failed and is tried again |
+| `catalogue backup incomplete` | No new backup was written; `meaning` says why |
+
+Repeated refusals from outside are logged at most once a minute per reason, and
+withheld items once a day per podcast.
 
 ## Headless management
 
@@ -444,7 +473,11 @@ partial result.
 
 ## Subscription lifecycle and acquisition
 
-Pause is reversible. Unsubscribe stops acquisition, retains all media and
+Pause is reversible, survives a restart and is accepted at any time. During a
+download the page shows **Pausing after this episode**: the current episode is
+finished and kept, and nothing more is downloaded after it. **Stop now** pauses
+and drops the download in progress with its partial file; Resume fetches that
+episode again. Unsubscribe, like Pause, lets the current episode finish. It stops acquisition, retains all media and
 metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
 explicitly restores it. **Export sensitive OPML** under **Tools & preferences**
 exports private subscription URLs; store the file securely. OPML export contains
@@ -493,7 +526,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 33. This baseline does not
+Fresh archives use the canonical catalogue version 35. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -652,7 +685,9 @@ read returns a themed notice with a link back to the current view.
 <a id="restore-to-a-different-service-identity-or-permission-profile"></a>
 - [Restore to a different service identity or permission profile](guides/backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile)
 <a id="optional-scheduled-catalogue-snapshots"></a>
-- [Optional scheduled catalogue snapshots](guides/backup-and-restore.md#optional-scheduled-catalogue-snapshots)
+- [Catalogue backups](guides/backup-and-restore.md#catalogue-backups)
+<a id="move-to-another-installation"></a>
+- [Move to another installation](guides/backup-and-restore.md#move-to-another-installation)
 <a id="explicit-catalogue-only-recovery"></a>
 - [Explicit catalogue-only recovery](guides/backup-and-restore.md#explicit-catalogue-only-recovery)
 <a id="integrity-verification"></a>

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Optional private archive RSS](#optional-private-archive-rss)
 
@@ -19,8 +19,11 @@ be used for the same archive, with separate grants per client.
 
 ### Choose a credential type
 
-For Basic Auth, use the displayed HTTPS feed address and supply the generated
-username and password separately. For a client that cannot send Basic Auth
+For Basic Auth, use the displayed HTTPS feed address and supply the username
+and password separately. The username is short and yours to choose: up to 32
+letters, digits, dots, hyphens or underscores, unique within the archive and
+not a secret; upper and lower case do not matter. The long password is always
+generated. For a client that cannot send Basic Auth
 on every request, choose Private RSS access URL and paste the complete HTTPS
 URL into the client. No username/password prompt, cookie or custom header is
 needed. The opaque capability is part of the archive path
@@ -40,10 +43,10 @@ Store the password or private URL securely: the secret is shown once, stored
 only as a verifier, and excluded from ordinary exports. Copy the displayed
 value using the copy control or select it manually. Optionally name each
 credential for its client (up to 40 characters; no passwords or URLs). The
-credential ID distinguishes duplicate names. Up to eight independently
+username or, for a private URL, the credential ID distinguishes duplicate names. Up to eight independently
 managed grants per archive are supported; there is no aggregate archive-count
-limit imposed by credential issuance. Rotation preserves the type and client
-name but issues a new identifier and secret. Update the client's subscription
+limit imposed by credential issuance. Rotation preserves the type, client
+name and username but issues a new secret, and a new identifier for a private URL. Update the client's subscription
 and refresh its feed to obtain new resource addresses. Previously cached
 private URL resource addresses cease to authorize new requests after rotation.
 GUIDs, archive identities and retained files are unchanged. Revoke a grant
@@ -54,7 +57,12 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 34 retains verifier-only grants and private labels in both
+Publishing, creating, rotating, revoking and disabling work while the archive
+is downloading or being verified. While a download is opening its request to
+the publisher the change waits up to five seconds; if that is not enough, the
+page says so and nothing was changed.
+
+Canonical schema 35 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may
@@ -120,26 +128,35 @@ Relevant changes or loss of observation invalidate affected evidence even when
 timestamps match. If observation cannot be established, file admission fails
 closed rather than falling back to stat metadata alone. This avoids rehashing
 or reinspecting unchanged files while their evidence remains valid.
-Ordinary cold feed assembly has an eight-second budget. A feed with more
-than 512 eligible episodes, 8,192 retained transcript rows or 4,096 private
-locator records, or a large physical directory, can use one of two separate
-large-assembly slots by default, following ordinary authorization and admission. An authorized
-short assembly that exhausts its budget or requires an incomplete proof can
-also request this slot on a later retry, even below the count thresholds.
-Counts and hints are advisory: if the long slot is occupied, the request may
-still complete under its original ordinary budget. The long slot uses
-client/service cancellation rather than a fixed whole-feed deadline;
-per-object limits remain. A bounded in-memory hint is not authorization. It holds the podcast lock during assembly;
-authenticated management mutations for that podcast can request cancellation.
-Other work for that podcast may temporarily be busy. Large staged transfers
-share the existing stream slots and release the podcast lock before sending
-bytes; grant eligibility is checked again at admission. An incomplete feed
-returns 503 rather than partial history. Successfully verified entries and by default up to 16
+Every audio file is checked against its recorded digest before a feed names it.
+A completed check is stamped in the catalogue, so later feeds, also after a
+restart, do not read an unchanged file again. Newly archived files are
+stamped when they are published. The first feed after files were restored or
+touched reads them once: allow roughly the time of copying them.
+
+Podcast clients do not retry a failed subscription, so a feed request is
+answered when the feed is complete rather than refused early. An ordinary
+assembly has eight seconds. A longer one continues in the same request, in one
+of two separate large-assembly slots by default. That slot uses client/service
+cancellation rather than a fixed whole-feed deadline; per-object limits
+remain. A request waits at most two minutes for a slot or for another holder of
+the podcast. Downloads and verification lend the podcast to feed requests and
+continue afterwards. A client may give up earlier than PodCairn does; finished
+checks are kept, so its next attempt is faster. If the feed still cannot be
+completed, the response is 503 with `Retry-After: 10` and the log names the
+reason ("archive busy", or which check was incomplete). Partial history is
+never delivered. A bounded in-memory hint that a feed is long is not
+authorization. Large staged transfers
+share the existing stream slots and release the podcast before sending
+bytes; grant eligibility is checked again at admission. By default up to 16
 incomplete hash prefixes remain in memory for subsequent requests, so even
-a single slow file can make progress across deadlines while its checked identity,
-stat metadata and change-observation evidence remain valid. Concurrent requests
-for the same incomplete file may receive 503; cache eviction, loss of observation
-or a restart requires fresh verification.
+a single slow file can make progress while its checked identity,
+stat metadata and change-observation evidence remain valid.
+
+The log also says when show notes, chapters or transcripts were left out of a
+feed because they repeat a private address or value of the publisher's feed,
+and when a client uses an unknown or revoked credential. It names the podcast,
+never the withheld text or the credential.
 Interleaved cold feeds share these bounded caches and may delay progress;
 client retry behavior is not guaranteed. Repeated failures on large feeds
 can indicate insufficient free disk, unavailable anonymous-file staging,

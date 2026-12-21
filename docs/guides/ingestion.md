@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -157,8 +157,8 @@ invalid or out-of-range values refuse startup. The effective reserve is the
 larger value on each actual device; a zero percentage cannot remove the
 absolute floor. These settings apply to service and stopped-writer commands,
 are saved explicitly via Settings or stopped `configure`, and runtime overrides
-are never persisted. Full restore normally uses destination defaults; catalogue-only
-restore retains the independently held local preferences. Existing
+are never persisted. Full restore normally uses destination defaults; a catalogue-only
+restore keeps the local preferences it finds, or takes those of the backup when the config directory is empty. Existing
 transaction, staging and recovery headroom reservations remain additional.
 Unknown capacity or insufficient headroom defers admission; existing work
 can retry when capacity returns. PodCairn never deletes or evicts archive
@@ -168,9 +168,11 @@ Native feed and media passes walk the subscription registry in bounded keyset
 pages; each class has one pass, and companion discovery yields between pages.
 One bounded acquisition worker processes a podcast turn while the coordinator
 can poll or execute queued work for other archives. Same-archive work waits
-for the worker; publication retains exclusive per-archive locking. A conflicting
-pause or settings request returns busy without changing durable settings; retry
-after the current operation finishes. Shutdown cancels and joins the worker
+for the worker; publication retains exclusive per-archive locking. Pause,
+Unsubscribe, settings changes, feed requests and distribution changes do not
+wait for the download to finish: the worker lends them the podcast. Pause is
+stored at once and takes effect after the current episode; **Stop now** drops
+the current download and its partial file. Shutdown cancels and joins the worker
 before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
@@ -182,8 +184,10 @@ Some feeds declare the same episode in several audio formats. The public
 feed preview lists the formats such items offer and preselects the
 recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
 the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 34) and can be changed in the podcast's
-settings. For each item with a GUID, the first declaration of the chosen
+choice is stored per podcast (schema 35) and can be changed in the podcast's
+settings, which list only the formats the accepted feed declares and keep a
+saved choice visible if the feed drops it. With a single format there is
+nothing to choose. For each item with a GUID, the first declaration of the chosen
 format is archived; items without it, and GUID-less items, keep the first
 declaration. The format is read from the file name suffix, then the declared
 type, because feeds often copy a MIME type from another edition; the
