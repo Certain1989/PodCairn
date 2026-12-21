@@ -55,6 +55,9 @@ CREATE TABLE podcasts (
     -- Operator choice among several standard enclosures of one item; NULL
     -- keeps the publisher's first declaration.
     audio_format TEXT CHECK(audio_format IS NULL OR audio_format IN ('flac','wav','aiff','opus','m4a','ogg','mp3')),
+    -- Formats that items with several enclosures declared in the accepted
+    -- feed, comma-separated; empty when there is nothing to choose.
+    audio_formats_offered TEXT CHECK(length(audio_formats_offered)<=64 AND audio_formats_offered NOT GLOB '*[^a-z0-9,]*'),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),

@@ -211,6 +211,11 @@ func TestAudioFormatSubscriptionChoice(t *testing.T) {
 	if !strings.Contains(page.Body.String(), `id="audio-format"`) {
 		t.Fatal("settings lack the audio format choice")
 	}
+	for value, want := range map[string]bool{"flac": true, "m4a": true, "mp3": true, "opus": false, "wav": false} {
+		if strings.Contains(page.Body.String(), `<option value="`+value+`"`) != want {
+			t.Fatalf("format %s listed: want %t", value, want)
+		}
+	}
 	form := url.Values{"generation": {managementHidden(t, page.Body.String(), "generation")}, "source-generation": {managementHidden(t, page.Body.String(), "source-generation")}}
 	for _, bad := range [][]string{{"wma"}, {"m4a", "m4a"}} {
 		form["audio_format"] = bad
@@ -224,6 +229,9 @@ func TestAudioFormatSubscriptionChoice(t *testing.T) {
 	}
 	if audioFormatOf(t, app.Roots.catalogue, added) != "m4a" {
 		t.Fatal("change not stored")
+	}
+	if page := request(h, sessionGet("/podcasts/"+publicID(added), s)); !strings.Contains(page.Body.String(), `<option value="m4a" selected>`) {
+		t.Fatal("saved choice not shown")
 	}
 	catMust(t, refreshCatalogue(t.Context(), app.Roots, app.Client, added, nil))
 	locs = episodeLocators(t, app.Roots.catalogue, added)
@@ -309,4 +317,14 @@ func TestAudioFormatChangeKeepsArchivedEpisode(t *testing.T) {
 		t.Fatal("archived original changed")
 	}
 	assertUpgradeBytes(t, filepath.Join(media, after.folder, after.name), raw)
+}
+
+func TestAudioFormatChoicesFollowTheFeed(t *testing.T) {
+	if got := (PodcastMeta{}).AudioFormatChoices(); len(got) != 0 {
+		t.Fatalf("choice without alternatives: %+v", got)
+	}
+	got := (PodcastMeta{OfferedAudioFormats: "opus,mp3", AudioFormat: "flac"}).AudioFormatChoices()
+	if len(got) != 3 || got[0].Value != "flac" || !got[0].Selected || !strings.Contains(got[0].Label, "not offered") || got[1].Value != "opus" || got[2].Value != "mp3" {
+		t.Fatalf("saved choice not kept visible: %+v", got)
+	}
 }

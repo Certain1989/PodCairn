@@ -147,7 +147,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats)
 	if e != nil {
 		return m, e
 	}

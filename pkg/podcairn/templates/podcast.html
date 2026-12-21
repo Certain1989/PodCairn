@@ -98,15 +98,16 @@
 </details>
 <details class="settings-disclosure" id="audio-format"{{if .Meta.AudioFormat}} open{{end}}>
   <summary>Audio format ({{.Meta.AudioFormatLabel}})</summary>
-  <p>Some feeds declare the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The choice follows the file name and declared type; the downloaded file is still fully checked. It applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/audio-format"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+  {{with .Meta.AudioFormatChoices}}<p>This feed declares the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The feed's file names and declared types tell the formats apart before a download; the downloaded file itself is always checked and shown with its real format. The choice applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>
+  <form method="POST" action="/podcasts/{{$.Meta.Slug}}/audio-format"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{$.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{$.Meta.SourceGeneration}}">
     <label for="audio-format-choice">Preferred format</label>
     <select id="audio-format-choice" name="audio_format">
-      <option value=""{{if not .Meta.AudioFormat}} selected{{end}}>Publisher's first enclosure</option>
-      {{range .Meta.AudioFormatChoices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+      <option value=""{{if not $.Meta.AudioFormat}} selected{{end}}>Publisher's first enclosure</option>
+      {{range .}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
     </select>
     <button type="submit" data-variant="secondary">Save audio format</button>
   </form>
+  {{else}}<p>This feed offers one audio format per episode, so there is nothing to choose. If it offers several later, the choice appears here.</p>{{end}}
 </details>
 {{end}}
 </section>
