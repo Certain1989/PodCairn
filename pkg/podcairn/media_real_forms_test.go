@@ -206,6 +206,13 @@ func TestMP4TimedTextChaptersWithPictures(t *testing.T) {
 	if _, e := inspect(leaky, retention); e != nil {
 		t.Fatalf("retention with private free box: %v", e)
 	}
+	// Free space follows the same owner rule as other opaque metadata: an
+	// unseen credentialed link or an active scheme is refused as well.
+	for _, v := range []string{"https://other.example/a?token=unseen-value", "javascript:void(0)"} {
+		if _, e := inspect(timedTextM4A(t, timedTextFixture{staleFree: []byte(v)}), owner); !errors.Is(e, errMediaMetadata) {
+			t.Fatalf("free box %q: %v", v, e)
+		}
+	}
 	for name, c := range map[string]timedTextFixture{
 		"unreferenced-pictures": {pictureTrack: true, pictures: 1},
 		"missing-picture-track": {pictureRef: true},
