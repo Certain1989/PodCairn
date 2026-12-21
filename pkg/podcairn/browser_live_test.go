@@ -460,7 +460,7 @@ func TestRealBrowserDirectory(t *testing.T) {
 		a.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 			feedCalls.Add(1)
 			if req.URL.String() == "https://publisher.example/direct" {
-				return syntheticResponse(req, []byte(`<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Direct fixture title</title><itunes:author>Fixture Narrator</itunes:author><itunes:image href="https://publisher.example/cover.jpg"/><item><guid>d1</guid><title>Early</title><pubDate>Thu, 01 Feb 2024 00:00:00 GMT</pubDate><enclosure url="https://publisher.example/d1.mp3" type="audio/mpeg"/></item><item><guid>d2</guid><title>Later</title><pubDate>Fri, 01 Mar 2024 00:00:00 GMT</pubDate><enclosure url="https://publisher.example/d2.mp3" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
+				return syntheticResponse(req, []byte(`<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Direct fixture title</title><itunes:author>Fixture Narrator</itunes:author><itunes:image href="https://publisher.example/cover.jpg"/><item><guid>d1</guid><title>Early</title><pubDate>Thu, 01 Feb 2024 00:00:00 GMT</pubDate><enclosure url="https://publisher.example/d1.mp3" type="audio/mpeg"/></item><item><guid>d2</guid><title>Later</title><pubDate>Fri, 01 Mar 2024 00:00:00 GMT</pubDate><enclosure url="https://publisher.example/d2.mp3" type="audio/mpeg"/><enclosure url="https://publisher.example/d2.flac" type="audio/flac"/></item></channel></rss>`), "application/rss+xml"), nil
 			}
 			if req.URL.String() != "https://publisher.example/rss" {
 				t.Error("unexpected preview request")
@@ -480,7 +480,7 @@ func TestRealBrowserDirectory(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if directoryCalls.Load() != 1 || feedCalls.Load() != 2 || len(app.scheduler.queue) != 2 || app.scheduler.queue[0].locator != "https://publisher.example/rss" || app.scheduler.queue[1].locator != "https://publisher.example/direct" {
+	if directoryCalls.Load() != 1 || feedCalls.Load() != 2 || len(app.scheduler.queue) != 2 || app.scheduler.queue[0].locator != "https://publisher.example/rss" || app.scheduler.queue[1].locator != "https://publisher.example/direct" || app.scheduler.queue[0].audioFormat != "" || app.scheduler.queue[1].audioFormat != "flac" {
 		t.Fatal("wrong browser directory/preview/confirmation work")
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)

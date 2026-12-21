@@ -33,6 +33,7 @@ type PodcastMeta struct {
 	Retired                   bool   `json:"-"`
 	Deleting                  bool   `json:"-"`
 	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
+	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`
 	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`
@@ -81,6 +82,9 @@ type EpisodeEntry struct {
 	EnclosureLength       int64     `json:"enclosure_length,omitzero"`
 	LocatorHistoryUnknown bool      `json:"locator_history_unknown,omitzero"`
 	HeldReason            string    `json:"held_reason,omitzero"`
+	// Distinct standard enclosures the same GUID item declares; see
+	// corroborateCatalogue. Not part of any persisted record.
+	editions []string
 }
 
 // EpisodeIndex is the list of all known episodes for a podcast.

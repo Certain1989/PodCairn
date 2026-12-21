@@ -27,6 +27,9 @@ type feedPreviewView struct {
 	// Existing subscriptions whose accepted feed declares the same
 	// podcast:guid. A hint only; it never blocks the subscription.
 	SameShow []feedPreviewMatch
+	// Audio formats offered by items with several enclosures, with the
+	// recommended one preselected.
+	AudioFormats []audioFormatOffer
 }
 type feedPreviewMatch struct {
 	Folder, Link string
@@ -178,6 +181,11 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
+	data.Preview.AudioFormats = offeredAudioFormats(feed)
+	for i := range data.Preview.AudioFormats {
+		f := &data.Preview.AudioFormats[i]
+		f.Selected = opts.audioFormat == "" && f.Recommended || f.Value == opts.audioFormat
+	}
 	data.Preview.Token, data.Preview.Source = token, source
 	if data.Preview.SameShow, e = app.sameShowSubscriptions(ctx, feed.Channel.show.guid()); e != nil {
 		app.unavailablePage(w, r, "archive unavailable")

@@ -28,6 +28,14 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 }
 
 func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast string, client HTTPClient, locator string, sent FeedValidators) (*RSSFeed, string, FeedValidators, error) {
+	// The enclosure choice is part of how the snapshot is interpreted; never
+	// fall back to another edition because the setting could not be read.
+	var format string
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT coalesce(audio_format,'') FROM podcasts WHERE podcast_id=?`, podcast).Scan(&format)
+	}); e != nil {
+		return nil, "", FeedValidators{}, e
+	}
 	var protectionErr error
 	feed, effective, validators, err := fetchScopedCatalogueSnapshotObserved(client, locator, sent, func(refs *feedReferenceEvidence) error {
 		protectionErr = retainObservedFeedRedirects(ctx, c, podcast, refs)
@@ -36,6 +44,12 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 	if protectionErr != nil {
 		feed.releaseCapacity()
 		return nil, "", FeedValidators{}, protectionErr
+	}
+	if err == nil {
+		if e := applyAudioFormat(feed, format); e != nil {
+			feed.releaseCapacity()
+			return nil, "", FeedValidators{}, e
+		}
 	}
 	return feed, effective, validators, err
 }
@@ -116,7 +130,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held, &m.PlainHTTP)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held, &m.PlainHTTP, &m.AudioFormat)
 	if e != nil {
 		return m, e
 	}
@@ -345,8 +359,9 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 
 // subscriptionOptions are the operator's per-subscription choices at Add.
 type subscriptionOptions struct {
-	strict    bool // Conservative metadata redaction
-	plainHTTP bool // cleartext retry of declared http:// locators
+	strict      bool   // Conservative metadata redaction
+	plainHTTP   bool   // cleartext retry of declared http:// locators
+	audioFormat string // preferred format among several enclosures; "" keeps the first
 }
 
 // subscriptionForm reads the optional Add choices. Each is either absent or
@@ -362,6 +377,13 @@ func subscriptionForm(r *http.Request) (subscriptionOptions, int, bool) {
 			*dst = true
 			fields++
 		}
+	}
+	if v, supplied := r.PostForm["audio_format"]; supplied {
+		if len(v) != 1 || v[0] != "" && !validAudioFormat(v[0]) {
+			return subscriptionOptions{}, 0, false
+		}
+		o.audioFormat = v[0]
+		fields++
 	}
 	return o, fields, true
 }
@@ -380,6 +402,9 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
+	if e == nil {
+		e = applyAudioFormat(feed, opts.audioFormat)
+	}
 	if e != nil {
 		return "", e
 	}
@@ -457,7 +482,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		if occupied {
 			return errOccupied
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata,plain_http) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata, opts.plainHTTP); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata,plain_http,audio_format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata, opts.plainHTTP, dbText(opts.audioFormat)); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
@@ -558,8 +583,8 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 				}
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
-			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, cutoff,
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,audio_format=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
+			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, dbText(m.AudioFormat), cutoff,
 			id, old.Generation))
 	})
 	return e == nil, e

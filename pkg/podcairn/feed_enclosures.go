@@ -81,17 +81,28 @@ func equivalentStandardEnclosures(ds []RSSEnclosure) (RSSEnclosure, bool, error)
 // consensus, and every raw declaration is retained privately. An unusable
 // first declaration is not replaced by a later one.
 func primaryStandardEnclosure(ds []RSSEnclosure) (RSSEnclosure, bool, error) {
+	return primaryStandardEnclosureFor(ds, "")
+}
+
+// primaryStandardEnclosureFor selects the operator's preferred format among
+// several distinct standard enclosures, or the publisher's first declaration
+// when the preference is empty or not offered. See applyAudioFormat.
+func primaryStandardEnclosureFor(ds []RSSEnclosure, format string) (RSSEnclosure, bool, error) {
 	if len(ds) < 2 || len(ds) > maxStandardEnclosureDeclarations {
 		return RSSEnclosure{}, false, errXMLBounds
 	}
+	if format != "" && !validAudioFormat(format) {
+		return RSSEnclosure{}, false, errXMLBounds
+	}
+	chosen := ds[preferredStandardEnclosure(ds, format)]
 	same := make([]RSSEnclosure, 0, len(ds))
 	for _, d := range ds {
-		if d.URL == ds[0].URL {
+		if d.URL == chosen.URL {
 			same = append(same, d)
 		}
 	}
 	if len(same) == 1 {
-		if !validNewLocator(ds[0].URL) {
+		if !validNewLocator(chosen.URL) {
 			return RSSEnclosure{}, false, errAmbiguousEnclosure
 		}
 		for _, d := range ds {
@@ -99,8 +110,8 @@ func primaryStandardEnclosure(ds []RSSEnclosure) (RSSEnclosure, bool, error) {
 				return RSSEnclosure{}, false, errXMLBounds
 			}
 		}
-		_, ok := advisoryEnclosureLength(ds[0].Length)
-		return ds[0], ok, nil
+		_, ok := advisoryEnclosureLength(chosen.Length)
+		return chosen, ok, nil
 	}
 	enc, ok, e := equivalentStandardEnclosures(same)
 	if e != nil {
@@ -122,6 +133,9 @@ func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
 		}
 		raw = item.FallbackEnclosuresJSON
 	}
+	if item.AudioFormat != "" && (raw == "" || item.GUID == "") {
+		return 0, false, errAmbiguousEnclosure
+	}
 	if raw == "" {
 		n, ok := advisoryEnclosureLength(item.Enclosure.Length)
 		return n, ok, nil
@@ -130,11 +144,17 @@ func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
 	if len(raw) > maxPrivateObservation || json.Unmarshal([]byte(raw), &ds) != nil {
 		return 0, false, errXMLBounds
 	}
-	choose := primaryStandardEnclosure
+	var enc RSSEnclosure
+	var ok bool
+	var e error
 	if item.FallbackEnclosuresJSON != "" {
-		choose = equivalentStandardEnclosures
+		if item.AudioFormat != "" {
+			return 0, false, errAmbiguousEnclosure
+		}
+		enc, ok, e = equivalentStandardEnclosures(ds)
+	} else {
+		enc, ok, e = primaryStandardEnclosureFor(ds, item.AudioFormat)
 	}
-	enc, ok, e := choose(ds)
 	if e != nil {
 		return 0, false, e
 	}

@@ -94,6 +94,18 @@
     {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted HTTP fallback</button>{{end}}
   </form>
 </details>
+<details class="settings-disclosure" id="audio-format"{{if .Meta.AudioFormat}} open{{end}}>
+  <summary>Audio format ({{.Meta.AudioFormatLabel}})</summary>
+  <p>Some feeds declare the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The choice follows the file name and declared type; the downloaded file is still fully checked. It applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/audio-format"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+    <label for="audio-format-choice">Preferred format</label>
+    <select id="audio-format-choice" name="audio_format">
+      <option value=""{{if not .Meta.AudioFormat}} selected{{end}}>Publisher's first enclosure</option>
+      {{range .Meta.AudioFormatChoices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+    <button type="submit" data-variant="secondary">Save audio format</button>
+  </form>
+</details>
 {{end}}
 </section>
 <section data-view-region="filters">

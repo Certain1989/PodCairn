@@ -31,7 +31,13 @@
   {{if .Strict}}<p>Conservative metadata redaction is selected; descriptive text is not shown.</p>{{end}}
   {{if .SameShow}}<p role="status">This feed declares the same show identifier as {{range $i, $m := .SameShow}}{{if $i}}, {{end}}<a href="{{$m.Link}}">{{$m.Folder}}</a>{{end}}. It may be the same podcast under another address; you can still subscribe.</p>{{end}}
   {{if .Recent}}<h4>Most recent items</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{formatDate .Date}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
-  <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
+  <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes">
+    {{if .AudioFormats}}<fieldset class="audio-format-choice"><legend>Audio format to archive</legend>
+      <p class="form-hint">Items in this feed offer the same episode in several formats. PodCairn archives one per episode; the recommended format is the best quality offered (lossless first, otherwise the format with the largest files). Items without it keep the publisher's first enclosure.</p>
+      {{range .AudioFormats}}<label><input type="radio" name="audio_format" value="{{.Value}}"{{if .Selected}} checked{{end}}> {{.Label}}{{if .Recommended}} — recommended{{end}} <span class="form-hint">({{.Items}} {{if eq .Items 1}}item{{else}}items{{end}})</span></label>{{end}}
+      <label><input type="radio" name="audio_format" value=""> Publisher's first enclosure</label>
+    </fieldset>{{end}}
+    <button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
 </section>
 {{end}}
 

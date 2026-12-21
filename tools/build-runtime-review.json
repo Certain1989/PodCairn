@@ -60,6 +60,7 @@
       "rationale": "Registry server, proxy cache and webhook advisories need an operated registry; the build runs none and transfers images only as verified local archives.",
       "advisories": {
         "GHSA-25cg-9hf8-v4m6": "d45f8c0564ee76a718121dc1abbbc3c7e765ec876c36c4468128776522c78e95",
+        "GHSA-2g43-c3h8-wmj4": "4e111a78a914fa0a96772846f46316caa6f22b616f0582435c705a52c2a0601a",
         "GHSA-3p65-76g6-3w7r": "05a269049533ab276f64e129d84d9907cd939e2bae02cc7bed90a49920b1f340",
         "GHSA-49jg-287h-h94f": "5c338a2bd0b6598230392103493c2346bd119b739ed3a502ec765de3fd650838",
         "GHSA-4w35-5628-h8rf": "92bb2133fe4eb0696dd7e606aa7000a21a28e63d71c6ed55047d0480705a87ab",

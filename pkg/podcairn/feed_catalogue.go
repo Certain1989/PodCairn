@@ -348,6 +348,13 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 		return false
 	}
 	independent := !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title
+	// The same GUID item declares the accepted locator and the selected one
+	// as editions of one episode (an operator format choice). That is not a
+	// relocation; the editions naturally differ in advisory size.
+	edition := !m.confirmed && ep.IdentityKind == "guid" && m.kind != "guidless" && m.currentLocator != "" && slices.Contains(ep.editions, m.currentLocator) && slices.Contains(ep.editions, ep.EnclosureURL) && m.source.Valid && m.source.Int64 == source
+	if edition {
+		return true
+	}
 	if m.confirmed {
 		// An explicit mapping identifies the recording, not its current bytes.
 		// Require independent current evidence rather than treating an old
@@ -735,7 +742,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				}
 				// All known locators are retained in private_locators before
 				// committing the snapshot. Privacy holds remain sticky.
-				if _, e = writes.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
+				if _, e = writes.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,advisory_length=CASE WHEN current_locator IS ? THEN coalesce(advisory_length,?) ELSE ? END,current_locator=?,locator_source_generation=? WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, dbPositive(ep.EnclosureLength), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, m.id); e != nil {
 					return e
 				}
 				continue
