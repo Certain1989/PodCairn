@@ -52,6 +52,10 @@ type mp4Track struct {
 	mapping          []mp4Map
 	timings          []mp4Time
 	ref              uint32
+	pictureRef       uint32
+	pictureW         int
+	pictureH         int
+	displaySize      bool
 	roll             bool
 	groupCount       uint64
 	codec            string
@@ -179,6 +183,12 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					}
 					switch string(data[i : i+4]) {
 					case "M4A ", "M4B ", "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "qt  ", "3gp4", "3gp5", "3gp6", "3gp7", "3gp8", "3gp9", "3g2a", "3g2b", "3g2c":
+					case "\x00\x00\x00\x00":
+						// Some muxers pad the compatible-brand list with zero
+						// entries; they declare nothing.
+						if i == 0 {
+							return "", errMediaHeld
+						}
 					default:
 						// The brand is a compatibility declaration, not proof
 						// of audio. A well-formed unfamiliar code need not
@@ -215,8 +225,12 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					return "", e
 				}
 			case "free", "skip", "wide":
-				if !mp4Zero(data) {
-					return "", errMediaHeld
+				// Muxers leave stale copies of earlier boxes in free space.
+				// The bytes are never interpreted; they stay with a private
+				// original and are delivered only under the owner rule when
+				// they carry no private value of this subscription.
+				if !mp4Zero(data) && !p.meta.meta.retentionOnly && (!p.meta.ownerRule() || p.meta.knownPrivate(data)) {
+					return "", errMediaMetadata
 				}
 			default:
 				return "", errMediaHeld
@@ -275,7 +289,7 @@ func (p *mp4Inspector) movie(b []byte) error {
 				return e
 			}
 		case "trak":
-			if len(p.tracks) >= 2 {
+			if len(p.tracks) >= 3 {
 				return errMediaHeld
 			}
 			t, e := p.track(a.data)
@@ -341,19 +355,28 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 			} else {
 				return t, errMediaHeld
 			}
-			if d[1] != 0 || d[2] != 0 || d[3]&^byte(15) != 0 || t.id == 0 || !mp4Zero(d[len(d)-8:]) {
+			if d[1] != 0 || d[2] != 0 || d[3]&^byte(15) != 0 || t.id == 0 {
 				return t, errMediaHeld
 			}
+			t.displaySize = !mp4Zero(d[len(d)-8:])
 		case "edts":
 			if e := p.edits(a.data, &t); e != nil {
 				return t, e
 			}
 		case "tref":
+			// One chapter text track, optionally followed by one chapter
+			// picture track (MPEG-4 timed text chapters with artwork).
 			refs, e := p.boxes(a.data)
-			if e != nil || len(refs) != 1 || refs[0].kind != "chap" || len(refs[0].data) != 4 {
+			if e != nil || len(refs) != 1 || refs[0].kind != "chap" || len(refs[0].data) != 4 && len(refs[0].data) != 8 {
 				return t, errMediaHeld
 			}
 			t.ref = mp4U32(refs[0].data)
+			if len(refs[0].data) == 8 {
+				t.pictureRef = mp4U32(refs[0].data[4:])
+				if t.pictureRef == 0 || t.pictureRef == t.ref {
+					return t, errMediaHeld
+				}
+			}
 			if t.ref == 0 {
 				return t, errMediaHeld
 			}
@@ -365,7 +388,7 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 			return t, errMediaHeld
 		}
 	}
-	if !seen["tkhd"] || !seen["mdia"] {
+	if !seen["tkhd"] || !seen["mdia"] || t.displaySize && t.kind == "soun" {
 		return t, errMediaHeld
 	}
 	return t, nil
@@ -420,7 +443,7 @@ func (p *mp4Inspector) handler(b []byte, metadata bool) (string, error) {
 		if (kind != "mdir" || string(b[12:16]) != "appl" || !mp4Zero(b[16:24])) && (kind != "mdta" || !mp4Zero(b[12:24])) {
 			return "", errMediaHeld
 		}
-	} else if !mp4Zero(b[12:24]) || kind != "soun" && kind != "text" {
+	} else if !mp4Zero(b[12:24]) || kind != "soun" && kind != "text" && kind != "vide" {
 		return "", errMediaHeld
 	}
 	name := string(bytes.TrimRight(b[24:], "\x00"))
@@ -479,6 +502,15 @@ func (p *mp4Inspector) mediaInfo(b []byte, t *mp4Track) error {
 			if t.kind != "soun" || len(a.data) != 8 || !mp4Full(a.data, 0) || !mp4Zero(a.data[6:]) {
 				return errMediaHeld
 			}
+		case "nmhd":
+			// MPEG-4 timed text uses the null media header.
+			if t.kind != "text" || len(a.data) != 4 || !mp4Zero(a.data) {
+				return errMediaHeld
+			}
+		case "vmhd":
+			if t.kind != "vide" || len(a.data) != 12 || !bytes.Equal(a.data[:4], []byte{0, 0, 0, 1}) || !mp4Zero(a.data[4:]) {
+				return errMediaHeld
+			}
 		case "gmhd":
 			if t.kind != "text" {
 				return errMediaHeld
@@ -508,7 +540,7 @@ func (p *mp4Inspector) mediaInfo(b []byte, t *mp4Track) error {
 			return errMediaHeld
 		}
 	}
-	if !seen["dinf"] || !seen["stbl"] || t.kind == "soun" && !seen["smhd"] || t.kind == "text" && !seen["gmhd"] {
+	if !seen["dinf"] || !seen["stbl"] || t.kind == "soun" && !seen["smhd"] || t.kind == "text" && seen["gmhd"] == seen["nmhd"] || t.kind == "vide" && !seen["vmhd"] {
 		return errMediaHeld
 	}
 	return nil
@@ -670,6 +702,12 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	d := a.data
 	if len(d) < 8 || !mp4Zero(d[:6]) || binary.BigEndian.Uint16(d[6:]) != 1 {
 		return errMediaHeld
+	}
+	if t.kind == "vide" {
+		return p.pictureSampleEntry(a, t)
+	}
+	if t.kind == "text" && a.kind == "tx3g" {
+		return p.timedTextSampleEntry(a, t)
 	}
 	if t.kind == "text" {
 		if a.kind != "text" || len(d) < 38 {
@@ -1364,25 +1402,28 @@ func (p *mp4Inspector) timeline(t *mp4Track) bool {
 	return total == t.presentation || t.codec == "ac3" && mp4WithinTick(total, t.presentation)
 }
 func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
-	var audio, secondary, chap *mp4Track
+	var audio, secondary, chap, pictures *mp4Track
 	for i := range p.tracks {
 		t := &p.tracks[i]
-		if t.kind == "soun" {
-			if audio == nil {
-				audio = t
-			} else if secondary == nil && audio.id != t.id {
-				secondary = t
-			} else {
-				return errMediaHeld
-			}
-		} else {
-			if chap != nil {
-				return errMediaHeld
-			}
+		switch {
+		case t.kind == "soun" && audio == nil:
+			audio = t
+		case t.kind == "soun" && secondary == nil && audio.id != t.id:
+			secondary = t
+		case t.kind == "text" && chap == nil:
 			chap = t
+		case t.kind == "vide" && pictures == nil:
+			pictures = t
+		default:
+			return errMediaHeld
 		}
 	}
 	if audio == nil || chap == nil && audio.ref != 0 || chap != nil && (audio.ref != chap.id || chap.ref != 0 || audio.id == chap.id || chap.count > maxID3Chapters) {
+		return errMediaHeld
+	}
+	// Chapter pictures exist only as the audio track's second chapter
+	// reference, beside a chapter text track, with at most one per chapter.
+	if pictures == nil && audio.pictureRef != 0 || pictures != nil && (chap == nil || audio.pictureRef != pictures.id || pictures.ref != 0 || pictures.pictureRef != 0 || pictures.id == audio.id || pictures.count > chap.count) {
 		return errMediaHeld
 	}
 	// The product can exceed 64 bits; an overflowing bound cannot be exceeded.
@@ -1410,6 +1451,9 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 		}
 	}
 	if !p.timeline(audio) || !mp4WithinTick(presentation, p.duration) {
+		return errMediaHeld
+	}
+	if pictures != nil && (!p.timeline(pictures) || pictures.presentation > audio.presentation || len(pictures.edits) > 1 || len(pictures.edits) == 1 && pictures.edits[0].start != 0) {
 		return errMediaHeld
 	}
 	if chap != nil {
@@ -1525,6 +1569,18 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 						timeIndex = 0
 					}
 				}
+				if t.kind == "vide" {
+					if uint64(size) > uint64(maxCoverBytes) {
+						return errMediaPicture
+					}
+					sample := make([]byte, size)
+					if _, e := f.ReadAt(sample, int64(end)); e != nil {
+						return errMediaHeld
+					}
+					if e := p.meta.picture("image/jpeg", sample, t.pictureW, t.pictureH); e != nil {
+						return e
+					}
+				}
 				if t.kind == "text" {
 					if size > 2048 {
 						return errMediaHeld
@@ -1580,13 +1636,95 @@ func mp4Padding(f *os.File, start, end int64) bool {
 	_, e := f.ReadAt(b, start)
 	return e == nil && mp4Zero(b)
 }
+
+// MPEG-4 timed text (3GPP TS 26.245) chapter style: display flags,
+// justification, background colour, default text box and one style record,
+// then at most one font table naming bounded fonts. Text samples are checked
+// like QuickTime chapter text.
+func (p *mp4Inspector) timedTextSampleEntry(a mp4Box, t *mp4Track) error {
+	d := a.data
+	if len(d) < 38 {
+		return errMediaHeld
+	}
+	if len(d) == 38 {
+		t.codec = "text"
+		return nil
+	}
+	v, e := p.boxes(d[38:])
+	if e != nil || len(v) != 1 || v[0].kind != "ftab" || len(v[0].data) < 2 {
+		return errMediaHeld
+	}
+	fonts := v[0].data
+	n := int(binary.BigEndian.Uint16(fonts))
+	fonts = fonts[2:]
+	if n == 0 || n > 16 {
+		return errMediaHeld
+	}
+	for range n {
+		if len(fonts) < 3 || int(fonts[2]) > len(fonts)-3 || !p.technicalName(fonts[3:3+int(fonts[2])]) {
+			return errMediaHeld
+		}
+		fonts = fonts[3+int(fonts[2]):]
+	}
+	if len(fonts) != 0 {
+		return errMediaHeld
+	}
+	t.codec = "text"
+	return nil
+}
+
+// A chapter picture track carries one JPEG per sample. The visual sample
+// entry is fixed-size and declares the picture dimensions; each sample is
+// inspected as embedded artwork. The decoder never maps this track.
+func (p *mp4Inspector) pictureSampleEntry(a mp4Box, t *mp4Track) error {
+	d := a.data
+	// Layout after the generic entry: version, revision, vendor, temporal
+	// and spatial quality, width, height, resolutions, data size, frame
+	// count, compressor name, depth and the -1 colour table marker.
+	if a.kind != "jpeg" || len(d) < 78 || !mp4Zero(d[8:12]) || !mp4Zero(d[36:40]) || binary.BigEndian.Uint16(d[40:]) != 1 || binary.BigEndian.Uint16(d[76:]) != 0xffff {
+		return errMediaHeld
+	}
+	for _, c := range d[12:16] {
+		if c != 0 && (c < 0x20 || c > 0x7e) {
+			return errMediaHeld
+		}
+	}
+	// An optional bit-rate box is the only child.
+	if len(d) > 78 {
+		v, e := p.boxes(d[78:])
+		if e != nil || len(v) != 1 || v[0].kind != "btrt" || len(v[0].data) != 12 {
+			return errMediaHeld
+		}
+	}
+	t.pictureW, t.pictureH = int(binary.BigEndian.Uint16(d[24:])), int(binary.BigEndian.Uint16(d[26:]))
+	name := d[42:74]
+	if t.pictureW == 0 || t.pictureH == 0 || int(name[0]) > 31 || !mp4Zero(name[1+int(name[0]):]) || !p.technicalName(name[1:1+int(name[0])]) {
+		return errMediaHeld
+	}
+	t.codec = "jpeg"
+	return nil
+}
+
+// Font and compressor names are short technical identifiers, not
+// descriptive text: plain ASCII words that carry no private value.
+func (p *mp4Inspector) technicalName(b []byte) bool {
+	if len(b) > 64 {
+		return false
+	}
+	for _, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ' ' || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return p.meta.meta.retentionOnly || !p.meta.knownPrivate(b)
+}
 func (p *mp4Inspector) chapterSample(b []byte) bool {
 	if len(b) < 2 {
 		return false
 	}
 	n := int(binary.BigEndian.Uint16(b))
 	b = b[2:]
-	if n == 0 || n > len(b) || !p.meta.text(string(b[:n])) {
+	if n > len(b) || !p.meta.text(string(b[:n])) {
 		return false
 	}
 	b = b[n:]

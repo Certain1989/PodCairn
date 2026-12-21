@@ -32,6 +32,12 @@ refused, so testers reinstall into empty roots and subscribe again.
 - A publisher's plain `http://` feed, media or artwork address is requested as
   `https://` on the same host, path and query; nothing is sent in cleartext,
   and an address without HTTPS still fails with an outbound-policy problem.
+- Real Opus, FLAC and M4A originals qualify: Vorbis-comment and FLAC picture
+  blocks with zero advisory width, height and depth; MPEG-4 timed-text
+  chapter titles with a JPEG chapter-picture track (common podcast production
+  output, previously held without even private retention); zero entries in
+  the compatible-brand list; stale bytes in MP4 free space (retained
+  privately, delivered only when they hold no private value).
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).

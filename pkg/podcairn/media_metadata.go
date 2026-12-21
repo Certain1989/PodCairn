@@ -185,8 +185,11 @@ func (p *passthroughMetadata) flacPicture(data []byte) error {
 	if !ok {
 		return errMediaPicture
 	}
+	// Width, height and depth are advisory; writers such as common podcast
+	// production tools leave all three zero. Declared dimensions are still
+	// checked against the fully decoded image.
 	depth, ok := read32()
-	if !ok || depth == 0 || depth > 64 {
+	if !ok || depth > 64 {
 		return errMediaPicture
 	}
 	colors, ok := read32()
