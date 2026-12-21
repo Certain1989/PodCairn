@@ -149,8 +149,7 @@ func TestCatalogueSizeColumnsHaveStructuralCeiling(t *testing.T) {
 			continue
 		}
 		columns++
-		bound := regexp.MustCompile(`\b` + regexp.QuoteMeta(column) + `\s*(<=\s*(1099511627776|10485760)\b|BETWEEN\s+\d+\s+AND\s+(1099511627776\b|10485760\b|reserved_bytes\b))`)
-		if !bound.MatchString(ddl) {
+		if !sizeColumnCeiling(ddl, column) {
 			t.Errorf("%s.%s has no structural size ceiling", table, column)
 		}
 	}
@@ -158,4 +157,29 @@ func TestCatalogueSizeColumnsHaveStructuralCeiling(t *testing.T) {
 	if columns < 20 {
 		t.Fatalf("size column inventory too small: %d", columns)
 	}
+	// A bound in a conditional table CHECK leaves other rows uncapped.
+	for _, ddl := range []string{
+		"CREATE TABLE t(\n    kind TEXT,\n    x_size INTEGER,\n    CHECK(kind!='a' OR x_size<=1099511627776)\n)",
+		"CREATE TABLE t(\n    kind TEXT,\n    x_size INTEGER CHECK(kind!='a' OR x_size<=1099511627776)\n)",
+		"CREATE TABLE t(\n    x_size INTEGER CHECK(x_size<=10995116277760)\n)",
+	} {
+		if sizeColumnCeiling(ddl, "x_size") {
+			t.Errorf("conditional or wider bound accepted: %s", ddl)
+		}
+	}
+	if !sizeColumnCeiling("CREATE TABLE t(\n    x_size INTEGER CHECK(x_size IS NULL OR x_size BETWEEN 0 AND 1099511627776)\n)", "x_size") {
+		t.Error("nullable unconditional bound refused")
+	}
+}
+
+// The ceiling must be an unconditional check in the column's own
+// definition, not anywhere in the table text.
+func sizeColumnCeiling(ddl, column string) bool {
+	defs := regexp.MustCompile(`(?m)^\s*`+regexp.QuoteMeta(column)+`\s+INTEGER\b.*$`).FindAllString(ddl, -1)
+	if len(defs) != 1 {
+		return false
+	}
+	def := strings.ReplaceAll(defs[0], column+" IS NULL OR ", "")
+	bound := regexp.MustCompile(`\b` + regexp.QuoteMeta(column) + `\s*(<=\s*(1099511627776|10485760)\b|BETWEEN\s+\d+\s+AND\s+(1099511627776\b|10485760\b|reserved_bytes\b))`)
+	return !strings.Contains(strings.ToUpper(def), " OR ") && bound.MatchString(def)
 }
