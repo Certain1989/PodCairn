@@ -37,7 +37,7 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures on the schema-29 development baseline. Pending and incomplete states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 33). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>

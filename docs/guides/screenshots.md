@@ -2,7 +2,7 @@
 
 [Project overview](../../README.md) · [Operator guide](../operator-guide.md)
 
-These are unmodified browser captures of synthetic fixtures from the schema-29 development application. Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
+These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta development application (schema 33). Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
 
 ## Catalogue and subscription
 
@@ -54,12 +54,24 @@ These are unmodified browser captures of synthetic fixtures from the schema-29 d
 
 <a href="../screenshots/private-rss.png"><img width="390" src="../screenshots/private-rss.png" alt="Dark mobile private RSS distribution status"></a>
 
-## Earlier interface captures
+## Inspection and problems
 
-The following synthetic desktop views depict an earlier development revision. Their navigation and presentation may differ from the current interface. Consult the current operator guide for behavior.
+### Archive explorer
 
-- [Archive explorer](../screenshots/explorer.png)
-- [Episode inspection](../screenshots/episode-inspection.png)
-- [Acquisition filter preview](../screenshots/filter-preview.png)
-- [Problem overview](../screenshots/current-problems.png)
-- [Notification test status](../screenshots/notification-test.png)
+[![Dark archive explorer with a search result and its integrity state](../screenshots/explorer.png)](../screenshots/explorer.png)
+
+### Episode inspection
+
+[![Dark episode inspection with associated material counts](../screenshots/episode-inspection.png)](../screenshots/episode-inspection.png)
+
+### Acquisition filter preview
+
+[![Dark acquisition filter preview with combined filter effect](../screenshots/filter-preview.png)](../screenshots/filter-preview.png)
+
+### Current problems
+
+[![Dark problem overview with per-category counts](../screenshots/current-problems.png)](../screenshots/current-problems.png)
+
+### Notification incident
+
+[![Light notification page with operational acceptance and an active integrity incident](../screenshots/notification-test.png)](../screenshots/notification-test.png)
