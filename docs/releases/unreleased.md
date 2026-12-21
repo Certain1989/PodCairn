@@ -41,6 +41,8 @@ refused, so testers reinstall into empty roots and subscribe again.
 - WMA files from Windows Media encoders qualify: their header extension
   objects (compatibility, language list, metadata attributes, extended stream
   properties, index placeholder) and stream bitrate record were held before.
+- An episode title or tag that contains the episode's own GUID (for example
+  `EP-280-2026-12-11`) no longer keeps the original private.
 - An item with several distinct standard enclosures archives the first, as
   clients play it, instead of refusing the whole feed; the other declarations
   are retained privately.

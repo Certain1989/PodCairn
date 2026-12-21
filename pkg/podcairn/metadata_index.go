@@ -361,13 +361,15 @@ func (b *metadataBuilder) finish(m *PodcastMeta) error {
 // Lookup failures and cancellation are unsafe, never a negative match. The
 // short/long prefix filters and lengths cache are bounded independently of
 // history; the exact candidate query is indexed by the complete byte string.
-func (i *metadataIndex) contains(ctx context.Context, s string) bool {
+// A candidate wholly inside public (the inspected episode's own GUID, which
+// the episode discloses itself) is not a match.
+func (i *metadataIndex) contains(ctx context.Context, s, public string) bool {
 	defer runtime.KeepAlive(i)
 	if i.refs.Load() <= 0 || ctx.Err() != nil {
 		return true
 	}
 	exact := func(v string) bool {
-		if !i.values.maybe(v) {
+		if public != "" && strings.Contains(public, v) || !i.values.maybe(v) {
 			return false
 		}
 		var found bool
@@ -432,12 +434,23 @@ func (i *metadataIndex) contains(ctx context.Context, s string) bool {
 	}
 	return ctx.Err() != nil
 }
+
+// metadataContainsSecret reports whether case-folded text s holds a private
+// value of the subscription. While one episode's media is inspected, a private
+// value that lies wholly inside that episode's own GUID is not a disclosure:
+// titles commonly embed the GUID ("EP-12-final"), and the GUID itself is
+// allowed. A private value that extends beyond the GUID still matches.
+// Conservative-redaction subscriptions keep every private value.
 func metadataContainsSecret(ctx context.Context, m *PodcastMeta, s string) bool {
+	public := ""
+	if m.descriptiveMetadata {
+		public = strings.ToLower(strings.TrimSpace(m.episodeGUID))
+	}
 	if m.metadataIndex != nil {
-		return m.metadataIndex.contains(ctx, s)
+		return m.metadataIndex.contains(ctx, s, public)
 	}
 	for n, secret := range m.privateMetadata {
-		if n%256 == 0 && ctx.Err() != nil || strings.Contains(s, secret) {
+		if n%256 == 0 && ctx.Err() != nil || strings.Contains(s, secret) && (public == "" || !strings.Contains(public, secret)) {
 			return true
 		}
 	}
