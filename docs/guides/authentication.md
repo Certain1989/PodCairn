@@ -188,7 +188,11 @@ grant itself remains an explicit separate authorization change.
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
 By default acquisition allows only HTTPS on port 443 to globally reachable
-DNS results. Explicit enabled trusted network rules may authorize narrowly
+DNS results. A publisher's plain `http://` feed, media or artwork address on
+the default port is requested as `https://` with the same host, path and
+query; the declared address stays its identity, nothing is sent in cleartext,
+and an address that does not serve HTTPS fails with an outbound-policy
+problem. Explicit enabled trusted network rules may authorize narrowly
 scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
 All resolved addresses must be authorized; rules match address, optional exact
 hostname and port together. Other special-purpose ranges, literal IP URLs,

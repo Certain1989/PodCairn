@@ -300,12 +300,12 @@ func (s *archiveScheduler) begin(slug string) (context.Context, func()) {
 
 func validNewLocator(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && validateAcquisitionLocator(u) == nil
+	return err == nil && validateAcquisitionLocator(httpsLocator(u)) == nil
 }
 
 func validPublicLocator(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && validateLocator(u) == nil
+	return err == nil && validateLocator(httpsLocator(u)) == nil
 }
 
 func (s *archiveScheduler) runJob(job schedulerJob) {

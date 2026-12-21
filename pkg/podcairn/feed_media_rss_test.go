@@ -49,7 +49,7 @@ func TestMediaRSSAudioAuthority(t *testing.T) {
 		{"contrary-alternate", direct + otherAlt, "", 0, false, true},
 		{"contrary-video", direct + video, "", 0, false, true},
 		{"mixed-medium", strings.Replace(direct, `type="audio/mpeg"`, `medium="video" type="audio/mpeg"`, 1), "", 0, false, true},
-		{"unsafe-relative", `<m:content xml:base="http://publisher.example/" url="audio.mp3" medium="audio"/>`, "", 0, false, true},
+		{"unsafe-relative", `<m:content xml:base="http://publisher.example:8080/" url="audio.mp3" medium="audio"/>`, "", 0, false, true},
 		{"invalid-base", `<m:content xml:base="https://publisher.example/%zz/" url="audio.mp3" medium="audio"/>`, "", 0, false, true},
 		{"foreign-attribute", `<m:content x:url="https://media.example/audio.mp3" type="audio/mpeg"/>`, "", 0, false, true},
 		{"video-only", video, "", 0, true, false},

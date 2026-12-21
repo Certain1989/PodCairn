@@ -110,7 +110,8 @@ func TestFeedScopedBaseRejectsAmbiguousAndInvalid(t *testing.T) {
 		err              error
 	}{
 		{"invalid-relative", `<item xml:base="https://media.example/%zz/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
-		{"unsafe-relative", `<item xml:base="http://media.example/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
+		{"unsafe-relative", `<item xml:base="http://media.example:8080/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
+		{"plain-http-relative", `<item xml:base="http://media.example/"><enclosure url="recording.mp3"/></item>`, "http://media.example/recording.mp3", nil},
 		{"userinfo-base", `<item xml:base="https://user@media.example/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
 		{"bad-child-no-fallback", `<item xml:base="https://media.example/%zz/"><enclosure xml:base="audio/" url="recording.mp3"/></item>`, "", errXMLBounds},
 		{"absolute-independent", `<item xml:base="https://media.example/%zz/"><enclosure url="https://audio.example/original.mp3"/></item>`, "https://audio.example/original.mp3", nil},

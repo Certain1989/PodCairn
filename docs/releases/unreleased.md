@@ -29,6 +29,9 @@ refused, so testers reinstall into empty roots and subscribe again.
   redirect `sa=t` no longer hide titles on ordinary subscriptions.
 - `podcast:chapters` declared with `href` instead of `url` is acquired; `url`
   wins when both are present.
+- A publisher's plain `http://` feed, media or artwork address is requested as
+  `https://` on the same host, path and query; nothing is sent in cleartext,
+  and an address without HTTPS still fails with an outbound-policy problem.
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).

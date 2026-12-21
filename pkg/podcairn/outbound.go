@@ -96,6 +96,19 @@ func validHTTPSPort(port string) bool {
 	return e == nil && n > 0 && strconv.FormatUint(n, 10) == port
 }
 
+// Publishers still declare plain http:// addresses for hosts that serve
+// HTTPS. Such a locator on the default port is requested as https:// with the
+// same host, path and query; nothing is sent in cleartext, the declared
+// locator stays the stored identity, and redirects to http:// stay refused.
+func httpsLocator(u *url.URL) *url.URL {
+	if u == nil || u.Scheme != "http" || u.Port() != "" && u.Port() != "80" {
+		return u
+	}
+	v := *u
+	v.Scheme, v.Host = "https", u.Hostname()
+	return &v
+}
+
 // The fixed public client (including directory providers) has no private
 // exception or nonstandard port authority.
 func validateLocator(u *url.URL) error {
@@ -256,6 +269,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 	return c.doScoped(req, total, FeedValidators{})
 }
 func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validators FeedValidators) (*http.Response, error) {
+	req.URL = httpsLocator(req.URL)
 	if req.Method != http.MethodGet || validateAcquisitionLocator(req.URL) != nil || !c.privateDestinations && validateLocator(req.URL) != nil {
 		return nil, errOutboundPolicy
 	}

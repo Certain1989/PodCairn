@@ -48,7 +48,7 @@ func TestDirectRSSPreviewConfirmation(t *testing.T) {
 	}{
 		{"credential", url.Values{"url": {"https://publisher.example/feed?token=synthetic-secret"}}, 422},
 		{"path-credential", url.Values{"url": {"https://publisher.example/token=synthetic-secret/feed"}}, 422},
-		{"plain-http", url.Values{"url": {"http://publisher.example/feed"}}, 400},
+		{"plain-http-port", url.Values{"url": {"http://publisher.example:8080/feed"}}, 400},
 		{"bad-strict", url.Values{"url": {source}, "strict_metadata": {"no"}}, 400},
 		{"extra-field", url.Values{"url": {source}, "choice": {"x"}}, 400},
 	} {

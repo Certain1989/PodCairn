@@ -50,7 +50,7 @@ func companionURL(base, raw string) string {
 		return ""
 	}
 	if u.IsAbs() {
-		if validateAcquisitionLocator(u) != nil {
+		if validateAcquisitionLocator(httpsLocator(u)) != nil {
 			return ""
 		}
 		return raw
@@ -60,7 +60,7 @@ func companionURL(base, raw string) string {
 		return ""
 	}
 	v := b.ResolveReference(u)
-	if validateAcquisitionLocator(v) != nil {
+	if validateAcquisitionLocator(httpsLocator(v)) != nil {
 		return ""
 	}
 	return v.String()
