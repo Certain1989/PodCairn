@@ -684,6 +684,9 @@ func TestRealBrowserNotifications(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, media := syntheticArchive(t)
+	// Resolve the capture directory first: in capture mode it sets
+	// PODCAIRN_PRIVATE_SCREENSHOTS, which selects the capture-only fixture.
+	captureDir := browserCaptureDir(t)
 	capture := os.Getenv("PODCAIRN_PRIVATE_SCREENSHOTS") != ""
 	var coverPath string
 	var original []byte
@@ -798,7 +801,7 @@ func TestRealBrowserNotifications(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, limit)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "notifications")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, captureDir, "", "", "", "", "notifications")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()

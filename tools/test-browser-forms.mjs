@@ -459,7 +459,7 @@ try {
     };
     await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Operational delivery enabled')`,'explicit enable');
     if (captureDir) {
-      const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never UTC'`;
+      const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never'`;
       for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Administrator notifications');}
       assert(await evaluate(`${accepted} && document.body.innerText.includes('Confirmed archive integrity problem')`),'active incident and real receiver acceptance missing');
       await captureStates('notification active incident');
