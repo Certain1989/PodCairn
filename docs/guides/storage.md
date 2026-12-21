@@ -116,7 +116,7 @@ reconstruction of an older tagging algorithm.
 | CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting; mono/stereo Opus with fixed packet duration and checked packet table |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
-| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded metadata attributes (see publisher disclosure below), complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
+| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded metadata attributes (see publisher disclosure below), complete media-object extents; the header extension may hold compatibility flags, a language list, metadata attributes, the audio stream's extended properties (no stream names or payload extension systems), index placeholders and padding, plus one stream bitrate record; no encrypted streams, video or other ASF extensions |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
 | Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags and bounded other elements (see publisher disclosure below) |
 

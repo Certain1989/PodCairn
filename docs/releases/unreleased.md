@@ -38,6 +38,9 @@ refused, so testers reinstall into empty roots and subscribe again.
   output, previously held without even private retention); zero entries in
   the compatible-brand list; stale bytes in MP4 free space (retained
   privately, delivered only when they hold no private value).
+- WMA files from Windows Media encoders qualify: their header extension
+  objects (compatibility, language list, metadata attributes, extended stream
+  properties, index placeholder) and stream bitrate record were held before.
 - An item with several distinct standard enclosures archives the first, as
   clients play it, instead of refusing the whole feed; the other declarations
   are retained privately.

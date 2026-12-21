@@ -30,6 +30,13 @@ const (
 	asfExtended          = "\x40\xa4\xd0\xd2\x07\xe3\xd2\x11\x97\xf0\x00\xa0\xc9\x5e\xa8\x50"
 	asfPadding           = "\x74\xd4\x06\x18\xdf\xca\x09\x45\xa4\xba\x9a\xab\xcb\x96\xaa\xe8"
 	asfSimpleIndex       = "\x90\x08\x00\x33\xb1\xe5\xcf\x11\x89\xf4\x00\xa0\xc9\x03\x49\xcb"
+	asfBitrate           = "\xce\x75\xf8\x7b\x8d\x46\xd1\x11\x8d\x82\x00\x60\x97\xc9\xa2\xb2"
+	// Header extension objects written by ordinary Windows Media encoders.
+	asfCompatibility    = "\x5d\x8b\xf1\x26\x84\x45\xec\x47\x9f\x5f\x0e\x65\x1f\x04\x52\xc9"
+	asfMetadataObject   = "\xea\xcb\xf8\xc5\xaf\x5b\x77\x48\x84\x67\xaa\x8c\x44\xfa\x4c\xca"
+	asfLanguageList     = "\xa9\x46\x43\x7c\xe0\xef\xfc\x4b\xb2\x29\x39\x3e\xde\x41\x5c\x85"
+	asfStreamExtended   = "\xcb\xa5\xe6\x14\x72\xc6\x32\x43\x83\x99\xa9\x69\x52\x06\x5b\x5a"
+	asfIndexPlaceholder = "\x20\xde\xaa\xd9\x17\x7c\x9c\x4f\xbc\x28\x85\x55\xdd\x98\xe2\xa2"
 )
 
 type asfCursor struct {
@@ -133,43 +140,8 @@ func asfMetadata(p *passthroughMetadata, id string, b []byte) error {
 			if c.bad {
 				return errMediaMetadata
 			}
-			// Unknown attributes and binary values remain intact; they are
-			// delivered only under the owner rule without a known private value.
-			if !p.meta.retentionOnly {
-				switch strings.ToLower(name) {
-				case "wm/encodingsettings", "wm/albumtitle", "wm/albumartist", "wm/genre", "wm/year", "wm/tracknumber", "wm/composer", "wm/publisher", "wm/language", "wm/description", "title", "author", "copyright", "description":
-				default:
-					if !p.ownerOpaque(raw) {
-						return errMediaMetadata
-					}
-				}
-				if !p.text(name) {
-					return errMediaMetadata
-				}
-			}
-			switch kind {
-			case 0:
-				if e := asfMetadataText(p, raw, strings.EqualFold(name, "Description") || strings.EqualFold(name, "WM/Description")); e != nil {
-					return e
-				}
-			case 1:
-				if !p.meta.retentionOnly && !p.ownerOpaque(raw) {
-					return errMediaMetadata
-				}
-			case 2, 3:
-				if len(raw) != 4 {
-					return errMediaMetadata
-				}
-			case 4:
-				if len(raw) != 8 {
-					return errMediaMetadata
-				}
-			case 5:
-				if len(raw) != 2 {
-					return errMediaMetadata
-				}
-			default:
-				return errMediaMetadata
+			if e := asfAttribute(p, name, kind, raw, 4); e != nil {
+				return e
 			}
 		}
 	case asfCodec:
@@ -202,6 +174,145 @@ func asfMetadata(p *passthroughMetadata, id string, b []byte) error {
 	return nil
 }
 
+// asfAttribute qualifies one named attribute value of the extended content
+// description or metadata objects. Their boolean widths differ (4 and 2 bytes).
+func asfAttribute(p *passthroughMetadata, name string, kind uint32, raw []byte, boolBytes int) error {
+	// Unknown attributes and binary values remain intact; they are
+	// delivered only under the owner rule without a known private value.
+	if !p.meta.retentionOnly {
+		switch strings.ToLower(name) {
+		case "wm/encodingsettings", "wm/albumtitle", "wm/albumartist", "wm/genre", "wm/year", "wm/tracknumber", "wm/composer", "wm/publisher", "wm/language", "wm/description", "title", "author", "copyright", "description":
+		default:
+			if !p.ownerOpaque(raw) {
+				return errMediaMetadata
+			}
+		}
+		if !p.text(name) {
+			return errMediaMetadata
+		}
+	}
+	switch kind {
+	case 0:
+		return asfMetadataText(p, raw, strings.EqualFold(name, "Description") || strings.EqualFold(name, "WM/Description"))
+	case 1:
+		if !p.meta.retentionOnly && !p.ownerOpaque(raw) {
+			return errMediaMetadata
+		}
+	case 2:
+		if len(raw) != boolBytes {
+			return errMediaMetadata
+		}
+	case 3:
+		if len(raw) != 4 {
+			return errMediaMetadata
+		}
+	case 4:
+		if len(raw) != 8 {
+			return errMediaMetadata
+		}
+	case 5:
+		if len(raw) != 2 {
+			return errMediaMetadata
+		}
+	case 6:
+		if boolBytes != 2 || len(raw) != 16 {
+			return errMediaMetadata
+		}
+	default:
+		return errMediaMetadata
+	}
+	return nil
+}
+
+// asfHeaderExtension accepts only the bounded, non-structural objects that
+// Windows Media encoders place there: compatibility flags, a language list,
+// per-stream metadata attributes, the extended properties of the single audio
+// stream (without stream names or payload extension systems, which would
+// change payload parsing), index placeholders and padding. Anything else,
+// including mutual exclusion, bandwidth sharing or protection objects, keeps
+// the original unqualified.
+func asfHeaderExtension(p *passthroughMetadata, b []byte) (streams []uint32, err error) {
+	if len(b) < 22 || string(b[:16]) != asfExtensionReserved || asfU16(b[16:]) != 6 || uint64(asfU32(b[18:])) != uint64(len(b)-22) {
+		return nil, errMediaCodec
+	}
+	seen := map[string]bool{}
+	c := asfCursor{b: b[22:]}
+	for len(c.b) > 0 {
+		if len(c.b) < 24 {
+			return nil, errMediaHeld
+		}
+		id := string(c.take(16))
+		n := uint64(c.number(4)) | uint64(c.number(4))<<32
+		if n < 24 || n-24 > uint64(len(c.b)) || seen[id] && id != asfPadding {
+			return nil, errMediaHeld
+		}
+		seen[id] = true
+		v := c.take(int(n - 24))
+		switch id {
+		case asfCompatibility:
+			if len(v) != 2 {
+				return nil, errMediaCodec
+			}
+		case asfIndexPlaceholder:
+			if !allZero(v) {
+				return nil, errMediaCodec
+			}
+		case asfPadding:
+			if !p.meta.retentionOnly && !allZero(v) {
+				return nil, errMediaMetadata
+			}
+		case asfLanguageList:
+			l := asfCursor{b: v}
+			for range l.number(2) {
+				if e := asfMetadataText(p, l.take(int(l.number(1))), false); e != nil {
+					return nil, e
+				}
+			}
+			if l.bad || len(l.b) != 0 {
+				return nil, errMediaMetadata
+			}
+		case asfMetadataObject:
+			l := asfCursor{b: v}
+			count := l.number(2)
+			if count > maxID3Frames {
+				return nil, errMediaInspectionLimit
+			}
+			for range count {
+				reserved, stream := l.number(2), l.number(2)
+				nameBytes, kind, dataBytes := l.number(2), l.number(2), l.number(4)
+				name, ok := asfText(l.take(int(nameBytes)))
+				raw := l.take(int(dataBytes))
+				if l.bad || !ok || name == "" || reserved != 0 || stream > 127 {
+					return nil, errMediaMetadata
+				}
+				if stream != 0 { // zero describes the whole file
+					streams = append(streams, stream)
+				}
+				if e := asfAttribute(p, name, kind, raw, 2); e != nil {
+					return nil, e
+				}
+			}
+			if l.bad || len(l.b) != 0 {
+				return nil, errMediaMetadata
+			}
+		case asfStreamExtended:
+			// Fixed 64-byte form: times, bitrates, buffers, maximum object
+			// size, flags, stream number, language index, frame time and zero
+			// stream-name and payload-extension-system counts.
+			if len(v) != 64 || asfU16(v[60:]) != 0 || asfU16(v[62:]) != 0 || asfU32(v[44:])&^uint32(0x0f) != 0 {
+				return nil, errMediaCodec
+			}
+			streams = append(streams, uint32(asfU16(v[48:])))
+		default:
+			return nil, errMediaCodec
+		}
+	}
+	if c.bad {
+		return nil, errMediaHeld
+	}
+	return streams, nil
+}
+
 type asfAudioStream struct {
 	stream                  byte
 	block                   uint32
@@ -216,7 +327,9 @@ func asfInspectStream(b []byte) (asfAudioStream, error) {
 	}
 	n, correction := asfU32(b[40:]), asfU32(b[44:])
 	flags := asfU16(b[48:])
-	if flags == 0 || flags > 127 || asfU32(b[50:]) != 0 || uint64(n)+uint64(correction) != uint64(len(b)-54) || n < 18 || n > 1024 {
+	// The trailing reserved doubleword is not interpreted; Windows Media
+	// encoders leave arbitrary values there.
+	if flags == 0 || flags > 127 || uint64(n)+uint64(correction) != uint64(len(b)-54) || n < 18 || n > 1024 {
 		return a, errMediaCodec
 	}
 	w := b[54 : 54+int(n)]
@@ -339,6 +452,7 @@ func inspectASF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	var packets uint64
 	var packetSize uint32
 	var audio asfAudioStream
+	var streams []uint32
 	seen := map[string]bool{}
 	pos := int64(30)
 	for range count {
@@ -376,9 +490,17 @@ func inspectASF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			}
 		case asfExtension:
 			// Unknown extensions can contain hidden stream or protection objects.
-			if len(b) != 22 || string(b[:16]) != asfExtensionReserved || asfU16(b[16:]) != 6 || asfU32(b[18:]) != 0 {
+			s, e := asfHeaderExtension(&p, b)
+			if e != nil {
+				return e
+			}
+			streams = append(streams, s...)
+		case asfBitrate:
+			// One bitrate record; its stream must be the single audio stream.
+			if len(b) != 8 || asfU16(b) != 1 || asfU16(b[2:])&^uint16(127) != 0 {
 				return errMediaCodec
 			}
+			streams = append(streams, uint32(asfU16(b[2:])))
 		case asfStream:
 			var e error
 			audio, e = asfInspectStream(b)
@@ -399,6 +521,11 @@ func inspectASF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	}
 	if pos != int64(end) || !seen[asfFile] || !seen[asfExtension] || audio.stream == 0 {
 		return errMediaHeld
+	}
+	for _, s := range streams {
+		if s != uint32(audio.stream) {
+			return errMediaCodec
+		}
 	}
 	var data [50]byte
 	if _, e := f.ReadAt(data[:], pos); e != nil {
