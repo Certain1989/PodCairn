@@ -28,6 +28,7 @@ type verificationTarget struct {
 	format                                       string
 	size, generation                             int64
 	held, namespaceHold, protected               bool
+	stamp                                        *string // receives the state of a verified file
 }
 
 // Load only a known archived episode. Retain privacy, alias and recovery holds;
@@ -214,6 +215,9 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	if before.Size != v.size || fmt.Sprintf("%x", h.Sum(nil)) != v.hash {
 		return "mismatch", consumed, nil
 	}
+	if v.stamp != nil {
+		*v.stamp = fileStamp(after)
+	}
 	return "verified", consumed, nil
 }
 
@@ -254,7 +258,12 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 			return "", 0, e
 		}
 	}
+	var stamp string
+	v.stamp = &stamp
+	// Hashing only reads; the feed and media stay available meanwhile.
+	reclaim := lendPodcast(podcast)
 	status, n, e := observeOwnedVerification(ctx, r, v, remaining)
+	reclaim()
 	if schedule != nil {
 		schedule.observed(n)
 	}
@@ -262,7 +271,7 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 		return "", n, e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=?,final_stamp=nullif(?,'') WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), stamp, episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
 			return err
 		}
 		if scheduled {

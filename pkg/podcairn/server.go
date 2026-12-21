@@ -305,6 +305,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/stop", app.handleStop)
 	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/plain-http", app.handlePlainHTTP)
 	mux.HandleFunc("POST /podcasts/{slug}/audio-format", app.handleAudioFormat)

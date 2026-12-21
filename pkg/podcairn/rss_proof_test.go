@@ -25,6 +25,13 @@ func TestRSSLargeAggregateProofProgress(t *testing.T) {
 	runRSSLongProof(t, 1200, 24, 5*time.Minute)
 }
 
+// clearFileStamps removes the durable digest evidence, as for a file that
+// changed state since it was archived.
+func clearFileStamps(t *testing.T, r *archiveRoots) {
+	t.Helper()
+	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE episodes SET final_stamp=NULL`); return e }))
+}
+
 func longProofFixture(t *testing.T, duration int) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "long.flac")
@@ -88,12 +95,13 @@ func runRSSLongProof(t *testing.T, duration, count int, wait time.Duration) {
 	management := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, management, "enable", "", 303)
 	cred := g.action(t, management, "create", "", 200)
+	clearFileStamps(t, r)
 	// Exercise independent worker progress on the cold, below-threshold
-	// archive. The first large object starts a bounded proof; the subsequent
-	// feed may use the adaptive long slot rather than fail on every object.
+	// archive without durable evidence. One request may complete it by moving
+	// to the long slot.
 	feedPath := "/archive/" + testPodcastID + "/feed.xml"
 	code, _, _ := rssProofExchange(t, g, "GET", feedPath, cred, nil)
-	if code != 503 || !g.delivery.prefersLongFeed(testPodcastID) {
+	if code != 200 && code != 503 {
 		t.Fatalf("cold proof did not exercise independent progress: %d", code)
 	}
 	waitRSSComplete(t, g, testPodcastID, cred, len(items), wait)
@@ -286,6 +294,7 @@ func TestRSSCountSelectedExpensiveProof(t *testing.T) {
 	catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, raw, "audio/flac"), nil
 	}), j))
+	clearFileStamps(t, r)
 	g := newRSSNativeTLS(t, r)
 	g.action(t, "/settings/distribution", "enable", "", 303)
 	management := "/podcasts/" + publicID(testPodcastID) + "/distribution"

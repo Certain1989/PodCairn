@@ -16,7 +16,7 @@
     <p class="archive-heading-status">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
       {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}} · {{end}}
-      {{if .Meta.Retired}}<span class="badge warning">Unsubscribed</span>{{else if .Meta.Paused}}<span class="badge warning">Paused</span>{{else}}<span class="badge success">Active</span>{{end}}
+      {{if .Meta.Retired}}<span class="badge warning">Unsubscribed</span>{{else if and .Meta.Paused .Integrity .Integrity.Downloading}}<span class="badge warning">Pausing after this episode</span>{{else if .Meta.Paused}}<span class="badge warning">Paused</span>{{else}}<span class="badge success">Active</span>{{end}}
     </p>
     {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
     {{if .Meta.Description}}<p class="form-hint">{{truncate .Meta.Description 300}}</p>{{end}}
@@ -36,7 +36,9 @@
   {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button>
   </form>{{end}}
+  {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/stop"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary" title="Pauses and drops the download in progress">Stop now</button></form>{{end}}
 </div>
+{{if and .Integrity .Integrity.Downloading}}<p class="form-hint">{{if .Meta.Paused}}The current episode is still downloading and will be kept; nothing more is downloaded after it.{{else}}Pause takes effect after the current episode.{{end}} Stop now pauses and drops the current download; the episode is fetched again after Resume.</p>{{end}}
 {{end}}
 </section>
 <section data-view-region="subscription">
@@ -46,7 +48,7 @@
   <p>Catalogue version {{.CatalogueVersion}}.</p>
   {{if .Meta.Retired}}<p>Acquisition stopped. Existing media and metadata remain intact.</p>
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
-  {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata.</p>
+  {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata. A download in progress finishes first.</p>
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
   <details class="danger-zone" id="delete-confirmation"><summary>Delete podcast and archived media</summary>
     {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">

@@ -156,7 +156,7 @@ func TestCatalogueInvariantKeyScope(t *testing.T) {
 			if i == 9 {
 				owner = testPodcastID
 			}
-			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at) VALUES(?,?,?,?,1)`, fmt.Sprintf("%032x", i), owner, catalogueDigest([]byte("synthetic salt")), catalogueDigest([]byte("synthetic verifier"))); e != nil {
+			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,login_name) VALUES(?1,?2,?3,?4,1,'user'||substr(?1,-2))`, fmt.Sprintf("%032x", i), owner, catalogueDigest([]byte("synthetic salt")), catalogueDigest([]byte("synthetic verifier"))); e != nil {
 				return e
 			}
 		}

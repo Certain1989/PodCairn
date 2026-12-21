@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -12,16 +14,16 @@ import (
 )
 
 type rssGrantView struct {
-	ID, Label, Created, Kind string
-	RestorePending           bool
+	ID, Label, Login, Created, Kind string
+	RestorePending                  bool
 }
 type rssManagementView struct {
 	CSRF, Action, FeedURL, Title, PodcastPath, ArchiveID                  string
 	Global, Enabled, PerPodcast, ContextRestricted, Restricted            bool
 	Grants                                                                []rssGrantView
-	CreatedUser, CreatedPassword, CreatedLabel, CreatedURL                string
+	CreatedID, CreatedUser, CreatedPassword, CreatedLabel, CreatedURL     string
 	ConfirmAction, ConfirmGrant, ConfirmLabel, ConfirmEpoch, Confirmation string
-	ConfirmKind                                                           string
+	ConfirmKind, ConfirmLogin, SuggestedLogin                             string
 }
 
 // Labels are optional nonsecret operator text, not an identity or authorization
@@ -61,7 +63,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		action := r.PostForm.Get("action")
-		if len(r.PostForm["action"]) != 1 || len(r.PostForm["grant"]) > 1 || len(r.PostForm["confirmation"]) > 1 || len(r.PostForm["label"]) > 1 || len(r.PostForm["activation"]) > 1 || len(r.PostForm["credential_type"]) > 1 {
+		if len(r.PostForm["action"]) != 1 || len(r.PostForm["grant"]) > 1 || len(r.PostForm["confirmation"]) > 1 || len(r.PostForm["label"]) > 1 || len(r.PostForm["activation"]) > 1 || len(r.PostForm["credential_type"]) > 1 || len(r.PostForm["username"]) > 1 {
 			http.Error(w, "invalid action", 400)
 			return
 		}
@@ -96,19 +98,21 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "use a nonsecret client name of at most 40 characters", 400)
 				return
 			}
-			// Control changes and admission share the podcast lock. Global disable
-			// is a single durable transaction; already admitted reads may finish.
-			if id != "" {
-				unlock, ok := tryLockPodcast(id)
-				if !ok {
-					http.Error(w, "archive busy", 503)
-					return
-				}
-				defer unlock()
+			login := strings.TrimSpace(r.PostForm.Get("username"))
+			if login != "" && (action != "create" || kind == rssBasic && !validRSSLogin(login)) {
+				app.managementRefusal(w, r, "Use a user name of 1 to 32 letters, digits, dots, hyphens or underscores.", http.StatusBadRequest, v.Action)
+				return
 			}
+			if kind == rssURL {
+				login = ""
+			}
+			// These are single catalogue transactions about credentials, not
+			// files, so they need no podcast lock: a leaked credential can be
+			// revoked while downloads run. Requests check the grant again right
+			// before their first byte; already admitted reads may finish.
 			if action == "create" || action == "rotate" {
 				var e error
-				v.CreatedUser, e = randomName("")
+				v.CreatedID, e = randomName("")
 				if e == nil {
 					v.CreatedPassword, e = rssGrantSecret()
 				}
@@ -142,7 +146,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 					return exactlyOne(tx.ExecContext(ctx, `DELETE FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, grant))
 				}
 				var eligible bool
-				if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+`)`, id).Scan(&eligible); e != nil {
+				if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND `+rssOpenScopeSQL+`)`, id).Scan(&eligible); e != nil {
 					return e
 				}
 				if !eligible {
@@ -160,7 +164,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 					return exactlyOne(tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=0 WHERE podcast_id=? AND grant_id=? AND restore_pending=1`, id, grant))
 				case "create", "rotate":
 					if action == "rotate" {
-						if e := tx.QueryRowContext(ctx, `SELECT client_label,credential_type FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, grant).Scan(&label, &kind); e != nil {
+						if e := tx.QueryRowContext(ctx, `SELECT client_label,credential_type,coalesce(login_name,'') FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, grant).Scan(&label, &kind, &login); e != nil {
 							return e
 						}
 						if !validClientLabel(label) {
@@ -182,11 +186,26 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 						return e
 					}
 					v.CreatedLabel = label
-					cred := rssCredential{kind, v.CreatedUser, v.CreatedPassword}
+					if kind == rssBasic {
+						if login == "" {
+							if login, e = freeRSSLogin(ctx, tx, id); e != nil {
+								return e
+							}
+						}
+						var taken bool
+						if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE podcast_id=? AND login_name=?)`, id, login).Scan(&taken); e != nil {
+							return e
+						}
+						if taken {
+							return errRSSLoginTaken
+						}
+						v.CreatedUser = login
+					}
+					cred := rssCredential{kind, v.CreatedID, v.CreatedPassword}
 					if kind == rssURL {
 						v.CreatedURL = cred.base(app.rss.origin, id) + "/feed.xml"
 					}
-					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type) VALUES(?,?,?,?,?,?,?)`, v.CreatedUser, id, salt, cred.verifier(salt), time.Now().UnixMilli(), label, kind)
+					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type,login_name) VALUES(?,?,?,?,?,?,?,nullif(?,''))`, v.CreatedID, id, salt, cred.verifier(salt), time.Now().UnixMilli(), label, kind, login)
 					if e != nil {
 						return e
 					}
@@ -198,7 +217,9 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 				}
 			})
 			if e != nil {
-				http.Error(w, "distribution change unavailable", 409)
+				reason, status := rssChangeRefusal(e)
+				slog.Warn("private RSS change refused", "action", action, "podcast", publicID(id), "reason", failureReason(e))
+				app.managementRefusal(w, r, reason, status, v.Action)
 				return
 			}
 			if v.CreatedPassword == "" {
@@ -210,11 +231,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if v.CreatedPassword == "" {
 		e := c.read(r.Context(), func(conn *sql.Conn) error { return loadRSSManagementView(r.Context(), conn, id, &v) })
 		if e != nil {
-			status := http.StatusServiceUnavailable
 			if errors.Is(e, sql.ErrNoRows) || errors.Is(e, errAcquisitionHeld) {
-				status = http.StatusConflict
+				app.managementRefusal(w, r, "The selected setting or credential has changed. Return to the settings and select it again.", http.StatusConflict, v.Action)
+			} else {
+				app.unavailablePage(w, r, "private RSS settings unavailable")
 			}
-			http.Error(w, "distribution unavailable or selection changed", status)
 			return
 		}
 	}
@@ -230,6 +251,37 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		page = "podcast_distribution.html"
 	}
 	app.render(w, r, page, v)
+}
+
+var errRSSLoginTaken = errors.New("user name already used for this podcast")
+
+// freeRSSLogin proposes the shortest unused name; at most eight grants exist.
+func freeRSSLogin(ctx context.Context, q catalogueQuery, podcast string) (string, error) {
+	for i := 1; i <= 9; i++ {
+		name := "listener"
+		if i > 1 {
+			name += strconv.Itoa(i)
+		}
+		var taken bool
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE podcast_id=? AND login_name=?)`, podcast, name).Scan(&taken); e != nil || !taken {
+			return name, e
+		}
+	}
+	return "", errBudget
+}
+
+func rssChangeRefusal(e error) (string, int) {
+	switch {
+	case errors.Is(e, errRSSLoginTaken):
+		return "Another credential of this podcast already uses this user name. Choose a different one.", http.StatusConflict
+	case errors.Is(e, errBudget):
+		return "This podcast already has eight credentials. Revoke one you no longer need first.", http.StatusConflict
+	case errors.Is(e, errWriterBusy):
+		return "The archive was busy saving other work, so nothing was changed. Try again in a moment.", http.StatusServiceUnavailable
+	case errors.Is(e, sql.ErrNoRows):
+		return "The selected credential or setting has changed. Return to the settings and select it again.", http.StatusConflict
+	}
+	return "This podcast is held for review, or the selection has changed, so nothing was changed. Existing credentials can still be revoked.", http.StatusConflict
 }
 
 // A consistent bounded view is read either in the grant-creation transaction
@@ -263,11 +315,11 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	v.ContextRestricted = m.MetadataContextRestricted
 	// Distinguish configuration from actual admission. No inference of health.
 	var available bool
-	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND `+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`)`, id).Scan(&available); e != nil {
+	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND `+rssOpenScopeSQL+`)`, id).Scan(&available); e != nil {
 		return e
 	}
 	v.Restricted = !available
-	rows, e := q.QueryContext(ctx, `SELECT grant_id,client_label,created_at,credential_type,restore_pending FROM rss_grants WHERE podcast_id=? ORDER BY created_at,grant_id LIMIT 9`, id)
+	rows, e := q.QueryContext(ctx, `SELECT grant_id,client_label,coalesce(login_name,''),created_at,credential_type,restore_pending FROM rss_grants WHERE podcast_id=? ORDER BY created_at,grant_id LIMIT 9`, id)
 	if e != nil {
 		return e
 	}
@@ -275,7 +327,7 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	for rows.Next() {
 		var g rssGrantView
 		var created int64
-		if e = rows.Scan(&g.ID, &g.Label, &created, &g.Kind, &g.RestorePending); e != nil {
+		if e = rows.Scan(&g.ID, &g.Label, &g.Login, &created, &g.Kind, &g.RestorePending); e != nil {
 			return e
 		}
 		g.Created = time.UnixMilli(created).UTC().Format("2006-01-02 15:04 UTC")
@@ -293,6 +345,9 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	if len(v.Grants) > 8 {
 		return errCatalogue
 	}
+	if v.SuggestedLogin, e = freeRSSLogin(ctx, q, id); e != nil {
+		return e
+	}
 	if v.ConfirmAction == "disable" {
 		return q.QueryRowContext(ctx, `SELECT activation_id FROM rss_podcasts WHERE podcast_id=?`, id).Scan(&v.ConfirmEpoch)
 	}
@@ -302,7 +357,7 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 				if v.ConfirmAction == "reactivate" && !g.RestorePending {
 					return errAcquisitionHeld
 				}
-				v.ConfirmLabel, v.ConfirmKind = g.Label, g.Kind
+				v.ConfirmLabel, v.ConfirmKind, v.ConfirmLogin = g.Label, g.Kind, g.Login
 				return nil
 			}
 		}

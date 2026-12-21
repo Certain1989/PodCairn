@@ -460,7 +460,7 @@ func TestRSSGrantCapacity(t *testing.T) {
 	salt, e := rssRandom(32)
 	catMust(t, e)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UnixMilli(), "Synthetic Basic")
+		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,login_name) VALUES(?,?,?,?,?,?,'listener')`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UnixMilli(), "Synthetic Basic")
 		return e
 	}))
 

@@ -13,6 +13,7 @@ const verificationFreshness = 7 * 24 * time.Hour
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
+	Downloading                                                                                                                           int // recordings being acquired right now
 	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Bytes                                                                                                                                 int64
@@ -92,7 +93,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
-	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+`),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+`),0),coalesce(sum(i.kind='acquire' AND (i.held_reason IS NULL OR i.held_reason IN `+mediaProtectionStatesSQL+`)),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld, &a.Downloading)
 	if e != nil {
 		return a, e
 	}

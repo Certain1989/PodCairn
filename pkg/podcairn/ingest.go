@@ -353,7 +353,19 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		return nil
 	}
 	// Preserve uncertain commits/namespace operations; recovery must reopen.
-	if errors.Is(err, errCatalogueUncertain) || ctx.Err() != nil {
+	if errors.Is(err, errCatalogueUncertain) {
+		return err
+	}
+	if ctx.Err() != nil {
+		// A stopped download owns only its private partial file. Discard it
+		// now; anything unproven keeps its journal entry for reconciliation.
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if v, e := loadAcquisitionIntent(clean, r.catalogue, id); fault == nil && e == nil && v.phase == "acquiring" && v.hold == "" {
+			if e = finishAcquisition(clean, r, id, nil); errors.Is(e, errCatalogueUncertain) {
+				return e
+			}
+		}
 		return err
 	}
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -392,11 +404,15 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	defer stage.Close()
 	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	// Inspection and decoding also work only on the staged copy.
+	reclaim := lendPodcast(j.podcast)
+	defer reclaim()
 	qualified, e := qualifyCatalogueMedia(qualificationCtx, stage, raw, n, declared, j, fault)
 	if e != nil {
 		return e
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
+	reclaim()
 	if e != nil {
 		return e
 	}
@@ -720,7 +736,11 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	if fault != nil {
 		w = &firstWriteFault{w: w, fault: fault}
 	}
+	// Only private staging is written until the caller continues; the feed and
+	// the already archived recordings stay available meanwhile.
+	reclaim := lendPodcast(j.podcast)
 	n, e := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	reclaim()
 	closeErr := resp.Body.Close()
 	if n > limit {
 		return nil, 0, "", mediaGeneric, incomingCapacityError(limit, maxEpisodeBytes)

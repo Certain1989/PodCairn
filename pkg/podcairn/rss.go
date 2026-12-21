@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
@@ -26,14 +27,22 @@ import (
 
 // Archive distribution uses separate random, scoped read-only credentials.
 // No upstream request is made by any of these handlers.
-const rssGrantScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND ` + rssArchiveScopeSQL
-const rssArchiveScopeSQL = `p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
+const rssPublishedSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND `
+const rssGrantScopeSQL = rssPublishedSQL + rssArchiveScopeSQL
+const rssArchiveScopeSQL = `p.held_reason IS NULL AND ` + rssFolderScopeSQL
+
+// A fetch in progress ends by itself, so it delays a request, not its grant.
+const rssOpenScopeSQL = `(p.held_reason IS NULL OR p.held_reason='ancillary-fetch') AND ` + rssFolderScopeSQL
+const rssFolderScopeSQL = `NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
 const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
 const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) AND e.phase='archived' AND NOT ` + historicalArchiveHoldSQL + ` AND e.verification_status='verified' AND e.hash_origin IN ('acquired_final','approved_replacement') AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // Cache capacity is only a memory/performance budget, not feed capacity.
 // Different files with identical bytes require independent evidence.
 const rssFileLimit = 131584
+
+// Time a feed assembly spends on proofs that may also finish afterwards.
+const rssFeedProofTime = 3 * time.Second
 
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
 var errRSSSizeMismatch = fmt.Errorf("archive size mismatch: %w", errAcquisitionHeld)
@@ -64,6 +73,8 @@ type rssDigestKey struct {
 
 type rssDelivery struct {
 	hint             func(context.Context, verificationHint)
+	feedPatience     time.Duration // rssFeedPatience
+	grantWait        time.Duration // sharePodcastWait
 	ctx              context.Context
 	cancel           context.CancelFunc
 	stopping         bool
@@ -96,6 +107,7 @@ func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rs
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
 	d := &rssDelivery{
+		feedPatience: rssFeedPatience, grantWait: sharePodcastWait,
 		ctx: work, cancel: cancel, roots: roots, origin: origin, budgets: budgets,
 		requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams),
 		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
@@ -156,34 +168,88 @@ func rssPath(p string) bool { return p == "/archive" || strings.HasPrefix(p, "/a
 // a client credential prompt for this ordinary busy interval. An invalid or
 // permanently disabled grant still gets the same authentication denial.
 func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podcast string, cred rssCredential) bool {
-	if !cred.valid() {
+	switch d.checkGrant(ctx, podcast, cred) {
+	case rssGranted:
+		return true
+	case rssGrantBusy:
+		rssUnavailable(w, "archive busy")
+	default:
 		cred.deny(w)
-		return false
 	}
-	var salt, verifier string
-	var incomplete bool
-	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+	return false
+}
 
-		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND g.credential_type=? AND g.restore_pending=0 AND `+rssGrantScopeSQL, cred.id, podcast, cred.kind).Scan(&salt, &verifier, &incomplete)
-	})
-	if ctx.Err() != nil || errors.Is(e, errWriterBusy) {
-		http.Error(w, "archive busy", 503)
-		return false
+type rssGrantState uint8
+
+const (
+	rssGrantDenied rssGrantState = iota
+	rssGrantBusy
+	rssGranted
+)
+
+// checkGrant waits briefly while a download is opening its media request; that
+// interval normally ends as soon as the publisher answers.
+func (d *rssDelivery) checkGrant(ctx context.Context, podcast string, cred rssCredential) rssGrantState {
+	if !cred.valid() {
+		return rssGrantDenied
 	}
-	if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(cred.verifier(salt))) != 1 {
-		cred.deny(w)
-		return false
+	wait, cancel := context.WithTimeout(ctx, d.grantWait)
+	defer cancel()
+	for {
+		var salt, verifier string
+		var incomplete bool
+		e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE (CASE WHEN ?1='url' THEN g.grant_id ELSE g.login_name END)=?2 COLLATE NOCASE AND p.podcast_id=?3 AND g.credential_type=?1 AND g.restore_pending=0 AND `+rssPublishedSQL+rssOpenScopeSQL, cred.kind, cred.id, podcast).Scan(&salt, &verifier, &incomplete)
+		})
+		if ctx.Err() != nil || errors.Is(e, errWriterBusy) {
+			return rssGrantBusy
+		}
+		if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(cred.verifier(salt))) != 1 {
+			return rssGrantDenied
+		}
+		if !incomplete {
+			return rssGranted
+		}
+		if !rssPause(wait, 100*time.Millisecond) {
+			return rssGrantBusy
+		}
 	}
-	if incomplete {
-		http.Error(w, "archive busy", 503)
-		return false
-	}
-	return true
 }
 func rssDenied(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="PodCairn archive", charset="UTF-8"`)
 	http.Error(w, "Unauthorized", 401)
 }
+
+// rssMediaCheckTime bounds the checks before the first byte of a recording.
+const rssMediaCheckTime = 55 * time.Second
+
+func rssUnavailable(w http.ResponseWriter, reason string) {
+	w.Header().Set("Retry-After", "10")
+	http.Error(w, reason, http.StatusServiceUnavailable)
+}
+
+// awaitEvidence repeats a check while another request or a background worker
+// is still producing the same evidence.
+func (d *rssDelivery) awaitEvidence(ctx context.Context, check func() error) error {
+	for {
+		e := check()
+		if !errors.Is(e, errRSSProofIncomplete) && !errors.Is(e, errRSSVerificationIncomplete) || !rssPause(ctx, 100*time.Millisecond) {
+			return e
+		}
+	}
+}
+
+func rssPause(ctx context.Context, wait time.Duration) bool {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func rssBusy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	http.Error(w, "busy", http.StatusTooManyRequests)
@@ -288,9 +354,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "only one byte range supported", 416)
 		return
 	}
-	unlock, ok := tryLockPodcast(p[2])
+	unlock, ok := sharePodcast(ctx, p[2])
 	if !ok {
-		http.Error(w, "archive busy", 503)
+		rssUnavailable(w, "archive busy")
 		return
 	}
 	// Recheck the grant at admission under the same podcast lock used for
@@ -325,24 +391,28 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	// immutable inode/stat and expected digest. No lock is held during hashing
 	// or streaming. Unexpected external filesystem changes are unsupported.
 	rc := http.NewResponseController(w)
-	if e = rc.SetWriteDeadline(time.Now().Add(30 * time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+	if e = rc.SetWriteDeadline(time.Now().Add(rssMediaCheckTime + 5*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		return
 	}
-	hashCtx, done := context.WithTimeout(ctx, 25*time.Second)
-	e = d.verify(hashCtx, f, item.hash)
-	done()
+	checkCtx, done := context.WithTimeout(ctx, rssMediaCheckTime)
+	defer done()
+	d.trustStamp(f, item)
+	e = d.awaitEvidence(checkCtx, func() error { return d.verify(checkCtx, f, item.hash) })
 	if errors.Is(e, errRSSDigestMismatch) {
 		d.noteHint(ctx, verificationClassAudio, p[2], item.id, item.hash, item.size, 2)
 	}
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
+		rssUnavailable(w, "archive unavailable")
 		return
 	}
-	proofCtx, cancelProof := context.WithTimeout(ctx, 25*time.Second)
-	allowed, proofErr := d.archiveProof(proofCtx, f, item)
-	cancelProof()
+	var allowed bool
+	proofErr := d.awaitEvidence(checkCtx, func() (e error) {
+		allowed, e = d.archiveProof(checkCtx, f, item)
+		return e
+	})
+	done()
 	if proofErr != nil {
-		http.Error(w, "archive unavailable", 503)
+		rssUnavailable(w, "archive unavailable")
 		return
 	}
 	if !allowed {
@@ -412,6 +482,7 @@ type rssFile struct {
 	restricted                          bool
 	proofMeta                           *PodcastMeta
 	proofContext                        string
+	stamp                               string // file state when the bytes last matched hash
 }
 
 func rssMIME(format string) string {
@@ -481,7 +552,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		f.restricted = meta.MetadataContextRestricted
 		f.proofMeta = &meta
 		f.proofContext = archiveProofContext(&meta)
-		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid)
+		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid, &f.stamp)
 	})
 	if e != nil {
 		return f, e
@@ -541,6 +612,33 @@ func (d *rssDelivery) noteHint(ctx context.Context, class int, podcast, object, 
 	}
 	d.hint(ctx, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
 }
+
+// fileStamp names the exact file state behind a digest check. The device
+// number is left out because it can change with a reboot or remount.
+func fileStamp(v unix.Stat_t) string {
+	return fmt.Sprintf("%d:%d:%d.%d:%d.%d", v.Ino, v.Size, v.Mtim.Sec, v.Mtim.Nsec, v.Ctim.Sec, v.Ctim.Nsec)
+}
+
+// trustStamp accepts the durable result of an earlier complete digest check
+// while the opened file is unchanged since then, so that a restart or a first
+// subscription does not read a whole archive again.
+func (d *rssDelivery) trustStamp(f *intentFile, item rssFile) bool {
+	var v unix.Stat_t
+	if item.stamp == "" || unix.Fstat(int(f.file.Fd()), &v) != nil || fileStamp(v) != item.stamp || v.Size != item.size {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.changes.valid(f.change) {
+		return false
+	}
+	key := rssDigestKey{f.id, item.hash}
+	if old, ok := d.verified.get(key); !ok || old.change != f.change || !statStable(old.stat, v) {
+		d.verified.put(key, rssDigestEvidence{v, f.change})
+	}
+	return true
+}
+
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {
 	return d.verifyStep(ctx, f, expected, maxEpisodeBytes)
 }
@@ -718,7 +816,7 @@ type rssDocument struct {
 
 func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, meta *PodcastMeta, proofContext string, after uint32) (files []rssFile, result error) {
 	result = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,'') FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
 		if e != nil {
 			return e
 		}
@@ -730,7 +828,7 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 			f.restricted = meta.MetadataContextRestricted
 			f.proofMeta = meta
 			f.proofContext = proofContext
-			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &f.title, &f.published.ms, &f.published.subms, &f.ordinal, &f.guid); e != nil {
+			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &f.title, &f.published.ms, &f.published.subms, &f.ordinal, &f.guid, &f.stamp); e != nil {
 				return e
 			}
 			if !validQualifiedMedia(format, f.name) {
@@ -751,18 +849,52 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 	return files, result
 }
 
+// How long a feed request waits for another holder of the podcast or of the
+// long assembly slot. Time spent assembling is not limited by it.
+const rssFeedPatience = 2 * time.Minute
+
+// feed answers with the complete feed. Podcast clients do not retry a failed
+// subscription, so an assembly that exceeds the short ordinary budget goes on
+// in the cancellable long slot within the same request.
 func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential) {
+	reason := d.assembleFeed(w, r, podcast, cred, false)
+	if reason == "" {
+		return
+	}
+	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		return
+	}
+	const pause = 250 * time.Millisecond
+	for waited := time.Duration(0); waited < d.feedPatience && rssPause(r.Context(), pause); waited += pause {
+		if reason = d.assembleFeed(w, r, podcast, cred, true); reason == "" {
+			return
+		}
+	}
+	if r.Context().Err() != nil {
+		slog.Warn("private feed request ended before the feed was ready", "podcast", publicID(podcast), "waiting", reason, "action", "the finished checks are kept; retry in the podcast client")
+		return
+	}
+	slog.Warn("private feed not delivered", "podcast", publicID(podcast), "reason", reason, "action", "retry in the podcast client later")
+	rssUnavailable(w, reason)
+}
+
+// assembleFeed makes one attempt. It returns "" once a response was written,
+// or why the feed is not complete yet, having written nothing.
+func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential, wait bool) (reason string) {
 	ordinary, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	ctx := ordinary
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := sharePodcast(ctx, podcast)
 	if !ok {
-		http.Error(w, "archive busy", 503)
-		return
+		return "archive busy"
 	}
 	defer unlock()
-	if !d.authorize(w, ctx, podcast, cred) {
-		return
+	switch d.checkGrant(ctx, podcast, cred) {
+	case rssGrantDenied:
+		cred.deny(w)
+		return ""
+	case rssGrantBusy:
+		return "archive busy"
 	}
 	long := false
 	// Only authorized work can create a retry hint. The bounded cache is
@@ -773,25 +905,14 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		}
 	}()
 	finishAssembly := unlock
-	type longAdmission uint8
-	const (
-		longUnavailable longAdmission = iota
-		longAdmitted
-		longSetupFailed
-	)
-	admitLong := func() longAdmission {
+	admitLong := func() bool {
 		next, finish, ok := d.beginLongAssembly(r.Context(), podcast, unlock)
 		if !ok {
-			return longUnavailable
+			return false
 		}
-		// Acquiring the slot transfers cleanup ownership even if configuring
-		// the response fails. The deferred finish below then releases it.
-		ctx, finishAssembly = next, finish
-		long = true
-		if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			return longSetupFailed
-		}
-		return longAdmitted
+		// The slot owns cleanup from here; the deferred finish releases it.
+		ctx, finishAssembly, long = next, finish, true
+		return true
 	}
 	defer func() {
 		if long {
@@ -801,11 +922,14 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	// A hint reflects a previous cost, not a mandatory admission class.
 	// If the slot is occupied, attempt the bounded ordinary path; warm
 	// proofs may now fit. Never replace its deadline on failed admission.
-	if d.prefersLongFeed(podcast) {
-		if admitLong() == longSetupFailed {
-			return
+	if wait || d.prefersLongFeed(podcast) {
+		if !admitLong() && wait {
+			return "archive feed waiting for another large feed"
 		}
 	}
+	// Proofs that take longer than this continue in the background.
+	proofCtx, stopProofs := context.WithTimeout(context.WithValue(ctx, rssLongContextKey{}, nil), rssFeedProofTime)
+	defer stopProofs()
 
 	var meta PodcastMeta
 	var folder string
@@ -829,27 +953,23 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		return nil
 	})
 	if e != nil {
-		http.Error(w, "archive feed unavailable or exceeds limit", 503)
-		return
+		return "archive feed unavailable or exceeds limit"
 	}
 	dir, e := d.roots.openMediaDirectory(folder)
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
-		return
+		return "archive unavailable"
 	}
 	defer dir.Close()
 	if !large {
 		for _, root := range []*os.File{dir, d.roots.media} {
 			probe, e := openArchiveDir(anchorDir(root))
 			if e != nil {
-				http.Error(w, "archive unavailable", 503)
-				return
+				return "archive unavailable"
 			}
 			names, e := probe.Readdirnames(rssLargeEpisodeThreshold + 1)
 			probe.Close()
 			if e != nil && e != io.EOF {
-				http.Error(w, "archive unavailable", 503)
-				return
+				return "archive unavailable"
 			}
 			if len(names) > rssLargeEpisodeThreshold {
 				large = true
@@ -861,25 +981,20 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	// request needs long admission. If a rival holds the slot, keep the
 	// original ordinary deadline and attempt a complete qualified response.
 	if large && !long {
-		if admitLong() == longSetupFailed {
-			return
-		}
+		admitLong()
 	}
 
 	if e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
 		return classifyCatalogue(ctx, c, podcast, &meta)
 	}); e != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	if e = checkFolderName(ctx, d.roots.media, folder); e != nil {
-		http.Error(w, "archive unavailable", 503)
-		return
+		return "archive unavailable"
 	}
 	snap, e := snapshotDirectory(ctx, dir)
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
-		return
+		return "archive unavailable"
 	}
 	defer snap.close()
 
@@ -892,8 +1007,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)
 		}
-		http.Error(w, "archive artwork qualification incomplete", 503)
-		return
+		return "archive artwork qualification incomplete"
 	}
 	// Only explicitly observed roles can name show artwork. The management
 	// JPEG sidecar has no publisher-role provenance and is not an RSS resource.
@@ -939,19 +1053,16 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)
 		}
-		http.Error(w, "archive companion qualification incomplete", 503)
-		return
+		return "archive companion qualification incomplete"
 	}
 	spool := &rssSpool{ctx: ctx, dir: d.roots.private}
 	defer spool.close()
 	if _, e = spool.Write([]byte(xml.Header)); e != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	enc := xml.NewEncoder(spool)
 	if e = beginRSSDocument(enc, doc); e != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	batch := make([]rssFile, 0, rssEpisodeBatch)
 	flush := func() error {
@@ -963,8 +1074,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	for {
 		files, e := d.rssFilePage(ctx, podcast, folder, &meta, companionContext, after)
 		if e != nil {
-			http.Error(w, "archive feed unavailable", 503)
-			return
+			return "archive feed unavailable"
 		}
 		if len(files) == 0 {
 			break
@@ -972,21 +1082,18 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		after = files[len(files)-1].ordinal
 		for _, item := range files {
 			if ctx.Err() != nil {
-				http.Error(w, "archive feed unavailable", 503)
-				return
+				return "archive feed unavailable"
 			}
 			n, e := snap.stemCount(ctx, claimStem(item.name))
 			if e != nil {
-				http.Error(w, "archive feed unavailable", 503)
-				return
+				return "archive feed unavailable"
 			}
 			if n != 1 {
 				continue
 			}
 			f, e := d.openRSSFileAt(dir, item, d.roots.permissions.fileMode(false))
 			if errors.Is(e, errInspectionUncertain) {
-				http.Error(w, "archive feed unavailable", 503)
-				return
+				return "archive feed unavailable"
 			}
 			if e != nil {
 				if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
@@ -994,19 +1101,28 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 				}
 				continue
 			}
+			stamped := d.trustStamp(f, item)
 			e = d.verify(ctx, f, item.hash)
 			if errors.Is(e, errRSSDigestMismatch) {
 				d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
 			}
 			if e == nil {
-				allowed, proofErr := d.archiveProof(ctx, f, item)
+				var allowed bool
+				var proofErr error
+				if !stamped {
+					allowed, proofErr = d.archiveProof(ctx, f, item)
+				} else if allowed, proofErr = d.archiveProof(proofCtx, f, item); proofErr != nil && ctx.Err() == nil && (errors.Is(proofErr, errRSSProofIncomplete) || errors.Is(proofErr, context.DeadlineExceeded)) {
+					// The file is unchanged since it was qualified for the
+					// public folder. List it now; its bytes are served only
+					// after the proof for the current context.
+					allowed, proofErr = true, nil
+				}
 				if proofErr != nil {
 					if errors.Is(proofErr, errRSSProofIncomplete) {
 						d.noteLongFeed(podcast)
 					}
 					f.close()
-					http.Error(w, "archive feed qualification incomplete", 503)
-					return
+					return "archive feed qualification incomplete"
 				}
 				if !allowed {
 					f.close()
@@ -1020,8 +1136,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			if e != nil {
 				// A deadline or failed verification is not permission to emit a
 				// partial history. Successful digests and stable incomplete prefixes survive the retry.
-				http.Error(w, "archive feed verification incomplete", 503)
-				return
+				return "archive feed verification incomplete"
 			}
 			batch = append(batch, item)
 			if len(batch) == rssEpisodeBatch {
@@ -1029,8 +1144,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 					if errors.Is(e, errRSSProofIncomplete) {
 						d.noteLongFeed(podcast)
 					}
-					http.Error(w, "archive companion qualification incomplete", 503)
-					return
+					return "archive companion qualification incomplete"
 				}
 			}
 		}
@@ -1039,42 +1153,37 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)
 		}
-		http.Error(w, "archive companion qualification incomplete", 503)
-		return
+		return "archive companion qualification incomplete"
 	}
 	// Reopen the anchored name after all proof batches, not just the
 	// original descriptor: a replaced folder must not admit a stale feed.
 	current, e := d.roots.openMediaDirectory(folder)
 	if e != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	stable := snap.stable(dir) && snap.stable(current)
 	current.Close()
 	if !stable || checkFolderName(ctx, d.roots.media, folder) != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	if e = endRSSDocument(enc); e != nil || ctx.Err() != nil {
-		http.Error(w, "archive feed unavailable or exceeds response budget", 503)
-		return
+		return "archive feed unavailable or exceeds response budget"
 	}
 	body, e := spool.reader()
 	if e != nil {
-		http.Error(w, "archive feed unavailable", 503)
-		return
+		return "archive feed unavailable"
 	}
 	// Grant and all catalogue/ownership evidence were checked under the
 	// podcast lock. The response is now complete and immutable. Release the
 	// lock before transfer, just as for admitted media streams.
 	if spool.file != nil && r.Method != http.MethodHead {
 		if !d.admitStream(w) {
-			return
+			return ""
 		}
 		defer d.releaseStream()
 	}
 	if !d.authorize(w, ctx, podcast, cred) {
-		return
+		return ""
 	}
 	if !long {
 		d.clearLongFeedHint(podcast)
@@ -1085,8 +1194,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	if r.Method != http.MethodHead {
 		sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: r.Context()}
 		if sw.deadline() != nil {
-			return
+			return ""
 		}
 		_, _ = io.CopyBuffer(sw, body, make([]byte, 64<<10))
 	}
+	return ""
 }

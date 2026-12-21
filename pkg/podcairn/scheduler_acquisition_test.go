@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,19 +159,22 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatal("unrelated scheduled poll did not continue")
 			}
-			// Same-archive control must not report a pause that could not be
-			// committed under its exclusive publication lock.
+			// A pause during a download is saved without interrupting it, and
+			// can be taken back the same way.
 			g := testGate(t, app)
 			session := sessionFor(t, g)
 			h := g.middleware(app.routes())
 			w := request(h, postRequest("/podcasts/"+publicID(a)+"/pause", session, pauseForm(ma, nil)))
-			if w.Code != 409 || !strings.Contains(w.Body.String(), "settings not changed; retry") {
+			if w.Code != 303 {
 				t.Fatalf("busy pause response: %d %s", w.Code, w.Body.String())
 			}
-			unchanged, e := loadCatalogueMeta(context.WithValue(ctx, schedulerCatalogueContext{}, true), r.catalogue, a)
+			saved, e := loadCatalogueMeta(context.WithValue(ctx, schedulerCatalogueContext{}, true), r.catalogue, a)
 			catMust(t, e)
-			if unchanged.Paused || unchanged.Generation != ma.Generation {
-				t.Fatal("busy pause changed durable state")
+			if !saved.Paused || saved.Generation != ma.Generation {
+				t.Fatal("pause during a download not saved, or it invalidated the download")
+			}
+			if w = request(h, postRequest("/podcasts/"+publicID(a)+"/resume", session, pauseForm(ma, nil))); w.Code != 303 {
+				t.Fatalf("busy resume response: %d %s", w.Code, w.Body.String())
 			}
 			releasePoll()
 			if !interrupted {

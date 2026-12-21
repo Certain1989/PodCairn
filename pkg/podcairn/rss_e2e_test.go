@@ -54,6 +54,7 @@ func newRSSNativeTLSWithBudgets(t *testing.T, r *archiveRoots, budgets resourceB
 	g, e := managementGate(Config{ManagementMode: "basic", AuthUser: "test", authPasswordHash: &hash, PublicOrigin: origin, TLSCertFile: "test-only", TLSKeyFile: "test-only", budgets: budgets})
 	catMust(t, e)
 	app.rss = newRSSDeliveryWithBudgets(ctx, r, origin, budgets)
+	app.rss.feedPatience, app.rss.grantWait = time.Second, 200*time.Millisecond
 	g.rss = app.rss
 	s.Config.Handler = g.middleware(app.routes())
 	if configure != nil {
@@ -108,6 +109,12 @@ func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred 
 }
 func (g *rssTestGateway) action(t *testing.T, path, action, grant string, status int) rssTestCredential {
 	t.Helper()
+	// Tests name a Basic credential by its user name; forms use its identity.
+	if grant != "" && !rssID(grant) {
+		catMust(t, g.delivery.roots.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT grant_id FROM rss_grants WHERE login_name=? AND instr(?,podcast_id)>0`, grant, path).Scan(&grant)
+		}))
+	}
 	form := url.Values{"action": {action}, "grant": {grant}}
 	if action == "rotate" || action == "revoke" || action == "disable" || action == "reactivate" {
 		code, _, b := g.exchange(t, "POST", path, rssTestCredential{}, nil, url.Values{"action": {"prepare-" + action}, "grant": {grant}})
@@ -124,7 +131,7 @@ func (g *rssTestGateway) action(t *testing.T, path, action, grant string, status
 	if action != "create" && action != "rotate" {
 		return rssTestCredential{}
 	}
-	match := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindSubmatch(b)
+	match := regexp.MustCompile(`Username: <code>([A-Za-z0-9._-]{1,32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindSubmatch(b)
 	if len(match) != 3 {
 		t.Fatal("no one-time generated credential")
 	}
@@ -474,6 +481,7 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 	budgets := defaultResourceBudgets()
 	budgets.RSSStreams = 2
 	app.rss = newRSSDeliveryWithBudgets(ctx, r, gate.origin, budgets)
+	app.rss.feedPatience, app.rss.grantWait = time.Second, 200*time.Millisecond
 	gate.rss = app.rss
 	h := gate.middleware(app.routes())
 	session := sessionFor(t, gate)
@@ -485,7 +493,7 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	m := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
+	m := regexp.MustCompile(`Username: <code>([A-Za-z0-9._-]{1,32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
 	if len(m) != 3 {
 		t.Fatal("grant not created")
 	}
@@ -597,6 +605,7 @@ func TestRSSConcurrentRepairAdmission(t *testing.T) {
 	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	gate := testGate(t, app)
 	app.rss = newRSSDelivery(ctx, r, gate.origin)
+	app.rss.feedPatience, app.rss.grantWait = time.Second, 200*time.Millisecond
 	gate.rss = app.rss
 	h := gate.middleware(app.routes())
 	session := sessionFor(t, gate)
@@ -608,7 +617,7 @@ func TestRSSConcurrentRepairAdmission(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	m := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
+	m := regexp.MustCompile(`Username: <code>([A-Za-z0-9._-]{1,32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
 	if len(m) != 3 {
 		t.Fatal("no grant")
 	}

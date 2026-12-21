@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"golang.org/x/text/unicode/norm"
 	"regexp"
@@ -102,75 +103,143 @@ type EpisodeIndex struct {
 	links []string
 }
 
-// podcastMutexes provides per-podcast locking to prevent concurrent writes.
+// podcastLocks provides per-podcast exclusion.
 //
-// Entries are reference counted so a slug that is deleted, or simply never
-// touched again, does not occupy the map for the life of the process. Handing
-// out a bare *sync.Mutex would make that unsafe: a caller holding the pointer
-// while the entry was removed would lock an orphan while the next caller
-// created and locked a fresh one, and the two would not exclude each other.
-// Locking and unlocking therefore go through lockPodcast, which is the only
-// thing that adjusts the count.
-var podcastMutexes = struct {
+// One holder at a time may change a podcast's owned files, claims or journal.
+// Readers of already published material (the private feed, admitted media and
+// credential changes) share access with each other. A holder that is only
+// receiving or decoding a new recording in private staging lends its access to
+// readers meanwhile and reclaims it before touching the podcast again, so a
+// long download never blocks delivery or management of the same podcast.
+//
+// Entries are reference counted so a podcast that is deleted, or simply never
+// touched again, does not occupy the map for the life of the process. All
+// state is guarded by podcastLocks.mu.
+var podcastLocks = struct {
 	mu sync.Mutex
 	m  map[string]*podcastLock
 }{m: make(map[string]*podcastLock)}
 
 type podcastLock struct {
-	mu sync.Mutex
-	// waiters counts holders plus goroutines blocked on mu, guarded by
-	// podcastMutexes.mu. The entry is removed when it reaches zero.
-	waiters int
+	held, lent bool
+	readers    int
+	users      int           // holders, readers and waiters; the entry goes at zero
+	changed    chan struct{} // closed and replaced whenever access is given up
 }
 
-// lockPodcast locks the podcast's mutex and returns the function that unlocks
-// it, normally used as `defer lockPodcast(slug)()`, which locks now and
-// unlocks on return.
-//
-// The returned function ignores every call after the first. Without that, a
-// second call while another goroutine held the same slug would release that
-// goroutine's lock, since sync.Mutex tracks no ownership, and drop the
-// reference count to zero so a third caller could enter the critical section
-// alongside the holder. No current caller can do this, but the failure is
-// silent corruption of exactly what the lock protects, so it is cheaper to
-// make the API misuse-resistant than to rely on every future caller.
-func lockPodcast(slug string) func()            { unlock, _ := takePodcastLock(slug, false); return unlock }
-func tryLockPodcast(slug string) (func(), bool) { return takePodcastLock(slug, true) }
-func takePodcastLock(slug string, try bool) (func(), bool) {
-	podcastMutexes.mu.Lock()
-	l, ok := podcastMutexes.m[slug]
+func podcastLockEntry(id string) *podcastLock {
+	l, ok := podcastLocks.m[id]
 	if !ok {
-		l = &podcastLock{}
-		podcastMutexes.m[slug] = l
+		l = &podcastLock{changed: make(chan struct{})}
+		podcastLocks.m[id] = l
 	}
-	l.waiters++
-	podcastMutexes.mu.Unlock()
-	releaseRef := func() {
-		podcastMutexes.mu.Lock()
-		defer podcastMutexes.mu.Unlock()
-		l.waiters--
-		if l.waiters == 0 && podcastMutexes.m[slug] == l {
-			delete(podcastMutexes.m, slug)
-		}
+	l.users++
+	return l
+}
+
+func (l *podcastLock) leave(id string) {
+	l.users--
+	if l.users == 0 && podcastLocks.m[id] == l {
+		delete(podcastLocks.m, id)
 	}
-	if try {
-		if !l.mu.TryLock() {
-			releaseRef()
+}
+
+func (l *podcastLock) signal() {
+	close(l.changed)
+	l.changed = make(chan struct{})
+}
+
+// lockPodcast waits for exclusive access and returns the function that ends
+// it. The returned function ignores every call after the first, so a repeated
+// release cannot end another holder's access.
+func lockPodcast(id string) func() {
+	unlock, _ := waitPodcast(context.Background(), id, true)
+	return unlock
+}
+
+// tryLockPodcast takes exclusive access only if nobody uses the podcast.
+func tryLockPodcast(id string) (func(), bool) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	return waitPodcast(done, id, true)
+}
+
+// sharePodcastWait bounds how long a request waits for a short exclusive step.
+const sharePodcastWait = 5 * time.Second
+
+// sharePodcast admits a reader, waiting briefly for an exclusive step to end.
+func sharePodcast(ctx context.Context, id string) (func(), bool) {
+	ctx, cancel := context.WithTimeout(ctx, sharePodcastWait)
+	defer cancel()
+	return waitPodcast(ctx, id, false)
+}
+
+func waitPodcast(ctx context.Context, id string, exclusive bool) (func(), bool) {
+	podcastLocks.mu.Lock()
+	defer podcastLocks.mu.Unlock()
+	l := podcastLockEntry(id)
+	for l.held && (exclusive || !l.lent) || exclusive && l.readers != 0 {
+		if ctx.Err() != nil {
+			l.leave(id)
 			return nil, false
 		}
-	} else {
-		l.mu.Lock()
+		changed := l.changed
+		podcastLocks.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		podcastLocks.mu.Lock()
 	}
-	var once sync.Once
-	return func() { once.Do(func() { l.mu.Unlock(); releaseRef() }) }, true
+	if exclusive {
+		l.held = true
+	} else {
+		l.readers++
+	}
+	return sync.OnceFunc(func() {
+		podcastLocks.mu.Lock()
+		defer podcastLocks.mu.Unlock()
+		if exclusive {
+			l.held, l.lent = false, false
+		} else {
+			l.readers--
+		}
+		l.signal()
+		l.leave(id)
+	}), true
+}
+
+// lendPodcast lets readers in while the current holder works only in private
+// staging. The returned function reclaims exclusive access: it admits no new
+// reader and waits for the admitted ones. Without a holder it does nothing.
+func lendPodcast(id string) (reclaim func()) {
+	podcastLocks.mu.Lock()
+	defer podcastLocks.mu.Unlock()
+	l := podcastLocks.m[id]
+	if l == nil || !l.held || l.lent {
+		return func() {}
+	}
+	l.lent = true
+	l.signal()
+	return sync.OnceFunc(func() {
+		podcastLocks.mu.Lock()
+		defer podcastLocks.mu.Unlock()
+		l.lent = false
+		for l.readers != 0 {
+			changed := l.changed
+			podcastLocks.mu.Unlock()
+			<-changed
+			podcastLocks.mu.Lock()
+		}
+	})
 }
 
 // podcastLockCount reports how many per-podcast locks are currently tracked.
 // Used by tests to assert the map does not grow without bound.
 func podcastLockCount() int {
-	podcastMutexes.mu.Lock()
-	defer podcastMutexes.mu.Unlock()
-	return len(podcastMutexes.m)
+	podcastLocks.mu.Lock()
+	defer podcastLocks.mu.Unlock()
+	return len(podcastLocks.m)
 }
 
 // CompileSkipPatterns compiles the skip patterns from a PodcastMeta.

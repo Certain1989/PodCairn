@@ -363,8 +363,11 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	}
 	unlock := lockPodcast(id)
 	defer unlock()
-	if w := request(h, postRequest(p+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 409 {
+	if w := request(h, postRequest(p+"/download-after", session, currentPauseForm(t, r.catalogue, id, url.Values{"date": {"2025-02-01"}}))); w.Code != 409 {
 		t.Fatal("busy edit did not return promptly")
+	}
+	if w := request(h, postRequest(p+"/pause", session, currentPauseForm(t, r.catalogue, id, nil))); w.Code != 303 {
+		t.Fatal("busy pause not saved")
 	}
 }
 

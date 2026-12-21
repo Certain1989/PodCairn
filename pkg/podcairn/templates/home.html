@@ -17,7 +17,7 @@
             <h3>{{.Meta.Title}}</h3>
             <div class="archive-heading-status">
               {{if .Meta.Paused}}
-                <span class="badge warning">Paused</span>
+                <span class="badge warning">{{if and .Integrity .Integrity.Downloading}}Pausing after this episode{{else}}Paused{{end}}</span>
               {{else}}
                 <span class="badge success">Active</span>
               {{end}}
@@ -38,6 +38,7 @@
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh feed</button></form>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
+      {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/stop"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary" title="Pauses and drops the download in progress">Stop now</button></form>{{end}}
     </div>
     <details class="archive-secondary" id="archive-tools-{{.Meta.Slug}}">
       <summary>Archive settings and lifecycle</summary>

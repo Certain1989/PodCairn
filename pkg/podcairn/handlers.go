@@ -338,7 +338,7 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 	if err != nil {
 		switch {
 		case errors.Is(err, errWriterBusy):
-			app.managementRefusal(w, r, "archive busy; settings not changed; retry after current work finishes", 409, "/podcasts/"+publicID(slug)+"#settings")
+			app.managementRefusal(w, r, "This podcast is downloading or being checked, so this setting was not changed. Pause it, wait for the current episode to finish, then try again.", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
 			app.managementRefusal(w, r, "archive held; settings not changed", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errStaleSettings):
@@ -390,17 +390,21 @@ func (app *App) editExpected(w http.ResponseWriter, r *http.Request, change func
 		if e != nil {
 			return false, e
 		}
-		return changeCatalogueMeta(r.Context(), app.Roots, id, func(m *PodcastMeta) (bool, error) {
-			matches := matchesSettings(m, expected)
-			changed, e := change(m)
-			if e != nil || !changed {
-				return false, e
-			}
-			if !matches {
-				return false, errStaleSettings
-			}
-			return true, nil
-		})
+		return changeExpected(r.Context(), app.Roots, id, expected, change)
+	})
+}
+
+func changeExpected(ctx context.Context, roots *archiveRoots, id string, expected bulkTarget, change func(*PodcastMeta) (bool, error)) (bool, error) {
+	return changeCatalogueMeta(ctx, roots, id, func(m *PodcastMeta) (bool, error) {
+		matches := matchesSettings(m, expected)
+		changed, e := change(m)
+		if e != nil || !changed {
+			return false, e
+		}
+		if !matches {
+			return false, errStaleSettings
+		}
+		return true, nil
 	})
 }
 

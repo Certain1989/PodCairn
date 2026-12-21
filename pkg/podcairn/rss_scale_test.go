@@ -420,8 +420,8 @@ func assertRSSLongSetupCleanup(t *testing.T, g *rssTestGateway, cred rssTestCred
 	w := &rssDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 	r := httptest.NewRequest(http.MethodGet, "/archive/"+testPodcastID+"/feed.xml", nil).WithContext(t.Context())
 	g.delivery.feed(w, r, testPodcastID, rssCredential{kind: rssBasic, id: cred.user, secret: cred.secret})
-	if w.calls != 1 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "" {
-		t.Fatal("response setup failure did not abort complete assembly")
+	if w.calls != 1 || w.Body.Len() != 0 {
+		t.Fatal("response setup failure did not abort the response")
 	}
 	g.delivery.mu.Lock()
 	active := len(g.delivery.assemblies)

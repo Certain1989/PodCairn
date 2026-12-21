@@ -531,6 +531,37 @@ func setCataloguePause(ctx context.Context, r *archiveRoots, id string, paused b
 }
 
 func setCataloguePauseExpected(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget, replay bool) (bool, error) {
+	changed, e := changeCataloguePause(ctx, r, id, paused, expected, replay)
+	if errors.Is(e, errWriterBusy) {
+		return false, savePauseWhileBusy(ctx, r, id, paused, false, expected)
+	}
+	return changed, e
+}
+
+// savePauseWhileBusy records a pause, or takes it back, while an episode is
+// being acquired. Selection reads the flag before every episode, so it takes
+// effect after the current one. The generation stays the same: changing it
+// would discard the episode that is about to finish.
+func savePauseWhileBusy(ctx context.Context, r *archiveRoots, id string, paused, retired bool, expected *bulkTarget) error {
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		m, e := managementMeta(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if expected != nil && !matchesSettings(&m, *expected) {
+			return errStaleSettings
+		}
+		if m.Deleting || m.Retired && !retired || retired && !paused {
+			return errSettings
+		}
+		if m.Paused == paused && m.Retired == retired {
+			return nil
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=? WHERE podcast_id=? AND generation=?`, paused, retired, id, m.Generation))
+	})
+}
+
+func changeCataloguePause(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget, replay bool) (bool, error) {
 	return changeCatalogueMeta(ctx, r, id, func(m *PodcastMeta) (bool, error) {
 		if m.Retired {
 			return false, errSettings

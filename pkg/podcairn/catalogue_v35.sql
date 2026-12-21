@@ -1,9 +1,9 @@
--- Canonical fresh catalogue schema (v34).
+-- Canonical fresh catalogue schema (v35).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
 -- stored object sizes share one fixed structural ceiling of 1 TiB.
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=34;
+PRAGMA user_version=35;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -243,6 +243,9 @@ CREATE TABLE episodes (
     acquisition_failed_at INTEGER CHECK(acquisition_failed_at BETWEEN 0 AND 253402300799999),
     acquisition_failures INTEGER NOT NULL DEFAULT 0 CHECK(acquisition_failures BETWEEN 0 AND 2),
     acquisition_failure_state TEXT NOT NULL DEFAULT 'none' CHECK(acquisition_failure_state IN ('none','retry','blocked','stale') AND (acquisition_failure_state='none')=(acquisition_failures=0)),
+    -- File state observed when the bytes last matched final_sha256. It lets a
+    -- feed list an unchanged file without reading it; it never admits media.
+    final_stamp TEXT CHECK(final_stamp IS NULL OR (phase='archived' AND length(final_stamp) BETWEEN 1 AND 128 AND final_stamp NOT GLOB '*[^0-9.:]*')),
     CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
@@ -566,10 +569,11 @@ CREATE TABLE rss_grants (
     created_at INTEGER NOT NULL CHECK(created_at BETWEEN 0 AND 253402300799999),
     client_label TEXT NOT NULL DEFAULT '' CHECK(length(client_label)<=40 AND length(CAST(client_label AS BLOB))<=160),
     credential_type TEXT NOT NULL DEFAULT 'basic' CHECK(credential_type IN ('basic','url')),
-    restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1))
+    restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)),
+    -- Operator-chosen Basic user name; the stable grant identity stays internal.
+    login_name TEXT COLLATE NOCASE CHECK((credential_type='basic')=(login_name IS NOT NULL) AND (login_name IS NULL OR (length(login_name) BETWEEN 1 AND 32 AND login_name NOT GLOB '*[^A-Za-z0-9._-]*'))),
+    UNIQUE(podcast_id,login_name)
 ) STRICT;
-
-CREATE INDEX rss_grants_scope ON rss_grants(podcast_id);
 
 CREATE TRIGGER immutable_deletion_intent BEFORE UPDATE ON deletion_intents WHEN
     NEW.podcast_id!=OLD.podcast_id OR NEW.generation!=OLD.generation OR NEW.folder_mount!=OLD.folder_mount OR NEW.folder_device!=OLD.folder_device OR NEW.folder_inode!=OLD.folder_inode OR NEW.approved_at!=OLD.approved_at OR
