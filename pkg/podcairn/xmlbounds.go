@@ -14,6 +14,10 @@ const (
 	maxXMLDepth  = 64
 	maxXMLTokens = 1 << 20
 	maxXMLField  = 64 << 10
+	// Element text such as long-form show notes; names, attributes,
+	// comments and instructions keep maxXMLField. The document bound
+	// limits the total.
+	maxXMLText   = 1 << 20
 	maxFeedItems = 10000
 	// These are supported per-snapshot representation ceilings, independent
 	// of a deployment lowering the admission policy. Never bound total history.
@@ -153,7 +157,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			} else {
 				textSizes[depth-1] += len(v)
-				if textSizes[depth-1] > maxXMLField {
+				if textSizes[depth-1] > maxXMLText {
 					return errXMLBounds
 				}
 				if refs != nil {

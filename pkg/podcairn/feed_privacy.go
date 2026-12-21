@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -264,7 +265,59 @@ func (r *feedReferenceEvidence) markupLinks(text string, base feedBase) {
 			r.links(string(t))
 		}
 	}
-	r.incomplete = true
+	r.lenientMarkupLinks(text, base)
+}
+
+var (
+	lenientTag       = regexp.MustCompile(`<([A-Za-z][-\w:.]*)`)
+	lenientAttribute = regexp.MustCompile(`([A-Za-z_:][-\w:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+)`)
+)
+
+// Publisher notes are often malformed HTML (stray or mis-nested end tags,
+// unescaped markup in attributes) that the XML tokenizer cannot finish.
+// Rather than abandon the whole context, collect a superset: every
+// name=value pair after each tag opening is treated as an attribute of that
+// tag, resolved against the note's own base. Absolute links in the text are
+// already collected by links. A base override inside unparsable markup
+// cannot be scoped, so it still leaves the evidence incomplete.
+func (r *feedReferenceEvidence) lenientMarkupLinks(text string, base feedBase) {
+	tags := lenientTag.FindAllStringSubmatchIndex(text, -1)
+	for i, tag := range tags {
+		end := len(text)
+		if i+1 < len(tags) {
+			end = tags[i+1][0]
+		}
+		name := strings.ToLower(text[tag[2]:tag[3]])
+		var start xml.StartElement
+		if space, local, ok := strings.Cut(name, ":"); ok {
+			start.Name = xml.Name{Space: space, Local: local}
+		} else {
+			start.Name = xml.Name{Local: name}
+		}
+		if start.Name.Local == "base" {
+			r.incomplete = true
+			return
+		}
+		for _, a := range lenientAttribute.FindAllStringSubmatch(text[tag[1]:end], -1) {
+			key := strings.ToLower(a[1])
+			if strings.HasSuffix(key, "base") || strings.HasPrefix(key, "xmlns") {
+				r.incomplete = true
+				return
+			}
+			value := a[2]
+			if value[0] == '"' || value[0] == '\'' {
+				value = value[1 : len(value)-1]
+			}
+			attr := xml.Attr{Value: html.UnescapeString(value)}
+			if space, local, ok := strings.Cut(key, ":"); ok {
+				attr.Name = xml.Name{Space: space, Local: local}
+			} else {
+				attr.Name = xml.Name{Local: key}
+			}
+			start.Attr = append(start.Attr, attr)
+		}
+		r.element(start, base)
+	}
 }
 
 // Include the otherwise unprojected references in quiet-poll equality. A
@@ -319,7 +372,14 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 		}
 		if kind&feedLocator != 0 || unresolved || strings.ContainsAny(raw, "?#") || strings.Contains(raw, "://") {
 			r.add(raw, feedLocator)
-			r.incomplete = true
+			// A value that names its own scheme is not resolved against a
+			// base, so the retained raw form is the complete evidence even
+			// when it is not a usable web address (for example typing
+			// errors such as "hhttps://", "mailto:https://" or spaces in
+			// the host).
+			if !schemeQualified(raw) {
+				r.incomplete = true
+			}
 		}
 		return
 	}
@@ -331,6 +391,21 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 		r.add(raw, feedPublishedLink)
 		r.add(u.String(), feedPublishedLink)
 	}
+}
+
+// An absolute reference (RFC 3986 scheme followed by ':') is never resolved
+// against a base.
+func schemeQualified(raw string) bool {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), ":")
+	if !ok || scheme == "" || rest == "" {
+		return false
+	}
+	for i, c := range scheme {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			return false
+		}
+	}
+	return true
 }
 
 // A publisher link is retained as a locator when anything in it could be a
@@ -401,7 +476,7 @@ func (r *feedReferenceEvidence) publisherMetadata(raw string) {
 				}
 				visit(*part.Element, scope, depth+1)
 			} else {
-				if len(part.Text) > maxXMLField-text.Len() {
+				if len(part.Text) > maxXMLText-text.Len() {
 					r.incomplete = true
 					return
 				}

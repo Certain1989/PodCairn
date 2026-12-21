@@ -278,15 +278,28 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 	}
 	// A stored credential-bearing chapter reference can also carry a
 	// private fragment. Do not copy it into other descriptive fields.
-	if u.Fragment != "" && !add(u.Fragment) {
+	if u.Fragment != "" && (!meta.descriptiveMetadata || descriptiveSecretValue("", u.Fragment)) && !add(u.Fragment) {
 		return false
 	}
 	return visitQueryValues(u.RawQuery, func(key, v string) bool {
-		if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
+		if meta.descriptiveMetadata && !descriptiveSecretValue(key, v) {
 			return true
 		}
 		return add(v)
 	})
+}
+
+// Private values are refused by substring match. A value as short as an
+// ordinary word cannot be protected that way and only suppresses unrelated
+// text: a one-letter tracking parameter would hide every title containing
+// that letter. For descriptive subscriptions, credential-named values are
+// protected from 4 bytes and other values from the opaque-token length;
+// strict subscriptions protect every value.
+func descriptiveSecretValue(key, v string) bool {
+	if credentialKey(key) {
+		return len(v) >= 4
+	}
+	return len(v) >= 16
 }
 
 // Publisher links often carry a literal semicolon in the query, for example

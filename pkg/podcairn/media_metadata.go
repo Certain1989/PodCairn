@@ -25,8 +25,13 @@ type passthroughMetadata struct {
 	chapters map[int]chapterComment
 }
 
+// Per-file inspection budgets. Chaptered episodes carry one picture per
+// chapter, so the cumulative bounds follow the whole-tag bound rather than
+// a single tag item; each picture keeps its own size and dimension bounds.
+const maxInspectedPixels = 256_000_000
+
 func (p *passthroughMetadata) budget(n int) error {
-	if n < 0 || int64(n) > maxTagBytes-p.bytes {
+	if n < 0 || int64(n) > maxID3TagBytes-p.bytes {
 		return errMediaInspectionLimit
 	}
 	p.bytes += int64(n)
@@ -247,7 +252,7 @@ func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) 
 		return errMediaPicture
 	}
 	pixels := int64(cfg.Width) * int64(cfg.Height)
-	if pixels > 16_000_000-p.pixels {
+	if pixels > maxInspectedPixels-p.pixels {
 		return errMediaInspectionLimit
 	}
 	p.pixels += pixels

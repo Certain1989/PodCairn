@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	maxID3Chapters       = 512
-	maxID3GraphDepth     = 16
-	maxID3Pictures       = 16
+	maxID3Chapters   = 512
+	maxID3GraphDepth = 16
+	// Chapter artwork is ordinary in chaptered episodes: one picture per
+	// chapter plus a small number of episode pictures.
+	maxID3Pictures       = maxID3Chapters + 16
 	unknownChapterOffset = math.MaxUint32
 )
 

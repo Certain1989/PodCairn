@@ -4,6 +4,11 @@ import "errors"
 
 const maxTagBytes = 5 << 20
 
+// A whole ID3v2 tag is read for inspection. Chaptered episodes embed one
+// picture per chapter, which commonly makes the tag tens of megabytes; each
+// picture, frame and text field keeps its own smaller bound.
+const maxID3TagBytes = 64 << 20
+
 var errMediaHeld = errors.New("media format or metadata not qualified for publication")
 
 func syncSafe(b []byte) (int64, bool) {

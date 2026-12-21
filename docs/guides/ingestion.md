@@ -21,8 +21,8 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Feed | 64 MiB / 100,000 items; adjustable |
 | OPML import | 2 MiB / 200 feeds; adjustable |
 | Incoming cover / external companion | 5 MiB / 256 MiB; adjustable downward |
-| Image decode | 4096 per dimension, 16 million pixels; fixed |
-| XML | Depth 64, field 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
+| Image decode | 4096 per dimension, 16 million pixels per image; embedded tag pictures up to 528 per file and 256 million pixels in total; fixed |
+| XML | Depth 64, element text 1 MiB, names/attributes/comments 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
 | Metadata | 128 KiB per private observation; fixed |
 | Regex filters | Up to 32, each at most 1024 bytes; fixed |
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |

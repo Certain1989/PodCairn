@@ -21,6 +21,12 @@ refused, so testers reinstall into empty roots and subscribe again.
   show-note or website links (for example with a tracking query) are
   delivered; feed, media, artwork, companion and redirect addresses and
   credential-like links stay private.
+- Large real feeds with chapter art and messy show notes work: element text
+  (show notes) up to 1 MiB instead of 64 KiB; ID3 tags up to 64 MiB with one
+  embedded picture per chapter; malformed note HTML and publisher typing
+  errors in links no longer leave the privacy context incomplete (which fell
+  back to generic names); one-letter tracking parameters such as Google
+  redirect `sa=t` no longer hide titles on ordinary subscriptions.
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).
