@@ -93,25 +93,7 @@ URLs can share a resource only after this resolution. When an item declares
 several distinct standard enclosures, the first is the publisher's primary
 edition, as clients play it; the other declarations are retained privately
 and an unusable first declaration is never replaced by a later one, unless
-the podcast has an audio format choice.
-
-#### Audio format choice
-
-Some feeds declare the same episode in several audio formats. The public
-feed preview lists the formats such items offer and preselects the
-recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
-the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 34) and can be changed in the podcast's
-settings. For each item with a GUID, the first declaration of the chosen
-format is archived; items without it, and GUID-less items, keep the first
-declaration. The format is read from the file name suffix, then the declared
-type, because feeds often copy a MIME type from another edition; the
-downloaded file is still qualified independently and is archived as what it
-actually is. A change applies from the next feed refresh to episodes that
-are not archived yet. Archived episodes keep their file; a later repair from
-the publisher would offer the newly selected edition only as a replacement
-that needs separate approval. Adding a podcast without the preview keeps the
-publisher's first declaration until a format is chosen. Repeated
+the podcast has an audio format choice (see below). Repeated
 items of the same identity may share advisory consensus only when all
 non-advisory fields and acquisition provenance agree. The accepted snapshot
 preserves every raw item. Repair and requalification use that same bounded
@@ -193,6 +175,27 @@ before closing the archive roots. Durable retry records are looked up on demand.
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
 changes invalidate stale work.
+
+#### Audio format choice
+
+Some feeds declare the same episode in several audio formats. The public
+feed preview lists the formats such items offer and preselects the
+recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
+the lossy format that is most often the largest file of the same item. The
+choice is stored per podcast (schema 34) and can be changed in the podcast's
+settings. For each item with a GUID, the first declaration of the chosen
+format is archived; items without it, and GUID-less items, keep the first
+declaration. The format is read from the file name suffix, then the declared
+type, because feeds often copy a MIME type from another edition; the
+downloaded file is still qualified independently and is archived as what it
+actually is. A change applies from the next feed refresh to episodes that
+are not archived yet. Archived episodes keep their file; a later repair from
+the publisher would offer the newly selected edition only as a replacement
+that needs separate approval. Adding a podcast without the preview keeps the
+publisher's first declaration until a format is chosen. The choice covers
+standard enclosures only; `podcast:alternateEnclosure` declarations keep
+their existing role as a private fallback.
+
 ### Publisher feed changes and source rotation
 
 The archive's local episode IDs, paths, original media digests and acquisition
