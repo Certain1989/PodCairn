@@ -26,7 +26,7 @@
             <p class="form-hint">
               {{if not .Integrity}}{{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{end}}{{if .Failed}} · last refresh failed{{end}}
               {{if and .Polled (not .LastActivity.IsZero)}}· checked {{formatTime .LastActivity}}{{end}}
-              {{if and (not .Polled) (not .LastActivity.IsZero)}}· updated {{formatTime .LastActivity}}{{end}}
+              {{if and (not .Polled) (not .LastActivity.IsZero)}}updated {{formatTime .LastActivity}}{{end}}
             </p>
           </div>
         </div>
