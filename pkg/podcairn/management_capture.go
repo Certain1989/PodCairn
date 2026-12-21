@@ -103,7 +103,7 @@ type metadataCaptureStart struct {
 }
 
 func beginMetadataCapture(ctx context.Context, q *sql.Conn, id string, validate func(PodcastMeta) error) (s metadataCaptureStart, e error) {
-	if s.m, e = catalogueMeta(ctx, q, id); e != nil {
+	if s.m, e = managementMeta(ctx, q, id); e != nil {
 		return s, e
 	}
 	if validate != nil {

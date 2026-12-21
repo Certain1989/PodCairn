@@ -15,8 +15,8 @@
     <h1>{{.Meta.Title}}</h1>
     <p class="archive-heading-status">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
-      {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
-      {{if .Meta.Retired}} · <span class="badge warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge warning">Paused</span>{{else}} · <span class="badge success">Active</span>{{end}}
+      {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}} · {{end}}
+      {{if .Meta.Retired}}<span class="badge warning">Unsubscribed</span>{{else if .Meta.Paused}}<span class="badge warning">Paused</span>{{else}}<span class="badge success">Active</span>{{end}}
     </p>
     {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
     {{if .Meta.Description}}<p class="form-hint">{{truncate .Meta.Description 300}}</p>{{end}}

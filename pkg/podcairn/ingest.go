@@ -49,7 +49,7 @@ func catalogueMetadataPolicy(ctx context.Context, q catalogueQuery, podcast stri
 	classifyMetadata(m, nil)
 	var unknown bool
 	var strictMetadata bool
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.strict_metadata FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &strictMetadata); e != nil {
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR (NOT ? AND `+mediaProtectionIncompleteSQL+`) OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.strict_metadata FROM podcasts p WHERE podcast_id=?`, m.managementView, podcast).Scan(&unknown, &strictMetadata); e != nil {
 		return false, e
 	}
 	m.descriptiveMetadata = !strictMetadata

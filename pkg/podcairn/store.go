@@ -39,6 +39,10 @@ type PodcastMeta struct {
 	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`
 	MetadataContextRestricted bool   `json:"metadata_context_restricted,omitzero"`
 
+	// fetching reports a request whose redirects are not recorded yet;
+	// managementView keeps labels readable for the operator meanwhile.
+	fetching, managementView bool
+
 	// LastChangedAt describes the last accepted feed change, not poll liveness.
 	LastChangedAt time.Time `json:"last_changed_at,omitzero"`
 

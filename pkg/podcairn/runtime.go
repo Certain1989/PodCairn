@@ -125,15 +125,33 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 	return feed, effective, validators, nil
 }
 
+// managementMeta reads a podcast for the operator's own pages. A request in
+// progress temporarily withholds the redaction context until a redirect has
+// been recorded; that is ordinary work, not a held archive or an unknown
+// history, and must not hide the titles already qualified. Delivery and
+// acquisition keep using catalogueMeta.
+func managementMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
+	m, e := catalogueMeta(ctx, q, id)
+	if e != nil || !m.fetching {
+		return m, e
+	}
+	m.managementView = true
+	var held bool
+	e = q.QueryRowContext(ctx, `SELECT metadata_history_unknown OR index_history_unknown,coalesce(held_reason,'') NOT IN ('','ancillary-fetch') FROM podcasts WHERE podcast_id=?`, id).Scan(&m.MetadataHistoryUnknown, &held)
+	m.Invalid = held
+	return m, e
+}
+
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
 	var m PodcastMeta
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held, &m.PlainHTTP, &m.AudioFormat)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat)
 	if e != nil {
 		return m, e
 	}
+	m.MetadataHistoryUnknown = m.MetadataHistoryUnknown || m.fetching
 	m.Invalid = held != ""
 	m.Deleting = held == "deletion-in-progress"
 	m.Generation = uint64(generation)
@@ -1167,7 +1185,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	var hash string
 	var size int64
 	if e := r.catalogue.read(ctx, func(c *sql.Conn) error {
-		meta, e := catalogueMeta(ctx, c, id)
+		meta, e := managementMeta(ctx, c, id)
 		if e != nil {
 			return e
 		}

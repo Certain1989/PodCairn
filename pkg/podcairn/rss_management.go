@@ -249,7 +249,7 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_podcasts WHERE podcast_id=?)`, id).Scan(&v.Enabled); e != nil {
 		return e
 	}
-	m, e := catalogueMeta(ctx, q, id)
+	m, e := managementMeta(ctx, q, id)
 	if e != nil {
 		return e
 	}

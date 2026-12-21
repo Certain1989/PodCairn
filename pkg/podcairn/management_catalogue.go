@@ -33,7 +33,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 	}
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var e error
-		s.meta, e = catalogueMeta(ctx, conn, id)
+		s.meta, e = managementMeta(ctx, conn, id)
 		if e != nil {
 			return e
 		}
