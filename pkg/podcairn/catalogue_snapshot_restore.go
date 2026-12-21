@@ -231,6 +231,10 @@ func RestoreCatalogueSnapshot(cfg Config, path string) error {
 	return restoreCatalogueSnapshot(context.Background(), cfg, path, true, nil)
 }
 
+// errPlacedSnapshot reports a backup folder next to other files, but without an
+// archive: a move that cannot start yet.
+var errPlacedSnapshot = errors.New("backup folder is not alone in the config directory")
+
 // placedSnapshot names the one snapshot directory an operator put into an
 // otherwise empty config root to move an archive here.
 func placedSnapshot(config *os.File) (string, error) {
@@ -239,14 +243,15 @@ func placedSnapshot(config *os.File) (string, error) {
 		return "", e
 	}
 	defer d.Close()
-	entries, e := d.ReadDir(3)
+	entries, e := d.ReadDir(16)
 	if e != nil && e != io.EOF {
 		return "", e
 	}
 	name, others := "", 0
 	for _, v := range entries {
-		// A new ext4 filesystem mounted as config has this directory.
-		if v.Name() == "lost+found" {
+		// A new ext4 filesystem mounted as config has the first; the second
+		// lies next to the snapshots and is easily copied along.
+		if v.Name() == "lost+found" || v.Name() == snapshotOwnerFile {
 			continue
 		}
 		if snapshotCandidateName(v.Name()) && name == "" {
@@ -254,6 +259,9 @@ func placedSnapshot(config *os.File) (string, error) {
 		} else {
 			others++
 		}
+	}
+	if name != "" && others != 0 && !pathExistsAt(config, catalogueName) && !pathExistsAt(config, settingsName) {
+		return "", errPlacedSnapshot
 	}
 	if name == "" || others != 0 {
 		return "", nil

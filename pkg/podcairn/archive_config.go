@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 )
@@ -207,7 +208,11 @@ func movedSnapshot(cfg Config, requireMount bool) (string, error) {
 		return "", e
 	}
 	defer r.Close()
-	return placedSnapshot(r.config)
+	name, e := placedSnapshot(r.config)
+	if errors.Is(e, errPlacedSnapshot) {
+		e = &movedArchiveError{e}
+	}
+	return name, e
 }
 
 // Normal open never recreates missing local settings.

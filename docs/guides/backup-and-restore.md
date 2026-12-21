@@ -220,7 +220,7 @@ A move takes one backup folder and a copy of the media directory.
    ownership, permissions and links, for example `rsync -aH` or `cp -a`, to
    ext4 or XFS storage.
 4. Give the new installation an empty config directory and put only the
-   `snapshot-…` folder into it, under its original name with all three files.
+   newest `snapshot-…` folder into it, under its original name with all three files.
    Both directories must belong to the same numeric user and group as before.
    For another user or permission profile use the
    [complete backup with `--remap`](#restore-to-a-different-service-identity-or-permission-profile).

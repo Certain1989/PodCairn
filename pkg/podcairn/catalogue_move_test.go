@@ -61,6 +61,8 @@ func TestMoveArchiveWithBackupFolder(t *testing.T) {
 	next.ConfigDir, next.MediaDir = privateTestDir(t, filepath.Join(base, "config")), filepath.Join(base, "media")
 	moveTree(t, path, filepath.Join(next.ConfigDir, filepath.Base(path)))
 	moveTree(t, cfg.MediaDir, next.MediaDir)
+	// The marker next to the snapshots is easily copied along.
+	catMust(t, os.WriteFile(filepath.Join(next.ConfigDir, snapshotOwnerFile), []byte("{}\n"), 0600))
 
 	// A refused move changes nothing, so it can be corrected and repeated.
 	extra := filepath.Join(next.MediaDir, filepath.Dir(f.Audio), "extra.mp3")
@@ -69,7 +71,7 @@ func TestMoveArchiveWithBackupFolder(t *testing.T) {
 	if !errors.Is(e, errSnapshotMediaMismatch) || !strings.Contains(StartupDiagnostic(startupError("open", e)), "media directory differs from the backup") {
 		t.Fatal("mismatching media admitted", e)
 	}
-	if entries, e := os.ReadDir(next.ConfigDir); e != nil || len(entries) != 1 {
+	if entries, e := os.ReadDir(next.ConfigDir); e != nil || len(entries) != 2 {
 		t.Fatal("refused move changed the config directory", entries, e)
 	}
 	catMust(t, os.Remove(extra))
@@ -129,9 +131,14 @@ func TestMoveArchiveRefusals(t *testing.T) {
 			}
 			before, e := os.ReadDir(next.ConfigDir)
 			catMust(t, e)
-			if opened, _, e := openStartupArchive(ctx, next, false, true); e == nil {
+			opened, _, e := openStartupArchive(ctx, next, false, true)
+			if e == nil {
 				opened.Close()
 				t.Fatal("unsuitable move admitted")
+			}
+			var moved *movedArchiveError
+			if !errors.As(e, &moved) || (scenario == "two-folders" || scenario == "foreign-file") != errors.Is(e, errPlacedSnapshot) {
+				t.Fatalf("refusal is not explained: %v", e)
 			}
 			after, e := os.ReadDir(next.ConfigDir)
 			catMust(t, e)

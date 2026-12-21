@@ -129,6 +129,8 @@ func failureCategory(cause error) string {
 
 func restoreRefusal(cause error) string {
 	switch {
+	case errors.Is(cause, errPlacedSnapshot):
+		return "the config directory must hold exactly one backup folder (snapshot-…) and nothing else"
 	case errors.Is(cause, errSnapshotUnfinished):
 		return "downloads or repairs were unfinished when the backup was made; finish them on the original installation and make a new backup"
 	case errors.Is(cause, errSnapshotMediaMismatch):
