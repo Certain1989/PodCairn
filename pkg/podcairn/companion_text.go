@@ -282,7 +282,8 @@ func supportedTranscriptMIME(typ string) bool {
 
 func validTranscriptRepresentation(value string) bool {
 	typ, params, e := mime.ParseMediaType(value)
-	if e != nil || !supportedTranscriptMIME(typ) {
+	// Recorded representations never use the unregistered application/srt.
+	if e != nil || !supportedTranscriptMIME(typ) || typ == "application/srt" {
 		return false
 	}
 	if len(params) == 0 {
@@ -294,8 +295,7 @@ func validTranscriptRepresentation(value string) bool {
 }
 
 func equivalentTranscriptMIME(a, b string) bool {
-	return a == b || (a == "text/srt" && b == "application/x-subrip") || (a == "application/x-subrip" && b == "text/srt") ||
-		(a == "application/json" && b == "application/json+transcript") || (a == "application/json+transcript" && b == "application/json")
+	return canonicalTranscriptMIME(a) == canonicalTranscriptMIME(b)
 }
 
 // Keep the declaration unchanged and record only qualified supplementary
@@ -306,6 +306,9 @@ func transcriptResponseMIME(declared, response string) (string, error) {
 	rt, rp, e := mime.ParseMediaType(response)
 	if e != nil || !supportedTranscriptMIME(rt) {
 		return "", nil
+	}
+	if rt == "application/srt" {
+		rt = "application/x-subrip"
 	}
 	dc, rc := canonicalTranscriptCharset(dp["charset"]), canonicalTranscriptCharset(rp["charset"])
 	generic := dt == "" || dt == "application/octet-stream"

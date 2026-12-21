@@ -43,6 +43,8 @@ refused, so testers reinstall into empty roots and subscribe again.
   properties, index placeholder) and stream bitrate record were held before.
 - An episode title or tag that contains the episode's own GUID (for example
   `EP-280-2026-12-11`) no longer keeps the original private.
+- SRT captions declared as `application/srt`, as the podcast namespace
+  documents, are qualified and delivered like other SRT; they were held.
 - An item with several distinct standard enclosures archives the first, as
   clients play it, instead of refusing the whole feed; the other declarations
   are retained privately.

@@ -892,7 +892,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 			return nil, "", e
 		}
 		text := string(body)
-		if typ == "text/vtt" || typ == "application/x-subrip" || typ == "text/srt" {
+		if subtitleMIME(typ) {
 			if e = projectSubtitle(ctx, &meta, typ, bytes.NewReader(body), nil); e != nil {
 				return nil, "", e
 			}

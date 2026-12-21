@@ -13,8 +13,20 @@ import (
 	"unicode/utf8"
 )
 
+// SubRip has no registered media type; publishers and the podcast namespace
+// documentation use application/srt besides the two common forms. Archived
+// representations use application/x-subrip.
 func subtitleMIME(typ string) bool {
-	return typ == "text/vtt" || typ == "text/srt" || typ == "application/x-subrip"
+	return typ == "text/vtt" || typ == "text/srt" || typ == "application/x-subrip" || typ == "application/srt"
+}
+func canonicalTranscriptMIME(typ string) string {
+	if typ == "text/srt" || typ == "application/srt" {
+		return "application/x-subrip"
+	}
+	if typ == "application/json+transcript" {
+		return "application/json"
+	}
+	return typ
 }
 func htmlTranscriptMIME(typ string) bool { return typ == "text/html" || typ == "application/xhtml+xml" }
 
