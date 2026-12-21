@@ -86,6 +86,14 @@
     <div class="source-change-actions"><button type="submit">Continue</button></div>
   </form>
 </details>
+<details class="settings-disclosure" id="plain-http"{{if .Meta.PlainHTTP}} open{{end}}>
+  <summary>Unencrypted HTTP fallback{{if .Meta.PlainHTTP}} (allowed){{end}}</summary>
+  <p>Addresses this feed declares as <code>http://</code> are always requested over HTTPS first. Allowing the fallback retries such an address over unencrypted HTTP only when its HTTPS connection fails. Anyone on the network path can then read the address and replace the response; the downloaded file is still checked before it is published. Addresses with credential-named query parameters are never sent unencrypted, and redirects must lead to HTTPS.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/plain-http"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+    {{if .Meta.PlainHTTP}}<input type="hidden" name="plain_http" value="no"><button type="submit" data-variant="secondary">Use HTTPS only</button>
+    {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted HTTP fallback</button>{{end}}
+  </form>
+</details>
 {{end}}
 </section>
 <section data-view-region="filters">

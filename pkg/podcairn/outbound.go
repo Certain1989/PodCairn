@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"io"
 	"net"
@@ -109,6 +110,48 @@ func httpsLocator(u *url.URL) *url.URL {
 	return &v
 }
 
+// plainHTTPRequest marks a request context that may dial port 80 in
+// cleartext. Only the plain-HTTP retry of an opted-in podcast sets it.
+type plainHTTPRequest struct{}
+
+// plainHTTPLocator admits a declared locator for the cleartext retry: plain
+// http:// on the default port, otherwise acceptable for acquisition, and
+// without credential-named query parameters.
+func plainHTTPLocator(u *url.URL) bool {
+	if u == nil || u.Scheme != "http" || u.Port() != "" && u.Port() != "80" || validateAcquisitionLocator(httpsLocator(u)) != nil {
+		return false
+	}
+	q, e := url.ParseQuery(u.RawQuery)
+	if e != nil {
+		return false
+	}
+	for k := range q {
+		if credentialKey(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// allowPlainHTTP applies a podcast's explicit plain-HTTP choice. The HTTPS
+// request is still made first; only a transport failure of a declared
+// http:// locator is retried in cleartext. Redirects must still lead to
+// HTTPS, so a cleartext response can only be the declared resource itself
+// or a redirect to HTTPS.
+func allowPlainHTTP(client HTTPClient) HTTPClient {
+	switch c := client.(type) {
+	case *checkedClient:
+		copy := *c
+		copy.plainHTTP = true
+		return &copy
+	case *testableContextClient:
+		copy := *c
+		copy.plainHTTP = true
+		return &copy
+	}
+	return client
+}
+
 // The fixed public client (including directory providers) has no private
 // exception or nonstandard port authority.
 func validateLocator(u *url.URL) error {
@@ -135,7 +178,10 @@ func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) 
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || !validHTTPSPort(port) || load == nil && port != "443" || !validDNSHost(host) {
+		// The cleartext retry dials the default HTTP port of a public host
+		// with the same admission as default-port HTTPS.
+		plain := port == "80" && ctx.Value(plainHTTPRequest{}) != nil
+		if err != nil || !validHTTPSPort(port) || load == nil && port != "443" && !plain || !validDNSHost(host) {
 			return nil, errOutboundPolicy
 		}
 		// An absolute DNS name prevents search-domain expansion.
@@ -143,7 +189,7 @@ func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) 
 		if err != nil || len(ips) == 0 || len(ips) > 64 {
 			return nil, errOutboundFetch
 		}
-		needsPolicy := port != "443"
+		needsPolicy := port != "443" && !plain
 		for _, ip := range ips {
 			needsPolicy = needsPolicy || !publicAddress(ip)
 		}
@@ -159,7 +205,7 @@ func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) 
 			}
 		}
 		for _, ip := range ips {
-			if !policy.allows(host, port, ip) {
+			if !(plain && publicAddress(ip.Unmap())) && !policy.allows(host, port, ip) {
 				return nil, errOutboundPolicy
 			}
 		}
@@ -216,6 +262,7 @@ type checkedClient struct {
 	budgets             resourceBudgets
 	feedSlots           chan struct{}
 	wireLimit           int64 // optional narrower per-new-acquisition wire bound, including detection byte
+	plainHTTP           bool  // per-podcast operator opt-in, see allowPlainHTTP
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
@@ -269,6 +316,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 	return c.doScoped(req, total, FeedValidators{})
 }
 func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validators FeedValidators) (*http.Response, error) {
+	declared := req.URL
 	req.URL = httpsLocator(req.URL)
 	if req.Method != http.MethodGet || validateAcquisitionLocator(req.URL) != nil || !c.privateDestinations && validateLocator(req.URL) != nil {
 		return nil, errOutboundPolicy
@@ -311,6 +359,11 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		}
 	}
 	resp, err := c.http.Do(req)
+	if err != nil && c.plainHTTP && ctx.Err() == nil && !errors.Is(err, errOutboundPolicy) && plainHTTPLocator(declared) {
+		plain := req.Clone(context.WithValue(ctx, plainHTTPRequest{}, true))
+		plain.URL = declared
+		resp, err = c.http.Do(plain)
+	}
 	if err != nil {
 		cancel()
 		if release != nil {
@@ -392,20 +445,29 @@ func scopedClient(ctx context.Context, client HTTPClient, budget *passBudget) HT
 // The interface allows deterministic loopback fixtures without weakening the
 // production destination policy.
 type testableContextClient struct {
-	ctx    context.Context
-	base   HTTPClient
-	budget *passBudget
+	ctx       context.Context
+	base      HTTPClient
+	budget    *passBudget
+	plainHTTP bool
+}
+
+// Fixtures observe the plain-HTTP choice as the request context mark.
+func (c *testableContextClient) requestContext() context.Context {
+	if c.plainHTTP {
+		return context.WithValue(c.ctx, plainHTTPRequest{}, true)
+	}
+	return c.ctx
 }
 
 func (c *testableContextClient) Do(req *http.Request) (*http.Response, error) {
-	resp, e := c.base.Do(req.Clone(c.ctx))
+	resp, e := c.base.Do(req.Clone(c.requestContext()))
 	if e == nil {
 		observeAcquisitionResponse(c.ctx, resp)
 	}
 	return resp, e
 }
 func (c *testableContextClient) Get(raw string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, raw, nil)
+	req, err := http.NewRequestWithContext(c.requestContext(), http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errOutboundPolicy
 	}
@@ -439,4 +501,17 @@ func readBounded(r io.Reader, max int64) ([]byte, error) {
 		return nil, errBodyLimit
 	}
 	return data, nil
+}
+
+// podcastClient scopes client like scopedClient and applies the podcast's
+// plain-HTTP choice. If the choice cannot be read, it stays HTTPS-only.
+func podcastClient(ctx context.Context, c *catalogue, client HTTPClient, budget *passBudget, podcast string) HTTPClient {
+	scoped := scopedClient(ctx, client, budget)
+	var plain bool
+	if c == nil || c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT plain_http FROM podcasts WHERE podcast_id=?`, podcast).Scan(&plain)
+	}) != nil || !plain {
+		return scoped
+	}
+	return allowPlainHTTP(scoped)
 }

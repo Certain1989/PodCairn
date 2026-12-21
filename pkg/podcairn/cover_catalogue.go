@@ -38,7 +38,7 @@ func (s *archiveScheduler) acquireCover(ctx context.Context, id string, budget *
 	}
 	defer unlock()
 	ctx, activity := s.app.activity.begin(ctx, "Archive artwork", id, "")
-	complete, err := acquireCatalogueCover(ctx, r, scopedClient(ctx, s.app.Client, budget), id, budget)
+	complete, err := acquireCatalogueCover(ctx, r, podcastClient(ctx, r.catalogue, s.app.Client, budget, id), id, budget)
 	state := "Artwork work advanced"
 	if complete {
 		state = "Artwork pass complete"

@@ -32,6 +32,7 @@ type PodcastMeta struct {
 	Paused                    bool   `json:"paused"`
 	Retired                   bool   `json:"-"`
 	Deleting                  bool   `json:"-"`
+	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`
 	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`

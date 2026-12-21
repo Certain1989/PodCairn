@@ -48,7 +48,7 @@ func runLocalReconciliation(ctx context.Context, c *catalogue, client HTTPClient
 		scope.source++
 		scope.generation++
 	}
-	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, c, podcast, scopedClient(ctx, client, nil), locator, FeedValidators{})
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, c, podcast, podcastClient(ctx, c, client, nil, podcast), locator, FeedValidators{})
 	defer feed.releaseCapacity()
 	if e != nil {
 		return e

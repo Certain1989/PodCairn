@@ -130,7 +130,8 @@ func previewPlainText(s string, limit int) string {
 // previewFeed fetches only the original feed through the ordinary checked
 // parser, applies the subscription privacy classification and renders the
 // confirmation step. The caller has already admitted the locator.
-func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator string, strict bool, source string) {
+func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator string, opts subscriptionOptions, source string) {
+	strict := opts.strict
 	ctx, cancel := context.WithTimeout(r.Context(), directoryTimeout)
 	defer cancel()
 	existing, e := app.directoryDuplicate(ctx, locator)
@@ -144,7 +145,11 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	// This is the ordinary checked feed parser and observation validator, not
 	// directory-supplied metadata or a new acquisition implementation.
-	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), locator)
+	client := scopedClient(ctx, app.Client, nil)
+	if opts.plainHTTP {
+		client = allowPlainHTTP(client)
+	}
+	feed, effective, _, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
@@ -167,7 +172,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	classifyFeedPrivacy(&meta, privacy)
 	data := app.directoryAddData(r)
-	token, e := app.choices.putChoice(data.CSRF, locator, true, strict, app.directory.providerSecrets()...)
+	token, e := app.choices.putChoice(data.CSRF, locator, true, opts, app.directory.providerSecrets()...)
 	if e != nil {
 		app.unavailablePage(w, r, "preview unavailable")
 		return
@@ -189,9 +194,8 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := field(r, "url")
-	strict := field(r, "strict_metadata") == "yes"
-	_, supplied := r.PostForm["strict_metadata"]
-	if len(r.PostForm["url"]) != 1 || len(r.PostForm["csrf"]) != 1 || len(r.PostForm) != 2+map[bool]int{true: 1}[supplied] || (supplied && !strict) || !validNewLocator(u) {
+	opts, fields, ok := subscriptionForm(r)
+	if !ok || len(r.PostForm["url"]) != 1 || len(r.PostForm["csrf"]) != 1 || len(r.PostForm) != 2+fields || !validNewLocator(u) {
 		app.managementRefusal(w, r, "invalid HTTPS feed locator", 400, "/add")
 		return
 	}
@@ -204,7 +208,7 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer app.choices.leave()
-	app.previewFeed(w, r, u, strict, "direct")
+	app.previewFeed(w, r, u, opts, "direct")
 }
 
 // sameShowSubscriptions lists a bounded number of subscriptions whose

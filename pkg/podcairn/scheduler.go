@@ -21,7 +21,7 @@ type schedulerJob struct {
 	deleteOwned                           int
 	deleteCompanionFiles                  int
 	deleteRetire                          bool
-	strictMetadata                        bool
+	strictMetadata, plainHTTP             bool
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
 }
@@ -40,9 +40,13 @@ func (j schedulerJob) key() string {
 		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.podcastID, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
 	}
 	if j.kind == "add" {
-		return fmt.Sprintf("add:%t:%s", j.strictMetadata, j.locator)
+		return fmt.Sprintf("add:%t:%t:%s", j.strictMetadata, j.plainHTTP, j.locator)
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
+}
+
+func (j schedulerJob) options() subscriptionOptions {
+	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP}
 }
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
@@ -354,7 +358,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 			return
 		}
 		ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.podcastID, job.episode)
-		e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
+		e := requalifyEpisode(ctx, s.app.Roots, podcastClient(ctx, s.app.Roots.catalogue, s.app.Client, budget, job.podcastID), job)
 		activity.finish(activityOutcome(e, "Requalification complete"))
 		if errors.Is(e, errUpstreamDeferred) {
 			s.finish(job, "upstream retry deferred")
@@ -372,7 +376,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	case "add":
 		var err error
 		ctx, activity := s.app.activity.begin(s.turnContext(), "Subscription feed", "", "")
-		readyPodcastID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
+		readyPodcastID, err = createCatalogueSubscriptionWithOptions(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.options())
 		if validRootBinding(readyPodcastID) {
 			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyPodcastID) })
 		}

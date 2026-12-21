@@ -13,7 +13,8 @@ const directoryChoiceLimit = 256
 
 type directoryChoice struct {
 	session, locator string
-	confirm, strict  bool
+	confirm          bool
+	opts             subscriptionOptions
 	expires          time.Time
 }
 type directoryChoiceView struct {
@@ -63,7 +64,7 @@ func (d *feedChoices) clearSession(session string) {
 		}
 	}
 }
-func (d *feedChoices) putChoice(session, locator string, confirm, strict bool, secrets ...string) (string, error) {
+func (d *feedChoices) putChoice(session, locator string, confirm bool, opts subscriptionOptions, secrets ...string) (string, error) {
 	if session == "" || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, secrets...) {
 		return "", errDirectory
 	}
@@ -88,7 +89,7 @@ func (d *feedChoices) putChoice(session, locator string, confirm, strict bool, s
 		}
 		delete(d.choices, oldest)
 	}
-	d.choices[id] = directoryChoice{session: session, locator: locator, confirm: confirm, strict: strict, expires: time.Now().Add(directoryChoiceTTL)}
+	d.choices[id] = directoryChoice{session: session, locator: locator, confirm: confirm, opts: opts, expires: time.Now().Add(directoryChoiceTTL)}
 	return id, nil
 }
 func (d *feedChoices) takeChoice(session, id string, confirm bool) (directoryChoice, bool) {
@@ -147,7 +148,7 @@ func (app *App) handleDirectorySearch(w http.ResponseWriter, r *http.Request) {
 			}
 			view.Existing = existing
 			if !existing {
-				view.Token, e = app.choices.putChoice(data.CSRF, v.locator, false, false, app.directory.providerSecrets()...)
+				view.Token, e = app.choices.putChoice(data.CSRF, v.locator, false, subscriptionOptions{}, app.directory.providerSecrets()...)
 				if e != nil {
 					http.Error(w, "directory result unavailable", 503)
 					return
@@ -192,7 +193,7 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "directory selection expired", 409, "/add")
 		return
 	}
-	app.previewFeed(w, r, choice.locator, false, "directory")
+	app.previewFeed(w, r, choice.locator, subscriptionOptions{}, "directory")
 }
 
 // handleDirectoryConfirm confirms a previewed directory or direct public feed.
@@ -214,5 +215,5 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.strict}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.opts.strict, plainHTTP: choice.opts.plainHTTP}})
 }

@@ -253,12 +253,12 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid HTTPS feed locator", 400)
 		return
 	}
-	strictMetadata := field(r, "strict_metadata") == "yes"
-	if _, supplied := r.PostForm["strict_metadata"]; supplied && (!strictMetadata || app.Roots == nil) {
-		http.Error(w, "invalid metadata privacy selection", http.StatusBadRequest)
+	opts, fields, ok := subscriptionForm(r)
+	if !ok || fields != 0 && app.Roots == nil {
+		http.Error(w, "invalid subscription option", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {
@@ -439,6 +439,29 @@ func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
 			return false, nil
 		}
 		m.DownloadAfter = &t
+		return true, nil
+	})
+}
+
+// handlePlainHTTP sets the podcast's cleartext retry choice. Enabling it
+// needs an explicit acknowledgement.
+func (app *App) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+		var want bool
+		switch field(r, "plain_http") {
+		case "yes":
+			if field(r, "acknowledge") != "yes" {
+				return false, errSettings
+			}
+			want = true
+		case "no":
+		default:
+			return false, errSettings
+		}
+		if m.PlainHTTP == want {
+			return false, nil
+		}
+		m.PlainHTTP = want
 		return true, nil
 	})
 }

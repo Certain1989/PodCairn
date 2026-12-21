@@ -49,6 +49,9 @@ CREATE TABLE podcasts (
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
     retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR paused=1)),
     strict_metadata INTEGER NOT NULL DEFAULT 0 CHECK(strict_metadata IN (0,1)),
+    -- Operator opt-in: a declared http:// locator may be retried in
+    -- cleartext after its HTTPS request failed in transport.
+    plain_http INTEGER NOT NULL DEFAULT 0 CHECK(plain_http IN (0,1)),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),

@@ -38,6 +38,12 @@ refused, so testers reinstall into empty roots and subscribe again.
 - A publisher's plain `http://` feed, media or artwork address is requested as
   `https://` on the same host, path and query; nothing is sent in cleartext,
   and an address without HTTPS still fails with an outbound-policy problem.
+- An off-by-default, per-podcast **unencrypted HTTP fallback** (schema 33)
+  retries a declared `http://` address in cleartext when its HTTPS connection
+  fails, for servers without working HTTPS. It is chosen at Add or in the
+  podcast's settings with an explicit warning, never applies to credential-
+  named query parameters, and redirects must still lead to HTTPS. See
+  [authentication](../guides/authentication.md).
 - Real Opus, FLAC and M4A originals qualify: Vorbis-comment and FLAC picture
   blocks with zero advisory width, height and depth; MPEG-4 timed-text
   chapter titles with a JPEG chapter-picture track (common podcast production

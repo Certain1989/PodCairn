@@ -104,7 +104,9 @@ to queue the usual subscription job. It validates again at acquisition. If the
 feed declares the same `podcast:guid` show identifier as an existing
 subscription, the preview links that archive as a possible duplicate; it does
 not block the subscription. The identifier is kept privately and is not
-delivered in archive RSS. Short-lived
+delivered in archive RSS. The optional **unencrypted HTTP fallback** is only
+for feeds whose server has no working HTTPS; see
+[authentication](guides/authentication.md). Short-lived
 session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.
