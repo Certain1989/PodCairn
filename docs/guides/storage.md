@@ -129,7 +129,9 @@ it contains a known private value of that feed, such as a token, a credentialed
 URL or a private identifier, in plain, case-folded or UTF-16 form. The
 episode's own GUID is not private for its file, also inside longer text such
 as a title that embeds it; a private value reaching beyond the GUID still
-counts. The catalogue records a role
+counts. A publisher that places a subscriber token inside item GUIDs
+therefore discloses it in those episodes' own tags; choose Conservative
+redaction for such a feed. The catalogue records a role
 for every retained feed address: ordinary links the publisher showed in its
 notes or link fields (for example a show-note page with a tracking query) may
 appear in tags, while fetchable addresses (feed, media, artwork, companions,
