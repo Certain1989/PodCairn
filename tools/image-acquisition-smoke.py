@@ -256,10 +256,11 @@ def main():
         c.post("/settings/distribution", {"action": "enable"}, 303)
         manage = f"/podcasts/{podcast}/distribution"
         c.post(manage, {"action": "enable"}, 303)
-        created = c.post(manage, {"action": "create", "label": "smoke", "credential_type": "basic"}, 200)
+        created = c.post(manage, {"action": "create", "label": "smoke", "username": "smoke", "credential_type": "basic"}, 200)
         codes = re.findall(r"<code[^>]*>([^<]+)</code>", created)
         feed_url = next(v for v in codes if v.endswith("/feed.xml"))
-        user, secret = [v for v in codes if re.fullmatch(r"[0-9a-f]{32}", v)][0], [v for v in codes if re.fullmatch(r"[A-Za-z0-9_-]{40,}", v)][0]
+        user, secret = "smoke", [v for v in codes if re.fullmatch(r"[A-Za-z0-9_-]{40,}", v)][0]
+        assert user in codes, "chosen username not shown"
         rss = "Basic " + base64.b64encode(f"{user}:{secret}".encode()).decode()
         for _ in range(30):
             code, _, feed = c.request("GET", feed_url, auth=rss)
