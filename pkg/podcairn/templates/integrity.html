@@ -14,3 +14,4 @@
   <p class="observation-note">Last audio verification: {{formatTime .LastVerification}} · Oldest known observation: {{formatObservationTime .OldestKnownObservation}} · Recorded size: {{formatSize .Bytes}}<br><small>Last recorded observations; fresh means verified within 7 days. Not a live inventory.</small></p>
 </div>
 {{end}}
+{{define "observed"}}<p class="observation-note">As of <span data-observed>{{formatObservationTime .}} UTC</span> · <a href="">Refresh</a> <span data-live-note></span></p>{{end}}

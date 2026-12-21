@@ -8,7 +8,7 @@
 
 {{define "content"}}
 <p class="page-links"><a href="/">← All podcasts</a> · <a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a></p>
-<section data-view-region="overview" class="archive-overview">
+<section data-view-region="overview" data-live="{{.LiveSeconds}}" class="archive-overview">
 <div class="podcast-heading">
   <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="120" height="120">
   <div class="archive-heading-text">
@@ -24,6 +24,7 @@
 </div>
 
 {{if .Integrity}}{{template "integrity" .Integrity}}{{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify podcast. <a href="/settings">Change it in the settings</a>.</p>{{end}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
+{{template "observed" .Observed}}
 {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
@@ -154,7 +155,7 @@
 
 {{end}}
 </section>
-<section data-view-region="episodes">
+<section data-view-region="episodes" data-live="{{.LiveSeconds}}">
 <h2 id="episodes">Episodes</h2><p>Select Repair to examine an owned path before preparing a candidate.</p>
 
 {{if .Episodes}}

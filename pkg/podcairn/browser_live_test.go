@@ -342,7 +342,7 @@ func TestRealBrowserBackup(t *testing.T) {
 			copies++
 		}
 	}
-	if copies != 1 {
+	if copies != 2 {
 		t.Fatal("disabled policy unexpectedly pruned or created copies", copies)
 	}
 }

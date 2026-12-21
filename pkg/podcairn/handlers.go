@@ -58,7 +58,24 @@ type EpisodeView struct {
 	HoldReason      string `json:",omitempty"`
 	RepairState     string `json:",omitempty"`
 }
+
+// liveView is the time of a status page and how often its status sections may
+// be refreshed in place.
+type liveView struct {
+	Observed    time.Time
+	LiveSeconds int
+}
+
+func newLiveView(working bool) liveView {
+	v := liveView{Observed: time.Now(), LiveSeconds: 60}
+	if working {
+		v.LiveSeconds = 5
+	}
+	return v
+}
+
 type PodcastDetailView struct {
+	liveView
 	RelocationMessage                                  string
 	RelocationTarget                                   bool
 	CompanionDeferred                                  int
@@ -77,6 +94,7 @@ type PodcastDetailView struct {
 	Integrity                                          *archiveStatus
 }
 type HomeData struct {
+	liveView
 	CSRF            string
 	Podcasts        []PodcastView
 	Retired         []PodcastView

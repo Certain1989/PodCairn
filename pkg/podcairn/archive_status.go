@@ -202,3 +202,8 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	}
 	return a, nil
 }
+
+// working reports recorded work that changes the status without the owner.
+func (s *archiveStatus) working() bool {
+	return s.Downloading > 0 || s.Pending > 0 || s.CompanionPending > 0 || s.RepairPending > 0 || s.CleanupPending > 0
+}

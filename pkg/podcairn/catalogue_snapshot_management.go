@@ -26,6 +26,7 @@ type snapshotPage struct {
 	Available, PolicyPage           bool
 	Unfinished                      bool
 	ResultText                      string
+	liveView
 }
 
 func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +40,7 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 			app.unavailablePage(w, r, "backup status unavailable")
 			return
 		}
-		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil, PolicyPage: policyPage, ResultText: snapshotResultText(s.Result)}
+		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil, PolicyPage: policyPage, ResultText: snapshotResultText(s.Result), liveView: newLiveView(s.Result == "running")}
 		if e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) (e error) {
 			data.Unfinished, e = snapshotUnfinished(r.Context(), q)
 			return e
