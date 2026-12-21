@@ -27,6 +27,8 @@ refused, so testers reinstall into empty roots and subscribe again.
   errors in links no longer leave the privacy context incomplete (which fell
   back to generic names); one-letter tracking parameters such as Google
   redirect `sa=t` no longer hide titles on ordinary subscriptions.
+- `podcast:chapters` declared with `href` instead of `url` is acquired; `url`
+  wins when both are present.
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).

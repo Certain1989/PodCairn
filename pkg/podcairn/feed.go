@@ -509,6 +509,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				var v companionDeclaration
 				v.Kind = t.Name.Local
 				preserve, relationSeen := name != t.Name, false
+				var href string
 				for _, a := range t.Attr {
 					if a.Name.Space != "" {
 						if a.Name.Space != "xmlns" {
@@ -519,6 +520,13 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					switch a.Name.Local {
 					case "url":
 						v.URL = a.Value
+					case "href":
+						// Some hosts write href instead of the specified url;
+						// an explicit url always wins.
+						if v.Kind == "chapters" {
+							href = a.Value
+						}
+						preserve = true
 					case "type":
 						v.MIME = a.Value
 					case "language":
@@ -534,6 +542,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					default:
 						preserve = true
 					}
+				}
+				if v.URL == "" {
+					v.URL = href
 				}
 				rawURL := v.URL
 				loc, e := scope.acquisition(rawURL)
