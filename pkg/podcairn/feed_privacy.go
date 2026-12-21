@@ -377,7 +377,7 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 			// when it is not a usable web address (for example typing
 			// errors such as "hhttps://", "mailto:https://" or spaces in
 			// the host).
-			if !schemeQualified(raw) {
+			if !schemeQualified(raw) && !r.embeddedAddresses(base, raw, kind) {
 				r.incomplete = true
 			}
 		}
@@ -395,6 +395,26 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 
 // An absolute reference (RFC 3986 scheme followed by ':') is never resolved
 // against a base.
+var embeddedAddress = regexp.MustCompile(`https?://[^\s"'<>()\[\]]+`)
+
+// A malformed value that only wraps complete absolute addresses (for example
+// Markdown pasted into a link: "://[https://a.example](https://a.example)")
+// is retained in raw form and each embedded address is protected in full,
+// so the evidence is complete although the value itself does not resolve.
+func (r *feedReferenceEvidence) embeddedAddresses(base, raw string, kind feedReferenceKind) bool {
+	if !strings.Contains(raw, "://") {
+		return false
+	}
+	found := embeddedAddress.FindAllString(raw, 17)
+	if len(found) == 0 || len(found) > 16 {
+		return false
+	}
+	for _, a := range found {
+		r.protect(base, a, kind)
+	}
+	return true
+}
+
 func schemeQualified(raw string) bool {
 	scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), ":")
 	if !ok || scheme == "" || rest == "" {

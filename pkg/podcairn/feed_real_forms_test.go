@@ -69,6 +69,16 @@ func TestRealFeedForms(t *testing.T) {
 			t.Error("unresolvable relative link accepted as complete")
 		}
 	})
+	t.Run("markdown-in-link", func(t *testing.T) {
+		const raw = "://[http://short.example/offer](http://short.example/offer)?utm_source=publisher.example&utm_campaign=daily%3A2026"
+		r := evidence(t, `<a href="`+html.EscapeString(raw)+`">x</a>`)
+		if r.incomplete {
+			t.Fatal("embedded absolute addresses left the context incomplete")
+		}
+		if r.refs[raw]&feedLocator == 0 || r.refs["http://short.example/offer"] == 0 {
+			t.Error("raw value or embedded address not retained")
+		}
+	})
 	t.Run("short-query-values", func(t *testing.T) {
 		const redirect = "https://www.google.com/url?sa=t&rct=j&esrc=s&source=web&url=https%3A%2F%2Fvideo.example%2Fchannel"
 		for _, tc := range []struct {

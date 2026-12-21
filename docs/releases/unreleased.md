@@ -41,6 +41,9 @@ refused, so testers reinstall into empty roots and subscribe again.
 - An item with several distinct standard enclosures archives the first, as
   clients play it, instead of refusing the whole feed; the other declarations
   are retained privately.
+- A show-note link that wraps complete addresses in malformed markup (for
+  example Markdown pasted into an `href`) no longer falls back to generic
+  names; the embedded addresses are protected in full.
 - Direct RSS Add offers **Preview public feed** with the same preview as
   directory results (title, author, description, item count, dates, recent
   items, artwork indication).
