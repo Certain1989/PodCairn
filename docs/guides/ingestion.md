@@ -89,12 +89,15 @@ is preserved. Lexical declarations and base context remain private evidence;
 only the resolved acquisition locator reaches the checked transport. An
 unresolved or policy-ineligible relative acquisition reference rejects the
 snapshot rather than falling back to another origin. Equivalent enclosure
-URLs can share a resource only after this resolution; distinct candidates
-remain ambiguous. Repeated items of the same identity may share advisory
-consensus only when all non-advisory fields and acquisition provenance agree.
-The accepted snapshot preserves every raw item. Repair and requalification
-use that same bounded consensus, not a first/last item choice. Differences
-in other metadata or alternative-source evidence remain identity conflicts.
+URLs can share a resource only after this resolution. When an item declares
+several distinct standard enclosures, the first is the publisher's primary
+edition, as clients play it; the other declarations are retained privately
+and an unusable first declaration is never replaced by a later one. Repeated
+items of the same identity may share advisory consensus only when all
+non-advisory fields and acquisition provenance agree. The accepted snapshot
+preserves every raw item. Repair and requalification use that same bounded
+consensus, not a first/last item choice. Differences in other metadata or
+alternative-source evidence remain identity conflicts.
 Relative publisher-note hyperlinks can be projected only under their retained
 publisher reference scope and the existing safe-link qualification.
 The original note body is unchanged; scope is bound to the retained note

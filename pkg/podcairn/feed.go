@@ -641,7 +641,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				return e
 			}
 			if len(standard) > 1 {
-				item.Enclosure, _, e = equivalentStandardEnclosures(standard)
+				item.Enclosure, _, e = primaryStandardEnclosure(standard)
 				if e != nil {
 					return e
 				}

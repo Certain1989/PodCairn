@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -59,8 +60,15 @@ func TestAmbiguousStandardEnclosures(t *testing.T) {
 	one := `<enclosure url="https://example.invalid/one" length="42" type="audio/mpeg"/>`
 	other := `<enclosure url="https://example.invalid/two" length="42" type="audio/mpeg"/>`
 	extension := `<ext:enclosure url="https://example.invalid/alternate"/>`
-	if _, e := ParseFeed([]byte(prefix + one + other + suffix)); !errors.Is(e, errAmbiguousEnclosure) {
-		t.Fatalf("conflict: %v", e)
+	// Distinct standard enclosures: the first is the publisher's primary,
+	// every declaration is retained privately.
+	f, e := ParseFeed([]byte(prefix + one + other + suffix))
+	catMust(t, e)
+	if item := f.Channel.Items[0]; item.Enclosure.URL != "https://example.invalid/one" || !strings.Contains(item.StandardEnclosuresJSON, "/two") {
+		t.Fatalf("distinct enclosures: %+v", item)
+	}
+	if _, e := ParseFeed([]byte(prefix + `<enclosure url="relative/one"/>` + other + suffix)); !errors.Is(e, errAmbiguousEnclosure) {
+		t.Fatalf("unusable first enclosure replaced: %v", e)
 	}
 	for _, input := range []string{one + one, one + extension, extension + one} {
 		f, e := ParseFeed([]byte(prefix + input + suffix))

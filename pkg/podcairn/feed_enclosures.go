@@ -75,6 +75,45 @@ func equivalentStandardEnclosures(ds []RSSEnclosure) (RSSEnclosure, bool, error)
 	return out, valid, nil
 }
 
+// Several distinct standard enclosures in one item: RSS allows one, and
+// clients play the first. The first declaration is the publisher's primary
+// edition; declarations of the same resolved resource contribute advisory
+// consensus, and every raw declaration is retained privately. An unusable
+// first declaration is not replaced by a later one.
+func primaryStandardEnclosure(ds []RSSEnclosure) (RSSEnclosure, bool, error) {
+	if len(ds) < 2 || len(ds) > maxStandardEnclosureDeclarations {
+		return RSSEnclosure{}, false, errXMLBounds
+	}
+	same := make([]RSSEnclosure, 0, len(ds))
+	for _, d := range ds {
+		if d.URL == ds[0].URL {
+			same = append(same, d)
+		}
+	}
+	if len(same) == 1 {
+		if !validNewLocator(ds[0].URL) {
+			return RSSEnclosure{}, false, errAmbiguousEnclosure
+		}
+		for _, d := range ds {
+			if len(d.URL) > maxLocatorBytes || len(d.Length)+len(d.Type)+len(d.URL) > maxXMLField {
+				return RSSEnclosure{}, false, errXMLBounds
+			}
+		}
+		_, ok := advisoryEnclosureLength(ds[0].Length)
+		return ds[0], ok, nil
+	}
+	enc, ok, e := equivalentStandardEnclosures(same)
+	if e != nil {
+		return enc, ok, e
+	}
+	for _, d := range ds {
+		if len(d.URL) > maxLocatorBytes || len(d.Length)+len(d.Type)+len(d.URL) > maxXMLField {
+			return RSSEnclosure{}, false, errXMLBounds
+		}
+	}
+	return enc, ok, nil
+}
+
 func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
 	raw := item.StandardEnclosuresJSON
 	if item.FallbackEnclosuresJSON != "" {
@@ -91,7 +130,11 @@ func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
 	if len(raw) > maxPrivateObservation || json.Unmarshal([]byte(raw), &ds) != nil {
 		return 0, false, errXMLBounds
 	}
-	enc, ok, e := equivalentStandardEnclosures(ds)
+	choose := primaryStandardEnclosure
+	if item.FallbackEnclosuresJSON != "" {
+		choose = equivalentStandardEnclosures
+	}
+	enc, ok, e := choose(ds)
 	if e != nil {
 		return 0, false, e
 	}
