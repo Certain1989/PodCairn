@@ -95,10 +95,23 @@ func TestPublisherMetadataRestrictions(t *testing.T) {
 	if !p.notes("ordinary prose\nhttps://example.org/article") {
 		t.Fatal("ordinary notes rejected")
 	}
-	for _, s := range []string{"SyntheticSecretValue123", "https://example.invalid/feed", "https://example.org/article?token=other", "https://person:password@example.org/article", "https://example.org/token/another", "<script>alert(1)</script>", "[link](javascript:alert(1))"} {
+	for _, s := range []string{"SyntheticSecretValue123", "https://example.invalid/feed", "https://example.org/article?token=other", "https://person:password@example.org/article", "https://example.org/token/another", "[link](javascript:alert(1))", "https://example.org/a%zz"} {
 		if p.notes(s) {
-			t.Fatal("unsafe notes admitted")
+			t.Fatalf("unsafe notes admitted: %q", s)
 		}
+	}
+	// Owner rule: markup and prose are the publisher's own disclosure inside
+	// the delivered original; only known private values and credentialed or
+	// active links stay refused.
+	for _, s := range []string{"<script>alert(1)</script>", "Data: 2020 survey", "https://example.org/a?x=1;y=2"} {
+		if !p.notes(s) {
+			t.Fatalf("publisher notes refused: %q", s)
+		}
+	}
+	strict := PodcastMeta{FeedURL: meta.FeedURL}
+	classifyMetadata(&strict, &EpisodeIndex{})
+	if (&passthroughMetadata{ctx: t.Context(), meta: &strict}).notes("<script>alert(1)</script>") {
+		t.Fatal("strict subscription admitted markup")
 	}
 	catMust(t, p.comment("CHAPTER001", "00:00:00.000", 0))
 	catMust(t, p.comment("CHAPTER001NAME", "First", 0))

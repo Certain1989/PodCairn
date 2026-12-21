@@ -336,3 +336,7 @@ button:not([data-variant]), button[data-variant=primary] {
 .settings-values dd { margin: 0; overflow-wrap: anywhere; }
 .settings-values dt { font-weight: 600; }
 @media (max-width: 650px) { .settings-field { grid-template-columns: minmax(0, 1fr); } }
+.feed-preview-facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: .5rem 0; }
+.feed-preview-facts dt { font-weight: 600; }
+.feed-preview-facts dd { margin: 0; }
+.feed-preview-description { max-width: 70ch; }

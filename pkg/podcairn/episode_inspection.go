@@ -307,7 +307,7 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 		if errors.Is(e, errArchiveNotFound) {
 			http.NotFound(w, r)
 		} else {
-			http.Error(w, "archive unavailable", 503)
+			app.unavailablePage(w, r, "archive unavailable")
 		}
 		return
 	}
@@ -343,11 +343,11 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(e, sql.ErrNoRows):
 			http.NotFound(w, r)
 		case errors.Is(e, errManagementChanged):
-			http.Error(w, "catalogue changed; retry inspection", 409)
+			app.changedPage(w, r, "The catalogue changed while this episode was read; retry")
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid inspection page", 400)
 		default:
-			http.Error(w, "episode inspection unavailable", 503)
+			app.unavailablePage(w, r, "episode inspection unavailable")
 		}
 		return
 	}

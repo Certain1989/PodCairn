@@ -568,6 +568,11 @@ func TestHTTPOnlyCompanionEncodingConflicts(t *testing.T) {
 		{"text/plain; charset=cp1252", "text/plain; charset=windows-1252", false, ""},
 		{"text/plain", "application/octet-stream; charset=windows-1252", false, ""},
 		{"text/plain", "text/plain; charset=windows-1252; arbitrary=ignored", false, "text/plain; charset=windows-1252"},
+		// SubRip declared with the podcast namespace's application/srt.
+		{"application/srt", "application/x-subrip", false, ""},
+		{"application/srt", "text/srt", false, ""},
+		{"application/x-subrip", "application/srt; charset=windows-1252", false, "application/x-subrip; charset=windows-1252"},
+		{"application/srt", "text/vtt", true, ""},
 	} {
 		got, e := transcriptResponseMIME(tc.declared, tc.response)
 		if (e != nil) != tc.bad || got != tc.want {
@@ -646,5 +651,28 @@ func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
 				catMust(t, rest.Close())
 			}
 		})
+	}
+}
+
+// Podcasting 2.0 feeds commonly declare SubRip captions as application/srt;
+// they are qualified and delivered as application/x-subrip like other SRT.
+func TestApplicationSRTTranscriptDeclaration(t *testing.T) {
+	ctx, closeScope := withMetadataScope(t.Context())
+	defer closeScope()
+	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"synthetic-private-marker"}}
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"1\n00:00:00,600 --> 00:00:07,219\nOrdinary synthetic caption, episode 280!\n\n2\n00:00:07,219 --> 00:00:09,000\nMore.\n", true},
+		{"1\n00:00:00,000 --> 00:00:01,000\nsynthetic-private-marker\n", false},
+	} {
+		got, typ, e := projectSmallCompanion(ctx, nil, testPodcastID, "id", "", false, companionAsset{kind: "transcript", mime: "application/srt", body: []byte(tc.body)}, meta)
+		if (e == nil) != tc.ok || tc.ok && (typ != "application/x-subrip" || string(got) != tc.body) {
+			t.Fatalf("%q: %q %v", typ, got, e)
+		}
+	}
+	if validTranscriptRepresentation("application/srt") || !validTranscriptRepresentation("application/x-subrip") {
+		t.Fatal("unregistered SubRip type recorded as a representation")
 	}
 }

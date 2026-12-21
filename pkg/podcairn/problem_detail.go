@@ -173,9 +173,9 @@ func (app *App) handleProblemDetail(w http.ResponseWriter, r *http.Request, q ur
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
 		case errors.Is(e, errManagementChanged):
-			http.Error(w, "catalogue changed; retry problem detail", 409)
+			app.changedPage(w, r, "The catalogue changed while this problem was read; retry")
 		default:
-			http.Error(w, "complete problem detail unavailable; retry", 503)
+			app.unavailablePage(w, r, "complete problem detail unavailable; retry")
 		}
 		return
 	}

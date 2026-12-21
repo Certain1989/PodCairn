@@ -516,10 +516,16 @@ try {
     }
     await evaluate(`document.querySelector('input[name=action][value=preset]').form.requestSubmit();true`);
     await waitFor(`document.body.innerText.includes('Next-start profile') && document.body.innerText.includes('performance') && location.search===''`,'atomic resource preset');
+    assert(await evaluate(`document.body.innerText.includes('64 MiB (67,108,864 bytes)')`),'locked byte setting not shown in readable units');
     await navigate('/settings/storage','Storage reserves settings');
     await typography('storage settings');
     await capture('Storage reserves');
-    console.log('Real browser: local settings, keyboard, locks, stale refusal, pending revision, preset preview and save, both themes and widths.');
+    assert(await evaluate(`/^[0-9.]+ [KMGT]iB$/.test(document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value)`),'size input not readable');
+    await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 GiB';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
+    await waitFor(`location.pathname==='/settings/storage' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Storage reserves settings' && document.body.innerText.includes('3 GiB (3,221,225,472 bytes)') && document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value==='3 GiB'`,'readable size save and reload');
+    await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 G';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
+    await waitFor(`document.querySelector('h1')?.innerText==='Action not accepted' && document.body.innerText.includes('explicit unit')`,'ambiguous size refusal');
+    console.log('Real browser: local settings, keyboard, locks, stale refusal, pending revision, preset preview and save, readable size entry, both themes and widths.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/settings/backups', 'Catalogue backups');
@@ -559,7 +565,18 @@ try {
     await settle();
     await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
     await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'explicit subscription confirmation');
-    console.log('Real browser: directory results, independent feed preview, confirmation, responsive forms and no-script operation passed.');
+    // A directly entered public feed uses the same preview, also with the
+    // inline management script active (the preview button navigates).
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    await navigate('/add', 'Add Podcast');
+    await evaluate(`document.querySelector('#url').value='https://publisher.example/direct'; document.querySelector('button[formaction="/add/rss-preview"]').click(); true`);
+    await waitFor(`location.pathname==='/add/rss-preview' && document.readyState==='complete' && document.querySelector('#feed-preview h3')?.textContent==='Direct fixture title' && document.body.innerText.includes('Fixture Narrator') && document.body.innerText.includes('2024-02-01 to 2024-03-01') && !!document.querySelector('form[action="/add/confirm"]')`, 'direct feed preview');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('publisher.example/cover') && ![...document.images].some(i => !i.src.startsWith(location.origin))`),'preview embedded a remote resource');
+    for (const width of [1440,375]) { await viewport(width); await typography(`direct preview ${width}`); }
+    await settle();
+    await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'direct preview confirmation');
+    console.log('Real browser: directory results, independent feed preview, direct feed preview, confirmation, responsive forms and no-script operation passed.');
   } else if (mode === 'reconciliation') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     const title = 'Synthetic reconciliation';

@@ -203,7 +203,11 @@ func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name, meta: *item.proofMeta})
+	j := catalogueJob{reserved: item.name, meta: *item.proofMeta}
+	if item.guid != "" {
+		j.ep = EpisodeEntry{GUID: item.guid, IdentityKind: "guid"}
+	}
+	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

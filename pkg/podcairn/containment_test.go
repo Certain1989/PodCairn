@@ -86,7 +86,7 @@ func TestRedirectAndTransportPolicy(t *testing.T) {
 }
 func TestBoundedParsers(t *testing.T) {
 	valid := `<rss><channel><title>Synthetic</title></channel></rss>`
-	for _, input := range []string{valid + `<other/>`, `<!DOCTYPE rss [<!ENTITY x "x">]>` + valid, `<rss><channel><title>broken</channel></rss>`, "<rss>" + strings.Repeat("<x>", 64) + strings.Repeat("</x>", 64) + "</rss>", "<rss><channel><title>" + strings.Repeat("x", maxXMLField+1) + "</title></channel></rss>", "<rss><channel>" + strings.Repeat("<item/>", maxFeedItems+1) + "</channel></rss>"} {
+	for _, input := range []string{valid + `<other/>`, `<!DOCTYPE rss [<!ENTITY x "x">]>` + valid, `<rss><channel><title>broken</channel></rss>`, "<rss>" + strings.Repeat("<x>", 64) + strings.Repeat("</x>", 64) + "</rss>", "<rss><channel><title>" + strings.Repeat("x", maxXMLText+1) + "</title></channel></rss>", "<rss><channel>" + strings.Repeat("<item/>", maxFeedItems+1) + "</channel></rss>"} {
 		budget := defaultResourceBudgets()
 		budget.FeedBytes, budget.FeedItems = maxFeedSize, maxFeedItems
 		if _, err := parseFeedScopedWithBudgets([]byte(input), nil, "", budget); err == nil {

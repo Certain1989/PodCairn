@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,23 +21,23 @@ type settingsLabel struct{ name, title, unit, group string }
 var settingsLabels = []settingsLabel{
 	{"POLL_INTERVAL", "Polling interval", "Duration (e.g. 1h)", "general"},
 	{"VERIFY_INTERVAL", "Verification interval", "Duration (1h to 8760h) or off", "general"},
-	{"VERIFY_BYTES", "Verification byte budget", "Bytes per scheduled pass", "general"},
+	{"VERIFY_BYTES", "Verification byte budget", "Size per scheduled pass", "general"},
 	{"VERIFY_OBJECTS", "Verification object budget", "Objects per scheduled pass", "general"},
 	{"VERIFY_DURATION", "Verification time budget", "Duration per scheduled pass", "general"},
 	{"VERIFY_RSS_HINTS", "RSS integrity hints", "true or false; requires verification and enabled notifications", "general"},
 	{"LOG_FORMAT", "Log format", "text or json", "general"},
 	{"DIRECTORY_APPLE", "Apple Podcasts directory lookup", "true or false", "general"},
-	{"DISK_RESERVE_BYTES", "Minimum free space", "Bytes", "storage"},
+	{"DISK_RESERVE_BYTES", "Minimum free space", "Size", "storage"},
 	{"DISK_RESERVE_PERCENT", "Free space reserve", "% of filesystem capacity", "storage"},
-	{"OPML_MAX_BYTES", "OPML input size", "Bytes", "resources"},
+	{"OPML_MAX_BYTES", "OPML input size", "Size", "resources"},
 	{"OPML_MAX_FEEDS", "OPML subscriptions", "Feeds", "resources"},
-	{"FEED_MAX_BYTES", "Publisher feed size", "Bytes", "resources"},
+	{"FEED_MAX_BYTES", "Publisher feed size", "Size", "resources"},
 	{"FEED_MAX_ITEMS", "Publisher feed items", "Items per input", "resources"},
 	{"FEED_MAX_WORKERS", "Publisher feed workers", "Concurrent inputs", "resources"},
-	{"ACQUISITION_MAX_EPISODE_MIB", "Incoming episode size", "MiB", "resources"},
-	{"ACQUISITION_MAX_ARTWORK_KIB", "Incoming artwork size", "KiB", "resources"},
-	{"ACQUISITION_MAX_COMPANION_MIB", "Incoming companion size", "MiB", "resources"},
-	{"ACQUISITION_PASS_MIB", "Acquisition pass capacity", "MiB", "resources"},
+	{"ACQUISITION_MAX_EPISODE_MIB", "Incoming episode size", "Size (stored in MiB)", "resources"},
+	{"ACQUISITION_MAX_ARTWORK_KIB", "Incoming artwork size", "Size (stored in KiB)", "resources"},
+	{"ACQUISITION_MAX_COMPANION_MIB", "Incoming companion size", "Size (stored in MiB)", "resources"},
+	{"ACQUISITION_PASS_MIB", "Acquisition pass capacity", "Size (stored in MiB)", "resources"},
 	{"ACQUISITION_PASS_ATTEMPTS", "Acquisition attempts", "Attempts per pass", "resources"},
 	{"POLL_PASS_FEEDS", "Subscriptions per polling pass", "Feeds", "resources"},
 	{"MANAGEMENT_QUEUE_JOBS", "Management queue capacity", "Jobs", "resources"},
@@ -126,8 +127,8 @@ func presetPatch(name string, record settingsRecord, overrides preferenceValues)
 }
 
 type settingsFieldView struct {
-	Name, Title, Unit, Range, Active, Effective, Fallback, Default, Source, Preview string
-	Locked                                                                          bool
+	Name, Title, Unit, Range, Active, Effective, Fallback, Default, Source, Preview, Input string
+	Locked, Size                                                                           bool
 }
 type settingsPage struct {
 	CSRF, Archive, Revision, ActiveRevision, OverrideToken, Section, Path, Title, Profile, ActiveProfile, Preset, PresetError string
@@ -200,9 +201,36 @@ func settingsView(cfg Config, id string, record settingsRecord, path, preset str
 		} else if preset != "" && v.PresetError == "" {
 			row.Preview = row.Effective
 		}
+		row.Input = row.Fallback
+		if base, ok := sizeSettingBase[label.name]; ok {
+			sizeRow(&row, f, base)
+		}
 		v.Fields = append(v.Fields, row)
 	}
 	return v, nil
+}
+
+// sizeRow presents every value of a size setting in readable binary units
+// with the exact byte count, and prefills an input that parses back to the
+// identical stored value.
+func sizeRow(row *settingsFieldView, f preferenceField, base sizeBase) {
+	row.Size = true
+	// Digit grouping is presentation only; the input stays directly parseable.
+	input, _ := sizeText(row.Fallback, base)
+	row.Input = strings.ReplaceAll(input, ",", "")
+	for _, p := range []*string{&row.Active, &row.Effective, &row.Fallback, &row.Default, &row.Preview} {
+		if *p != "" {
+			*p = sizeDetail(*p, base)
+		}
+	}
+	if row.Range != "" {
+		lo, _ := sizeText(strconv.FormatInt(f.minimum, 10), base)
+		hi, _ := sizeText(strconv.FormatInt(f.maximum, 10), base)
+		row.Range = lo + " – " + hi
+		if f.maximum == math.MaxInt64 {
+			row.Range = lo + " or more"
+		}
+	}
 }
 
 func settingsPatch(form url.Values, section string, record settingsRecord, overrides preferenceValues) (map[string]*string, error) {
@@ -249,6 +277,13 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 			case "keep":
 			case "save":
 				v := value[0]
+				if base, ok := sizeSettingBase[label.name]; ok {
+					exact, err := parseSizeSetting(v, base)
+					if err != nil {
+						return nil, fmt.Errorf("%s: %w", label.name, err)
+					}
+					v = exact
+				}
 				patch[label.name] = &v
 			case "reset":
 				patch[label.name] = nil

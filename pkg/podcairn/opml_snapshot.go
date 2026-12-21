@@ -238,7 +238,7 @@ func (s *opmlCapture) page(ctx context.Context, c *catalogue, origin string) ([]
 					return e
 				}
 				for _, v := range page {
-					if e = writeOutlineEvidence(w, v.value, v.guid); e != nil {
+					if e = writeOutlineEvidence(w, v.value, v.kind); e != nil {
 						return e
 					}
 					s.locatorAfter = v.value
@@ -318,10 +318,10 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	if e = writeOutlineField(w, link, maxLocatorBytes); e != nil {
 		return e
 	}
-	if e = writeOutlineEvidence(w, m.FeedURL, false); e != nil {
+	if e = writeOutlineEvidence(w, m.FeedURL, evidenceLocator); e != nil {
 		return e
 	}
-	if e = writeOutlineEvidence(w, m.ImageURL, false); e != nil {
+	if e = writeOutlineEvidence(w, m.ImageURL, evidenceLocator); e != nil {
 		return e
 	}
 	if e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, id).Scan(&s.compact); e != nil {
@@ -331,10 +331,15 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	return nil
 }
 
-func writeOutlineEvidence(w *bufio.Writer, raw string, guid bool) error {
+// Evidence record roles: 0 locator, 1 GUID, 3 published link; 2 ends the
+// outline's evidence.
+func writeOutlineEvidence(w *bufio.Writer, raw string, kind locatorEvidence) error {
 	role := byte(0)
-	if guid {
+	switch kind {
+	case evidenceGUID:
 		role = 1
+	case evidenceLink:
+		role = 3
 	}
 	if e := w.WriteByte(role); e != nil {
 		return e
@@ -377,7 +382,7 @@ func renderCatalogueOPML(ctx context.Context, c *catalogue, snapshot *rssSpool) 
 				if mode&4 != 0 {
 					m.SourceGeneration = 0
 				}
-				out, e := nativePublicMeta(ctx, &m, func(check func(string, bool) bool) (bool, error) {
+				out, e := nativePublicMeta(ctx, &m, func(check func(string, locatorEvidence) bool) (bool, error) {
 					complete := true
 					for {
 						if e := ctx.Err(); e != nil {
@@ -390,7 +395,14 @@ func renderCatalogueOPML(ctx context.Context, c *catalogue, snapshot *rssSpool) 
 						if role == 2 {
 							return complete, nil
 						}
-						if role > 1 {
+						kind := evidenceLocator
+						switch role {
+						case 0:
+						case 1:
+							kind = evidenceGUID
+						case 3:
+							kind = evidenceLink
+						default:
 							return false, errCatalogue
 						}
 						raw, e := readOutlineField(reader, maxLocatorBytes)
@@ -399,7 +411,7 @@ func renderCatalogueOPML(ctx context.Context, c *catalogue, snapshot *rssSpool) 
 						}
 						// Even if proof fails, consume the rest of this record; never qualify
 						// a partially inspected title or mistake evidence for the next outline.
-						if complete && !check(raw, role == 1) {
+						if complete && !check(raw, kind) {
 							complete = false
 						}
 					}

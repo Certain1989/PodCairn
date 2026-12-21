@@ -414,7 +414,7 @@ func (app *App) handleActivityLive(w http.ResponseWriter, r *http.Request) {
 	}
 	var b bytes.Buffer
 	if e := app.Tmpl["activity.html"].ExecuteTemplate(&b, "activity-live", app.activityLive(browserRepairAuthority(csrfToken(r)))); e != nil {
-		http.Error(w, "activity unavailable", 503)
+		app.unavailablePage(w, r, "activity unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

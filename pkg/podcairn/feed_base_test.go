@@ -110,12 +110,13 @@ func TestFeedScopedBaseRejectsAmbiguousAndInvalid(t *testing.T) {
 		err              error
 	}{
 		{"invalid-relative", `<item xml:base="https://media.example/%zz/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
-		{"unsafe-relative", `<item xml:base="http://media.example/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
+		{"unsafe-relative", `<item xml:base="http://media.example:8080/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
+		{"plain-http-relative", `<item xml:base="http://media.example/"><enclosure url="recording.mp3"/></item>`, "http://media.example/recording.mp3", nil},
 		{"userinfo-base", `<item xml:base="https://user@media.example/"><enclosure url="recording.mp3"/></item>`, "", errXMLBounds},
 		{"bad-child-no-fallback", `<item xml:base="https://media.example/%zz/"><enclosure xml:base="audio/" url="recording.mp3"/></item>`, "", errXMLBounds},
 		{"absolute-independent", `<item xml:base="https://media.example/%zz/"><enclosure url="https://audio.example/original.mp3"/></item>`, "https://audio.example/original.mp3", nil},
 		{"absolute-base-recovers", `<item xml:base="https://media.example/%zz/"><enclosure xml:base="https://audio.example/" url="original.mp3"/></item>`, "https://audio.example/original.mp3", nil},
-		{"distinct-scope", `<item><enclosure xml:base="https://one.example/" url="original.mp3"/><enclosure xml:base="https://two.example/" url="original.mp3"/></item>`, "", errAmbiguousEnclosure},
+		{"distinct-scope", `<item><enclosure xml:base="https://one.example/" url="original.mp3"/><enclosure xml:base="https://two.example/" url="original.mp3"/></item>`, "https://one.example/original.mp3", nil},
 		{"same-resolved", `<item><enclosure xml:base="https://one.example/" url="original.mp3" length="42"/><enclosure url="https://one.example/original.mp3" length="43"/></item>`, "https://one.example/original.mp3", nil},
 		{"empty-plus-valid", `<item><enclosure url=""/><enclosure url="original.mp3"/></item>`, "", errAmbiguousEnclosure},
 	} {
@@ -219,7 +220,9 @@ func TestFeedScopedBaseArchiveLifecycle(t *testing.T) {
 	catMust(t, e)
 	defer r.Close()
 	check(r)
-	body = strings.Replace(scopedFeedFixture(fmt.Sprint(len(raw))), `xml:base="./"`, `xml:base="https://other.example/"`, 1)
+	// An unusable first declaration is never replaced by the scoped
+	// declarations that follow it.
+	body = strings.Replace(scopedFeedFixture(fmt.Sprint(len(raw))), `<enclosure xml:base="./"`, `<enclosure/><enclosure xml:base="./"`, 1)
 	if e := refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousEnclosure) {
 		t.Fatal("conflicting scoped resource admitted", e)
 	}

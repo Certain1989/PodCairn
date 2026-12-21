@@ -32,12 +32,14 @@ func TestMixedScopedCatalogueScale(t *testing.T) {
 					if i%4 == 1 || corrected && i == 0 {
 						length = "invalid"
 					}
+					if ambiguous && i == n-1 {
+						// An unusable first declaration is never replaced by a
+						// later one, so the whole snapshot stays refused.
+						b.WriteString(`<enclosure/>`)
+					}
 					fmt.Fprintf(&b, `<enclosure url="%05d.mp3" length="%s" type="audio/mpeg"/>`, i, length)
 					if i%4 == 2 {
 						fmt.Fprintf(&b, `<enclosure url="./%05d.mp3" length="43"/>`, i)
-					}
-					if ambiguous && i == n-1 {
-						b.WriteString(`<enclosure url="different.mp3"/>`)
 					}
 					b.WriteString(`</item>`)
 				}

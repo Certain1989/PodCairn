@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"math/bits"
@@ -24,8 +25,13 @@ type passthroughMetadata struct {
 	chapters map[int]chapterComment
 }
 
+// Per-file inspection budgets. Chaptered episodes carry one picture per
+// chapter, so the cumulative bounds follow the whole-tag bound rather than
+// a single tag item; each picture keeps its own size and dimension bounds.
+const maxInspectedPixels = 256_000_000
+
 func (p *passthroughMetadata) budget(n int) error {
-	if n < 0 || int64(n) > maxTagBytes-p.bytes {
+	if n < 0 || int64(n) > maxID3TagBytes-p.bytes {
 		return errMediaInspectionLimit
 	}
 	p.bytes += int64(n)
@@ -38,7 +44,10 @@ func (p *passthroughMetadata) text(s string) bool {
 	if s == "" {
 		return true
 	}
-	return utf8.ValidString(s) && p.meta.metadataClassified && p.meta.descriptiveMetadata && publicTextContext(p.ctx, p.meta, s, "") == s
+	if !utf8.ValidString(s) {
+		return false
+	}
+	return p.meta.metadataClassified && p.meta.descriptiveMetadata && publicTextContext(p.ctx, p.meta, s, "") == s || p.disclosableText(s)
 }
 func (p *passthroughMetadata) comment(key, value string, flacChannels int) error {
 	if len(key) > 64 || !p.text(key) {
@@ -75,7 +84,7 @@ func (p *passthroughMetadata) comment(key, value string, flacChannels int) error
 		return nil
 	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "GENRE", "COMPOSER", "PERFORMER", "COPYRIGHT", "LICENSE", "ENCODER", "ENCODED-BY", "PUBLISHER", "ORGANIZATION", "LANGUAGE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK":
 	default:
-		if !p.meta.retentionOnly {
+		if !p.meta.retentionOnly && !p.ownerRule() {
 			return errMediaMetadata
 		}
 	}
@@ -176,8 +185,11 @@ func (p *passthroughMetadata) flacPicture(data []byte) error {
 	if !ok {
 		return errMediaPicture
 	}
+	// Width, height and depth are advisory; writers such as common podcast
+	// production tools leave all three zero. Declared dimensions are still
+	// checked against the fully decoded image.
 	depth, ok := read32()
-	if !ok || depth == 0 || depth > 64 {
+	if !ok || depth > 64 {
 		return errMediaPicture
 	}
 	colors, ok := read32()
@@ -194,6 +206,25 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	if len(data) == 0 || int64(len(data)) > maxCoverBytes || p.pictures >= maxID3Pictures {
 		return errMediaPicture
 	}
+	if mime == "-->" && !p.meta.retentionOnly {
+		return errMediaLinkedPicture
+	}
+	before := p.pictures
+	e := p.strictPicture(mime, data, w, h)
+	if (errors.Is(e, errMediaPicture) || errors.Is(e, errMediaPrivacy)) && p.ctx.Err() == nil && p.ownerRule() {
+		// Publisher artwork, its metadata and even an undecodable picture
+		// are the publisher's own disclosure. It is delivered unless it
+		// carries a private value of this subscription.
+		if p.knownPrivate(data) {
+			return errMediaPrivacy
+		}
+		p.pictures = before + 1
+		return p.ctx.Err()
+	}
+	return e
+}
+
+func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) error {
 	if p.meta.retentionOnly {
 		// Bound the original bytes, not the decoded pixels of an image we will
 		// never decode or expose. A linked picture is not embedded artwork.
@@ -224,7 +255,7 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 		return errMediaPicture
 	}
 	pixels := int64(cfg.Width) * int64(cfg.Height)
-	if pixels > 16_000_000-p.pixels {
+	if pixels > maxInspectedPixels-p.pixels {
 		return errMediaInspectionLimit
 	}
 	p.pixels += pixels

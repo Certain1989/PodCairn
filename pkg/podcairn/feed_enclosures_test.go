@@ -61,13 +61,28 @@ func TestEquivalentStandardEnclosureEvidence(t *testing.T) {
 			}
 		})
 	}
+	// Distinct declarations select the first as the primary edition and
+	// keep every raw declaration; an unusable first one is never replaced.
 	for _, raw := range []string{
 		tag("42", "audio/mpeg") + strings.Replace(tag("42", "audio/mpeg"), "edition=1", "edition=2", 1),
-		`<enclosure url="one.mp3" length="42"/><enclosure url="one.mp3" length="43"/>`,
 		tag("42", "audio/mpeg") + `<enclosure/>`,
 	} {
+		f, e := ParseFeed(wrap(raw))
+		catMust(t, e)
+		item := f.Channel.Items[0]
+		if item.Enclosure.URL != loc || item.Enclosure.Length != "42" || item.StandardEnclosuresJSON == "" {
+			t.Fatalf("primary enclosure %+v", item.Enclosure)
+		}
+		if n, ok, e := itemAdvisoryLength(item); e != nil || !ok || n != 42 {
+			t.Fatal("primary advisory length", n, ok, e)
+		}
+	}
+	for _, raw := range []string{
+		`<enclosure url="one.mp3" length="42"/><enclosure url="one.mp3" length="43"/>`,
+		`<enclosure/>` + tag("42", "audio/mpeg"),
+	} {
 		if _, e := ParseFeed(wrap(raw)); !errors.Is(e, errAmbiguousEnclosure) {
-			t.Fatal("ambiguous enclosure admitted", e)
+			t.Fatal("unusable primary enclosure admitted", e)
 		}
 	}
 	if _, e := ParseFeed(wrap(`<enclosure url="` + loc + `" url="https://media.example/another.mp3"/>`)); !errors.Is(e, errXMLBounds) {
@@ -198,9 +213,14 @@ func TestEquivalentStandardEnclosureArchiveLifecycle(t *testing.T) {
 	catMust(t, e)
 	defer r.Close()
 	check(r, true)
+	// A later distinct declaration leaves the first, archived edition in
+	// place; an unusable first declaration still refuses the snapshot.
 	feed = body(one + tag(strings.Replace(loc, "edition=1", "edition=2", 1), "1", "audio/mpeg"))
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	check(r, true)
+	feed = body(`<enclosure/>` + one)
 	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousEnclosure) {
-		t.Fatal("distinct resource admitted", e)
+		t.Fatal("unusable first declaration admitted", e)
 	}
 	check(r, true)
 	feed = body(one)

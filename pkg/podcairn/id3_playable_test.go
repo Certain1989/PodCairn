@@ -65,7 +65,10 @@ func TestPlayableMP3Native(t *testing.T) {
 			}
 			final, e := os.ReadFile(out)
 			catMust(t, e)
-			if phase != "archived" || finalHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(final, raw) || !protected && bytes.Contains(final, []byte("SyntheticArtworkCredential123")) {
+			if phase != "archived" || finalHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(final, raw) || protected {
+				// The artwork text chunk is the publisher's own disclosure and
+				// holds no private value of this feed, so the owner rule
+				// delivers the original.
 				t.Fatal("publication, MPEG payload or privacy mismatch")
 			}
 			catalogueCount(t, r.catalogue, "intents", 0)

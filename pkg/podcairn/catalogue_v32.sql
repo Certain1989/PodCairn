@@ -1,9 +1,9 @@
--- Canonical fresh catalogue schema (v31).
+-- Canonical fresh catalogue schema (v32).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
 -- stored object sizes share one fixed structural ceiling of 1 TiB.
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=31;
+PRAGMA user_version=32;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -136,9 +136,14 @@ CREATE TABLE path_aliases (
  PRIMARY KEY(podcast_id,exact_name)
 ) STRICT;
 
+-- Every address a feed has used or published. 'locator' is an address the
+-- archive fetched or could fetch (feed, media, artwork, companion, redirect,
+-- or a credential-like link); 'link' is an ordinary publisher web link whose
+-- query or fragment made it noteworthy. A value with both roles is a locator.
 CREATE TABLE private_locators (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    role TEXT NOT NULL CHECK(role IN ('locator','link')),
     PRIMARY KEY(podcast_id,value)
 ) STRICT;
 

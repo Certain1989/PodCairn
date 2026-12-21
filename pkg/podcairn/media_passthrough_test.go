@@ -178,19 +178,22 @@ func TestAdverseMediaNative(t *testing.T) {
 				return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": {tc.mime}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 			})
 			e = ingestCatalogueEpisode(ctx, r, client, j)
-			// Structurally valid but unqualified publisher metadata is preserved
-			// privately, never admitted to the ordinary namespace.
-			if e == nil {
+			// Structurally valid publisher material without a private value of
+			// this feed (artwork text, a link title) is the publisher's own
+			// disclosure and is delivered under the owner rule; every other
+			// case here is invalid media and is held.
+			if tc.name == "unsafe-cover.m4b" || bytes.Contains(raw, []byte("https://bad.xx")) {
+				catMust(t, e)
 				v, err := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
 				catMust(t, err)
-				if !v.protected || (tc.name != "unsafe-cover.m4b" && !bytes.Contains(raw, []byte("https://bad.xx"))) {
-					t.Fatal("invalid media admitted")
+				if v.protected {
+					t.Fatal("publisher disclosure withheld")
 				}
-				repairBytes(t, filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name), raw)
-				if _, err = os.Stat(filepath.Join(media, v.folder, v.name)); !os.IsNotExist(err) {
-					t.Fatal("unqualified public file")
-				}
+				repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
 				return
+			}
+			if e == nil {
+				t.Fatal("invalid media admitted")
 			}
 			var phase string
 			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {

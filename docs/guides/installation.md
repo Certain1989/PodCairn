@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
@@ -67,6 +67,13 @@ Open **Settings** for General, Resources, Storage, Backups, Notifications, Netwo
 and Distribution. General, Resources and Storage edits are pending until restart;
 locked environment values cannot be edited or reset. Backup policy, notifications,
 network rules and distribution grants are catalogue policy, not local preferences.
+Byte-size preferences are shown in binary units with the exact byte count, for
+example `3 GiB (3,221,225,472 bytes)`. The browser accepts the plain base
+number or a value with an explicit binary (`KiB`, `MiB`, `GiB`, `TiB`) or
+decimal (`kB`, `MB`, `GB`, `TB`) unit, such as `1.5 GiB` or `2 GB`, that
+converts exactly to the setting's base unit; nothing is rounded, and ambiguous
+units such as `3 G` are refused. Environment variables, the command line and
+saved settings keep the exact base value.
 
 Stopped-writer configuration also works without a browser or available identity
 provider. List the current archive ID, revision, effective, saved and locked values:

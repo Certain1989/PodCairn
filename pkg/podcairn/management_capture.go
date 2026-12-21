@@ -136,14 +136,14 @@ func (s metadataCaptureStart) finish(ctx context.Context, id string, read metada
 	}()
 	b := newMetadataBuilder(ctx, m.descriptiveMetadata)
 	defer b.close()
-	add := func(raw string, guid bool) bool {
-		return collectMetadataLocator(&m, raw, guid, b.secret, func(v string) bool { return b.add(v, true) })
+	add := func(raw string, kind locatorEvidence) bool {
+		return collectMetadataLocator(&m, raw, kind, b.secret, func(v string) bool { return b.add(v, true) })
 	}
-	complete := add(m.FeedURL, false) && add(m.ImageURL, false)
+	complete := add(m.FeedURL, evidenceLocator) && add(m.ImageURL, evidenceLocator)
 	cursor := ""
 	for complete {
 		for _, item := range page {
-			if !add(item.value, item.guid) {
+			if !add(item.value, item.kind) {
 				complete = false
 				break
 			}

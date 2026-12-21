@@ -54,10 +54,17 @@ func TestEmbeddedJPEGIncompletePictureRefusal(t *testing.T) {
 	// JPEG permits fill bytes before a marker. Retain the legitimate form,
 	// and require every interrupted prefix to receive a controlled result.
 	withFill := append([]byte{original[0], original[1], 0xff}, original[2:]...)
-	qualify := func(data []byte) error {
-		meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
+	// The structural refusal is the strict (conservative-redaction) route;
+	// the owner rule delivers publisher artwork as disclosed, but must still
+	// inspect every prefix without failing uncontrolled.
+	picture := func(descriptive bool, data []byte) error {
+		meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: descriptive}
 		p := passthroughMetadata{ctx: t.Context(), meta: &meta}
 		return p.picture("image/jpeg", data, 8, 8)
+	}
+	qualify := func(data []byte) error { return picture(false, data) }
+	for n := range len(withFill) {
+		_ = picture(true, withFill[:n])
 	}
 	catMust(t, qualify(original))
 	catMust(t, qualify(withFill))

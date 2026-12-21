@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -104,8 +104,8 @@ reconstruction of an older tagging algorithm.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC/Opus/FLAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; up to two independently validated nonfragmented audio tracks without chapter structures, with complete nonoverlapping sample maps; self-contained fixed-frame 16-bit ISO PCM and audio-only version-zero mono/stereo QuickTime PCM; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
-| FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
+| Audio-only MP4 | AAC/ALAC/Opus/FLAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures (QuickTime or MPEG-4 timed-text chapter titles, optionally with a JPEG chapter-picture track whose pictures are inspected as embedded artwork), indexed publisher metadata, zero-padded compatible-brand lists and free space (non-zero free-space bytes are delivered only under the publisher disclosure rule below); up to two independently validated nonfragmented audio tracks without chapter structures, with complete nonoverlapping sample maps; self-contained fixed-frame 16-bit ISO PCM and audio-only version-zero mono/stereo QuickTime PCM; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
+| FLAC | Native FLAC, Vorbis comments, pictures (declared size and colour depth are advisory and may be zero) and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF, RF64/BW64 PCM, IEEE float, MPEG Layer III, G.711, GSM WAV49, 64 kbit/s G.722 and IMA/MS ADPCM; Wave64 PCM and float |
 | Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
@@ -116,14 +116,36 @@ reconstruction of an older tagging algorithm.
 | CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting; mono/stereo Opus with fixed packet duration and checked packet table |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
-| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
+| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded metadata attributes (see publisher disclosure below), complete media-object extents; the header extension may hold compatibility flags, a language list, metadata attributes, the audio stream's extended properties (no stream names or payload extension systems), index placeholders and padding, plus one stream bitrate record; no encrypted streams, video or other ASF extensions |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
-| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
+| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags and bounded other elements (see publisher disclosure below) |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media, including independently tested ID3v2.3/v2.4 chapter-local
-pictures and comments. Bounded opaque metadata, including other picture representations
-and long notes, can be retained without being qualified for delivery. Where audio
+pictures and comments. Publisher material in a structurally valid original
+(ID3 and Vorbis-comment frames, artwork and its embedded image metadata) is the
+publisher's own disclosure: for ordinary subscriptions it is delivered unless
+it contains a known private value of that feed, such as a token, a credentialed
+URL or a private identifier, in plain, case-folded or UTF-16 form. The
+episode's own GUID is not private for its file, also inside longer text such
+as a title that embeds it; a private value reaching beyond the GUID still
+counts. The catalogue records a role
+for every retained feed address: ordinary links the publisher showed in its
+notes or link fields (for example a show-note page with a tracking query) may
+appear in tags, while fetchable addresses (feed, media, artwork, companions,
+redirects), identities and links with credential-named or opaque parts stay
+private; an address seen in both roles is private. Links carrying user
+information, credential parameters or active schemes, and linked (not embedded)
+ID3 pictures, stay refused. The same applies to unknown bounded tag items in
+every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska
+and WebM elements, ASF attributes and APEv2 items). **Conservative metadata
+redaction** subscriptions keep the strict structural allow-list. Unknown data
+inside the audio stream structure itself (for example AC-3 auxiliary data,
+WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
+and stays private. On Conservative-redaction subscriptions, bounded opaque
+metadata, including other picture representations, is retained without being
+qualified for delivery; notes beyond the qualified size bound are retained
+privately on every subscription. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
 metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
@@ -198,7 +220,7 @@ Acquisition is streamed with a 256 MiB transfer bound and a ten-minute request
 deadline; small chapter documents use bounded parsing, larger ones are parsed
 one bounded member at a time (10 MiB per member, 10,000 entries). The 10 MiB
 small-document parsing threshold is not a storage-selection threshold. The
-raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
+raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. SRT declared as `application/x-subrip`, `text/srt` or `application/srt` (the podcast namespace form) is the same format and is delivered as `application/x-subrip`. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending

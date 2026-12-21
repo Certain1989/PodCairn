@@ -16,13 +16,13 @@ func cataloguePublicMeta(ctx context.Context, q catalogueQuery, podcast string, 
 		return out, e
 	}
 
-	return nativePublicMeta(ctx, m, func(add func(string, bool) bool) (bool, error) {
+	return nativePublicMeta(ctx, m, func(add func(string, locatorEvidence) bool) (bool, error) {
 		return visitNativeEvidence(ctx, q, podcast, m, add)
 	})
 }
 
 // The same label proof can consume a private immutable evidence snapshot.
-func nativePublicMeta(ctx context.Context, m *PodcastMeta, visit func(func(string, bool) bool) (bool, error)) (PodcastMeta, error) {
+func nativePublicMeta(ctx context.Context, m *PodcastMeta, visit func(func(string, locatorEvidence) bool) (bool, error)) (PodcastMeta, error) {
 	out := publicMeta(*m)
 	type label struct {
 		text  string
@@ -52,8 +52,8 @@ func nativePublicMeta(ctx context.Context, m *PodcastMeta, visit func(func(strin
 			return ctx.Err() == nil
 		})
 	}
-	complete, e := visit(func(raw string, guid bool) bool {
-		return ctx.Err() == nil && collectMetadataLocator(m, raw, guid, add, func(string) bool { return true })
+	complete, e := visit(func(raw string, kind locatorEvidence) bool {
+		return ctx.Err() == nil && collectMetadataLocator(m, raw, kind, add, func(string) bool { return true })
 	})
 	if e != nil || !complete {
 		m.MetadataContextRestricted = true

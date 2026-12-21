@@ -56,7 +56,7 @@ func inspectMP3Tag(f *os.File, size int64) (start, end int64, frames []inspected
 			return 0, 0, nil, errMediaHeld
 		}
 		n, ok := syncSafe(h[6:])
-		if !ok || n > maxTagBytes || n+10 >= size {
+		if !ok || n > maxID3TagBytes || n+10 >= size {
 			return 0, 0, nil, errMediaHeld
 		}
 		data := make([]byte, n)

@@ -21,7 +21,7 @@ func TestFeedRelocationIndications(t *testing.T) {
 		{"consistent", `<i:new-feed-url>` + effective + `</i:new-feed-url>`, "consistent", effective, true, false},
 		{"conflict", `<i:new-feed-url>https://other.invalid/feed</i:new-feed-url>`, "conflicting", "", true, false},
 		{"duplicate-conflict", `<i:new-feed-url>https://other.invalid/feed</i:new-feed-url><i:new-feed-url>https://different.invalid/feed</i:new-feed-url>`, "conflicting", "", false, false},
-		{"invalid", `<i:new-feed-url>http://other.invalid/feed</i:new-feed-url>`, "invalid", "", false, false},
+		{"invalid", `<i:new-feed-url>http://other.invalid:8080/feed</i:new-feed-url>`, "invalid", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `<rss xmlns:i="` + itunesNS + `"><channel><title>Archive</title>` + tc.decl + `</channel></rss>`

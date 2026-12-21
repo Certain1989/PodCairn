@@ -257,6 +257,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /add", app.handleAddPage)
 	mux.HandleFunc("POST /add/search", app.handleDirectorySearch)
 	mux.HandleFunc("POST /add/preview", app.handleDirectoryPreview)
+	mux.HandleFunc("POST /add/rss-preview", app.handleRSSPreview)
 	mux.HandleFunc("POST /add/confirm", app.handleDirectoryConfirm)
 	mux.HandleFunc("GET /labels", app.expensivePage(app.handleLabels))
 	mux.HandleFunc("POST /labels", app.handleLabels)

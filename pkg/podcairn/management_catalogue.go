@@ -225,7 +225,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		return e
 	})
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
+		app.unavailablePage(w, r, "archive unavailable")
 		return
 	}
 	var next, first string
@@ -311,7 +311,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
+		app.unavailablePage(w, r, "archive unavailable")
 		return
 	}
 	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
@@ -325,7 +325,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, id, s.meta.SourceGeneration, s.meta.Generation).Scan(&v.CompanionDeferred)
 	})
 	if e != nil {
-		http.Error(w, "archive unavailable", 503)
+		app.unavailablePage(w, r, "archive unavailable")
 		return
 	}
 	v.RelocationMessage, v.RelocationTarget = relocationMessage(hint.status), hint.target != "" && hint.target != s.meta.FeedURL

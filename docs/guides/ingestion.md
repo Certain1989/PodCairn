@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 31).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -21,8 +21,8 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Feed | 64 MiB / 100,000 items; adjustable |
 | OPML import | 2 MiB / 200 feeds; adjustable |
 | Incoming cover / external companion | 5 MiB / 256 MiB; adjustable downward |
-| Image decode | 4096 per dimension, 16 million pixels; fixed |
-| XML | Depth 64, field 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
+| Image decode | 4096 per dimension, 16 million pixels per image; embedded tag pictures up to 528 per file and 256 million pixels in total; fixed |
+| XML | Depth 64, element text 1 MiB, names/attributes/comments 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
 | Metadata | 128 KiB per private observation; fixed |
 | Regex filters | Up to 32, each at most 1024 bytes; fixed |
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
@@ -89,12 +89,15 @@ is preserved. Lexical declarations and base context remain private evidence;
 only the resolved acquisition locator reaches the checked transport. An
 unresolved or policy-ineligible relative acquisition reference rejects the
 snapshot rather than falling back to another origin. Equivalent enclosure
-URLs can share a resource only after this resolution; distinct candidates
-remain ambiguous. Repeated items of the same identity may share advisory
-consensus only when all non-advisory fields and acquisition provenance agree.
-The accepted snapshot preserves every raw item. Repair and requalification
-use that same bounded consensus, not a first/last item choice. Differences
-in other metadata or alternative-source evidence remain identity conflicts.
+URLs can share a resource only after this resolution. When an item declares
+several distinct standard enclosures, the first is the publisher's primary
+edition, as clients play it; the other declarations are retained privately
+and an unusable first declaration is never replaced by a later one. Repeated
+items of the same identity may share advisory consensus only when all
+non-advisory fields and acquisition provenance agree. The accepted snapshot
+preserves every raw item. Repair and requalification use that same bounded
+consensus, not a first/last item choice. Differences in other metadata or
+alternative-source evidence remain identity conflicts.
 Relative publisher-note hyperlinks can be projected only under their retained
 publisher reference scope and the existing safe-link qualification.
 The original note body is unchanged; scope is bound to the retained note

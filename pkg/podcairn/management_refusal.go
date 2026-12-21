@@ -1,6 +1,9 @@
 package podcairn
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 // Refusals are read-only documents: no preview capability, submitted fields,
 // remote evidence or automatic retry is carried into the response. Callers
@@ -26,4 +29,31 @@ func (app *App) managementRefusal(w http.ResponseWriter, r *http.Request, reason
 		title = "Management temporarily unavailable"
 	}
 	app.renderStatus(w, r, status, "management_refusal.html", managementRefusalView{Title: title, Reason: reason, Back: back})
+}
+
+// Read-only page captures are repeated a few times when concurrent archive
+// work invalidates them, before the request reports the change.
+const managementCaptureAttempts = 3
+
+// A multi-page read invalidated by concurrent archive work. Nothing was
+// changed by the request; the themed page links back to the same view.
+func (app *App) changedPage(w http.ResponseWriter, r *http.Request, reason string) {
+	app.managementRefusal(w, r, reason+".", http.StatusConflict, sameViewBack(r))
+}
+
+// A page that cannot be assembled because the catalogue stayed busy or
+// unavailable after the bounded wait. The status stays 503 and the response
+// is the themed refusal with a link back to the same page, not plain text.
+func (app *App) unavailablePage(w http.ResponseWriter, r *http.Request, reason string) {
+	w.Header().Set("Retry-After", "5")
+	back := sameViewBack(r)
+	reason = strings.TrimSuffix(reason, "; retry")
+	app.managementRefusal(w, r, strings.ToUpper(reason[:1])+reason[1:]+". The archive was busy or unavailable; retry shortly.", http.StatusServiceUnavailable, back)
+}
+
+func sameViewBack(r *http.Request) string {
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/") && !strings.HasPrefix(r.URL.Path, "//") {
+		return r.URL.Path
+	}
+	return "/"
 }

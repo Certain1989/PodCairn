@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -20,11 +21,22 @@ const maxFeedContextEntries = 200000
 type feedReferenceKind uint8
 
 const (
-	feedLink      feedReferenceKind = 1 << iota // a potentially sensitive link
-	feedLocator                                 // explicit resource declaration
-	feedGUID                                    // publisher identity declaration
-	feedKnownLink                               // an understood presentation reference
+	feedLink          feedReferenceKind = 1 << iota // a potentially sensitive link
+	feedLocator                                     // explicit resource declaration
+	feedGUID                                        // publisher identity declaration
+	feedKnownLink                                   // an understood presentation reference
+	feedPublishedLink                               // an ordinary publisher link with a query or fragment
 )
+
+// The durable role of a retained address. A value that holds any locator
+// or identity role is a locator; only a value that is nothing but an
+// ordinary published link is stored as a link.
+func (k feedReferenceKind) role() string {
+	if k&^feedPublishedLink == 0 && k != 0 {
+		return locatorRoleLink
+	}
+	return locatorRoleLocator
+}
 
 // The presentation rules identify understood reference fields; the broader
 // evidence-only names also protect unprojected resource and extension roles.
@@ -253,7 +265,59 @@ func (r *feedReferenceEvidence) markupLinks(text string, base feedBase) {
 			r.links(string(t))
 		}
 	}
-	r.incomplete = true
+	r.lenientMarkupLinks(text, base)
+}
+
+var (
+	lenientTag       = regexp.MustCompile(`<([A-Za-z][-\w:.]*)`)
+	lenientAttribute = regexp.MustCompile(`([A-Za-z_:][-\w:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+)`)
+)
+
+// Publisher notes are often malformed HTML (stray or mis-nested end tags,
+// unescaped markup in attributes) that the XML tokenizer cannot finish.
+// Rather than abandon the whole context, collect a superset: every
+// name=value pair after each tag opening is treated as an attribute of that
+// tag, resolved against the note's own base. Absolute links in the text are
+// already collected by links. A base override inside unparsable markup
+// cannot be scoped, so it still leaves the evidence incomplete.
+func (r *feedReferenceEvidence) lenientMarkupLinks(text string, base feedBase) {
+	tags := lenientTag.FindAllStringSubmatchIndex(text, -1)
+	for i, tag := range tags {
+		end := len(text)
+		if i+1 < len(tags) {
+			end = tags[i+1][0]
+		}
+		name := strings.ToLower(text[tag[2]:tag[3]])
+		var start xml.StartElement
+		if space, local, ok := strings.Cut(name, ":"); ok {
+			start.Name = xml.Name{Space: space, Local: local}
+		} else {
+			start.Name = xml.Name{Local: name}
+		}
+		if start.Name.Local == "base" {
+			r.incomplete = true
+			return
+		}
+		for _, a := range lenientAttribute.FindAllStringSubmatch(text[tag[1]:end], -1) {
+			key := strings.ToLower(a[1])
+			if strings.HasSuffix(key, "base") || strings.HasPrefix(key, "xmlns") {
+				r.incomplete = true
+				return
+			}
+			value := a[2]
+			if value[0] == '"' || value[0] == '\'' {
+				value = value[1 : len(value)-1]
+			}
+			attr := xml.Attr{Value: html.UnescapeString(value)}
+			if space, local, ok := strings.Cut(key, ":"); ok {
+				attr.Name = xml.Name{Space: space, Local: local}
+			} else {
+				attr.Name = xml.Name{Local: key}
+			}
+			start.Attr = append(start.Attr, attr)
+		}
+		r.element(start, base)
+	}
 }
 
 // Include the otherwise unprojected references in quiet-poll equality. A
@@ -308,14 +372,87 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 		}
 		if kind&feedLocator != 0 || unresolved || strings.ContainsAny(raw, "?#") || strings.Contains(raw, "://") {
 			r.add(raw, feedLocator)
-			r.incomplete = true
+			// A value that names its own scheme is not resolved against a
+			// base, so the retained raw form is the complete evidence even
+			// when it is not a usable web address (for example typing
+			// errors such as "hhttps://", "mailto:https://" or spaces in
+			// the host).
+			if !schemeQualified(raw) && !r.embeddedAddresses(base, raw, kind) {
+				r.incomplete = true
+			}
 		}
 		return
 	}
-	if kind&feedLocator != 0 || sensitivePublisherLink(u) {
+	switch {
+	case kind&feedLocator != 0 || credentialPublisherLink(u):
 		r.add(raw, feedLocator)
 		r.add(u.String(), feedLocator)
+	case sensitivePublisherLink(u):
+		r.add(raw, feedPublishedLink)
+		r.add(u.String(), feedPublishedLink)
 	}
+}
+
+// An absolute reference (RFC 3986 scheme followed by ':') is never resolved
+// against a base.
+var embeddedAddress = regexp.MustCompile(`https?://[^\s"'<>()\[\]]+`)
+
+// A malformed value that only wraps complete absolute addresses (for example
+// Markdown pasted into a link: "://[https://a.example](https://a.example)")
+// is retained in raw form and each embedded address is protected in full,
+// so the evidence is complete although the value itself does not resolve.
+func (r *feedReferenceEvidence) embeddedAddresses(base, raw string, kind feedReferenceKind) bool {
+	if !strings.Contains(raw, "://") {
+		return false
+	}
+	found := embeddedAddress.FindAllString(raw, 17)
+	if len(found) == 0 || len(found) > 16 {
+		return false
+	}
+	for _, a := range found {
+		r.protect(base, a, kind)
+	}
+	return true
+}
+
+func schemeQualified(raw string) bool {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), ":")
+	if !ok || scheme == "" || rest == "" {
+		return false
+	}
+	for i, c := range scheme {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			return false
+		}
+	}
+	return true
+}
+
+// A publisher link is retained as a locator when anything in it could be a
+// private value: user information, a credential-named or opaque path
+// segment, query or fragment value, a nested address or a malformed escape.
+// Otherwise only its query or fragment made it noteworthy, and it is kept
+// as an ordinary published link.
+func credentialPublisherLink(u *url.URL) bool {
+	if u.User != nil || u.Opaque != "" {
+		return true
+	}
+	for _, form := range decodedForms(u.EscapedPath()) {
+		for _, seg := range strings.Split(form, "/") {
+			key, _, _ := strings.Cut(seg, "=")
+			if credentialKey(key) || opaquePathComponent(seg) {
+				return true
+			}
+		}
+	}
+	ordinary := func(key, value string) bool {
+		if credentialKey(key) || opaquePathComponent(key) || opaquePathComponent(value) {
+			return false
+		}
+		lower := strings.ToLower(value)
+		return !strings.Contains(lower, "://") && !strings.ContainsAny(value, "=&;?#@") && !strings.Contains(lower, "%")
+	}
+	return !visitQueryValues(u.RawQuery, ordinary) || !visitQueryValues(u.EscapedFragment(), ordinary)
 }
 
 // Typed callers without the XML preflight must collect the same evidence
@@ -359,7 +496,7 @@ func (r *feedReferenceEvidence) publisherMetadata(raw string) {
 				}
 				visit(*part.Element, scope, depth+1)
 			} else {
-				if len(part.Text) > maxXMLField-text.Len() {
+				if len(part.Text) > maxXMLText-text.Len() {
 					r.incomplete = true
 					return
 				}
@@ -468,7 +605,9 @@ func classifyFeedPrivacy(meta *PodcastMeta, r *feedReferenceEvidence) {
 	}
 	idx := &EpisodeIndex{Episodes: make([]EpisodeEntry, 0, len(r.refs))}
 	for raw, kind := range r.refs {
-		if kind&feedGUID != 0 {
+		if kind.role() == locatorRoleLink {
+			idx.links = append(idx.links, raw)
+		} else if kind&feedGUID != 0 {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: raw, IdentityKind: "guid"})
 		} else {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: raw})
@@ -482,13 +621,22 @@ func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedR
 		return r.refusal
 	}
 	values := make(map[string]bool, len(r.refs)+len(previous))
-	for raw := range r.refs {
-		values[raw] = true
+	links := map[string]bool{}
+	for raw, kind := range r.refs {
+		if kind.role() == locatorRoleLink {
+			links[raw] = true
+		} else {
+			values[raw] = true
+		}
 	}
 	for _, raw := range previous {
 		values[raw] = true
+		delete(links, raw)
 	}
 	if e := retainPrivateLocators(ctx, tx, podcast, values); e != nil {
+		return e
+	}
+	if e := retainLocatorRole(ctx, tx, podcast, links, locatorRoleLink); e != nil {
 		return e
 	}
 	if r.incomplete {

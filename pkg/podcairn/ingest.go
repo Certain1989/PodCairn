@@ -72,8 +72,8 @@ func catalogueMetadataPolicy(ctx context.Context, q catalogueQuery, podcast stri
 func classifyNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
 	b := newMetadataBuilder(ctx, m.descriptiveMetadata)
 	defer b.close()
-	complete, e := visitNativeEvidence(ctx, q, podcast, m, func(raw string, guid bool) bool {
-		return collectMetadataLocator(m, raw, guid, b.secret, func(v string) bool { return b.add(v, true) })
+	complete, e := visitNativeEvidence(ctx, q, podcast, m, func(raw string, kind locatorEvidence) bool {
+		return collectMetadataLocator(m, raw, kind, b.secret, func(v string) bool { return b.add(v, true) })
 	})
 	if e != nil {
 		return e
@@ -85,8 +85,8 @@ func classifyNativeEvidence(ctx context.Context, q catalogueQuery, podcast strin
 }
 
 // A false callback stops traversal without qualifying any partial context.
-func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, add func(string, bool) bool) (bool, error) {
-	if !add(m.FeedURL, false) || !add(m.ImageURL, false) {
+func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, add func(string, locatorEvidence) bool) (bool, error) {
+	if !add(m.FeedURL, evidenceLocator) || !add(m.ImageURL, evidenceLocator) {
 		return false, ctx.Err()
 	}
 	var compact bool
@@ -101,7 +101,7 @@ func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, 
 			return false, e
 		}
 		for _, v := range page {
-			if !add(v.value, v.guid) {
+			if !add(v.value, v.kind) {
 				return false, ctx.Err()
 			}
 			after = v.value
@@ -115,14 +115,14 @@ func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, 
 
 type nativeLocatorEvidence struct {
 	value string
-	guid  bool
+	kind  locatorEvidence
 }
 
 // A closed cursor is essential: compact identities are looked up on the same
 // single connection. Export snapshots use a smaller page and release admission
 // between chunks, but classify exactly the same evidence as other consumers.
 func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after string, compact bool, limit int) ([]nativeLocatorEvidence, error) {
-	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) OR EXISTS(SELECT 1 FROM publisher_identity_links i WHERE i.podcast_id=l.podcast_id AND i.kind='guid' AND i.value=l.value) OR EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=l.podcast_id AND d.kind='guid' AND d.value=l.value) FROM private_locators l WHERE l.podcast_id=? AND l.value>? ORDER BY l.value LIMIT ?`, podcast, after, limit)
+	rows, e := q.QueryContext(ctx, `SELECT l.value, l.role, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) OR EXISTS(SELECT 1 FROM publisher_identity_links i WHERE i.podcast_id=l.podcast_id AND i.kind='guid' AND i.value=l.value) OR EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=l.podcast_id AND d.kind='guid' AND d.value=l.value) FROM private_locators l WHERE l.podcast_id=? AND l.value>? ORDER BY l.value LIMIT ?`, podcast, after, limit)
 	if e != nil {
 		return nil, e
 	}
@@ -130,8 +130,17 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 	page := make([]nativeLocatorEvidence, 0, limit)
 	for rows.Next() {
 		var v nativeLocatorEvidence
-		if e = rows.Scan(&v.value, &v.guid); e != nil {
+		var role string
+		var guid bool
+		if e = rows.Scan(&v.value, &role, &guid); e != nil {
 			return nil, e
+		}
+		// An identity role is the strongest protection, then any locator.
+		switch {
+		case guid:
+			v.kind = evidenceGUID
+		case role == locatorRoleLink:
+			v.kind = evidenceLink
 		}
 		page = append(page, v)
 	}
@@ -144,9 +153,13 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 	if compact {
 		for i := range page {
 			v := &page[i]
-			if !v.guid {
-				if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(v.value, "", false)).Scan(&v.guid); e != nil {
+			if v.kind != evidenceGUID {
+				var guid bool
+				if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(v.value, "", false)).Scan(&guid); e != nil {
 					return nil, e
+				}
+				if guid {
+					v.kind = evidenceGUID
 				}
 			}
 		}
@@ -175,7 +188,7 @@ func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after
 	j.allowProtected = true
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub publicationDate
-		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,e.published,e.published_subms,e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND `+locatorEligibilitySQL("e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub.ms, &pub.subms, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,e.published,e.published_subms,e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,''),e.identity_kind,coalesce(e.guid,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND `+locatorEligibilitySQL("e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub.ms, &pub.subms, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved, &j.ep.IdentityKind, &j.ep.GUID); e != nil {
 			return e
 		}
 		if !qualify {

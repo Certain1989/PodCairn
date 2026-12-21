@@ -23,8 +23,11 @@ type mediaFamily string
 var errMediaUnrecognized = fmt.Errorf("unrecognized audio representation: %w", errMediaHeld)
 
 var (
-	errMediaMetadata        = fmt.Errorf("metadata field not qualified: %w", errMediaHeld)
-	errMediaPicture         = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
+	errMediaMetadata = fmt.Errorf("metadata field not qualified: %w", errMediaHeld)
+	errMediaPicture  = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
+	// A linked picture makes players fetch an external resource. It is an
+	// active reference, not publisher material, so the owner rule never admits it.
+	errMediaLinkedPicture   = fmt.Errorf("linked picture: %w", errMediaPicture)
 	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
 	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
@@ -217,6 +220,12 @@ func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
 func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+	// Only an independently supplied RSS GUID identifies the episode itself;
+	// a locator fallback identity is not exempt from private-value checks.
+	j.meta.episodeGUID = ""
+	if j.ep.IdentityKind == "guid" {
+		j.meta.episodeGUID = j.ep.GUID
+	}
 	var h [12]byte
 	if size < 4 || size > maxEpisodeBytes {
 		return qualifiedMedia{}, errMediaHeld

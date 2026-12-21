@@ -275,7 +275,7 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e != nil || s.check(ctx) != nil {
-		http.Error(w, "Labels unavailable; retry", 503)
+		app.unavailablePage(w, r, "Labels unavailable; retry")
 		return
 	}
 	app.render(w, r, "labels.html", v)

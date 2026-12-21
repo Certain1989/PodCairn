@@ -50,7 +50,7 @@ func companionURL(base, raw string) string {
 		return ""
 	}
 	if u.IsAbs() {
-		if validateAcquisitionLocator(u) != nil {
+		if validateAcquisitionLocator(httpsLocator(u)) != nil {
 			return ""
 		}
 		return raw
@@ -60,7 +60,7 @@ func companionURL(base, raw string) string {
 		return ""
 	}
 	v := b.ResolveReference(u)
-	if validateAcquisitionLocator(v) != nil {
+	if validateAcquisitionLocator(httpsLocator(v)) != nil {
 		return ""
 	}
 	return v.String()
@@ -892,7 +892,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 			return nil, "", e
 		}
 		text := string(body)
-		if typ == "text/vtt" || typ == "application/x-subrip" || typ == "text/srt" {
+		if subtitleMIME(typ) {
 			if e = projectSubtitle(ctx, &meta, typ, bytes.NewReader(body), nil); e != nil {
 				return nil, "", e
 			}

@@ -23,6 +23,12 @@ func noteURLKey(u *url.URL) string {
 // This is an intentionally bounded disclosure test, not a secret detector.
 func (p *passthroughMetadata) notes(s string) bool { return p.notesBounded(s, maxMediaNoteBytes) }
 func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
+	if p.strictNotes(s, limit) {
+		return true
+	}
+	return len(s) <= limit && utf8.ValidString(s) && p.disclosableText(s)
+}
+func (p *passthroughMetadata) strictNotes(s string, limit int) bool {
 	m := p.meta
 	if m.retentionOnly {
 		return utf8.ValidString(s) && len(s) <= limit

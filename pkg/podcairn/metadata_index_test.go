@@ -27,15 +27,15 @@ func TestMetadataIndexEquivalentAndScoped(t *testing.T) {
 			b := newMetadataBuilder(ctx, descriptive)
 			defer b.close()
 			b.limit = 1
-			add := func(raw string, guid bool) {
-				if !collectMetadataLocator(&disk, raw, guid, b.secret, func(v string) bool { return b.add(v, true) }) {
+			add := func(raw string, kind locatorEvidence) {
+				if !collectMetadataLocator(&disk, raw, kind, b.secret, func(v string) bool { return b.add(v, true) }) {
 					t.Fatal("index build failed", b.err)
 				}
 			}
-			add(disk.FeedURL, false)
+			add(disk.FeedURL, evidenceLocator)
 			for _, v := range entries {
-				add(v.EnclosureURL, false)
-				add(v.GUID, true)
+				add(v.EnclosureURL, evidenceLocator)
+				add(v.GUID, evidenceGUID)
 			}
 			catMust(t, b.finish(&disk))
 			if disk.metadataIndex == nil || !disk.metadataClassified {
@@ -88,7 +88,7 @@ func TestRSSLargeCompletePrivateEvidence(t *testing.T) {
 	cred := g.action(t, path, "create", "", 200)
 	const label = "Synthetic Late Credential"
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?, 'https://example.invalid/synthetic/?token=synthetic'||printf('%08x',x) FROM seq`, maxDescriptiveSecrets+1, testPodcastID); e != nil {
+		if _, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO private_locators SELECT ?, 'https://example.invalid/synthetic/?token=synthetic'||printf('%08x',x), 'locator' FROM seq`, maxDescriptiveSecrets+1, testPodcastID); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Readable archive' WHERE podcast_id=?`, testPodcastID); e != nil {
@@ -107,5 +107,53 @@ func TestRSSLargeCompletePrivateEvidence(t *testing.T) {
 	doc = g.feed(t, testPodcastID, cred, 1)
 	if doc.Channel.Title != "Readable archive" || doc.Channel.Items[0].Title != "Episode" {
 		t.Fatal("newly retained private evidence did not invalidate earlier presentation")
+	}
+}
+
+// A title that embeds the inspected episode's own GUID discloses nothing the
+// GUID does not; a private value reaching beyond it, another episode's GUID
+// and conservative-redaction subscriptions keep matching.
+func TestOwnGUIDInsideMetadataText(t *testing.T) {
+	for _, descriptive := range []bool{false, true} {
+		t.Run(fmt.Sprint(descriptive), func(t *testing.T) {
+			ctx, closeScope := withMetadataScope(t.Context())
+			defer closeScope()
+			entries := []EpisodeEntry{
+				{GUID: "synthetic-ep-280", EnclosureURL: "https://example.invalid/ep-280.mp3"},
+				{GUID: "synthetic-ep-280-hidden", EnclosureURL: "https://example.invalid/hidden.mp3"},
+				{GUID: "synthetic-other-witness", EnclosureURL: "https://example.invalid/other.mp3"},
+			}
+			memory := PodcastMeta{descriptiveMetadata: descriptive, FeedURL: "https://example.invalid/feed"}
+			disk := memory
+			classifyMetadata(&memory, &EpisodeIndex{Episodes: entries})
+			b := newMetadataBuilder(ctx, descriptive)
+			defer b.close()
+			b.limit = 1
+			for _, v := range entries {
+				if !collectMetadataLocator(&disk, v.GUID, evidenceGUID, b.secret, func(v string) bool { return b.add(v, true) }) {
+					t.Fatal("index build failed", b.err)
+				}
+			}
+			catMust(t, b.finish(&disk))
+			for _, m := range []*PodcastMeta{&memory, &disk} {
+				if !m.metadataClassified {
+					t.Fatal("fixture did not qualify")
+				}
+				embedded := "synthetic-ep-280-2026-12-11 final"
+				if !metadataContainsSecret(ctx, m, embedded) {
+					t.Fatal("fixture GUID is not a private value")
+				}
+				m.episodeGUID = "Synthetic-EP-280"
+				if metadataContainsSecret(ctx, m, embedded) == descriptive {
+					t.Fatalf("own GUID inside text: descriptive=%v", descriptive)
+				}
+				for _, v := range []string{"synthetic-ep-280-hidden", "title synthetic-other-witness"} {
+					if !metadataContainsSecret(ctx, m, v) {
+						t.Fatalf("private value %q exempted", v)
+					}
+				}
+				m.episodeGUID = ""
+			}
+		})
 	}
 }

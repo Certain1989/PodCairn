@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // Inspect the original MP3 rather than synthesize a replacement tag. Unknown
@@ -160,17 +162,47 @@ func id3FollowingString(enc byte, first, rest []byte) (string, error) {
 	return s, e
 }
 
+// frame applies the structural allow-list first. A structurally delimited
+// frame it does not interpret (an unknown, proprietary or unusual frame) then
+// follows the owner rule for opaque publisher metadata. Refusals the owner
+// rule itself made (text, links, pictures and their bounds) are final.
 func (p *originalID3) frame(f inspectedID3Frame) error {
+	e := p.strictFrame(f)
+	if !errors.Is(e, errMediaMetadata) || p.metadata.ctx.Err() != nil || !p.metadata.ownerRule() {
+		return e
+	}
+	if id3Interpreted(f.id) {
+		// Artwork and text frames have a structural reading and bounds of
+		// their own; a frame that fails them is not opaque metadata.
+		return e
+	}
+	if !p.metadata.ownerOpaque(f.data) {
+		return errMediaPrivacy
+	}
+	return nil
+}
+
+// id3Interpreted reports whether strictFrame reads the frame's structure
+// (artwork, comments, lyrics, user text and URL frames, text and URL frames).
+func id3Interpreted(id string) bool {
+	switch id {
+	case "APIC", "PIC", "COMM", "COM", "USLT", "ULT", "TXXX", "TXX", "WXXX", "WXX":
+		return true
+	}
+	return id[0] == 'T' || id[0] == 'W'
+}
+
+func (p *originalID3) strictFrame(f inspectedID3Frame) error {
 	if p.metadata.ctx.Err() != nil {
 		return p.metadata.ctx.Err()
 	}
 	if f.opaque && !p.metadata.meta.retentionOnly {
-		return errMediaHeld
+		return errMediaMetadata
 	}
 	switch f.id {
 	case "APIC", "PIC":
 		if len(f.data) < 6 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		enc, rest := f.data[0], f.data[1:]
 		var mime string
@@ -180,76 +212,115 @@ func (p *originalID3) frame(f inspectedID3Frame) error {
 				mime = "image/png"
 			case "JPG":
 				mime = "image/jpeg"
+			case "-->":
+				if !p.metadata.meta.retentionOnly {
+					return errMediaLinkedPicture
+				}
+				return errMediaMetadata
 			default:
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			rest = rest[3:]
 		} else {
 			at := bytes.IndexByte(rest, 0)
 			if at < 1 || at > 32 {
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			mime = strings.ToLower(string(rest[:at]))
 			rest = rest[at+1:]
 		}
 		if len(rest) < 2 || rest[0] > 20 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		desc, img, e := id3String(enc, rest[1:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		return p.metadata.picture(mime, img, 0, 0)
 	case "COMM", "COM", "USLT", "ULT":
 		if len(f.data) < 5 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
+		// ISO 639-2 codes are case-insensitive identifiers; publishers and
+		// ad-insertion services commonly write them in upper case ("ENG"),
+		// and some taggers write NUL or space bytes for an unspecified
+		// language. A protected original keeps the publisher's bytes as
+		// received, and the owner rule does not judge the code itself.
 		for _, b := range f.data[1:4] {
-			if b < 'a' || b > 'z' {
-				return errMediaHeld
+			if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && b != 0 && b != ' ' && !p.metadata.meta.retentionOnly && !p.metadata.ownerRule() {
+				return errMediaMetadata
 			}
 		}
 		desc, rest, e := id3String(f.data[0], f.data[4:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		s, e := id3FollowingString(f.data[0], f.data[4:], rest)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	case "TXXX", "TXX", "WXXX", "WXX":
 		desc, rest, e := id3String(f.data[0], f.data[1:], true)
-		if e != nil || !p.metadata.notes(desc) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
+		}
+		if e := p.note(desc); e != nil {
+			return e
 		}
 		enc := f.data[0]
 		if f.id[0] == 'W' {
 			enc = 0
 		}
 		s, e := id3FollowingString(enc, f.data[1:], rest)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	if f.id[0] == 'T' {
 		s, e := id3FollowingString(f.data[0], f.data[1:], f.data[1:])
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	if f.id[0] == 'W' {
 		s, e := id3FollowingString(0, f.data, f.data)
-		if e != nil || !p.metadata.notes(s) {
-			return errMediaHeld
+		if e != nil {
+			return errMediaMetadata
 		}
-		return nil
+		return p.note(s)
 	}
 	// Uninterpreted metadata is retained only inside the protected archive.
 	if p.metadata.meta.retentionOnly {
 		return nil
 	}
-	return errMediaHeld
+	return errMediaMetadata
+}
+
+// Distinguish a publisher text field that would disclose a protected value
+// (for example an episode identifier) from one that is otherwise unqualified.
+func (p *originalID3) note(s string) error {
+	if p.metadata.notes(s) {
+		return nil
+	}
+	if p.metadata.ownerRule() {
+		// The owner rule has already judged this text and its links.
+		if len(s) > maxMediaNoteBytes || !utf8.ValidString(s) {
+			return errMediaMetadata
+		}
+		return errMediaPrivacy
+	}
+	m := p.metadata.meta
+	if !m.retentionOnly && m.metadataClassified && utf8.ValidString(s) && metadataContainsSecret(p.metadata.ctx, m, strings.ToLower(s)) {
+		return errMediaPrivacy
+	}
+	return errMediaMetadata
 }
