@@ -201,7 +201,12 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundManagement(w) {
 		return
 	}
-	if !directoryForm(r, "choice", "confirm") || !validRootBinding(field(r, "choice")) || field(r, "confirm") != "yes" {
+	keys := []string{"choice", "confirm"}
+	if _, chosen := r.PostForm["audio_format"]; chosen {
+		keys = append(keys, "audio_format")
+	}
+	format := field(r, "audio_format")
+	if !directoryForm(r, keys...) || !validRootBinding(field(r, "choice")) || field(r, "confirm") != "yes" || format != "" && !validAudioFormat(format) {
 		app.managementRefusal(w, r, "explicit confirmation required", 400, "/add")
 		return
 	}
@@ -215,5 +220,8 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.opts.strict, plainHTTP: choice.opts.plainHTTP}})
+	if len(keys) == 3 {
+		choice.opts.audioFormat = format
+	}
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.opts.strict, plainHTTP: choice.opts.plainHTTP, audioFormat: choice.opts.audioFormat}})
 }

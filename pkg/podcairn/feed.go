@@ -311,6 +311,7 @@ type RSSItem struct {
 	ITunesSummary            string             `xml:"-" json:",omitempty"`
 	Enclosure                RSSEnclosure       `xml:"enclosure"`
 	StandardEnclosuresJSON   string             `xml:"-" json:",omitempty"`
+	AudioFormat              string             `xml:"-" json:",omitempty"`
 	FallbackEnclosuresJSON   string             `xml:"-" json:",omitempty"`
 	GUID                     string             `xml:"guid"`
 	RawBlankGUID             string             `xml:"-" json:",omitempty"`
@@ -926,7 +927,19 @@ func observe(item RSSItem) (EpisodeEntry, error) {
 	if guid == "" {
 		guid, kind = item.Enclosure.URL, "locator"
 	}
-	return EpisodeEntry{GUID: guid, IdentityKind: kind, Title: item.Title, PubDate: ParsePubDate(item.PubDate), EnclosureURL: item.Enclosure.URL, EnclosureLength: length, EnclosureType: item.Enclosure.Type, Description: item.Description}, nil
+	ep := EpisodeEntry{GUID: guid, IdentityKind: kind, Title: item.Title, PubDate: ParsePubDate(item.PubDate), EnclosureURL: item.Enclosure.URL, EnclosureLength: length, EnclosureType: item.Enclosure.Type, Description: item.Description}
+	if kind == "guid" && item.StandardEnclosuresJSON != "" {
+		var ds []RSSEnclosure
+		if json.Unmarshal([]byte(item.StandardEnclosuresJSON), &ds) != nil {
+			return EpisodeEntry{}, errXMLBounds
+		}
+		for _, d := range ds {
+			if validNewLocator(d.URL) && !slices.Contains(ep.editions, d.URL) {
+				ep.editions = append(ep.editions, d.URL)
+			}
+		}
+	}
+	return ep, nil
 }
 
 // Historical fallback GUIDs are indistinguishable from real URL-shaped GUIDs.

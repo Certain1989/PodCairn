@@ -258,7 +258,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid subscription option", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {
@@ -462,6 +462,22 @@ func (app *App) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			return false, nil
 		}
 		m.PlainHTTP = want
+		return true, nil
+	})
+}
+
+// handleAudioFormat sets which edition is archived when an item declares
+// several standard enclosures. An empty value keeps the publisher's first.
+func (app *App) handleAudioFormat(w http.ResponseWriter, r *http.Request) {
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+		v := r.PostForm["audio_format"]
+		if len(v) != 1 || v[0] != "" && !validAudioFormat(v[0]) {
+			return false, errSettings
+		}
+		if m.AudioFormat == v[0] {
+			return false, nil
+		}
+		m.AudioFormat = v[0]
 		return true, nil
 	})
 }

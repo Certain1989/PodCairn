@@ -1,9 +1,9 @@
--- Canonical fresh catalogue schema (v33).
+-- Canonical fresh catalogue schema (v34).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
 -- stored object sizes share one fixed structural ceiling of 1 TiB.
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=33;
+PRAGMA user_version=34;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -52,6 +52,9 @@ CREATE TABLE podcasts (
     -- Operator opt-in: a declared http:// locator may be retried in
     -- cleartext after its HTTPS request failed in transport.
     plain_http INTEGER NOT NULL DEFAULT 0 CHECK(plain_http IN (0,1)),
+    -- Operator choice among several standard enclosures of one item; NULL
+    -- keeps the publisher's first declaration.
+    audio_format TEXT CHECK(audio_format IS NULL OR audio_format IN ('flac','wav','aiff','opus','m4a','ogg','mp3')),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),

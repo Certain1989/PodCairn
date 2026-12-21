@@ -572,6 +572,9 @@ try {
     await evaluate(`document.querySelector('#url').value='https://publisher.example/direct'; document.querySelector('button[formaction="/add/rss-preview"]').click(); true`);
     await waitFor(`location.pathname==='/add/rss-preview' && document.readyState==='complete' && document.querySelector('#feed-preview h3')?.textContent==='Direct fixture title' && document.body.innerText.includes('Fixture Narrator') && document.body.innerText.includes('2024-02-01 to 2024-03-01') && !!document.querySelector('form[action="/add/confirm"]')`, 'direct feed preview');
     assert(await evaluate(`!document.documentElement.outerHTML.includes('publisher.example/cover') && ![...document.images].some(i => !i.src.startsWith(location.origin))`),'preview embedded a remote resource');
+    // Several formats: the best is recommended and preselected, the choice is
+    // keyboard-reachable form state submitted with the confirmation.
+    assert(await evaluate(`(() => {const f=document.querySelector('fieldset.audio-format-choice');if(!f)return false;const checked=f.querySelector('input[name=audio_format]:checked');return checked?.value==='flac' && checked.closest('label').innerText.includes('recommended') && f.querySelectorAll('input[name=audio_format]').length===3;})()`),'audio format choice missing or not preselected');
     for (const width of [1440,375]) { await viewport(width); await typography(`direct preview ${width}`); }
     await settle();
     await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);

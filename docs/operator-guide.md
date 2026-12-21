@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 33), a pre-release for testing, not the published v1.0.0 release. For
+schema 34), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Earlier archive formats are not admitted, and the format may still change
@@ -106,7 +106,10 @@ subscription, the preview links that archive as a possible duplicate; it does
 not block the subscription. The identifier is kept privately and is not
 delivered in archive RSS. The optional **unencrypted HTTP fallback** is only
 for feeds whose server has no working HTTPS; see
-[authentication](guides/authentication.md). Short-lived
+[authentication](guides/authentication.md). When items offer the same episode
+in several audio formats, the preview lets you choose which one to archive and
+preselects the best quality offered; see
+[ingestion](guides/ingestion.md#audio-format-choice). Short-lived
 session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.

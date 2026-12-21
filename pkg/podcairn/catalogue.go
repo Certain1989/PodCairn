@@ -25,13 +25,13 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 33
+const catalogueVersion = 34
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
 const catalogueApplicationID = 0x50434331
 
-//go:embed catalogue_v33.sql
+//go:embed catalogue_v34.sql
 var catalogueBaseline string
 
 // The current baseline is the only admitted schema.
