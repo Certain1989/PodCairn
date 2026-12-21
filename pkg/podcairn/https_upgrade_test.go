@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"testing"
+	"time"
 )
 
 // Plain http:// publisher locators are requested over HTTPS on the default
@@ -79,7 +80,7 @@ func TestPlainHTTPLocatorUpgrade(t *testing.T) {
 		}
 		return fixturePeer{c, &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 443}}, nil
 	})
-	resp, err := fetchURL(client, "http://example.com/episode.ogg", maxFeedSize)
+	resp, err := fetchURL(client, "http://example.com/episode.ogg", time.Minute)
 	if err != nil {
 		t.Fatalf("upgraded fetch: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestPlainHTTPLocatorUpgrade(t *testing.T) {
 		t.Fatal("plain HTTP request sent")
 	}
 	for _, raw := range []string{"http://example.com/down", "http://example.com:8080/episode.ogg"} {
-		if resp, err := fetchURL(client, raw, maxFeedSize); err == nil {
+		if resp, err := fetchURL(client, raw, time.Minute); err == nil {
 			resp.Body.Close()
 			t.Fatalf("%s accepted", raw)
 		}
