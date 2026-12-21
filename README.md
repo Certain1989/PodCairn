@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.1).** This documentation describes the 2.0.0 beta development source (schema 33; beta 1 shipped schema 31), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.2).** This documentation describes the 2.0.0 beta (schema 33; beta 1 shipped schema 31), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
 
