@@ -369,7 +369,66 @@ func (r verificationReport) summary() string {
 	return strings.Join(parts, "; ")
 }
 
-func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (report verificationReport, err error) {
+// settle names the outcome of a finished verification.
+func (r *verificationReport) settle(episode string) {
+	r.Status = "complete"
+	if r.CompanionsDamaged > 0 || r.CoverStatus != "" && r.CoverStatus != "verified" {
+		r.Status = "degraded"
+		return
+	}
+	if r.AudioOutcomes["verified"] == r.Observed {
+		if episode != "" && r.Observed != 0 {
+			r.Status = "verified"
+		}
+		return
+	}
+	r.Status = "degraded"
+	if episode != "" {
+		for status := range r.AudioOutcomes {
+			r.Status = status
+		}
+	}
+}
+
+// add merges the next step of the same verification.
+func (r *verificationReport) add(step verificationReport) {
+	for status, n := range step.AudioOutcomes {
+		if r.AudioOutcomes == nil {
+			r.AudioOutcomes = make(map[string]int)
+		}
+		r.AudioOutcomes[status] += n
+	}
+	for status, n := range step.CompanionOutcomes {
+		if r.CompanionOutcomes == nil {
+			r.CompanionOutcomes = make(map[string]int)
+		}
+		r.CompanionOutcomes[status] += n
+	}
+	r.Observed += step.Observed
+	r.CompanionsObserved += step.CompanionsObserved
+	r.CompanionsDamaged += step.CompanionsDamaged
+	r.Bytes += step.Bytes
+	if step.CoverStatus != "" {
+		r.CoverStatus = step.CoverStatus
+	}
+	r.Status, r.Coverage = step.Status, step.Coverage
+}
+
+func (r verificationReport) checked() int {
+	n := r.Observed + r.CompanionsObserved
+	if r.CoverStatus != "" {
+		n++
+	}
+	return n
+}
+
+func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
+	return verifyPodcastStep(ctx, r, podcast, episode, time.Time{})
+}
+
+// verifyPodcastStep checks one bounded part of the material that was not
+// observed since before. Status "partial" means that more is left.
+func verifyPodcastStep(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time) (report verificationReport, err error) {
 	defer func() {
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -390,7 +449,7 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 		return report, err
 	}
 
-	return verifyArchiveMaterial(ctx, r, podcast, episode)
+	return verifyArchiveMaterial(ctx, r, podcast, episode, before)
 
 }
 

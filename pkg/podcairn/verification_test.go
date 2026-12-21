@@ -242,7 +242,7 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 		t.Fatal("no archive verification job")
 	}
 	app.scheduler.runJob(job)
-	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; coverage: complete; audio checked: 1") || !strings.Contains(w.Body.String(), "audio missing: 1") {
+	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; 1 of 1 files checked; coverage: complete; audio checked: 1") || !strings.Contains(w.Body.String(), "audio missing: 1") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "Degraded") || !strings.Contains(w.Body.String(), "Missing") {

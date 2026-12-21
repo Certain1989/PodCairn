@@ -140,10 +140,24 @@ func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionV
 
 type mixedVerificationRow struct{ kind, id string }
 
-func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string) ([]mixedVerificationRow, error) {
+const mixedVerificationSQL = `SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=?1 AND phase='archived' AND (?2='' OR episode_id=?2)
+UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?1 AND a.state='retained' AND (?2='' OR a.episode_id=?2)
+UNION ALL SELECT 'cover',podcast_id,checked_at FROM artwork_evidence WHERE podcast_id=?1 AND ?2=''`
+
+// countVerification tells how much a manual verification will look at.
+func countVerification(ctx context.Context, c *catalogue, podcast, episode string) (n int, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM (`+mixedVerificationSQL+`)`, podcast, episode).Scan(&n)
+	})
+	return n, e
+}
+
+// before limits the selection to material not observed since then; the zero
+// time selects everything.
+func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, before time.Time) ([]mixedVerificationRow, error) {
 	var rows []mixedVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?) UNION ALL SELECT 'cover',a.podcast_id,a.checked_at FROM artwork_evidence a WHERE a.podcast_id=? AND ?='') ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, podcast, episode, maxVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (`+mixedVerificationSQL+`) WHERE ?4 IS NULL OR checked_at IS NULL OR checked_at<?4 ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?3`, podcast, episode, maxVerificationRows+1, verificationCutoff(before))
 		if e != nil {
 			return e
 		}
@@ -163,12 +177,12 @@ func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode s
 // A manual archive verification selects audio and companions from one oldest-
 // first queue. This keeps both kinds progressing within the same byte and row
 // budgets, including when a single large audio file needs an isolated pass.
-func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
+func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time) (verificationReport, error) {
 	report := verificationReport{Status: "complete"}
 	if episode != "" && !validRootBinding(episode) {
 		return report, errSettings
 	}
-	rows, e := mixedVerificationRows(ctx, r.catalogue, podcast, episode)
+	rows, e := mixedVerificationRows(ctx, r.catalogue, podcast, episode, before)
 	if e != nil {
 		return report, e
 	}
@@ -178,7 +192,6 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 	if len(rows) > maxVerificationRows {
 		report.Status = "partial"
 	}
-	audioStatus := ""
 	for i, v := range rows[:min(len(rows), maxVerificationRows)] {
 		remaining := verificationPassBytes - report.Bytes
 		var status string
@@ -191,7 +204,6 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			}
 			if e == nil {
 				report.recordAudio(status)
-				audioStatus = status
 			}
 		} else if v.kind == "cover" {
 			status, n, e = verifyOwnedCover(ctx, r, podcast, remaining)
@@ -219,13 +231,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 		}
 	}
 	if report.Status == "complete" {
-		if report.CompanionsDamaged > 0 || report.CoverStatus != "" && report.CoverStatus != "verified" {
-			report.Status = "degraded"
-		} else if episode != "" && audioStatus != "" {
-			report.Status = audioStatus
-		} else if report.AudioOutcomes["verified"] != report.Observed {
-			report.Status = "degraded"
-		}
+		report.settle(episode)
 	}
 	return report, nil
 }

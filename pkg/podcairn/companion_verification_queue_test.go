@@ -99,13 +99,13 @@ func TestVerificationQueueObservationJoins(t *testing.T) {
 			}
 			return rows.Err()
 		}))
-		got, e := mixedVerificationRows(ctx, c, scope.podcast, scope.episode)
+		got, e := mixedVerificationRows(ctx, c, scope.podcast, scope.episode, time.Time{})
 		catMust(t, e)
 		if !slices.Equal(got, want) {
 			t.Fatalf("manual scope=%+v: got %v want %v", scope, got, want)
 		}
 	}
-	all, e := mixedVerificationRows(ctx, c, testPodcastID, "")
+	all, e := mixedVerificationRows(ctx, c, testPodcastID, "", time.Time{})
 	catMust(t, e)
 	if len(all) != maxVerificationRows+1 || all[0] != (mixedVerificationRow{"companion", fmt.Sprintf("%064x", 3001)}) || !slices.Contains(all, mixedVerificationRow{"audio", episode}) {
 		t.Fatalf("manual partial or oldest-first control: %v", all)

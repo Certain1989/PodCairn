@@ -64,6 +64,7 @@ type PodcastDetailView struct {
 	CompanionDeferred                                  int
 	CSRF                                               string
 	Meta                                               PodcastMeta
+	VerifyOff                                          bool
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
 	Next, Previous                                     string
@@ -636,10 +637,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := app.scheduler.jobInfo(id)
-	summary := ""
-	if s != "queued" && s != "running" {
-		summary = info.verificationSummary
-	}
+	summary := info.verificationSummary
 	status := http.StatusOK
 	// A deletion job can finish its first bounded pass before the durable
 	// journal finishes. Report progress until the archive actually vanishes.

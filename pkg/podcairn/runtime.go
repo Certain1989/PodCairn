@@ -900,6 +900,7 @@ type mediaWork struct {
 	coverDone, inventoried, companionDone bool
 	afterOrdinal                          uint32
 	verification                          bool
+	catchUp                               *catchUpCursor
 	hint                                  *verificationHint
 	hintStarted, hintDeadline             time.Time
 }
@@ -920,6 +921,7 @@ type mediaWorkResult struct {
 	mediaWork
 	disposition              mediaTurnDisposition
 	clearReadiness, progress bool
+	caughtUp                 catchUpCursor
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -947,6 +949,10 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		defer cancel()
 		v.hintErr = s.verifyRSSHint(ctx, *w.hint)
 		v.hintDuration = time.Since(w.hintStarted)
+		return
+	}
+	if w.catchUp != nil {
+		v.caughtUp, v.verificationErr = verifyCatchUp(ctx, s.app.Roots, *w.catchUp)
 		return
 	}
 	if w.verification {
@@ -1103,7 +1109,7 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 		s.hintOpportunities = min(s.hintOpportunities+1, 4)
 	}
 	slug := w.podcastID
-	if w.verification {
+	if w.verification || w.catchUp != nil {
 		slug = "scheduled-verification"
 	} else if w.hint != nil {
 		// RSS hints share the coordinator's one asynchronous media lane. Give
@@ -1137,6 +1143,10 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 			s.hintWindow.postPassDuration += v.hintDuration
 		}
 		s.rssHints.finish(v.hint.key, v.hintErr, time.Now())
+		return
+	}
+	if v.catchUp != nil {
+		s.catchUp.apply(v.caughtUp, v.verificationErr, time.Now())
 		return
 	}
 	if v.verification {

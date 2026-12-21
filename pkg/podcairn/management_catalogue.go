@@ -314,7 +314,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		app.unavailablePage(w, r, "archive unavailable")
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock, VerifyOff: app.scheduler != nil && app.scheduler.verifyInterval == 0}
 	var hint relocationHint
 	e = app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error

@@ -23,7 +23,7 @@
   </div>
 </div>
 
-{{if .Integrity}}{{template "integrity" .Integrity}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
+{{if .Integrity}}{{template "integrity" .Integrity}}{{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify podcast. <a href="/settings">Change it in the settings</a>.</p>{{end}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
 {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
