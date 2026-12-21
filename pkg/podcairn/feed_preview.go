@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"database/sql"
 	"html"
 	"net/http"
 	"sort"
@@ -23,6 +24,12 @@ type feedPreviewView struct {
 	Recent                     []feedPreviewEpisode
 	Artwork                    bool
 	Token, Source              string
+	// Existing subscriptions whose accepted feed declares the same
+	// podcast:guid. A hint only; it never blocks the subscription.
+	SameShow []feedPreviewMatch
+}
+type feedPreviewMatch struct {
+	Folder, Link string
 }
 type feedPreviewEpisode struct {
 	Title string
@@ -123,7 +130,8 @@ func previewPlainText(s string, limit int) string {
 // previewFeed fetches only the original feed through the ordinary checked
 // parser, applies the subscription privacy classification and renders the
 // confirmation step. The caller has already admitted the locator.
-func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator string, strict bool, source string) {
+func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator string, opts subscriptionOptions, source string) {
+	strict := opts.strict
 	ctx, cancel := context.WithTimeout(r.Context(), directoryTimeout)
 	defer cancel()
 	existing, e := app.directoryDuplicate(ctx, locator)
@@ -137,7 +145,11 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	// This is the ordinary checked feed parser and observation validator, not
 	// directory-supplied metadata or a new acquisition implementation.
-	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), locator)
+	client := scopedClient(ctx, app.Client, nil)
+	if opts.plainHTTP {
+		client = allowPlainHTTP(client)
+	}
+	feed, effective, _, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
@@ -160,13 +172,17 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	classifyFeedPrivacy(&meta, privacy)
 	data := app.directoryAddData(r)
-	token, e := app.choices.putChoice(data.CSRF, locator, true, strict, app.directory.providerSecrets()...)
+	token, e := app.choices.putChoice(data.CSRF, locator, true, opts, app.directory.providerSecrets()...)
 	if e != nil {
 		app.unavailablePage(w, r, "preview unavailable")
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
 	data.Preview.Token, data.Preview.Source = token, source
+	if data.Preview.SameShow, e = app.sameShowSubscriptions(ctx, feed.Channel.show.guid()); e != nil {
+		app.unavailablePage(w, r, "archive unavailable")
+		return
+	}
 	app.render(w, r, "add.html", data)
 }
 
@@ -178,9 +194,8 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := field(r, "url")
-	strict := field(r, "strict_metadata") == "yes"
-	_, supplied := r.PostForm["strict_metadata"]
-	if len(r.PostForm["url"]) != 1 || len(r.PostForm["csrf"]) != 1 || len(r.PostForm) != 2+map[bool]int{true: 1}[supplied] || (supplied && !strict) || !validNewLocator(u) {
+	opts, fields, ok := subscriptionForm(r)
+	if !ok || len(r.PostForm["url"]) != 1 || len(r.PostForm["csrf"]) != 1 || len(r.PostForm) != 2+fields || !validNewLocator(u) {
 		app.managementRefusal(w, r, "invalid HTTPS feed locator", 400, "/add")
 		return
 	}
@@ -193,5 +208,30 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer app.choices.leave()
-	app.previewFeed(w, r, u, strict, "direct")
+	app.previewFeed(w, r, u, opts, "direct")
+}
+
+// sameShowSubscriptions lists a bounded number of subscriptions whose
+// accepted snapshot declared the same show identifier.
+func (app *App) sameShowSubscriptions(ctx context.Context, guid string) ([]feedPreviewMatch, error) {
+	if guid == "" {
+		return nil, nil
+	}
+	var out []feedPreviewMatch
+	e := app.Roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		rows, e := c.QueryContext(ctx, `SELECT podcast_id,folder_name FROM podcasts WHERE show_guid=? ORDER BY folder_name LIMIT 4`, guid)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, folder string
+			if e = rows.Scan(&id, &folder); e != nil {
+				return e
+			}
+			out = append(out, feedPreviewMatch{Folder: folder, Link: "/podcasts/" + publicID(id)})
+		}
+		return rows.Err()
+	})
+	return out, e
 }

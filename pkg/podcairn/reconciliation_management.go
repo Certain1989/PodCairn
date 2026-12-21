@@ -29,6 +29,10 @@ type reconciliationPreview struct {
 	rows                                              []reconciliationRow
 	Known, Proposed, Ambiguous, New, Absent, Deferred int
 	Rotating, Bulk                                    bool
+	// ShowIdentity compares the podcast:guid of the accepted and the
+	// prospective feed: "same", "different" or "undeclared". It is
+	// corroboration for the operator, never authority for a mapping.
+	ShowIdentity string
 }
 type reconciliationStore struct {
 	busy    atomic.Bool
@@ -139,7 +143,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	}
 	// Fetch only in response to an explicit management action. No prospective
 	// response is admitted as current authority during a preview.
-	feed, effective, _, err := fetchCatalogueSnapshotForPodcast(ctx, c, id, scopedClient(ctx, app.Client, nil), locator, FeedValidators{})
+	feed, effective, _, err := fetchCatalogueSnapshotForPodcast(ctx, c, id, podcastClient(ctx, c, app.Client, nil, id), locator, FeedValidators{})
 	defer feed.releaseCapacity()
 	if err != nil || feed == nil || ctx.Err() != nil {
 		app.managementRefusal(w, r, "prospective RSS feed unavailable", 422, "/podcasts/"+publicID(id)+"#settings")
@@ -177,6 +181,13 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 			return e
 		}
 		preview.Absent = total - plan.claimed
+		if rotating {
+			var stored sql.NullString
+			if e = q.QueryRowContext(ctx, `SELECT show_guid FROM podcasts WHERE podcast_id=?`, id).Scan(&stored); e != nil {
+				return e
+			}
+			preview.ShowIdentity = compareShowIdentity(stored.String, feed.Channel.show.guid())
+		}
 		for _, key := range plan.order {
 			v := plan.entries[key]
 			row := reconciliationRow{ID: reconciliationEntryID(v), Position: v.observation.position + 1, Date: v.observation.ep.PubDate, Distinct: distinctEligible(v)}
@@ -297,7 +308,7 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reconciliationTimeout)
 	defer cancel()
-	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, app.Roots.catalogue, id, scopedClient(ctx, app.Client, nil), p.locator, FeedValidators{})
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, app.Roots.catalogue, id, podcastClient(ctx, app.Roots.catalogue, app.Client, nil, id), p.locator, FeedValidators{})
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || effective != p.effective || ctx.Err() != nil {
 		app.managementRefusal(w, r, "prospective feed changed or unavailable; recompute", 409, "/podcasts/"+publicID(id)+"#settings")

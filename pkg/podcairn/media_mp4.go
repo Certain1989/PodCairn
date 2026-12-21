@@ -227,9 +227,9 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			case "free", "skip", "wide":
 				// Muxers leave stale copies of earlier boxes in free space.
 				// The bytes are never interpreted; they stay with a private
-				// original and are delivered only under the owner rule when
-				// they carry no private value of this subscription.
-				if !mp4Zero(data) && !p.meta.meta.retentionOnly && (!p.meta.ownerRule() || p.meta.knownPrivate(data)) {
+				// original and are delivered only under the owner rule, like
+				// other opaque publisher metadata.
+				if !mp4Zero(data) && !p.meta.meta.retentionOnly && !p.meta.ownerOpaque(data) {
 					return "", errMediaMetadata
 				}
 			default:

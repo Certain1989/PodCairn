@@ -203,7 +203,7 @@ try {
       label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
       label.startsWith('Episode pagination') ? '.episode-pagination' :
       label === 'directory results mobile' ? '#directory-results' :
-      label === 'directory preview mobile' ? '#directory-preview h3' :
+      label === 'directory preview mobile' ? '#feed-preview h3' :
       label.startsWith('network edit') ? '.network-rule details[open] summary' :
       label.startsWith('notification test result') || label.startsWith('notification test rejected') ? '#notification-test-result' :
       label.startsWith('notification disabled and credential cleared') ? '#notification-credential-label' :
@@ -459,7 +459,7 @@ try {
     };
     await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Operational delivery enabled')`,'explicit enable');
     if (captureDir) {
-      const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never UTC'`;
+      const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never'`;
       for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Administrator notifications');}
       assert(await evaluate(`${accepted} && document.body.innerText.includes('Confirmed archive integrity problem')`),'active incident and real receiver acceptance missing');
       await captureStates('notification active incident');
@@ -963,6 +963,7 @@ try {
   await navigate(detail + '/filters', 'Acquisition filter preview');
   await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
   await waitFor(`document.body.innerText.includes('Combined filter effect') && document.body.innerText.includes('Apply proposed filters')`, 'native acquisition preview');
+  if (captureDir) { await viewport(1440); await capture('Acquisition filter preview 1440'); }
   assert(!await evaluate(`document.body.innerText.includes('synthetic-preview-pattern')`), 'private proposed pattern reflected');
   await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
@@ -970,8 +971,10 @@ try {
   await navigate('/explorer', 'Archive explorer');
   await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
+  if (captureDir) { await viewport(1440); await capture('Archive explorer results 1440'); }
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  if (captureDir) await capture('Episode inspection and associated material 1440');
   await evaluate(`document.querySelector('[data-view-region="episode"]').dataset.beforeVerify='yes'; true`);
   await inline('/verify');
   await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && ${feedbackText('missing')} && document.querySelector('[data-view-region="episode"]')?.dataset.beforeVerify===undefined && document.querySelector('[data-view-region="episode"]').innerText.includes('Missing')`, 'completed verification refreshes episode evidence');
@@ -982,6 +985,7 @@ try {
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
   await navigate('/problems', 'Current problems');
   assert(await evaluate(`document.querySelector('[aria-label="Current problem counts"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
+  if (captureDir) { await viewport(1440); await capture('Current problems 1440'); await viewport(375); }
   await navigate('/activity', 'Acquisition activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow activity layout');
   await waitFor(`document.querySelector('#activity-poll-status').textContent.includes('refreshed')`, 'read-only activity observation poll');

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 33).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -192,7 +192,18 @@ DNS results. A publisher's plain `http://` feed, media or artwork address on
 the default port is requested as `https://` with the same host, path and
 query; the declared address stays its identity, nothing is sent in cleartext,
 and an address that does not serve HTTPS fails with an outbound-policy
-problem. Explicit enabled trusted network rules may authorize narrowly
+problem.
+
+For a server without working HTTPS, a podcast can opt in to an **unencrypted
+HTTP fallback**, at Add or under the podcast's settings (off by default; enabling
+it needs an acknowledgement). HTTPS is still tried first. Only when that
+connection fails is a declared `http://` address on the default port retried
+on port 80 of a public address in cleartext. The fallback never applies to an
+address declared as `https://`, to other ports, or to addresses with
+credential-named query parameters, and a redirect from the cleartext response
+must lead to HTTPS. Others on the network path can read and alter such
+requests; downloaded files still pass the ordinary qualification before
+delivery. The choice affects only that podcast. Explicit enabled trusted network rules may authorize narrowly
 scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
 All resolved addresses must be authorized; rules match address, optional exact
 hostname and port together. Other special-purpose ranges, literal IP URLs,

@@ -4,6 +4,7 @@
 <h1>Publisher identity reconciliation</h1>
 <p><a href="/podcasts/{{.Slug}}#settings">Back to subscription</a></p>
 <p>{{if .Preview.Rotating}}Prospective source change. The original source remains active until confirmation.{{else}}Current source preview.{{end}} No recording is replaced, and a proposed correspondence is not proof of byte equality.</p>
+{{if eq .Preview.ShowIdentity "same"}}<p role="status">Both feeds declare the same show identifier (podcast:guid). This supports, but does not prove, that they are the same podcast.</p>{{else if eq .Preview.ShowIdentity "different"}}<p role="status">The feeds declare different show identifiers (podcast:guid). Check that this is the same podcast before confirming.</p>{{else if eq .Preview.ShowIdentity "undeclared"}}<p>At least one feed declares no usable show identifier (podcast:guid); compare the items below.</p>{{end}}
 <section class="card management-panel">
 <h2>Preview summary</h2>
 <dl><dt>Existing identities</dt><dd>{{.Preview.Known}}</dd><dt>Proposed one-to-one mappings</dt><dd>{{.Preview.Proposed}}</dd><dt>Unresolved observations</dt><dd>{{.Preview.Ambiguous}}</dd><dt>New identities</dt><dd>{{.Preview.New}}</dd><dt>Established episodes absent by exact identity</dt><dd>{{.Preview.Absent}}</dd><dt>Previously deferred identities</dt><dd>{{.Preview.Deferred}}</dd></dl>

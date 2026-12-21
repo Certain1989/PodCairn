@@ -116,7 +116,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held, &m.PlainHTTP)
 	if e != nil {
 		return m, e
 	}
@@ -343,9 +343,40 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 	return createCatalogueSubscriptionWithPrivacy(ctx, r, client, locator, false)
 }
 
+// subscriptionOptions are the operator's per-subscription choices at Add.
+type subscriptionOptions struct {
+	strict    bool // Conservative metadata redaction
+	plainHTTP bool // cleartext retry of declared http:// locators
+}
+
+// subscriptionForm reads the optional Add choices. Each is either absent or
+// exactly "yes".
+func subscriptionForm(r *http.Request) (subscriptionOptions, int, bool) {
+	var o subscriptionOptions
+	fields := 0
+	for name, dst := range map[string]*bool{"strict_metadata": &o.strict, "plain_http": &o.plainHTTP} {
+		if v, supplied := r.PostForm[name]; supplied {
+			if len(v) != 1 || v[0] != "yes" {
+				return subscriptionOptions{}, 0, false
+			}
+			*dst = true
+			fields++
+		}
+	}
+	return o, fields, true
+}
+
 func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, strictMetadata bool) (string, error) {
+	return createCatalogueSubscriptionWithOptions(ctx, r, client, locator, subscriptionOptions{strict: strictMetadata})
+}
+
+func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, opts subscriptionOptions) (string, error) {
 	if !validNewLocator(locator) {
 		return "", errOutboundPolicy
+	}
+	strictMetadata := opts.strict
+	if opts.plainHTTP {
+		client = allowPlainHTTP(client)
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
@@ -426,7 +457,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		if occupied {
 			return errOccupied
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata,plain_http) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata, opts.plainHTTP); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
@@ -527,8 +558,8 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 				}
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
-			m.Paused, m.Retired, !m.descriptiveMetadata, cutoff,
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
+			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, cutoff,
 			id, old.Generation))
 	})
 	return e == nil, e
@@ -541,7 +572,7 @@ func (s *archiveScheduler) refreshArchive(id string, budget *passBudget, expecte
 	ctx, done := s.begin(id)
 	defer done()
 	ctx, activity := s.app.activity.begin(ctx, "Feed refresh", id, "")
-	e := refreshCatalogue(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), id, expected)
+	e := refreshCatalogue(ctx, s.app.Roots, podcastClient(ctx, s.app.Roots.catalogue, s.app.Client, budget, id), id, expected)
 	if e == nil && ctx.Err() != nil {
 		activity.finish(activityOutcome(ctx.Err(), ""))
 	} else {
@@ -880,7 +911,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	// Companion work has its own continuation and may advance on an audio retry.
 	if !v.companionDone {
 		ctx, activity := s.app.activity.begin(ctx, "Companion acquisition", id, "")
-		done, err := acquireCompanion(ctx, r, scopedClient(ctx, s.app.Client, w.budget), id, w.budget)
+		done, err := acquireCompanion(ctx, r, podcastClient(ctx, r.catalogue, s.app.Client, w.budget, id), id, w.budget)
 		state := "Companion work advanced"
 		if done {
 			state = "Companion pass complete"
@@ -952,7 +983,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	}
 	if e == nil {
 		activityCtx, activity := s.app.activity.begin(ctx, "Audio acquisition", id, j.id)
-		e = ingestCatalogueEpisode(activityCtx, r, scopedClient(activityCtx, s.app.Client, w.budget), j)
+		e = ingestCatalogueEpisode(activityCtx, r, podcastClient(activityCtx, r.catalogue, s.app.Client, w.budget, id), j)
 		activity.finish(activityOutcome(e, "Episode archived"))
 	}
 	unlock()

@@ -456,7 +456,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		}
 		return encode(map[string]any{"status": "queued", "count": n})
 	case "reconcile-preview", "reconcile-confirm", "rotate":
-		return runLocalReconciliation(ctx, r.catalogue, scopedClient(ctx, client, budget), id, req, out)
+		return runLocalReconciliation(ctx, r.catalogue, podcastClient(ctx, r.catalogue, client, budget, id), id, req, out)
 	case "requalify-plan":
 		report, e := planRequalification(ctx, r, id, req.Episode)
 		if e != nil {
@@ -472,7 +472,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e != nil {
 			return e
 		}
-		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), schedulerJob{podcastID: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+		if e = requalifyEpisode(ctx, r, podcastClient(ctx, r.catalogue, client, budget, id), schedulerJob{podcastID: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
 			return e
 		}
 		return encode(map[string]string{"status": "pending"})
@@ -520,7 +520,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e = nativeRetryGate(ctx, r.catalogue, id, "feed", time.Now()); e != nil {
 			return e
 		}
-		e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil)
+		e = refreshCatalogue(ctx, r, podcastClient(ctx, r.catalogue, client, budget, id), id, nil)
 		if e = nativeUpstreamOutcome(ctx, r.catalogue, id, "feed", e, time.Now()); e != nil {
 			return e
 		}

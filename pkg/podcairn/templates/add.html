@@ -29,6 +29,7 @@
   </dl>
   {{if .Description}}<p class="feed-preview-description">{{.Description}}</p>{{else if not .Strict}}<p>No description supplied.</p>{{end}}
   {{if .Strict}}<p>Conservative metadata redaction is selected; descriptive text is not shown.</p>{{end}}
+  {{if .SameShow}}<p role="status">This feed declares the same show identifier as {{range $i, $m := .SameShow}}{{if $i}}, {{end}}<a href="{{$m.Link}}">{{$m.Folder}}</a>{{end}}. It may be the same podcast under another address; you can still subscribe.</p>{{end}}
   {{if .Recent}}<h4>Most recent items</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{formatDate .Date}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
   <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
 </section>
@@ -69,6 +70,8 @@
       <p class="form-hint">Paste the complete HTTPS RSS feed URL. Private subscription URLs are not displayed after submission.</p>
       <label class="source-change-confirm"><input type="checkbox" name="strict_metadata" value="yes"><span>Conservative metadata redaction (optional)</span></label>
       <p class="form-hint">By default, public and premium feeds use readable titles with targeted credential filtering. Enable this for sensitive subscriptions to also redact ordinary URL path matches; names may become generic.</p>
+      <label class="source-change-confirm"><input type="checkbox" name="plain_http" value="yes"><span>Allow unencrypted HTTP fallback (optional)</span></label>
+      <p class="form-hint">Only for feeds whose server has no working HTTPS. Declared <code>http://</code> addresses are still tried over HTTPS first and fall back to unencrypted HTTP only when that connection fails, so others on the network can read and alter those requests. Can be changed later in the podcast's settings.</p>
       {{if .PreviewAvailable}}<p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
       <button type="submit">Add Podcast</button>{{if .PreviewAvailable}}
       <button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>{{end}}

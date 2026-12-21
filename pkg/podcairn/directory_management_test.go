@@ -134,13 +134,13 @@ func TestDirectoryCredentialAndChoiceBounds(t *testing.T) {
 	}
 	var choices feedChoices
 	for i := 0; i < directoryChoiceLimit+1; i++ {
-		_, e := choices.putChoice("session", "https://publisher.example/rss", false, false)
+		_, e := choices.putChoice("session", "https://publisher.example/rss", false, subscriptionOptions{})
 		catMust(t, e)
 	}
 	if len(choices.choices) != directoryChoiceLimit {
 		t.Fatal("unbounded transient choices")
 	}
-	token, e := choices.putChoice("other", "https://publisher.example/rss", true, false)
+	token, e := choices.putChoice("other", "https://publisher.example/rss", true, subscriptionOptions{})
 	catMust(t, e)
 	p := choices.choices[token]
 	p.expires = time.Now().Add(-time.Second)

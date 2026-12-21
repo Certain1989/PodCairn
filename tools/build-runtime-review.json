@@ -76,7 +76,9 @@
         "GHSA-prx2-w65q-px96": "edca345a6a8c091f684ddaebeb2cff49c557477ddb9d2c36aff52c57aa08055f",
         "GHSA-pww6-g7jw-m9xp": "02f28213c13bbcc7c67e051cea5fc0dba95aaf10217cede5aac3672181ae6387",
         "GHSA-qq97-vm5h-rrhg": "de515be7683f9fee52876b67da3b23418545a90c71b3a9df309a3da43a9f5038",
-        "GHSA-w93h-r2pv-959p": "f7a1bea6f18d727bed001ef5c83123e0fbaa35ad7f0bb94c997cfda2cb86bf46"
+        "GHSA-w93h-r2pv-959p": "f7a1bea6f18d727bed001ef5c83123e0fbaa35ad7f0bb94c997cfda2cb86bf46",
+        "GHSA-wmr7-6h5v-294g": "4f09a5d36d135babdf855657c089b4b166d60457a644f3e6e4ac3cdc52aac874",
+        "GHSA-xg3h-gv6q-4qgx": "88bd133c89e037fb5ab4bedab449b138ad16609019cf4b4ce8bd43b0b6c91425"
       }
     },
     "moby/go-archive": {

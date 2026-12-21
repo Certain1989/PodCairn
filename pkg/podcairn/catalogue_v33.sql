@@ -1,9 +1,9 @@
--- Canonical fresh catalogue schema (v32).
+-- Canonical fresh catalogue schema (v33).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
 -- stored object sizes share one fixed structural ceiling of 1 TiB.
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=32;
+PRAGMA user_version=33;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -49,6 +49,9 @@ CREATE TABLE podcasts (
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
     retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR paused=1)),
     strict_metadata INTEGER NOT NULL DEFAULT 0 CHECK(strict_metadata IN (0,1)),
+    -- Operator opt-in: a declared http:// locator may be retried in
+    -- cleartext after its HTTPS request failed in transport.
+    plain_http INTEGER NOT NULL DEFAULT 0 CHECK(plain_http IN (0,1)),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
@@ -68,6 +71,9 @@ CREATE TABLE podcasts (
     publisher TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
+    -- Publisher-declared podcast:guid of the accepted snapshot, canonical
+    -- lowercase UUID text. Private corroboration only, never an identity.
+    show_guid TEXT CHECK(show_guid IS NULL OR (length(show_guid)=36 AND substr(show_guid,9,1)='-' AND substr(show_guid,14,1)='-' AND substr(show_guid,19,1)='-' AND substr(show_guid,24,1)='-' AND length(replace(show_guid,'-',''))=32 AND replace(show_guid,'-','') NOT GLOB '*[^0-9a-f]*')),
     added_at INTEGER CHECK(added_at BETWEEN 0 AND 253402300799999),
     metadata_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(metadata_history_unknown IN (0,1)),
     index_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(index_history_unknown IN (0,1)),
@@ -811,7 +817,8 @@ CREATE TABLE companion_file_intents (
  stage_mount TEXT, stage_device TEXT, stage_inode TEXT,
  dir_mount TEXT NOT NULL, dir_device TEXT NOT NULL, dir_inode TEXT NOT NULL,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
- effective TEXT NOT NULL, asset_id TEXT, sha256 TEXT, size INTEGER,
+ effective TEXT NOT NULL, asset_id TEXT, sha256 TEXT,
+ size INTEGER CHECK(size BETWEEN 1 AND 1099511627776),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  phase TEXT NOT NULL CHECK(phase IN ('receiving','prepared','duplicate_cleanup')),
  restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)),
@@ -865,7 +872,8 @@ CREATE TABLE companion_file_repairs (
  size INTEGER NOT NULL CHECK(size>0 AND size<=1099511627776),
  mode TEXT NOT NULL CHECK(mode IN ('missing-exact','damaged-exact')),
  dir_mount TEXT NOT NULL, dir_device TEXT NOT NULL, dir_inode TEXT NOT NULL,
- old_mount TEXT, old_device TEXT, old_inode TEXT, old_sha256 TEXT, old_size INTEGER,
+ old_mount TEXT, old_device TEXT, old_inode TEXT, old_sha256 TEXT,
+ old_size INTEGER CHECK(old_size BETWEEN 0 AND 1099511627776),
  stage_mount TEXT, stage_device TEXT, stage_inode TEXT,
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, token_sha256 TEXT, expires_at INTEGER CHECK(expires_at BETWEEN 0 AND 253402300799999),
@@ -883,7 +891,8 @@ CREATE TABLE companion_file_repair_history (
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
  size INTEGER NOT NULL CHECK(size>0 AND size<=1099511627776),
  mode TEXT NOT NULL CHECK(mode IN ('missing-exact','damaged-exact')),
- observed_sha256 TEXT, observed_size INTEGER,
+ observed_sha256 TEXT,
+ observed_size INTEGER CHECK(observed_size BETWEEN 0 AND 1099511627776),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, repaired_at INTEGER NOT NULL CHECK(repaired_at BETWEEN 0 AND 253402300799999),
  CHECK((mode='missing-exact' AND observed_sha256 IS NULL AND observed_size IS NULL) OR (mode='damaged-exact' AND observed_sha256 IS NOT NULL AND observed_size IS NOT NULL AND length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_size BETWEEN 0 AND 1099511627776 AND (observed_sha256!=expected_sha256 OR observed_size!=size)))
