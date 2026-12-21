@@ -29,6 +29,7 @@
   </dl>
   {{if .Description}}<p class="feed-preview-description">{{.Description}}</p>{{else if not .Strict}}<p>No description supplied.</p>{{end}}
   {{if .Strict}}<p>Conservative metadata redaction is selected; descriptive text is not shown.</p>{{end}}
+  {{if .SameShow}}<p role="status">This feed declares the same show identifier as {{range $i, $m := .SameShow}}{{if $i}}, {{end}}<a href="{{$m.Link}}">{{$m.Folder}}</a>{{end}}. It may be the same podcast under another address; you can still subscribe.</p>{{end}}
   {{if .Recent}}<h4>Most recent items</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{formatDate .Date}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
   <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
 </section>

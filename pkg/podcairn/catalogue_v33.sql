@@ -1,9 +1,9 @@
--- Canonical fresh catalogue schema (v32).
+-- Canonical fresh catalogue schema (v33).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
 -- stored object sizes share one fixed structural ceiling of 1 TiB.
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=32;
+PRAGMA user_version=33;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -68,6 +68,9 @@ CREATE TABLE podcasts (
     publisher TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
+    -- Publisher-declared podcast:guid of the accepted snapshot, canonical
+    -- lowercase UUID text. Private corroboration only, never an identity.
+    show_guid TEXT CHECK(show_guid IS NULL OR (length(show_guid)=36 AND substr(show_guid,9,1)='-' AND substr(show_guid,14,1)='-' AND substr(show_guid,19,1)='-' AND substr(show_guid,24,1)='-' AND length(replace(show_guid,'-',''))=32 AND replace(show_guid,'-','') NOT GLOB '*[^0-9a-f]*')),
     added_at INTEGER CHECK(added_at BETWEEN 0 AND 253402300799999),
     metadata_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(metadata_history_unknown IN (0,1)),
     index_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(index_history_unknown IN (0,1)),

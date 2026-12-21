@@ -3,7 +3,7 @@
 The source version and catalogue schema are independent of
 publication. Consult the [release index](releases/README.md) and actual
 GitHub Releases records; a prepared notes file is not a release. The current
-schema-32 baseline deliberately refuses older provisional formats. Future
+schema-33 baseline deliberately refuses older provisional formats. Future
 supported upgrades and restore transitions must be qualified before distribution.
 
 ## Routine maintenance

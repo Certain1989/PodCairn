@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 32).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 33).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -196,7 +196,10 @@ publisher relocation declarations are indications, not authority to replace
 subscription settings. The preview does not adopt a source. Confirming the
 proposed set associates only its eligible unambiguous publisher identities
 with existing episodes. Changed snapshots, source settings or evidence require
-a fresh preview. Resolve exceptions by confirming a later corroborated mapping
+a fresh preview. For a prospective source, the preview also says whether both
+feeds declare the same `podcast:guid` show identifier, different ones, or
+whether either declares none; this is corroboration only and never maps or
+adopts anything. Resolve exceptions by confirming a later corroborated mapping
 or explicitly permitting distinct acquisition; neither action merges existing
 archives or proves remote byte equivalence. Cancellation leaves the archive
 unchanged. A distinct subscription instead creates a new archive and pauses the

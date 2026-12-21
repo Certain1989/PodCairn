@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 32), a pre-release for testing, not the published v1.0.0 release. For
+schema 33), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Earlier archive formats are not admitted, and the format may still change
@@ -100,7 +100,11 @@ filtered. A matching existing source URL is marked already subscribed; similar
 names are not merged. Provider results are untrusted hints, not feed authority.
 Select **Preview original RSS** to fetch and validate only the chosen feed
 using the normal checked HTTPS/RSS path, then explicitly **Confirm subscription**
-to queue the usual subscription job. It validates again at acquisition. Short-lived
+to queue the usual subscription job. It validates again at acquisition. If the
+feed declares the same `podcast:guid` show identifier as an existing
+subscription, the preview links that archive as a possible duplicate; it does
+not block the subscription. The identifier is kept privately and is not
+delivered in archive RSS. Short-lived
 session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.
@@ -484,7 +488,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 32. This baseline does not
+Fresh archives use the canonical catalogue version 33. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the

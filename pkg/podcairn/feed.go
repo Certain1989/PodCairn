@@ -112,6 +112,7 @@ const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
 	relocation        relocationHint
+	show              showIdentity
 	MediaImage        string             `xml:"-" json:",omitempty"`
 	PublisherMetadata string             `xml:"-" json:",omitempty"`
 	NoteBases         publisherNoteBases `xml:"-" json:",omitzero"`
@@ -271,6 +272,9 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				}
 				if e := mediaArt.observe(el, scope); e != nil {
 					return e
+				}
+				if name == (xml.Name{Space: podcastNamespace, Local: "guid"}) {
+					ch.show.observe(el)
 				}
 				metadata = append(metadata, el)
 			}

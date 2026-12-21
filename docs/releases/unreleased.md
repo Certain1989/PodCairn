@@ -1,7 +1,7 @@
 # Unreleased
 
 Changes since the [2.0.0-beta.1 notes](v2.0.0-beta.1.md), from the first real
-beta installation. The catalogue moves to schema 32 (local settings format 3
+beta installation. The catalogue moves to schema 33 (local settings format 3
 is unchanged). There is no conversion: archives created with 2.0.0-beta.1 are
 refused, so testers reinstall into empty roots and subscribe again.
 
@@ -21,6 +21,12 @@ refused, so testers reinstall into empty roots and subscribe again.
   show-note or website links (for example with a tracking query) are
   delivered; feed, media, artwork, companion and redirect addresses and
   credential-like links stay private.
+- Schema 33 keeps the feed's `podcast:guid` show identifier (canonical UUID
+  only; contradictory declarations keep none). The public feed preview links
+  an existing subscription with the same identifier as a possible duplicate,
+  and the relocation preview says whether the current and prospective feeds
+  declare the same one. Both are hints, never authority, and the identifier
+  is not delivered in archive RSS.
 - Large real feeds with chapter art and messy show notes work: element text
   (show notes) up to 1 MiB instead of 64 KiB; ID3 tags up to 64 MiB with one
   embedded picture per chapter; malformed note HTML and publisher typing

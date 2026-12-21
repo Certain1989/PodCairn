@@ -29,6 +29,10 @@ type reconciliationPreview struct {
 	rows                                              []reconciliationRow
 	Known, Proposed, Ambiguous, New, Absent, Deferred int
 	Rotating, Bulk                                    bool
+	// ShowIdentity compares the podcast:guid of the accepted and the
+	// prospective feed: "same", "different" or "undeclared". It is
+	// corroboration for the operator, never authority for a mapping.
+	ShowIdentity string
 }
 type reconciliationStore struct {
 	busy    atomic.Bool
@@ -177,6 +181,13 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 			return e
 		}
 		preview.Absent = total - plan.claimed
+		if rotating {
+			var stored sql.NullString
+			if e = q.QueryRowContext(ctx, `SELECT show_guid FROM podcasts WHERE podcast_id=?`, id).Scan(&stored); e != nil {
+				return e
+			}
+			preview.ShowIdentity = compareShowIdentity(stored.String, feed.Channel.show.guid())
+		}
 		for _, key := range plan.order {
 			v := plan.entries[key]
 			row := reconciliationRow{ID: reconciliationEntryID(v), Position: v.observation.position + 1, Date: v.observation.ep.PubDate, Distinct: distinctEligible(v)}

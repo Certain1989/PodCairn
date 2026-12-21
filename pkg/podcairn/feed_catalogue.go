@@ -931,11 +931,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,show_guid=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
 			next, p.source, next, hash,
 			scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm),
 			feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description,
-			image, image, image, image,
+			image, image, image, image, dbText(feed.Channel.show.guid()),
 			unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(),
 			podcast, p.source, p.generation))
 	})

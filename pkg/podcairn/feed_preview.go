@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"database/sql"
 	"html"
 	"net/http"
 	"sort"
@@ -23,6 +24,12 @@ type feedPreviewView struct {
 	Recent                     []feedPreviewEpisode
 	Artwork                    bool
 	Token, Source              string
+	// Existing subscriptions whose accepted feed declares the same
+	// podcast:guid. A hint only; it never blocks the subscription.
+	SameShow []feedPreviewMatch
+}
+type feedPreviewMatch struct {
+	Folder, Link string
 }
 type feedPreviewEpisode struct {
 	Title string
@@ -167,6 +174,10 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
 	data.Preview.Token, data.Preview.Source = token, source
+	if data.Preview.SameShow, e = app.sameShowSubscriptions(ctx, feed.Channel.show.guid()); e != nil {
+		app.unavailablePage(w, r, "archive unavailable")
+		return
+	}
 	app.render(w, r, "add.html", data)
 }
 
@@ -194,4 +205,29 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	defer app.choices.leave()
 	app.previewFeed(w, r, u, strict, "direct")
+}
+
+// sameShowSubscriptions lists a bounded number of subscriptions whose
+// accepted snapshot declared the same show identifier.
+func (app *App) sameShowSubscriptions(ctx context.Context, guid string) ([]feedPreviewMatch, error) {
+	if guid == "" {
+		return nil, nil
+	}
+	var out []feedPreviewMatch
+	e := app.Roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		rows, e := c.QueryContext(ctx, `SELECT podcast_id,folder_name FROM podcasts WHERE show_guid=? ORDER BY folder_name LIMIT 4`, guid)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, folder string
+			if e = rows.Scan(&id, &folder); e != nil {
+				return e
+			}
+			out = append(out, feedPreviewMatch{Folder: folder, Link: "/podcasts/" + publicID(id)})
+		}
+		return rows.Err()
+	})
+	return out, e
 }
