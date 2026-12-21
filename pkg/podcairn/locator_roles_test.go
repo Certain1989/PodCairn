@@ -9,27 +9,30 @@ import (
 
 // Schema 32 records the role of every retained address. A link the
 // publisher itself showed, with nothing credential-like in it, may appear
-// in publisher tags under the owner rule. Fetchable addresses, credential-
-// like or opaque links and identities stay private, a value seen in both
+// in publisher tags under the owner rule, including opaque-looking public
+// identifiers and links through a redirector. Fetchable addresses, links
+// with credentials (also nested ones) and identities stay private, a value seen in both
 // roles is a locator, and strict subscriptions keep refusing all of them.
 func TestLocatorRolesInPublisherTags(t *testing.T) {
 	const (
-		notes    = "https://publisher.example/notes/episode-one?a=1&b=2"
-		website  = "https://publisher.example/?utm_source=feed#listen"
-		token    = "https://publisher.example/join?token=synthetic-member"
-		opaque   = "https://publisher.example/join?ref=Ab3dE5fG7hJ9kL1mN3pQ"
-		nested   = "https://publisher.example/out?to=https%3A%2F%2Fother.example%2Fx"
-		dual     = "https://media.example/audio/one.mp3?campaign=spring"
-		guidLink = "https://publisher.example/episodes/one?id=7"
+		notes     = "https://publisher.example/notes/episode-one?a=1&b=2"
+		website   = "https://publisher.example/?utm_source=feed#listen"
+		token     = "https://publisher.example/join?token=synthetic-member"
+		opaque    = "https://publisher.example/invite?ref=Ab3dE5fG7hJ9kL1mN3pQ"
+		nested    = "https://publisher.example/out?to=https%3A%2F%2Fother.example%2Fx"
+		nestedKey = "https://publisher.example/leaving?to=https%3A%2F%2Fother.example%2Fx%3Ftoken%3Dsynthetic-nested"
+		person    = "https://publisher.example/leave?member=listener%40private.example"
+		dual      = "https://media.example/audio/one.mp3?campaign=spring"
+		guidLink  = "https://publisher.example/episodes/one?id=7"
 	)
 	feed := `<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Role Show</title>` +
 		`<link>` + html.EscapeString(website) + `</link>` +
 		`<description><![CDATA[<p>Join <a href="` + html.EscapeString(token) + `">here</a> or <a href="` + html.EscapeString(opaque) + `">there</a>.</p>]]></description>` +
 		`<item><guid isPermaLink="false">` + html.EscapeString(guidLink) + `</guid><title>One</title>` +
-		`<description><![CDATA[Notes: <a href="` + html.EscapeString(notes) + `">notes</a>, <a href="` + html.EscapeString(dual) + `">audio</a>, <a href="` + html.EscapeString(nested) + `">out</a>, <a href="` + html.EscapeString(guidLink) + `">page</a>]]></description>` +
+		`<description><![CDATA[Notes: <a href="` + html.EscapeString(notes) + `">notes</a>, <a href="` + html.EscapeString(dual) + `">audio</a>, <a href="` + html.EscapeString(nested) + `">out</a>, <a href="` + html.EscapeString(nestedKey) + `">key</a>, <a href="` + html.EscapeString(person) + `">leave</a>, <a href="` + html.EscapeString(guidLink) + `">page</a>]]></description>` +
 		`<enclosure url="` + html.EscapeString(dual) + `" type="audio/mpeg"/></item></channel></rss>`
-	roles := map[string]string{notes: locatorRoleLink, website: locatorRoleLink, token: locatorRoleLocator, opaque: locatorRoleLocator, nested: locatorRoleLocator, dual: locatorRoleLocator, guidLink: locatorRoleLocator}
-	public := map[string]bool{notes: true, website: true}
+	roles := map[string]string{notes: locatorRoleLink, website: locatorRoleLink, token: locatorRoleLocator, opaque: locatorRoleLink, nested: locatorRoleLink, nestedKey: locatorRoleLocator, person: locatorRoleLocator, dual: locatorRoleLocator, guidLink: locatorRoleLocator}
+	public := map[string]bool{notes: true, website: true, opaque: true, nested: true}
 
 	check := func(t *testing.T, m *PodcastMeta, descriptive bool) {
 		t.Helper()

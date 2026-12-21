@@ -293,13 +293,44 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 // ordinary word cannot be protected that way and only suppresses unrelated
 // text: a one-letter tracking parameter would hide every title containing
 // that letter. For descriptive subscriptions, credential-named values are
-// protected from 4 bytes and other values from the opaque-token length;
-// strict subscriptions protect every value.
+// protected from 4 bytes and other values from the opaque-token length unless
+// they are readable words, such as a show's own name in a tracking parameter,
+// which would otherwise hide the show's title. Strict subscriptions protect
+// every value.
 func descriptiveSecretValue(key, v string) bool {
 	if credentialKey(key) {
 		return len(v) >= 4
 	}
-	return len(v) >= 16
+	return len(v) >= 16 && !readableWords(v)
+}
+
+// readableWords reports whether v is at least two separated words made only of
+// letters, or short numbers next to such words. Mixed letters and digits, long
+// runs, mixed case inside a word and any other punctuation are not readable.
+func readableWords(v string) bool {
+	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '_' || r == ' ' || r == '+' || r == '.' })
+	named := 0
+	for _, w := range words {
+		if decimalIdentifier(w) {
+			if len(w) > 4 {
+				return false
+			}
+			continue
+		}
+		lower := strings.ToLower(w)
+		if utf8.RuneCountInString(w) > 15 || w != lower && w[1:] != lower[1:] && w != strings.ToUpper(w) {
+			return false
+		}
+		for _, r := range w {
+			if !unicode.IsLetter(r) {
+				return false
+			}
+		}
+		if len(w) > 2 {
+			named++
+		}
+	}
+	return named >= 2
 }
 
 // Publisher links often carry a literal semicolon in the query, for example

@@ -98,7 +98,10 @@ func rememberChapterLink(ctx context.Context, tx feedMutationQuery, batch *compa
 		if len(u.String()) > maxLocatorBytes {
 			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
 		}
-		batch.locators[u.String()] = true
+		// The value records whether the address is a locator. A chapter's own
+		// web link is an ordinary published link unless it carries a private
+		// value or is also declared as a resource.
+		batch.locators[u.String()] = batch.locators[u.String()] || credentialPublisherLink(u)
 	}
 	return nil
 }
@@ -130,7 +133,7 @@ func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (s
 }
 
 type companionBatch struct {
-	locators           map[string]bool
+	locators           map[string]bool // address to locator (true) or ordinary link (false)
 	hint               string
 	corroborated       bool
 	preserveHistorical bool
@@ -139,6 +142,22 @@ type companionBatch struct {
 
 func newCompanionBatch() *companionBatch {
 	return &companionBatch{locators: map[string]bool{}}
+}
+
+func (b *companionBatch) retain(ctx context.Context, tx *sql.Tx, podcast string) error {
+	links := map[string]bool{}
+	locators := map[string]bool{}
+	for raw, locator := range b.locators {
+		if locator {
+			locators[raw] = true
+		} else {
+			links[raw] = true
+		}
+	}
+	if e := retainPrivateLocators(ctx, tx, podcast, locators); e != nil {
+		return e
+	}
+	return retainLocatorRole(ctx, tx, podcast, links, locatorRoleLink)
 }
 func markCompanionLimit(ctx context.Context, tx feedMutationQuery, podcast string) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits(podcast_id) VALUES(?) ON CONFLICT DO NOTHING`, podcast)

@@ -917,7 +917,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = recordShowCompanions(ctx, writes, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
 			return e
 		}
-		if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
+		if e = companions.retain(ctx, tx, podcast); e != nil {
 			return e
 		}
 		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_scans(podcast_id) VALUES(?) ON CONFLICT DO NOTHING`, podcast); e != nil {

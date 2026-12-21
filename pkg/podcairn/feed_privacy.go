@@ -428,29 +428,37 @@ func schemeQualified(raw string) bool {
 	return true
 }
 
-// A publisher link is retained as a locator when anything in it could be a
-// private value: user information, a credential-named or opaque path
-// segment, query or fragment value, a nested address or a malformed escape.
-// Otherwise only its query or fragment made it noteworthy, and it is kept
-// as an ordinary published link.
-func credentialPublisherLink(u *url.URL) bool {
+// A publisher link is retained as a locator when it carries something only
+// this subscription should know: user information, a credential-named path
+// segment, query or fragment value, an address of a person, or a nested
+// address with any of these. An opaque-looking value alone (a channel, post
+// or recording identifier, or an identifier the publisher ran together with
+// the next word) is what the publisher printed for every reader. A private
+// value of the subscription's own addresses stays protected wherever it
+// appears, because those addresses are locators themselves.
+func credentialPublisherLink(u *url.URL) bool { return credentialLinkDepth(u, 0) }
+
+func credentialLinkDepth(u *url.URL, depth int) bool {
 	if u.User != nil || u.Opaque != "" {
 		return true
 	}
 	for _, form := range decodedForms(u.EscapedPath()) {
 		for _, seg := range strings.Split(form, "/") {
 			key, _, _ := strings.Cut(seg, "=")
-			if credentialKey(key) || opaquePathComponent(seg) {
+			if credentialKey(key) {
 				return true
 			}
 		}
 	}
 	ordinary := func(key, value string) bool {
-		if credentialKey(key) || opaquePathComponent(key) || opaquePathComponent(value) {
+		if credentialKey(key) {
 			return false
 		}
-		lower := strings.ToLower(value)
-		return !strings.Contains(lower, "://") && !strings.ContainsAny(value, "=&;?#@") && !strings.Contains(lower, "%")
+		if strings.Contains(value, "://") {
+			nested, err := url.Parse(value)
+			return depth < 2 && err == nil && (nested.Scheme == "https" || nested.Scheme == "http") && nested.Host != "" && !credentialLinkDepth(nested, depth+1)
+		}
+		return !strings.ContainsAny(value, "=&;?#@%")
 	}
 	return !visitQueryValues(u.RawQuery, ordinary) || !visitQueryValues(u.EscapedFragment(), ordinary)
 }

@@ -497,7 +497,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 					}
 				}
 			}
-			if e = retainPrivateLocators(ctx, tx, podcast, batch.locators); e != nil {
+			if e = batch.retain(ctx, tx, podcast); e != nil {
 				return e
 			}
 		}
