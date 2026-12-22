@@ -627,6 +627,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e := decodeIdentityField(d, t, &item.PubDate, identityFields); e != nil {
 					return e
 				}
+				if _, exact := parsePublication(item.PubDate); !exact && strings.TrimSpace(item.PubDate) != "" {
+					metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: item.PubDate}}})
+				}
 				continue
 			default:
 				el, e := readPublisherElement(d, t, 1)
@@ -784,53 +787,34 @@ func (ch *RSSChannel) ImageURL() string {
 	return ch.MediaImage
 }
 
-// RFC 822/5322 named zones have defined numeric offsets. Other abbreviations
-// (including ambiguous obsolete military zones) cannot establish an instant.
-// Never let time.Parse fabricate a zero-offset location or use the host zone.
-func publicationZone(zone string) string {
-	switch strings.ToUpper(zone) {
-	case "UT", "UTC", "GMT", "Z":
-		return "+0000"
-	case "EST":
-		return "-0500"
-	case "EDT":
-		return "-0400"
-	case "CST":
-		return "-0600"
-	case "CDT":
-		return "-0500"
-	case "MST":
-		return "-0700"
-	case "MDT":
-		return "-0600"
-	case "PST":
-		return "-0800"
-	case "PDT":
-		return "-0700"
-	}
-	if len(zone) == 6 && zone[3] == ':' {
-		zone = zone[:3] + zone[4:]
-	}
-	if len(zone) != 5 || zone[0] != '+' && zone[0] != '-' {
-		return ""
-	}
-	for _, c := range zone[1:] {
-		if c < '0' || c > '9' {
-			return ""
-		}
-	}
-	if zone[1:3] > "23" || zone[3:5] > "59" {
-		return ""
-	}
-	return zone
+// Named zones that publishers use with one customary meaning, in minutes east
+// of UTC. Abbreviations with several meanings, such as IST, are left out.
+var publicationZones = map[string]int{
+	"UT": 0, "UTC": 0, "GMT": 0, "Z": 0, "WET": 0,
+	"EST": -300, "EDT": -240, "CST": -360, "CDT": -300, "MST": -420, "MDT": -360, "PST": -480, "PDT": -420,
+	"BST": 60, "WEST": 60, "CET": 60, "MEZ": 60, "CEST": 120, "MESZ": 120, "EET": 120, "EEST": 180, "MSK": 180,
+	"JST": 540, "KST": 540, "AWST": 480, "ACST": 570, "ACDT": 630, "AEST": 600, "AEDT": 660, "NZST": 720, "NZDT": 780,
 }
 
-// Keep the admitted forms explicit. time.Parse alone accepts surplus fractional
-// digits (truncating them) and does not check the declared weekday.
-var publicationISO = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?)(Z|[+-][0-9]{2}:?[0-9]{2})?$`)
-var publicationClock = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?$`)
-var publicationDay = regexp.MustCompile(`^[0-9]{1,2}$`)
-var publicationYear = regexp.MustCompile(`^(?:[0-9]{2}|[0-9]{4})$`)
+var publicationOffset = regexp.MustCompile(`^([+-])([01][0-9]|2[0-3]):?([0-5][0-9])$`)
+
+// publicationZone never lets time.Parse invent a location or use the host zone.
+func publicationZone(zone string) (*time.Location, bool) {
+	minutes, ok := publicationZones[strings.ToUpper(zone)]
+	if m := publicationOffset.FindStringSubmatch(zone); m != nil {
+		h, _ := strconv.Atoi(m[2])
+		n, _ := strconv.Atoi(m[3])
+		minutes, ok = h*60+n, true
+		if m[1] == "-" {
+			minutes = -minutes
+		}
+	}
+	return time.FixedZone("", minutes*60), ok
+}
+
+// time.Parse alone accepts surplus fractional digits, truncating them.
+var publicationISO = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?) ?([A-Za-z]{1,5}|[+-][0-9:]{2,5})?)?$`)
+var publicationRFC = regexp.MustCompile(`^(?:(\pL+)[.,]*[ ,]\s*|(\pL+),)?([0-9]{1,2})[ -]([A-Za-z]+)[.,]?[ -]([0-9]{4}|[0-9]{2})(?:,? +([0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?)(?: ?([A-Za-z]{1,5}|[+-][0-9:]{2,5}))?(?: \([A-Za-z]+\))?)?$`)
 
 func publicationMonth(raw string) string {
 	for m := time.January; m <= time.December; m++ {
@@ -845,71 +829,60 @@ func publicationMonth(raw string) string {
 	return ""
 }
 
-func publicationWeekday(raw string, t time.Time) bool {
-	name := t.Weekday().String()
-	return strings.EqualFold(raw, name+",") || strings.EqualFold(raw, name[:3]+",")
+func ParsePubDate(s string) time.Time {
+	t, _ := parsePublication(s)
+	return t
 }
 
-// ParsePubDate preserves an unambiguous publisher instant. Keep the existing
-// explicit UTC convention only for the legacy space-separated ISO-like
-// layout; other missing or unknown zones remain undated.
-func ParsePubDate(s string) time.Time {
-	s = strings.TrimSpace(s)
+// parsePublication reads the instant a publisher declared. An episode name
+// keeps its date for good, so a date that leaves details open is read rather
+// than dropped: the weekday is ignored, a missing or unknown zone counts as
+// UTC and a missing time as midnight. The second result is false when such a
+// detail was assumed or nothing could be read; the declaration itself is then
+// worth keeping.
+func parsePublication(s string) (time.Time, bool) {
+	s = strings.Join(strings.Fields(s), " ")
+	var weekday, day, clock, zone string
 	if m := publicationISO.FindStringSubmatch(s); m != nil {
-		zone := m[3]
-		if zone == "" {
-			if s[10] != ' ' {
-				return time.Time{}
-			}
-			zone = "Z"
+		day, clock, zone = m[1], m[2], m[3]
+	} else if m := publicationRFC.FindStringSubmatch(s); m != nil {
+		weekday, clock, zone = m[1]+m[2], m[6], m[7]
+		year := m[5]
+		// RFC 5322 obsolete two-digit years use 1950–2049, not Go's pivot.
+		if len(year) == 2 && year >= "50" {
+			year = "19" + year
+		} else if len(year) == 2 {
+			year = "20" + year
 		}
-		if zone != "Z" {
-			zone = publicationZone(zone)
-			if zone == "" {
-				return time.Time{}
-			}
-			zone = zone[:3] + ":" + zone[3:]
+		t, e := time.Parse("2 Jan 2006", m[3]+" "+publicationMonth(m[4])+" "+year)
+		if e != nil {
+			return time.Time{}, false
 		}
-		if t, err := time.Parse(time.RFC3339, m[1]+"T"+m[2]+zone); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
-			return t.UTC()
-		}
-		return time.Time{}
+		day = t.Format(time.DateOnly)
+	} else {
+		return time.Time{}, false
 	}
-	// The previously accepted explicit UTC comment is redundant, not a zone
-	// authority. RFC-style dates may omit the weekday or seconds.
-	if strings.HasSuffix(s, " +0000 (UTC)") {
-		s = strings.TrimSuffix(s, " (UTC)")
+	exact := clock != ""
+	if clock == "" {
+		clock = "00:00"
 	}
-	parts := strings.Fields(s)
-	weekday := ""
-	if len(parts) == 6 {
-		weekday, parts = parts[0], parts[1:]
+	if strings.Count(clock, ":") == 1 {
+		clock += ":00"
 	}
-	if len(parts) != 5 || !publicationDay.MatchString(parts[0]) || !publicationYear.MatchString(parts[2]) || !publicationClock.MatchString(parts[3]) {
-		return time.Time{}
+	location, known := publicationZone(zone)
+	t, e := time.ParseInLocation("2006-01-02 15:04:05", day+" "+clock, location)
+	if e != nil {
+		return time.Time{}, false
 	}
-	parts[1] = publicationMonth(parts[1])
-	parts[4] = publicationZone(parts[4])
-	if parts[1] == "" || parts[4] == "" {
-		return time.Time{}
+	if weekday != "" {
+		name := t.Weekday().String()
+		exact = exact && (strings.EqualFold(weekday, name) || strings.EqualFold(weekday, name[:3]))
 	}
-	// RFC 5322 obsolete two-digit years use 1950–2049, not Go's pivot.
-	if len(parts[2]) == 2 {
-		if parts[2] >= "50" {
-			parts[2] = "19" + parts[2]
-		} else {
-			parts[2] = "20" + parts[2]
-		}
+	t = t.UTC()
+	if t.Year() < 0 || t.Year() > 9999 {
+		return time.Time{}, false
 	}
-	for _, layout := range []string{"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04 -0700"} {
-		if t, err := time.Parse(layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
-			if weekday != "" && !publicationWeekday(weekday, t) {
-				return time.Time{}
-			}
-			return t.UTC()
-		}
-	}
-	return time.Time{}
+	return t, exact && known
 }
 
 // RSS enclosure lengths are advisory. Preserve the raw declaration in the

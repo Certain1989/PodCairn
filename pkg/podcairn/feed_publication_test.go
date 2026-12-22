@@ -27,21 +27,33 @@ func TestPublicationDateDeterministicZones(t *testing.T) {
 		{"2026-12-03T20:00:00.123456789-0500", "2026-12-04T01:00:00.123456789Z"},
 		{"2026-12-03 20:00:00-05:00", "2026-12-04T01:00:00Z"},
 		{"2099-12-04T01:00:00Z", "2099-12-04T01:00:00Z"},
-		{"Fri, 03 Dec 2026 20:00:00 -0500", ""},
+		{"Fri, 03 Dec 2026 20:00:00 -0500", "2026-12-04T01:00:00Z"},
 		{"Thu, 03 Dec 2026 20:00:00.1234567890 -0500", ""},
 		{"2026-12-04T01:00:00.1234567890Z", ""},
-		{"2026-12-04T01:00:00", ""},
-		{"2026-12-04", ""},
+		{"2026-12-04T01:00:00", "2026-12-04T01:00:00Z"},
+		{"2026-12-04", "2026-12-04T00:00:00Z"},
 		{"2026-12-04T01:00:00Z trailing", ""},
-		{"04 Dec 2026 01:00 +00:60", ""},
-		{"04 Dec 2026 01:00 +24:00", ""},
-		{"04 Dec 2026 01:00 CET", ""},
-		{"04 Dec 2026 01:00 A", ""},
-		{"04 Dec 2026 01:00", ""},
-		{"04 Dec 2026 01:00 +2400", ""},
-		{"04 Dec 2026 01:00 +0060", ""},
-		{"2026-12-04T01:00:00+24:00", ""},
-		{"2026-12-04T01:00:00+00:60", ""},
+		{"04 Dec 2026 01:00 +00:60", "2026-12-04T01:00:00Z"},
+		{"04 Dec 2026 01:00 +24:00", "2026-12-04T01:00:00Z"},
+		{"04 Dec 2026 01:00 CET", "2026-12-04T00:00:00Z"},
+		{"04 Dec 2026 01:00 A", "2026-12-04T01:00:00Z"},
+		{"04 Dec 2026 01:00", "2026-12-04T01:00:00Z"},
+		{"04 Dec 2026 01:00 +2400", "2026-12-04T01:00:00Z"},
+		{"04 Dec 2026 01:00 +0060", "2026-12-04T01:00:00Z"},
+		{"2026-12-04T01:00:00+24:00", "2026-12-04T01:00:00Z"},
+		{"2026-12-04T01:00:00+00:60", "2026-12-04T01:00:00Z"},
+		{"Mo, 05 Jan 2026 10:00:00 +0100", "2026-01-05T09:00:00Z"},
+		{"Thurs, 03 Dec 2026 20:00:00 CEST", "2026-12-03T18:00:00Z"},
+		{"Do., 3 Sept. 2026 20:00 AEST", "2026-09-03T10:00:00Z"},
+		{"Mon,05 Jan 2026 10:00:00 BST", "2026-01-05T09:00:00Z"},
+		{"Mon, 05 Jan 2026", "2026-01-05T00:00:00Z"},
+		{"05-Jan-2026 10:00 IST", "2026-01-05T10:00:00Z"},
+		{"2026-01-05 10:00 +0100", "2026-01-05T09:00:00Z"},
+		{"2026-01-05T10:00Z", "2026-01-05T10:00:00Z"},
+		{"2026-02-31", ""},
+		{"2026-01-05T25:00:00Z", ""},
+		{"05 Foo 2026 01:00 +0000", ""},
+		{"yesterday", ""},
 		{"31 Feb 2026 01:00 +0000", ""},
 	}
 	for _, c := range cases {
@@ -193,4 +205,19 @@ func TestPublicationDateProvenanceAndCorrection(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+// A declaration that had to be interpreted stays in the private metadata; an
+// ordinary one is fully represented by its instant.
+func TestInterpretedPublicationDateIsRetained(t *testing.T) {
+	for date, retained := range map[string]bool{
+		"Mon, 05 Jan 2026 10:00:00 +0100": false, "2026-01-05T10:00:00Z": false, "": false,
+		"Tue, 05 Jan 2026 10:00:00 +0100": true, "Mo, 05 Jan 2026 10:00:00 +0100": true, "Mon, 05 Jan 2026 10:00:00 IST": true, "05 Jan 2026": true, "not a date": true,
+	} {
+		f, e := ParseFeed([]byte(`<rss><channel><title>Example</title><item><guid>g</guid><title>Recording</title><pubDate>` + date + `</pubDate><enclosure url="https://example.invalid/a.mp3"/></item></channel></rss>`))
+		catMust(t, e)
+		if got := strings.Contains(f.Channel.Items[0].PublisherMetadata, date) && date != ""; got != retained {
+			t.Errorf("%q: retained %v", date, got)
+		}
+	}
 }

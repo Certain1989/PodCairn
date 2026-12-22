@@ -107,16 +107,16 @@ Invalid or ambiguous bases and unqualified links provide no relative-link
 authority. HTML base elements, embeds and images are not fetched or used to
 change scope. No note link is emitted relative to the archive URL.
 
-Publication dates accept full-input RFC-style dates with explicit supported
-zones (including numeric colon offsets, English full month and weekday names,
-and Sept), and ISO-style instants with explicit numeric offsets or Z. Up to
-nine fractional digits are preserved; surplus precision, invalid calendar
-values, inconsistent weekdays and unknown zones remain undated. Future dates
-are not suppressed. The existing space-separated legacy timestamp without a
-zone retains its UTC convention; other missing zones are not inferred. Dublin
+Publication dates accept RFC-style dates with English month names (also *Sept*)
+and ISO-style dates, each with a numeric offset or a customary zone name such as
+GMT, CET, CEST, BST, EST or AEST. Because a date becomes a permanent part of the
+file name, small mistakes are tolerated: a wrong or non-English weekday is
+ignored, a missing or unknown zone counts as UTC, and a missing time as midnight.
+In these cases the publisher's original text is kept in the private metadata.
+Up to nine fractional digits are preserved; surplus precision and invalid
+calendar values remain undated. Future dates are not suppressed. Dublin
 Core dates are private provenance, never publication, filter or identity
-witnesses. The raw publication declaration is retained separately from its
-parsed instant; the first accepted identity date is immutable.
+witnesses. The first accepted identity date is immutable.
 
 The two supported historical extension namespace aliases are
 `http://www.itunes.com/DTDs/Podcast-1.0.dtd` and
