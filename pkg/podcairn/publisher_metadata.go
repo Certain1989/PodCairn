@@ -12,6 +12,11 @@ import (
 // Keep mixed content in order, and never rely on publisher prefix bindings.
 const publisherMetadataMIME = "application/vnd.podcairn.publisher-metadata+json"
 const maxPublisherMetadata = 1 << 20
+
+// personPhotoName marks a qualified person whose photo the feed may add. Its
+// value is a digest; no publisher address passes through the projection.
+var personPhotoName = xml.Name{Space: "urn:podcairn:person-photo", Local: "img"}
+
 const dublinCoreNS = "http://purl.org/dc/elements/1.1/"
 
 type publisherElement struct {
@@ -471,6 +476,9 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 			continue
 		}
 		if v, ok := project(el, 1); ok {
+			if photo := personPhotoKey(el); photo != "" && key == (xml.Name{Space: podcastNamespace, Local: "person"}) {
+				v.Attr = append(v.Attr, xml.Attr{Name: personPhotoName, Value: photo})
+			}
 			b, e := json.Marshal(v)
 			if e != nil {
 				return nil, e
@@ -501,7 +509,7 @@ func publisherWebsite(raw string) string {
 	return ""
 }
 
-func encodePublisherMetadata(enc *xml.Encoder, raw string, show bool) error {
+func encodePublisherMetadata(enc *xml.Encoder, raw string, show bool, extra *rssSupplements) error {
 	if raw == "" {
 		return nil
 	}
@@ -516,7 +524,16 @@ func encodePublisherMetadata(enc *xml.Encoder, raw string, show bool) error {
 			return errMediaHeld
 		}
 		start := rssElement(tag)
-		start.Attr = el.Attr
+		for _, a := range el.Attr {
+			if a.Name == personPhotoName {
+				link := extra.photo(a.Value)
+				if link == "" {
+					continue
+				}
+				a = xml.Attr{Name: xml.Name{Local: "img"}, Value: link}
+			}
+			start.Attr = append(start.Attr, a)
+		}
 		if e := enc.EncodeToken(start); e != nil {
 			return e
 		}

@@ -219,7 +219,7 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 			if class == verificationClassAudio {
 				isolated = maxEpisodeBytes
 			} else if class == verificationClassCompanion {
-				isolated = maxLargeCompanionBytes
+				isolated = maxRetainedCompanionBytes
 			}
 			if errors.Is(err, errVerificationDeferred) && st.objects == 0 && isolated > remaining {
 				if e := reserveScheduledVerification(turnCtx, r.catalogue, &cursor, isolated); e != nil {

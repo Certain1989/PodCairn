@@ -372,13 +372,19 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		unlock()
 		return
 	}
-	if asset {
-		serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, func() bool { return d.authorize(w, ctx, p[2], cred) })
-		return
-	}
-	item, e := d.episode(ctx, p[2], p[4])
+	class := verificationClassAudio
+	var item rssFile
 	var f *intentFile
-	if e == nil {
+	var e error
+	if asset {
+		if item, e = d.companionRecording(ctx, p[2], p[4], nil, ""); e == nil {
+			class = verificationClassCompanion
+			f, e = d.openCompanionRecording(ctx, p[2], item)
+		} else if errors.Is(e, sql.ErrNoRows) {
+			serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, func() bool { return d.authorize(w, ctx, p[2], cred) })
+			return
+		}
+	} else if item, e = d.episode(ctx, p[2], p[4]); e == nil {
 		f, e = d.open(ctx, item)
 	}
 	unlock()
@@ -388,7 +394,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	if e != nil {
 		if item.id != "" && (errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch)) {
-			d.noteHint(ctx, verificationClassAudio, p[2], item.id, item.hash, item.size, 1)
+			d.noteHint(ctx, class, p[2], item.id, item.hash, item.size, 1)
 		}
 		http.NotFound(w, r)
 		return
@@ -406,7 +412,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	d.trustStamp(f, item)
 	e = d.awaitEvidence(checkCtx, func() error { return d.verify(checkCtx, f, item.hash) })
 	if errors.Is(e, errRSSDigestMismatch) {
-		d.noteHint(ctx, verificationClassAudio, p[2], item.id, item.hash, item.size, 2)
+		d.noteHint(ctx, class, p[2], item.id, item.hash, item.size, 2)
 	}
 	if e != nil {
 		rssUnavailable(w, "archive unavailable")
@@ -482,6 +488,7 @@ func (w *rssStreamWriter) WriteHeader(code int) {
 
 type rssFile struct {
 	id, folder, name, hash, mime, title string
+	format                              string // set when the owned name does not tell it
 	guid                                string // the episode's own RSS GUID, for the owner disclosure rule
 	published                           publicationDate
 	size                                int64
@@ -491,6 +498,14 @@ type rssFile struct {
 	proofContext                        string
 	stamp                               string // file state when the bytes last matched hash
 	scan                                string // audio frame result for the bytes named by hash
+}
+
+// reserved is a file name that states the recorded format.
+func (f rssFile) reserved() string {
+	if f.format != "" {
+		return "recording" + mediaForFormat(f.format).extension
+	}
+	return f.name
 }
 
 func rssMIME(format string) string {
@@ -802,7 +817,8 @@ type rssImage struct {
 	Description string `xml:"description,omitempty"`
 }
 type rssChannel struct {
-	PublisherMetadata string         `xml:"-"`
+	PublisherMetadata string `xml:"-"`
+	supplements       *rssSupplements
 	Title             string         `xml:"title"`
 	Link              string         `xml:"link"`
 	Description       string         `xml:"description,omitempty"`
@@ -1074,6 +1090,14 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 		}
 		return "archive companion qualification incomplete"
 	}
+	extra, e := d.supplements(ctx, podcast, base, []string{""}, &meta, companionContext)
+	if e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
+		return "archive companion qualification incomplete"
+	}
+	doc.Channel.supplements = extra[""]
 	spool := &rssSpool{ctx: ctx, dir: d.roots.private}
 	defer spool.close()
 	if _, e = spool.Write([]byte(xml.Header)); e != nil {

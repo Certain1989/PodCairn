@@ -273,7 +273,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 1, 0
 	case "companion_blob_repair_previews", "companion_file_repairs":
 		return -1, 2
-	case "companion_file_intents", "companion_intent_mimes":
+	case "companion_file_intents", "companion_intent_mimes", "companion_intent_audio":
 		return -1, 0
 	case "intents":
 		return 1, -1
@@ -285,7 +285,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return -1, 2
 	case "rss_grants", "acquisition_rules":
 		return -1, 1
-	case "feed_credentials", "publisher_show_origin", "publisher_relocation_hints", "publisher_deferrals", "publisher_deferral_witnesses", "podcasts", "accepted_items", "deletion_intents", "deletion_files", "artwork_evidence", "artwork_intents", "protected_deletion_dirs", "artwork_roles":
+	case "feed_credentials", "publisher_show_origin", "publisher_relocation_hints", "publisher_deferrals", "publisher_deferral_witnesses", "podcasts", "accepted_items", "deletion_intents", "deletion_files", "artwork_evidence", "artwork_intents", "protected_deletion_dirs", "artwork_roles", "supplement_roles":
 		return -1, 0
 	default:
 		return -1, -1
@@ -296,7 +296,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 // tables that name exactly one asset, or -1.
 func invariantAssetPosition(table string) int {
 	switch table {
-	case "companion_assets", "companion_file_observations", "companion_files", "companion_verifications", "wavpack_correction_proofs", "companion_representation_mimes":
+	case "companion_assets", "companion_file_observations", "companion_files", "companion_verifications", "wavpack_correction_proofs", "companion_representation_mimes", "companion_audio":
 		return 0
 	case "companion_versions", "companion_version_links", "companion_blob_repair_previews", "companion_blob_repair_history", "companion_file_repairs", "companion_file_repair_history":
 		return 1

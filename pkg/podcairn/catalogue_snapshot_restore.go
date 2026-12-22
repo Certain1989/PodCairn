@@ -491,6 +491,9 @@ func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventor
 		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=NULL WHERE final_stamp IS NOT NULL`); e != nil {
 			return e
 		}
+		if _, e := tx.ExecContext(ctx, `UPDATE companion_audio SET stamp=NULL WHERE stamp IS NOT NULL`); e != nil {
+			return e
+		}
 		after := ""
 		for {
 			var id, folder, name string

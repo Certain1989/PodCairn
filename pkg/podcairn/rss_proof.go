@@ -211,7 +211,7 @@ func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}
-	j := catalogueJob{reserved: item.name, meta: *item.proofMeta}
+	j := catalogueJob{reserved: item.reserved(), meta: *item.proofMeta}
 	if item.guid != "" {
 		j.ep = EpisodeEntry{GUID: item.guid, IdentityKind: "guid"}
 	}

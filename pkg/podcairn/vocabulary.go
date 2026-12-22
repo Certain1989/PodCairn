@@ -24,15 +24,19 @@ const (
 	chaptersKind   = "chapters"
 	transcriptKind = "transcript"
 	notesKind      = "notes"
+	audioKind      = "audio"
 )
 
 // companionKinds lists what a companion asset can be. Notes are kept inline
 // and never declared as an address.
-var declaredCompanionKinds = []string{artworkKind, chaptersKind, transcriptKind, chapterArtKind, wavPackCorrectionKind}
+var declaredCompanionKinds = []string{artworkKind, chaptersKind, transcriptKind, chapterArtKind, audioKind, wavPackCorrectionKind}
 var companionKinds = append([]string{notesKind}, declaredCompanionKinds...)
 
 var showArtworkRoles = []string{"rss", "itunes", "media"}
 var episodeArtworkRoles = []string{"itunes", "media"}
+
+var showSupplementRoles = []string{imageRole, personRole, trailerRole}
+var episodeSupplementRoles = []string{imageRole, personRole, alternateRole}
 
 var mediaRestrictionReasons = []string{"interrupted-context", "locator-capacity", "locator-unqualified"}
 
@@ -59,6 +63,8 @@ func catalogueVocabulary() []catalogueWords {
 		{table: "companion_declarations", column: "kind", anchor: "podcast_id", domain: podcastDomain, words: declaredCompanionKinds},
 		{table: "artwork_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: showArtworkRoles, where: "episode_key=''"},
 		{table: "artwork_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: episodeArtworkRoles, where: "episode_key!=''"},
+		{table: "supplement_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: showSupplementRoles, where: "episode_key=''"},
+		{table: "supplement_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: episodeSupplementRoles, where: "episode_key!=''"},
 		{table: "catalogue_backup_policy", column: "result", words: catalogueBackupResults},
 		{table: "catalogue_backup_policy", column: "scheduled_result", words: catalogueBackupResults},
 		{table: "notification_settings", column: "failure", words: notificationFailures},

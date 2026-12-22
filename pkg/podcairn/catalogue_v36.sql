@@ -63,6 +63,9 @@ CREATE TABLE podcasts (
     audio_formats_offered TEXT CHECK(length(audio_formats_offered)<=64 AND audio_formats_offered NOT GLOB '*[^a-z0-9,]*'),
     -- Operator choice; NULL follows the general polling interval.
     poll_minutes INTEGER CHECK(poll_minutes BETWEEN 1 AND 525600),
+    -- Operator opt-in: also archive the other audio versions (languages,
+    -- cuts) that an episode declares next to its own recording.
+    extra_audio INTEGER NOT NULL DEFAULT 0 CHECK(extra_audio IN (0,1)),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
@@ -1021,6 +1024,49 @@ CREATE TABLE companion_intent_mimes (
 
 CREATE INDEX companion_file_asset_ref ON companion_assets(file_asset_id);
 CREATE INDEX companion_role_order ON companion_assets(podcast_id,episode_id,kind,(CASE WHEN kind='chapters' AND storage_kind='inline' AND mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN kind='chapters' THEN 'external' WHEN kind='notes' AND substr(locator,1,25)='inline:notes:description:' THEN 'description' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN kind='notes' AND substr(locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END),state,generation DESC,(CASE WHEN mime='text/html' THEN 0 ELSE 1 END),asset_id) WHERE kind IN ('notes','chapters');
+
+-- What inspecting a retained companion recording established about its bytes.
+-- The columns mean the same as final_* of an episode.
+CREATE TABLE companion_audio (
+ asset_id TEXT PRIMARY KEY REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ format TEXT NOT NULL CHECK(length(format) BETWEEN 1 AND 64 AND format NOT GLOB '*[^a-z0-9-]*'),
+ archived_at INTEGER NOT NULL CHECK(archived_at BETWEEN 0 AND 253402300799999),
+ stamp TEXT CHECK(length(stamp) BETWEEN 1 AND 128 AND stamp NOT GLOB '*[^0-9.:]*'),
+ scan TEXT CHECK(length(scan) BETWEEN 1 AND 128 AND scan NOT GLOB '*[^0-9:]*'),
+ duration INTEGER CHECK(duration BETWEEN 1 AND 315360000000)
+) STRICT;
+
+CREATE TABLE companion_intent_audio (
+ podcast_id TEXT PRIMARY KEY REFERENCES companion_file_intents(podcast_id) ON DELETE CASCADE,
+ format TEXT NOT NULL CHECK(length(format) BETWEEN 1 AND 64 AND format NOT GLOB '*[^a-z0-9-]*'),
+ scan TEXT CHECK(length(scan) BETWEEN 1 AND 128 AND scan NOT GLOB '*[^0-9:]*'),
+ duration INTEGER CHECK(duration BETWEEN 1 AND 315360000000)
+) STRICT;
+
+CREATE TRIGGER preserve_companion_audio_time BEFORE UPDATE OF archived_at ON companion_audio WHEN NEW.archived_at IS NOT OLD.archived_at
+BEGIN SELECT RAISE(ABORT,'preserve companion archive time'); END;
+
+-- Where the publisher places further material: images besides the cover,
+-- photos of people, trailers, other versions of an episode. Rows follow the
+-- feed's order and are replaced with each accepted feed. An empty episode_key
+-- denotes the show. declaration_id is NULL while the material is only known,
+-- because the operator did not choose to archive it.
+CREATE TABLE supplement_roles (
+ podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+ episode_key TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 64 AND role NOT GLOB '*[^a-z0-9-]*'),
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 65535),
+ locator TEXT NOT NULL CHECK(length(locator) BETWEEN 1 AND 65536),
+ attributes TEXT NOT NULL CHECK(json_valid(attributes) AND length(attributes)<=65536),
+ declaration_id TEXT,
+ episode_id TEXT GENERATED ALWAYS AS (nullif(episode_key,'')) VIRTUAL,
+ PRIMARY KEY(podcast_id,episode_key,role,position),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX supplement_role_episode ON supplement_roles(podcast_id,episode_id);
+CREATE INDEX supplement_role_declaration ON supplement_roles(podcast_id,declaration_id);
 
 CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE

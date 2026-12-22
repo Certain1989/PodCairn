@@ -88,7 +88,7 @@ func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*
 		p.record(path, intentIdentity{}, intentIdentity{}, "")
 		return nil, intentIdentity{}, nil
 	}
-	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || e.Mode != privateFileMode || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes+1 {
+	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || e.Mode != privateFileMode || !privateRegular(f.file) || f.size < 0 || f.size > maxRetainedCompanionBytes+1 {
 		return nil, intentIdentity{}, errRepairHeld
 	}
 	var st unix.Stat_t

@@ -1,0 +1,139 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A companion recording is a trailer or another version of an episode. It is
+// owned like every companion file, checked like an episode's audio, and never
+// fetched again once retained: a changed copy would be a new recording.
+type companionAudio struct {
+	format, scan string
+	length       int64
+}
+
+// Trying again costs a complete download when the recording itself is not
+// acceptable, but only a request when the server did not deliver it.
+const companionAudioRetry = 6 * time.Hour
+const companionAudioRejectedRetry = 30 * 24 * time.Hour
+
+func companionAudioRetryDelay(e error) time.Duration {
+	for _, rejected := range []error{errMediaHeld, errMediaType, errMediaInspectionLimit, errObjectCapacity, errBodyLimit} {
+		if errors.Is(e, rejected) {
+			return companionAudioRejectedRetry
+		}
+	}
+	return companionAudioRetry
+}
+
+// qualifyCompanionAudio inspects and completely decodes a staged recording.
+// Private values in its tags do not prevent keeping it; the feed refuses it.
+func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locator, stage string, f *intentFile) (v companionAudio, e error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	j := catalogueJob{ep: EpisodeEntry{EnclosureURL: locator}}
+	if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+		if j.meta, e = catalogueMeta(ctx, q, podcast); e != nil {
+			return e
+		}
+		return classifyCatalogue(ctx, q, podcast, &j.meta)
+	}); e != nil {
+		return v, e
+	}
+	ctx, scan := withAudioScan(ctx, "")
+	work, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	q, e := inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	if errors.Is(e, errMediaHeld) && work.Err() == nil {
+		j.meta.retentionOnly = true
+		q, e = inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	}
+	if e == nil && work.Err() != nil {
+		e = work.Err()
+	}
+	if e != nil {
+		return v, e
+	}
+	if q, e = qualifyDecodedCandidate(ctx, r.staging, stage, f.file, q, false); e != nil {
+		return v, e
+	}
+	if q.format == "" || rssMIME(q.format) == "" {
+		return v, errMediaHeld
+	}
+	return companionAudio{format: q.format, scan: scan.recorded, length: scan.length}, nil
+}
+
+func recordCompanionAudio(ctx context.Context, tx *sql.Tx, podcast, asset string, published *intentFile) error {
+	var st unix.Stat_t
+	if unix.Fstat(int(published.file.Fd()), &st) != nil {
+		return errInspectionUncertain
+	}
+	return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_audio(asset_id,format,archived_at,stamp,scan,duration) SELECT ?,format,?,?,scan,duration FROM companion_intent_audio WHERE podcast_id=?`, asset, time.Now().UnixMilli(), fileStamp(st), podcast))
+}
+
+// companionRecording loads a retained recording for delivery. The rules for a
+// recording of an episode are those of the episode.
+func (d *rssDelivery) companionRecording(ctx context.Context, podcast, id string, classified *PodcastMeta, contextKey string) (rssFile, error) {
+	f := rssFile{id: id, name: companionFilename(id)}
+	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		if classified == nil {
+			meta, e := catalogueMeta(ctx, c, podcast)
+			if e != nil {
+				return e
+			}
+			if e = classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+				return e
+			}
+			classified, contextKey = &meta, archiveProofContext(&meta)
+		}
+		f.proofMeta, f.proofContext, f.restricted = classified, contextKey, classified.MetadataContextRestricted
+		return c.QueryRowContext(ctx, `SELECT a.sha256,f.size,m.format,coalesce(m.stamp,''),coalesce(m.scan,''),coalesce(e.guid,'') FROM companion_audio m JOIN companion_assets a ON a.asset_id=m.asset_id JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN episodes e ON e.episode_id=a.episode_id AND e.identity_kind='guid' WHERE a.asset_id=?1 AND a.podcast_id=?2 AND a.state='retained' AND `+companionIntegritySQL("a")+` AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=a.podcast_id AND `+rssScopeSQL+`) AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&f.hash, &f.size, &f.format, &f.stamp, &f.scan, &f.guid)
+	})
+	f.mime = rssMIME(f.format)
+	return f, e
+}
+
+func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string, item rssFile) (*intentFile, error) {
+	dir, e := protectedDirectory(ctx, d.roots, podcast, false)
+	if e != nil {
+		return nil, e
+	}
+	defer dir.Close()
+	return d.openRSSFileAt(dir, item, privateFileMode)
+}
+
+// companionRecordingAllowed proves a recording for a complete feed.
+func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id string, meta *PodcastMeta, contextKey string) (rssFile, bool, error) {
+	item, e := d.companionRecording(ctx, podcast, id, meta, contextKey)
+	if errors.Is(e, sql.ErrNoRows) {
+		return item, false, nil
+	}
+	if e != nil {
+		return item, false, e
+	}
+	f, e := d.openCompanionRecording(ctx, podcast, item)
+	if errors.Is(e, errInspectionUncertain) || ctx.Err() != nil {
+		return item, false, errors.Join(e, ctx.Err())
+	}
+	if e != nil {
+		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
+			d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
+		}
+		return item, false, nil
+	}
+	defer f.close()
+	d.trustStamp(f, item)
+	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
+		d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
+		return item, false, nil
+	} else if e != nil {
+		return item, false, e
+	}
+	allowed, e := d.archiveProof(ctx, f, item)
+	return item, allowed, e
+}

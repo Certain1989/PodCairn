@@ -42,7 +42,7 @@ func loadCompanionFileRepair(ctx context.Context, c *catalogue, txn string) (com
 func loadCompanionRepairClaim(ctx context.Context, q catalogueQuery, podcast, asset string) (companionFileRepair, error) {
 	v := companionFileRepair{companionFileClaim: companionFileClaim{podcast: podcast, id: asset}}
 	e := q.QueryRowContext(ctx, `SELECT a.sha256,f.size,p.generation,p.source_generation FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained' AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)`, podcast, asset).Scan(&v.hash, &v.size, &v.generation, &v.source)
-	if e != nil || !validCompanionID(v.hash) || v.size <= 0 || v.size > maxLargeCompanionBytes {
+	if e != nil || !validCompanionID(v.hash) || v.size <= 0 || v.size > maxRetainedCompanionBytes {
 		return v, errRepairHeld
 	}
 	return v, nil
@@ -74,14 +74,14 @@ func observeCompanionRepairFile(ctx context.Context, d *os.File, name string) (*
 		return f, "", e
 	}
 	fail := func() (*intentFile, string, error) { f.close(); return nil, "", errRepairHeld }
-	if f.links != 1 || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes {
+	if f.links != 1 || !privateRegular(f.file) || f.size < 0 || f.size > maxRetainedCompanionBytes {
 		return fail()
 	}
 	var before, after unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return fail()
 	}
-	h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
+	h, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 	if e != nil {
 		return fail()
 	}
@@ -312,7 +312,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || !privateRegular(f.file) {
 			return holdCompanionRepair(ctx, r, v)
 		}
-		h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
+		h, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 		if e != nil || v.phase != "receiving" && (h != v.hash || f.size != v.size) {
 			return holdCompanionRepair(ctx, r, v)
 		}
@@ -331,7 +331,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		if e != nil || !check.matches(v.stage) || check.links != 1 || !privateRegular(check.file) || check.size != f.size {
 			return holdCompanionRepair(ctx, r, v)
 		}
-		if actual, e := digestIntentFileBounded(ctx, check, maxLargeCompanionBytes); e != nil || actual != h {
+		if actual, e := digestIntentFileBounded(ctx, check, maxRetainedCompanionBytes); e != nil || actual != h {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if unix.Unlinkat(int(r.staging.Fd()), name, 0) != nil {

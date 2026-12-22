@@ -78,7 +78,7 @@ func companionDueSQL() string {
 	// Only initial acquisition survives withdrawal. Revalidation requires the
 	// declaration to be present in the current accepted snapshot, including its
 	// chapter parent. Retired and stale source/generation are excluded outside.
-	return `(a.migration_deferred=0 AND ((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.next_at<=?1 AND a.retry_at<=?1 AND ` + companionRefreshAuthoritySQL() + `)))`
+	return `(a.migration_deferred=0 AND ((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.kind!='` + audioKind + `' AND a.next_at<=?1 AND a.retry_at<=?1 AND ` + companionRefreshAuthoritySQL() + `)))`
 }
 
 func companionRefreshAuthoritySQL() string {

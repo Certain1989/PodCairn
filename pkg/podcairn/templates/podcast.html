@@ -118,6 +118,14 @@
     <button type="submit" data-variant="secondary">Save check interval</button>
   </form>
 </details>
+{{if or .Meta.OtherVersions .Meta.ExtraAudio}}<details class="settings-disclosure" id="other-versions"{{if .Meta.ExtraAudio}} open{{end}}>
+  <summary>Other languages and cuts ({{if .Meta.ExtraAudio}}archived too{{else}}not archived{{end}})</summary>
+  <p>This feed names further audio versions of its episodes, for example other languages, other cuts or other sound qualities. PodCairn can archive them next to each episode's own recording and offer them in the private feed. Every version is a complete further file, so this can multiply the storage this podcast needs. Video versions are never downloaded.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/other-versions"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+    {{if .Meta.ExtraAudio}}<input type="hidden" name="other_versions" value="no"><button type="submit" data-variant="secondary">Stop archiving other versions</button><p>Versions that are already archived stay.</p>
+    {{else}}<input type="hidden" name="other_versions" value="yes"><button type="submit" data-variant="secondary">Archive other versions too</button>{{end}}
+  </form>
+</details>{{end}}
 <details class="settings-disclosure" id="audio-format"{{if .Meta.AudioFormat}} open{{end}}>
   <summary>Audio format ({{.Meta.AudioFormatLabel}})</summary>
   {{with .Meta.AudioFormatChoices}}<p>This feed declares the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The feed's file names and declared types tell the formats apart before a download; the downloaded file itself is always checked and shown with its real format. The choice applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>

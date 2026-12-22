@@ -99,7 +99,7 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		}
 		// Fixed kinds are the supported inventory vocabulary, not a row cap.
 		// Historical versions are counted separately from declarations and current assets.
-		for _, kind := range []string{"artwork", "chapters", "chapter-art", "transcript", "notes", "wavpack-correction"} {
+		for _, kind := range []string{"artwork", "chapters", "chapter-art", "transcript", "audio", "notes", "wavpack-correction"} {
 			s := materialSummary{Kind: kind}
 			if e = q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(d.current_id IS NULL OR d.retry_at>0),0) FROM companion_declarations d WHERE d.podcast_id=? AND d.episode_id=? AND d.kind=? AND d.source_generation=? AND d.generation=?`, podcast, episode, kind, m.SourceGeneration, m.Generation).Scan(&s.Declarations, &s.Pending); e != nil {
 				return e

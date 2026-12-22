@@ -119,7 +119,7 @@ func activityResource(ctx context.Context, kind, episode string) {
 	op, _ := ctx.Value(activityContextKey{}).(*activityOperation)
 	op.update(func(v *acquisitionObservation) {
 		switch kind {
-		case "artwork", "chapters", "transcript", "notes", "chapter-art", "wavpack-correction":
+		case "artwork", "chapters", "transcript", "notes", "chapter-art", "audio", "wavpack-correction":
 			v.Resource = kind
 		}
 		if validRootBinding(episode) {

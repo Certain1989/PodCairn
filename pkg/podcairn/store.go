@@ -33,6 +33,8 @@ type PodcastMeta struct {
 	Paused                    bool   `json:"paused"`
 	Retired                   bool   `json:"-"`
 	Deleting                  bool   `json:"-"`
+	ExtraAudio                bool   `json:"-"` // operator opt-in to other versions of an episode
+	OtherVersions             bool   `json:"-"` // the feed names, or named, such versions
 	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
 	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	OfferedAudioFormats       string `json:"-"` // formats the accepted feed offers a choice of
