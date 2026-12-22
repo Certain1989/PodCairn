@@ -82,6 +82,7 @@ type PodcastDetailView struct {
 	CompanionDeferred                                  int
 	ChangedAudio                                       []changedAudioView
 	ChangedAudioTotal                                  int
+	ChangedAudioUntil                                  int64 // newest confirmation shown
 	Quiet                                              *quietView
 	Labels                                             []adminLabel
 	CSRF                                               string
@@ -160,6 +161,9 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return "", false
 }
 
+// expensivePageTime bounds a page that reads much of the catalogue.
+const expensivePageTime = 8 * time.Second
+
 // At most one expensive page/index/export operation, independent of the
 // authentication slots, lightweight controls and image admission.
 func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
@@ -169,7 +173,7 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer app.pageBusy.Store(false)
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), expensivePageTime)
 		defer cancel()
 		next(w, r.WithContext(ctx))
 	}

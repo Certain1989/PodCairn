@@ -217,11 +217,11 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) ([]bulkResult, [
 			}
 		case bulkPublish:
 			var v bulkIssued
-			if v, r.Outcome = app.bulkPublish(ctx, t.ID, state.Credential); v.podcast != "" {
+			if v, r.Outcome = app.bulkPublish(ctx, t, state.Credential); v.podcast != "" {
 				issued = append(issued, v)
 			}
 		case bulkApprove:
-			r.Outcome = app.bulkApprove(ctx, t.ID)
+			r.Outcome = app.bulkApprove(ctx, t)
 		default:
 			r.Outcome = "Not admitted: invalid action"
 		}

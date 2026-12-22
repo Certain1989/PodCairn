@@ -13,7 +13,7 @@
 {{if ne .Phase "archived"}}<dt>Download</dt><dd>{{words .Phase}}{{if .Intent}} · {{words .Intent}}{{end}}</dd>{{end}}
 <dt>Last verified</dt><dd>{{formatTime .Checked}}</dd>
 <dt>Audio</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}{{else}}Not archived{{end}}</dd>
-<dt>Original file</dt><dd>{{if eq .Phase "archived"}}Kept unchanged{{else}}Not archived{{end}}{{if .Protection}}, but not published ({{.Protection}}){{if eq .Protection "unqualified-media"}}. PodCairn could not confirm that this is a complete, playable audio file; the reason may stay unknown.{{end}}{{end}}</dd>
+<dt>Original file</dt><dd>{{if eq .Phase "archived"}}{{originalFile .Integrity}}{{else}}Not archived{{end}}{{if .Protection}}, but not published ({{.Protection}}){{if eq .Protection "unqualified-media"}}. PodCairn could not confirm that this is a complete, playable audio file; the reason may stay unknown.{{end}}{{end}}</dd>
 <dt>Private RSS</dt><dd>{{.RSSState}}</dd>
 </dl>
 <details id="episode-evidence" class="evidence-details"><summary>Technical details</summary>
@@ -37,7 +37,7 @@
 <dt>Size stated in the feed</dt><dd>{{if .PreviousLength}}{{formatSize .PreviousLength}}{{else}}not stated{{end}} before, {{if .Length}}{{formatSize .Length}}{{else}}not stated{{end}} now</dd></dl>
 <p class="form-hint">Many episodes changing together, or one episode changing again and again, usually means other advertising. A single episode that changes together with its title or show notes is more often a correction. PodCairn cannot tell for certain.</p>
 <div class="archive-actions">
-{{if .CanKeep}}<form method="POST" action="/podcasts/{{$.Meta.Slug}}/audio-changes"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="from" value="episode"><input type="hidden" name="episode" value="{{$.ID}}"><button type="submit" name="action" value="keep" data-variant="secondary">Keep new version</button>{{if .Open}} <button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the original</button>{{end}}</form>{{end}}
+{{if .CanKeep}}<form method="POST" action="/podcasts/{{$.Meta.Slug}}/audio-changes"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="from" value="episode"><input type="hidden" name="episode" value="{{.Choice $.ID}}"><button type="submit" name="action" value="keep" data-variant="secondary">Keep new version</button>{{if .Open}} <button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the original</button>{{end}}</form>{{end}}
 </div>
 {{if .CanKeep}}<p class="form-hint">Keep new version downloads the newer file as an additional one. It needs about as much space as the original.</p>{{end}}{{end}}
 {{range .Recordings}}<h3>{{if .Newer}}Newer version from the publisher{{else if .Title}}{{.Title}}{{else}}Other version{{end}}{{if .Language}} ({{.Language}}){{end}}</h3>

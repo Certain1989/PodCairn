@@ -140,6 +140,27 @@ func episodeStatusLine(integrity string) statusLine {
 	return statusLine{Kind: "wait", Text: integrity}
 }
 
+// originalFile tells what the last recorded check says about an archived file.
+func originalFile(integrity string) string {
+	switch integrity {
+	case "Verified":
+		return "Unchanged since it was archived"
+	case "Unchecked":
+		return "Archived; not verified yet"
+	case "Stale":
+		return "Unchanged at the last check; verification is due"
+	case "Missing":
+		return "Missing at the last check"
+	case "Damaged":
+		return "Different from the archived file at the last check"
+	case "Unreadable":
+		return "Could not be read at the last check"
+	case "Ambiguous":
+		return "Unclear after the last check"
+	}
+	return "Archived"
+}
+
 func (v PodcastView) Status() statusLine {
 	return podcastStatusLine(&v.Meta, v.Integrity, v.Failed)
 }

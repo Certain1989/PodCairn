@@ -56,9 +56,24 @@ func bulkDistributionReason(ctx context.Context, q catalogueQuery, id, action st
 	return "", nil
 }
 
-func (app *App) bulkPublish(ctx context.Context, id string, want bulkCredential) (bulkIssued, string) {
+// bulkUnchanged tells whether a subscription is still the one the operator
+// saw in the preview. It runs in the transaction that applies the action.
+func bulkUnchanged(ctx context.Context, tx *sql.Tx, t bulkTarget) error {
+	var same bool
+	e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=? AND generation=? AND source_generation=?)`, t.ID, t.Generation, t.Source).Scan(&same)
+	if e == nil && !same {
+		e = errStaleSettings
+	}
+	return e
+}
+
+func (app *App) bulkPublish(ctx context.Context, t bulkTarget, want bulkCredential) (bulkIssued, string) {
+	id := t.ID
 	var issued rssIssued
 	e := app.Roots.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := bulkUnchanged(ctx, tx, t); e != nil {
+			return e
+		}
 		if reason, e := bulkDistributionReason(ctx, tx, id, bulkPublish); e != nil || reason != "" {
 			return errors.Join(e, errAcquisitionHeld)
 		}
@@ -81,9 +96,15 @@ func (app *App) bulkPublish(ctx context.Context, id string, want bulkCredential)
 	return bulkIssued{podcast: id, FeedURL: app.rss.origin + "/archive/" + id + "/feed.xml", User: issued.user, Password: issued.password, URL: issued.url}, "Published"
 }
 
-func (app *App) bulkApprove(ctx context.Context, id string) string {
+// bulkApprove approves the credentials that waited in the preview. Only an
+// offline restore makes credentials wait, so none can join them meanwhile.
+func (app *App) bulkApprove(ctx context.Context, t bulkTarget) string {
+	id := t.ID
 	var approved int64
 	e := app.Roots.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := bulkUnchanged(ctx, tx, t); e != nil {
+			return e
+		}
 		if reason, e := bulkDistributionReason(ctx, tx, id, bulkApprove); e != nil || reason != "" {
 			return errors.Join(e, errAcquisitionHeld)
 		}

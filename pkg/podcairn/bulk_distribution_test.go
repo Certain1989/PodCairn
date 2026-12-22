@@ -117,6 +117,13 @@ func TestBulkPrivateFeedsAndApproval(t *testing.T) {
 		t.Fatal("private URL publication")
 	}
 
+	// A subscription that changed after the preview is not published.
+	late := testBulkTarget(t, c, id(66))
+	late.Generation--
+	if _, got := app.bulkPublish(ctx, late, bulkCredential{Kind: rssBasic, Login: "late"}); got == "Published" || count(`SELECT count(*) FROM rss_grants WHERE login_name='late'`) != 0 {
+		t.Fatal("outdated publication applied", got)
+	}
+
 	// After a move every credential waits; one confirmation approves the
 	// selected podcasts and leaves the others waiting.
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
@@ -127,6 +134,12 @@ func TestBulkPrivateFeedsAndApproval(t *testing.T) {
 	feed := "/archive/" + id(66) + "/feed.xml"
 	if code, _, _ := g.exchange(t, "GET", feed, credential, nil, nil); code != 401 {
 		t.Fatal("unreviewed credential accepted", code)
+	}
+	// Nor are its credentials approved.
+	outdated := testBulkTarget(t, c, id(66))
+	outdated.Generation--
+	if got := app.bulkApprove(ctx, outdated); count(`SELECT count(*) FROM rss_grants WHERE restore_pending=1`) != 12 {
+		t.Fatal("outdated approval applied", got)
 	}
 	post("add", targets(id(65), id(66), full), 303)
 	post("preview", url.Values{"action": {"approve"}}, 303)

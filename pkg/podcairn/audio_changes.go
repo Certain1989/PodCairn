@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -146,9 +147,23 @@ func confirmAudioChanges(ctx context.Context, c *catalogue, podcast string, now 
 	})
 }
 
+// audioChoice names one noted change by its episode and the time it was seen.
+type audioChoice struct {
+	episode string
+	seen    int64
+}
+
+func parseAudioChoice(v string) (audioChoice, bool) {
+	episode, seen, ok := strings.Cut(v, ".")
+	at, e := strconv.ParseInt(seen, 10, 64)
+	return audioChoice{episode, at}, ok && e == nil && at >= 0 && validRootBinding(episode)
+}
+
 // decideAudioChanges applies the operator's choice to open notes. It needs no
-// podcast lock: keeping only queues a further recording.
-func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, episodes []string, all, keep bool) error {
+// podcast lock: keeping only queues a further recording. Each choice names the
+// change the operator saw; one that was replaced meanwhile refuses them all.
+// Without choices, every note confirmed up to the given time is dismissed.
+func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choices []audioChoice, confirmed int64, keep bool) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		m, e := managementMeta(ctx, tx, podcast)
 		if e != nil {
@@ -157,11 +172,11 @@ func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, episo
 		if m.Deleting {
 			return errSettings
 		}
-		if all {
+		if len(choices) == 0 {
 			if keep {
 				return errSettings // every version is a complete further recording
 			}
-			_, e = tx.ExecContext(ctx, `UPDATE audio_changes SET state='dismissed' WHERE podcast_id=? AND state='open'`, podcast)
+			_, e = tx.ExecContext(ctx, `UPDATE audio_changes SET state='dismissed' WHERE podcast_id=? AND state='open' AND confirmed_at<=?`, podcast, confirmed)
 			return e
 		}
 		// Keeping stays possible after an earlier "only the original".
@@ -169,11 +184,12 @@ func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, episo
 		if keep {
 			state, from = audioChangeKept, `state IN ('open','dismissed')`
 		}
-		for _, episode := range episodes {
+		for _, choice := range choices {
+			episode := choice.episode
 			if !validRootBinding(episode) {
 				return errSettings
 			}
-			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET state=? WHERE podcast_id=? AND episode_id=? AND `+from, state, podcast, episode)); e != nil {
+			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET state=? WHERE podcast_id=? AND episode_id=? AND seen_at=? AND `+from, state, podcast, episode, choice.seen)); e != nil {
 				return errStaleSettings
 			}
 			if !keep {

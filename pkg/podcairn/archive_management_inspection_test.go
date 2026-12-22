@@ -265,3 +265,13 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 		t.Fatal("obsolete observation remains")
 	}
 }
+
+// The page must not call an original unchanged when the last check says
+// something else.
+func TestOriginalFileFollowsTheLastCheck(t *testing.T) {
+	for integrity, unchanged := range map[string]bool{"Verified": true, "Stale": true, "Unchecked": false, "Missing": false, "Damaged": false, "Unreadable": false, "Ambiguous": false, "Held": false, "": false} {
+		if got := originalFile(integrity); got == "" || strings.HasPrefix(got, "Unchanged") != unchanged {
+			t.Errorf("%s: %q", integrity, got)
+		}
+	}
+}

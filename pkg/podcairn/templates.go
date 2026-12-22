@@ -18,6 +18,7 @@ var templateFuncs = template.FuncMap{
 	},
 	"formatTime":            func(t time.Time) template.HTML { return recordedTime(t, "never") },
 	"formatObservationTime": func(t time.Time) template.HTML { return recordedTime(t, "not yet") },
+	"originalFile":          originalFile,
 	"episodeStatus":         episodeStatusLine,
 	// Any integer type; the catalogue counts in both int and int64.
 	"counted": func(n any, one, many string) string {

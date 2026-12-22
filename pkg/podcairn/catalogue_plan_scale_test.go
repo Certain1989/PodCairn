@@ -187,11 +187,12 @@ func TestCatalogueQueryPlansAtScale(t *testing.T) {
 		"/podcasts/" + publicID(fmt.Sprintf("d%031x", 2)), "/status.json", "/healthz", "/readyz",
 	} {
 		step("GET "+path, func() {
+			start := time.Now()
 			code, _, b := g.exchangeWithin(t, "GET", path, admin, nil, nil, time.Minute)
-			if code == http.StatusServiceUnavailable {
+			if spent := time.Since(start); code == http.StatusServiceUnavailable && spent >= expensivePageTime {
 				// A cold disk cache can use up the page's time limit. The page
 				// asks for one more try, which must then succeed.
-				t.Logf("%s ran out of time; trying once more", path)
+				t.Logf("%s ran out of time after %s; trying once more", path, spent)
 				code, _, b = g.exchangeWithin(t, "GET", path, admin, nil, nil, time.Minute)
 			}
 			if code != 200 {

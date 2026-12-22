@@ -52,10 +52,10 @@
 {{if .ChangedAudioTotal}}<h2>New audio from the publisher ({{.ChangedAudioTotal}})</h2>
 <p>The feed names another audio file for these episodes. Your archived originals stay as they are, and nothing was downloaded. Open an episode to see what else changed.</p>
 <form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
-<ul class="choice-list">{{range .ChangedAudio}}<li><label><input type="checkbox" name="episode" value="{{.ID}}"> <span>{{.Title}}</span></label> <a href="{{$path}}/episode/{{.ID}}#other-audio">What changed</a> · {{formatDate .Seen}}</li>{{end}}</ul>
+<ul class="choice-list">{{range .ChangedAudio}}<li><label><input type="checkbox" name="episode" value="{{.Choice}}"> <span>{{.Title}}</span></label> <a href="{{$path}}/episode/{{.ID}}#other-audio">What changed</a> · {{formatDate .Seen}}</li>{{end}}</ul>
 <div class="archive-actions"><button type="submit" name="action" value="keep" data-variant="secondary">Keep the new versions too</button><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals</button></div>
 <p class="form-hint">Both buttons apply to the episodes you selected. Each new version is a complete additional download.</p></form>
-<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="yes"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
+<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="{{.ChangedAudioUntil}}"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
 {{if gt .ChangedAudioTotal (len .ChangedAudio)}}<p>Showing the newest {{len .ChangedAudio}}.</p>{{end}}{{end}}
 {{if gt .Integrity.Choices .Integrity.ChangedAudio}}<h2>RSS logins from a restored backup</h2><p>They don’t work until you approve them. <a href="{{$path}}/distribution">Review the logins</a></p>{{end}}
 </section>{{end}}
