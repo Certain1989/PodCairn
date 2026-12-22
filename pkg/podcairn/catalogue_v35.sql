@@ -155,7 +155,7 @@ CREATE TABLE path_aliases (
 CREATE TABLE private_locators (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
-    role TEXT NOT NULL CHECK(role IN ('locator','link')),
+    role TEXT NOT NULL CHECK(role IN ('feed','locator','link')),
     PRIMARY KEY(podcast_id,value)
 ) STRICT;
 

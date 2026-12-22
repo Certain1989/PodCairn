@@ -509,7 +509,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
 			return e
 		}
-		return retainPrivateLocators(ctx, tx, id, map[string]bool{locator: true, effective: true})
+		return retainLocatorRole(ctx, tx, id, map[string]bool{locator: true, effective: true}, locatorRoleFeed)
 	})
 	if e != nil {
 		return "", e

@@ -86,7 +86,7 @@ func classifyNativeEvidence(ctx context.Context, q catalogueQuery, podcast strin
 
 // A false callback stops traversal without qualifying any partial context.
 func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, add func(string, locatorEvidence) bool) (bool, error) {
-	if !add(m.FeedURL, evidenceLocator) || !add(m.ImageURL, evidenceLocator) {
+	if !add(m.FeedURL, evidenceFeed) || !add(m.ImageURL, evidenceLocator) {
 		return false, ctx.Err()
 	}
 	var compact bool
@@ -135,8 +135,11 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 		if e = rows.Scan(&v.value, &role, &guid); e != nil {
 			return nil, e
 		}
-		// An identity role is the strongest protection, then any locator.
+		// The feed's own address keeps the strictest reading of its parts,
+		// then an identity role is the strongest, then any locator.
 		switch {
+		case role == locatorRoleFeed:
+			v.kind = evidenceFeed
 		case guid:
 			v.kind = evidenceGUID
 		case role == locatorRoleLink:
@@ -153,7 +156,7 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 	if compact {
 		for i := range page {
 			v := &page[i]
-			if v.kind != evidenceGUID {
+			if v.kind != evidenceGUID && v.kind != evidenceFeed {
 				var guid bool
 				if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(v.value, "", false)).Scan(&guid); e != nil {
 					return nil, e

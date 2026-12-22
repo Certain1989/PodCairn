@@ -595,7 +595,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
 		}
-		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p.locator, p.image); e != nil {
+		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p); e != nil {
 			return e
 		}
 		f := p.filters
@@ -1018,7 +1018,10 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&busy); e != nil || busy {
 		return errAcquisitionHeld
 	}
-	if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.locator: true, p.image: true, locator: true}); e != nil {
+	if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.image: true}); e != nil {
+		return e
+	}
+	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
@@ -1037,12 +1040,14 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 }
 
 const (
+	locatorRoleFeed    = "feed" // the subscription's own address, now or earlier
 	locatorRoleLocator = "locator"
 	locatorRoleLink    = "link"
 )
 
 // A retained address only ever becomes stricter: a locator observation
-// upgrades an earlier link, and a later link observation never relaxes it.
+// upgrades an earlier link, the feed's own address upgrades both, and a later
+// weaker observation never relaxes it.
 func retainLocatorRole(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool, role string) error {
 	for v := range values {
 		if len(v) > maxLocatorBytes {
@@ -1056,7 +1061,7 @@ func retainLocatorRole(ctx context.Context, tx *sql.Tx, podcast string, values m
 	if e != nil || restricted {
 		return e
 	}
-	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,?) ON CONFLICT(podcast_id,value) DO UPDATE SET role='locator' WHERE excluded.role='locator' AND role<>'locator'`)
+	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,?) ON CONFLICT(podcast_id,value) DO UPDATE SET role=excluded.role WHERE role='link' AND excluded.role<>'link' OR role='locator' AND excluded.role='feed'`)
 	if e != nil {
 		return e
 	}

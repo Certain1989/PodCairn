@@ -75,7 +75,7 @@ func storeRelocationHint(ctx context.Context, tx *sql.Tx, podcast string, source
 		return e
 	}
 	if h.target != "" {
-		if e := retainPrivateLocators(ctx, tx, podcast, map[string]bool{h.target: true}); e != nil {
+		if e := retainLocatorRole(ctx, tx, podcast, map[string]bool{h.target: true}, locatorRoleFeed); e != nil {
 			return e
 		}
 	}

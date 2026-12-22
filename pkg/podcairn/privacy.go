@@ -167,8 +167,13 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 			return true
 		})
 	}
-	if !addRaw(meta.FeedURL, evidenceLocator) || !addRaw(meta.ImageURL, evidenceLocator) {
+	if !addRaw(meta.FeedURL, evidenceFeed) || !addRaw(meta.ImageURL, evidenceLocator) {
 		return
+	}
+	for _, raw := range idx.addresses {
+		if !addRaw(raw, evidenceFeed) {
+			return
+		}
 	}
 	for _, raw := range idx.links {
 		if !addRaw(raw, evidenceLink) {
@@ -203,9 +208,10 @@ const (
 	evidenceLocator locatorEvidence = iota // fetched or fetchable address
 	evidenceGUID                           // publisher identity
 	evidenceLink                           // ordinary published link
+	evidenceFeed                           // the subscription's own address
 )
 
-// Links are the weakest role; an identity is the strongest.
+// Links are the weakest role and the feed's own address the strongest.
 func (k locatorEvidence) stronger(than locatorEvidence) bool {
 	rank := func(v locatorEvidence) int {
 		switch v {
@@ -213,6 +219,8 @@ func (k locatorEvidence) stronger(than locatorEvidence) bool {
 			return 0
 		case evidenceGUID:
 			return 2
+		case evidenceFeed:
+			return 3
 		}
 		return 1
 	}
@@ -226,6 +234,12 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 		return true
 	}
 	guid := kind == evidenceGUID
+	// What the subscription's own address carries may be its access key,
+	// whatever the parameter is called and however readable it is.
+	secret := descriptiveSecretValue
+	if kind == evidenceFeed {
+		secret = feedSecretValue
+	}
 	u, err := url.Parse(raw)
 	// A link the publisher itself published, without anything credential-
 	// like in it, is not a private value for descriptive subscriptions.
@@ -279,11 +293,11 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 	}
 	// A stored credential-bearing chapter reference can also carry a
 	// private fragment. Do not copy it into other descriptive fields.
-	if u.Fragment != "" && (!meta.descriptiveMetadata || descriptiveSecretValue("", u.Fragment)) && !add(u.Fragment) {
+	if u.Fragment != "" && (!meta.descriptiveMetadata || secret("", u.Fragment)) && !add(u.Fragment) {
 		return false
 	}
 	return visitQueryValues(u.RawQuery, func(key, v string) bool {
-		if meta.descriptiveMetadata && !descriptiveSecretValue(key, v) {
+		if meta.descriptiveMetadata && !secret(key, v) {
 			return true
 		}
 		return add(v)
@@ -296,13 +310,21 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 // that letter. For descriptive subscriptions, credential-named values are
 // protected from 4 bytes and other values from the opaque-token length unless
 // they are readable words, such as a show's own name in a tracking parameter,
-// which would otherwise hide the show's title. Strict subscriptions protect
+// which would otherwise hide the show's title. Readable words are no exception
+// in the subscription's own address, see feedSecretValue. Strict subscriptions protect
 // every value.
 func descriptiveSecretValue(key, v string) bool {
 	if credentialKey(key) {
 		return len(v) >= 4
 	}
-	return len(v) >= 16 && !readableWords(v)
+	return feedSecretValue(key, v) && !readableWords(v)
+}
+
+func feedSecretValue(key, v string) bool {
+	if credentialKey(key) {
+		return len(v) >= 4
+	}
+	return len(v) >= 16
 }
 
 // readableWords reports whether v is at least two separated words made only of

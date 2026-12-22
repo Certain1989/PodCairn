@@ -142,8 +142,10 @@ ordinary show-note link (a channel, post or recording number) is public,
 because the publisher printed it for every reader, also when the publisher ran
 the link together with the next word. A private value from the subscription's
 own addresses is still protected wherever it appears. Several separated,
-readable words in an ordinary address parameter, such as the show's own name,
-are not treated as a private value. Links carrying user
+readable words in an ordinary parameter of a media, artwork or page address,
+such as the show's own name, are not treated as a private value. In the feed's
+own address, including earlier ones and its redirects, they are, because they
+may be the access key. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
 ID3 pictures, stay refused. The same applies to unknown bounded tag items in
 every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska

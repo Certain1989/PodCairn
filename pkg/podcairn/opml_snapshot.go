@@ -318,7 +318,7 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	if e = writeOutlineField(w, link, maxLocatorBytes); e != nil {
 		return e
 	}
-	if e = writeOutlineEvidence(w, m.FeedURL, evidenceLocator); e != nil {
+	if e = writeOutlineEvidence(w, m.FeedURL, evidenceFeed); e != nil {
 		return e
 	}
 	if e = writeOutlineEvidence(w, m.ImageURL, evidenceLocator); e != nil {
@@ -331,8 +331,8 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	return nil
 }
 
-// Evidence record roles: 0 locator, 1 GUID, 3 published link; 2 ends the
-// outline's evidence.
+// Evidence record roles: 0 locator, 1 GUID, 3 published link, 4 the feed's own
+// address; 2 ends the outline's evidence.
 func writeOutlineEvidence(w *bufio.Writer, raw string, kind locatorEvidence) error {
 	role := byte(0)
 	switch kind {
@@ -340,6 +340,8 @@ func writeOutlineEvidence(w *bufio.Writer, raw string, kind locatorEvidence) err
 		role = 1
 	case evidenceLink:
 		role = 3
+	case evidenceFeed:
+		role = 4
 	}
 	if e := w.WriteByte(role); e != nil {
 		return e
@@ -402,6 +404,8 @@ func renderCatalogueOPML(ctx context.Context, c *catalogue, snapshot *rssSpool) 
 							kind = evidenceGUID
 						case 3:
 							kind = evidenceLink
+						case 4:
+							kind = evidenceFeed
 						default:
 							return false, errCatalogue
 						}

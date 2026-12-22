@@ -102,6 +102,8 @@ type EpisodeIndex struct {
 	// Ordinary published links of a feed being classified before it is
 	// retained; never serialized.
 	links []string
+	// addresses are the subscription's own feed address and its redirects.
+	addresses []string
 }
 
 // podcastLocks provides per-podcast exclusion.
