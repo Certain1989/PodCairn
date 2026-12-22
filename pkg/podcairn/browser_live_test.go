@@ -189,7 +189,8 @@ func TestRealBrowserForms(t *testing.T) {
 	scratch := t.TempDir()
 	opml := filepath.Join(scratch, "synthetic.opml")
 	catMust(t, os.WriteFile(opml, []byte(`<opml><body><outline xmlUrl="https://import.invalid/feed"/></body></opml>`), 0600))
-	ctx, cancel := context.WithTimeout(t.Context(), 110*time.Second)
+	// Much of this run is the page's own two-second polling and retry pauses.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {

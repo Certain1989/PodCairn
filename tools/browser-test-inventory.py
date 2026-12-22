@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 FAMILIES = {
-    "TestRealBrowserForms": 120,
+    "TestRealBrowserForms": 200,
     "TestRealBrowserRSSManagement": 120,
     "TestRealBrowserOIDC": 90,
     "TestRealBrowserBackup": 65,

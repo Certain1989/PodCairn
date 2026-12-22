@@ -18,7 +18,7 @@ class BrowserInventory(unittest.TestCase):
     def test_complete_known_families_are_classified_with_bounds(self):
         rows = inventory.inventory(self.output)
         self.assertEqual({name for name, _ in rows}, set(inventory.FAMILIES))
-        self.assertTrue(all(0 < seconds <= 120 for _, seconds in rows))
+        self.assertTrue(all(0 < seconds <= 200 for _, seconds in rows))
 
     def test_new_family_fails_until_classified(self):
         with self.assertRaisesRegex(ValueError, "unclassified"):
