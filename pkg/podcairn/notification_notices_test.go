@@ -92,6 +92,32 @@ func openAudioChange(t *testing.T, c *catalogue, podcast, episode string, at tim
 	catMust(t, e)
 }
 
+// A note that arises between the due time and the summary neither delays the
+// summary nor makes one due.
+func TestSummaryIsNotDelayedByLaterNote(t *testing.T) {
+	app, ids, episodes := noticeArchive(t, 2)
+	ctx, c := t.Context(), app.Roots.catalogue
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: s.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Notices: &noticeSchedule{noticesDaily, 0, "UTC"}}))
+	due := time.Now().UTC().Truncate(24 * time.Hour)
+	covered := func() (at int64) {
+		t.Helper()
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			return readNoticeSummary(ctx, q, due.Add(5*time.Minute), func(_, _ string, o notificationObservation) error { at = o.evidence; return nil })
+		}))
+		return at
+	}
+	openAudioChange(t, c, ids[0], episodes[0][0], due.Add(2*time.Minute))
+	if at := covered(); at != 0 {
+		t.Fatal("summary before its time", at)
+	}
+	openAudioChange(t, c, ids[0], episodes[0][1], due.Add(-time.Hour))
+	if at := covered(); at != due.UnixMilli() {
+		t.Fatal("due summary delayed", at)
+	}
+}
+
 func TestNoticesAreSentOncePerOccasion(t *testing.T) {
 	app, ids, episodes := noticeArchive(t, 2)
 	ctx, c := t.Context(), app.Roots.catalogue

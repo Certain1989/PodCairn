@@ -167,18 +167,19 @@ type waitingNotice struct {
 	podcast   string
 	decisions int64
 	quiet     bool
-	newest    int64
+	due       bool // something arose in the asked period
 }
 
-func readWaitingNotices(ctx context.Context, q catalogueQuery, now time.Time) (out []waitingNotice, e error) {
-	rows, e := q.QueryContext(ctx, `SELECT podcast_id,count(*),max(at) FROM (`+waitingDecisionsSQL+`) GROUP BY podcast_id`)
+// readWaitingNotices also marks what arose after one time and until another.
+func readWaitingNotices(ctx context.Context, q catalogueQuery, now time.Time, after, until int64) (out []waitingNotice, e error) {
+	rows, e := q.QueryContext(ctx, `SELECT podcast_id,count(*),max(at>? AND at<=?) FROM (`+waitingDecisionsSQL+`) GROUP BY podcast_id`, after, until)
 	if e != nil {
 		return nil, e
 	}
 	index := map[string]int{}
 	for rows.Next() {
 		var v waitingNotice
-		if e = rows.Scan(&v.podcast, &v.decisions, &v.newest); e != nil {
+		if e = rows.Scan(&v.podcast, &v.decisions, &v.due); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -210,7 +211,8 @@ func readWaitingNotices(ctx context.Context, q catalogueQuery, now time.Time) (o
 			i = len(out)
 			out = append(out, waitingNotice{podcast: id})
 		}
-		out[i].quiet, out[i].newest = true, max(out[i].newest, v.since.UnixMilli())
+		since := v.since.UnixMilli()
+		out[i].quiet, out[i].due = true, out[i].due || since > after && since <= until
 	}
 	return out, nil
 }
@@ -233,7 +235,7 @@ func readNoticeSummary(ctx context.Context, q catalogueQuery, now time.Time, app
 	if e = q.QueryRowContext(ctx, `SELECT evidence_at FROM notification_incidents WHERE scope='' AND rule='summary'`).Scan(&covered); e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
-	waiting, e := readWaitingNotices(ctx, q, now)
+	waiting, e := readWaitingNotices(ctx, q, now, covered.Int64, due.UnixMilli())
 	if e != nil {
 		return e
 	}
@@ -247,7 +249,7 @@ func readNoticeSummary(ctx context.Context, q catalogueQuery, now time.Time, app
 		if v.quiet {
 			o.count++
 		}
-		fresh = fresh || v.newest > covered.Int64 && v.newest <= due.UnixMilli()
+		fresh = fresh || v.due
 	}
 	if fresh && due.UnixMilli() > covered.Int64 {
 		o.evidence = due.UnixMilli()
@@ -271,7 +273,7 @@ func (w *notificationWorker) summaryDetails(ctx context.Context, s notificationS
 	var waiting []waitingNotice
 	if e = w.app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
-		waiting, e = readWaitingNotices(ctx, q, now)
+		waiting, e = readWaitingNotices(ctx, q, now, 0, 0)
 		return e
 	}); e != nil {
 		return nil, 0, e
