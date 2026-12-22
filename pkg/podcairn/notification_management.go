@@ -44,7 +44,7 @@ func readNotificationViews(ctx context.Context, q catalogueQuery, scope string, 
 			return nil, false, e
 		}
 		event := v.event()
-		desc := notificationDescriptions[event.Category][0]
+		desc := incidentLabels[event.Category]
 		link := "/problems"
 		if v.scope != "" {
 			link = "/podcasts/" + publicID(v.scope)

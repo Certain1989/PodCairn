@@ -176,6 +176,25 @@ func (p *problemArchive) describe() {
 	p.Sentences, p.NeedsOwner = out, out[0].Owner
 }
 
+// incidentLabels name the lasting problems on pages; receivers get the
+// fixed notificationDescriptions.
+var incidentLabels = map[string]string{
+	"feed":         "The feed can’t be reached",
+	"identity":     "The feed no longer matches the archive",
+	"media":        "An episode could not be archived",
+	"cover":        "The cover could not be archived",
+	"companion":    "Extras could not be archived",
+	"repair":       "A repair needs a look",
+	"integrity":    "Archived files are damaged or missing",
+	"storage":      "Disk space or a folder needs a look",
+	"scheduler":    "Regular work was interrupted",
+	"verification": "The scheduled verification was interrupted",
+	"snapshot":     "The scheduled backup failed",
+	decisionRule:   "A choice is waiting for you",
+	quietRule:      "No new episode for much longer than usual",
+	summaryRule:    "Waiting choices and quiet podcasts",
+}
+
 var incidentAdvice = map[string]string{
 	"media":     "PodCairn keeps trying where that can help.",
 	"identity":  "The publisher changed how episodes are identified, or the feed moved. Nothing was replaced.",

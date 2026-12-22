@@ -461,11 +461,11 @@ try {
     if (captureDir) {
       const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never'`;
       for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Notifications');}
-      assert(await evaluate(`${accepted} && document.body.innerText.includes('Confirmed archive integrity problem')`),'active incident and real receiver acceptance missing');
+      assert(await evaluate(`${accepted} && document.body.innerText.includes('Archived files are damaged or missing')`),'active incident and real receiver acceptance missing');
       await captureStates('notification active incident');
       await captureStates('notification operational acceptance');
       await navigate('/problems?issue=cover','Problems');
-      assert(await evaluate(`document.body.innerText.includes('Owned cover: missing') && document.body.innerText.includes('Confirmed archive integrity problem')`),'recorded cover problem missing');
+      assert(await evaluate(`document.body.innerText.includes('The cover image is damaged or missing.')`),'recorded cover problem missing');
       await evaluate(`document.querySelector('form[action$="/verify"]').requestSubmit(); true`);
       await waitFor(`location.pathname!='/problems' && document.readyState==='complete'`,'native cover verification');
       await navigate('/settings/notifications','Notifications');

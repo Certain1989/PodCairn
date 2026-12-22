@@ -126,3 +126,11 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		t.Fatalf("lasting feed failure: %+v", p.Sentences)
 	}
 }
+
+func TestIncidentLabels(t *testing.T) {
+	for rule := range notificationDescriptions {
+		if rule != "test" && incidentLabels[rule] == "" {
+			t.Error("no page label for", rule)
+		}
+	}
+}
