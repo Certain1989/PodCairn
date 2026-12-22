@@ -105,6 +105,7 @@ func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *P
 	if e != nil {
 		return e
 	}
+	noteAudioLength(ctx, duration, 1000)
 	if e = validateChapterGraph(chapters, ids, duration); e != nil {
 		return e
 	}

@@ -248,6 +248,11 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	if e := validate(f, mdats); e != nil {
 		return "", e
 	}
+	if p.duration != 0 {
+		noteAudioLength(ctx, p.duration, uint64(p.scale))
+	} else if p.fragmented && len(p.tracks) == 1 {
+		noteAudioLength(ctx, p.fragmentDuration, uint64(p.tracks[0].scale))
+	}
 	if brand[:3] == "3gp" {
 		return ".3gp", nil
 	}

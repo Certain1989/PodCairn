@@ -208,6 +208,12 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	seenSerial := map[uint32]bool{}
 	// Serial uniqueness and page count span all chained logical streams.
 	var chainFamily mediaFamily
+	var chainMicros uint64 // playing time of all chained streams
+	addChainLength := func(samples, rate uint64) {
+		if rate != 0 && samples/rate <= maxAudioSeconds {
+			chainMicros += samples/rate*1_000_000 + samples%rate*1_000_000/rate
+		}
+	}
 	var opusStreamCount int
 	streamPages := 0
 	var lastGranule uint64
@@ -242,6 +248,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			if e := p.validateChapters(duration, sampleRate); e != nil {
 				return mediaGeneric, e
 			}
+			addChainLength(duration, sampleRate)
 			chainFamily = family
 			streamPages = 0
 			packets = 0
@@ -534,5 +541,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	if e := p.validateChapters(lastGranule, sampleRate); e != nil {
 		return mediaGeneric, e
 	}
+	addChainLength(lastGranule, sampleRate)
+	noteAudioLength(ctx, chainMicros, 1_000_000)
 	return family, nil
 }

@@ -12,13 +12,14 @@
 <dt>Source availability (last observation)</dt><dd>{{.Availability}}</dd>
 <dt>Acquisition</dt><dd>{{.Phase}}{{if .Intent}} · {{.Intent}}{{end}}</dd>
 <dt>Integrity</dt><dd>{{.Integrity}} · last verification {{formatTime .Checked}}</dd>
-<dt>Recorded audio format and size</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{else}}Not recorded{{end}}</dd>
+<dt>Recorded audio format and size</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}{{else}}Not recorded{{end}}</dd>
 <dt>Media qualification</dt><dd>{{if eq .Phase "archived"}}Original bytes retained{{else}}Not archived{{end}}{{if .Protection}} · Protected original ({{.Protection}}){{if eq .Protection "unqualified-media"}} · Qualification could not be established; cause may be undetermined.{{end}}{{end}}</dd>
 <dt>Private RSS</dt><dd>{{.RSSState}}</dd>
 </dl>
 <details id="episode-evidence" class="evidence-details"><summary>Identity and checksum evidence</summary>
 <dl><dt>Local episode identity</dt><dd class="technical break-value">{{.ID}}</dd>
-<dt>First recorded</dt><dd>{{formatTime .FirstSeen}}</dd>
+{{if not .Archived.IsZero}}<dt>Audio archived</dt><dd>{{formatTime .Archived}}</dd>
+{{end}}<dt>First recorded</dt><dd>{{formatTime .FirstSeen}}</dd>
 {{if .Digest}}<dt>Recorded SHA-256</dt><dd class="technical break-value">{{.Digest}}</dd><dt>Digest provenance</dt><dd>{{.HashOrigin}}</dd>{{end}}
 </dl></details>
 <div class="archive-actions">

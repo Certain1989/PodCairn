@@ -265,6 +265,11 @@ CREATE TABLE episodes (
     -- Extent and length of the audio frames in the bytes named by final_sha256,
     -- from their complete inspection. It never replaces a tag or picture check.
     final_scan TEXT CHECK(final_scan IS NULL OR (phase='archived' AND length(final_scan) BETWEEN 1 AND 128 AND final_scan NOT GLOB '*[^0-9:]*')),
+    -- When the original audio was first archived; a repair does not change it.
+    archived_at INTEGER CHECK(archived_at IS NULL OR (phase='archived' AND archived_at BETWEEN 0 AND 253402300799999)),
+    -- Playing time in milliseconds measured from the bytes named by
+    -- final_sha256; NULL when the inspection of that format does not yield it.
+    final_duration INTEGER CHECK(final_duration IS NULL OR (phase='archived' AND final_duration BETWEEN 1 AND 315360000000)),
     CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
@@ -289,7 +294,8 @@ CREATE INDEX episode_locator ON episodes(podcast_id,exact_locator,identity_kind)
 CREATE TRIGGER immutable_episode BEFORE UPDATE ON episodes WHEN
     NEW.episode_id!=OLD.episode_id OR NEW.podcast_id!=OLD.podcast_id OR
     (OLD.ordinal IS NOT NULL AND NEW.ordinal IS NOT OLD.ordinal) OR
-    NEW.first_seen!=OLD.first_seen OR NEW.backfill!=OLD.backfill
+    NEW.first_seen!=OLD.first_seen OR NEW.backfill!=OLD.backfill OR
+    (OLD.archived_at IS NOT NULL AND NEW.archived_at IS NOT OLD.archived_at)
 BEGIN SELECT RAISE(ABORT,'immutable episode'); END;
 
 CREATE TRIGGER preserve_archived BEFORE UPDATE ON episodes WHEN OLD.phase='archived' AND NEW.phase!='archived'
