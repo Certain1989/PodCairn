@@ -23,7 +23,7 @@ type schedulerJob struct {
 	deleteCompanionFiles                  int
 	deleteRetire                          bool
 	strictMetadata, plainHTTP             bool
-	audioFormat                           string
+	audioFormat, folder                   string
 	login                                 *feedLogin
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
@@ -61,13 +61,13 @@ func (j schedulerJob) key() string {
 		if j.login != nil {
 			login = fmt.Sprintf("%x", sha256.Sum256([]byte(j.login.evidence())))
 		}
-		return fmt.Sprintf("add:%t:%t:%s:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, login, j.locator)
+		return fmt.Sprintf("add:%t:%t:%s:%s:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, login, j.folder, j.locator)
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
 }
 
 func (j schedulerJob) options() subscriptionOptions {
-	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat, login: j.login}
+	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat, login: j.login, folder: j.folder}
 }
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }

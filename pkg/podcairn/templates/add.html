@@ -37,6 +37,9 @@
       {{range .AudioFormats}}<label><input type="radio" name="audio_format" value="{{.Value}}"{{if .Selected}} checked{{end}}> {{.Label}}{{if .Recommended}} — recommended{{end}} <span class="form-hint">({{.Items}} {{if eq .Items 1}}item{{else}}items{{end}})</span></label>{{end}}
       <label><input type="radio" name="audio_format" value=""> Publisher's first enclosure</label>
     </fieldset>{{end}}
+    <label for="folder">Folder name</label>
+    <input id="folder" name="folder" value="{{.Folder}}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="folder-hint">
+    <p class="form-hint" id="folder-hint">The podcast's files are stored in this folder. It cannot be changed later. Letters of every script and digits are kept in lower case; spaces and symbols become hyphens.</p>
     <button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
 </section>
 {{end}}

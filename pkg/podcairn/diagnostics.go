@@ -73,6 +73,8 @@ func failureReason(err error) string {
 	switch {
 	case errors.Is(err, errIdentityCapacity):
 		return "identity-evidence-capacity"
+	case errors.Is(err, errFolderChoice):
+		return "folder-name-unavailable"
 	case errors.Is(err, errUpstreamDeferred):
 		return "upstream-retry-deferred"
 	case errors.Is(err, errCatalogueUncertain):

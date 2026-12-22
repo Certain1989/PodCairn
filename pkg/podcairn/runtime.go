@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -416,6 +415,7 @@ type subscriptionOptions struct {
 	plainHTTP   bool   // cleartext retry of declared http:// locators
 	audioFormat string // preferred format among several enclosures; "" keeps the first
 	login       *feedLogin
+	folder      string // confirmed folder name; "" chooses one from the title
 }
 
 // subscriptionForm reads the optional Add choices. Each is either absent or
@@ -501,39 +501,31 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if titleWithheld(meta) {
 		noteWithheldTitle(id)
 	}
-	base := publicFolderName(meta)
-	if !validPodcastFolder(base) {
-		base = "podcast"
-	}
-	name := ""
 	// Reserve all existing physical names (including unowned directories,
 	// files and symlinks) through the bounded inventory before allocation.
 	if e = inventoryRootClaims(ctx, r); e != nil {
 		return "", e
 	}
-	for i := 0; i < 32; i++ {
-		candidate := base
-		if i == 1 {
-			candidate = base + "-" + id[:16]
-		} else if i > 1 {
-			candidate = fmt.Sprintf("%s-%s-%d", base, id[:12], i)
+	name := opts.folder
+	if name == "" {
+		name, e = availableFolder(ctx, r, publicFolderName(meta))
+	} else {
+		// The feed may have changed since the preview, so the chosen name is
+		// checked again against its private values.
+		if folderName(name) != name || !validPodcastFolder(name) || !nameDisclosable(meta, name, name) {
+			return "", errFolderChoice
 		}
-		if len(candidate) > 100 {
-			candidate = candidate[:100]
+		var taken func(string) (bool, error)
+		var occupied bool
+		if taken, e = folderOccupancy(ctx, r); e == nil {
+			occupied, e = taken(name)
 		}
-		var exists bool
-		if e = r.catalogue.read(ctx, func(c *sql.Conn) error {
-			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM folder_claims WHERE claim_key=?)`, foldName(candidate)).Scan(&exists)
-		}); e != nil {
-			return "", e
-		}
-		if validPodcastFolder(candidate) && !exists && !pathExistsAt(r.media, candidate) {
-			name = candidate
-			break
+		if e == nil && occupied {
+			e = errFolderChoice
 		}
 	}
-	if !validPodcastFolder(name) {
-		return "", errOccupied
+	if e != nil {
+		return "", e
 	}
 	// Exclusive directory creation precedes the catalogue claim. A crash
 	// here leaves an unknown directory and the next inventory reserves it.

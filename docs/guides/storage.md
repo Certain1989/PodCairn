@@ -54,6 +54,11 @@ episodes and is never cut inside a character; letters outside ASCII take two to 
 bytes each. Names that differ only in letter case, or only as `ß` and `ss`, count as
 the same name, and names Windows reserves for devices are not used as folders.
 
+The preview of a public feed shows the folder name and lets you change it, by
+the same rules. The folder is permanent once the podcast is added. A name that
+is already taken is refused; without a preview, and for OPML imports, the name
+comes from the title and gets the next free number.
+
 Public and premium subscriptions use descriptive podcast and episode titles by
 default, even when ordinary title slugs or episode numbers also appear in RSS
 or signed media URLs. URLs themselves stay private. Metadata redaction checks

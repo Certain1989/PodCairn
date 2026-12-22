@@ -25,6 +25,8 @@ type feedPreviewView struct {
 	Recent                     []feedPreviewEpisode
 	Artwork                    bool
 	Token, Source              string
+	// The permanent folder name, which can be changed before confirming.
+	Folder string
 	// Existing subscriptions whose accepted feed declares the same
 	// podcast:guid. A hint only; it never blocks the subscription.
 	SameShow []feedPreviewMatch
@@ -170,13 +172,19 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	// The preview contains only independently qualified publisher metadata.
-	meta := PodcastMeta{FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strict}
+	meta := PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strict}
 	privacy := collectFeedPrivacy(feed, locator, effective)
 	if privacy.refusal != nil {
 		app.managementRefusal(w, r, "original RSS feed exceeds supported capacity", 422, "/add")
 		return
 	}
 	classifyFeedPrivacy(&meta, privacy)
+	// The name is permanent, so the suggestion is one that is free now.
+	folder, e := availableFolder(ctx, app.Roots, publicFolderName(&meta))
+	if e != nil {
+		app.unavailablePage(w, r, "archive unavailable")
+		return
+	}
 	data := app.directoryAddData(r)
 	token, e := app.choices.putChoice(data.CSRF, locator, true, opts, app.directory.providerSecrets()...)
 	if e != nil {
@@ -184,6 +192,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
+	data.Preview.Folder = folder
 	data.Preview.MorePages = feed.morePages
 	data.Preview.AudioFormats = offeredAudioFormats(feed)
 	for i := range data.Preview.AudioFormats {

@@ -1,6 +1,11 @@
 package podcairn
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -134,4 +139,65 @@ func publicFileName(meta *PodcastMeta, ep *EpisodeEntry) string {
 		return "episode"
 	}
 	return name
+}
+
+var errFolderChoice = errors.New("the chosen folder name is taken or not usable")
+
+// folderOccupancy reports whether a folder name collides with a recorded
+// claim or with anything in the media folder, regardless of letter case.
+func folderOccupancy(ctx context.Context, r *archiveRoots) (func(string) (bool, error), error) {
+	d, e := openArchiveDir(anchorDir(r.media))
+	if e != nil {
+		return nil, e
+	}
+	defer d.Close()
+	present := map[string]bool{}
+	for {
+		entries, e := d.ReadDir(256)
+		for _, entry := range entries {
+			present[inventoryComparisonKey(inventoryName(entry.Name()))] = true
+		}
+		if e == io.EOF {
+			break
+		}
+		if e == nil {
+			e = ctx.Err()
+		}
+		if e != nil {
+			return nil, e
+		}
+	}
+	return func(name string) (bool, error) {
+		key := foldName(name)
+		if present[key] {
+			return true, nil
+		}
+		var claimed bool
+		e := r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM folder_claims WHERE claim_key=?)`, key).Scan(&claimed)
+		})
+		return claimed, e
+	}, nil
+}
+
+// availableFolder returns base, or base with the first free number.
+func availableFolder(ctx context.Context, r *archiveRoots, base string) (string, error) {
+	taken, e := folderOccupancy(ctx, r)
+	if e != nil {
+		return "", e
+	}
+	for i := 1; i <= 10_000; i++ {
+		name := base
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d", base, i)
+		}
+		occupied, e := taken(name)
+		if e != nil {
+			return "", e
+		}
+		if !occupied && validPodcastFolder(name) {
+			return name, nil
+		}
+	}
+	return "", errOccupied
 }

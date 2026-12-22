@@ -1,8 +1,16 @@
 package podcairn
 
 import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -89,4 +97,109 @@ func TestReadableNamesNeverSpellPrivateValues(t *testing.T) {
 			t.Errorf("%q: folder %q, want %q", title, got, want)
 		}
 	}
+}
+
+// Names in other scripts survive acquisition, a restart and a full backup.
+func TestUnicodeNamesLifecycle(t *testing.T) {
+	ctx := t.Context()
+	r, config, media := syntheticArchive(t)
+	raw, e := os.ReadFile("testdata/episode.mp3")
+	catMust(t, e)
+	feed := bytes.ReplaceAll(nativeTestFeed(2), []byte("Synthetic archive"), []byte("Große Straße"))
+	feed = bytes.ReplaceAll(feed, []byte("<title>Episode 1<"), []byte("<title>第一回：はじめに<"))
+	feed = bytes.ReplaceAll(feed, []byte("<title>Episode 2<"), []byte("<title>Выпуск 2/2026<"))
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.Path, "/audio/") {
+			return syntheticResponse(req, raw, "audio/mpeg"), nil
+		}
+		return syntheticResponse(req, feed, "application/rss+xml"), nil
+	})
+	catMust(t, os.Mkdir(filepath.Join(media, "GROSSE-STRASSE"), 0700))
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/one.xml")
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	if folder != "große-straße-2" {
+		t.Fatalf("case-insensitive collision not avoided: %q", folder)
+	}
+	for range 2 {
+		j, e := nextCatalogueJob(ctx, r.catalogue, id)
+		catMust(t, e)
+		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	}
+	want := []string{"2026-01-01-第一回-はじめに.mp3", "2026-01-02-выпуск-2-2026.mp3"}
+	check := func(media string) {
+		t.Helper()
+		for _, name := range want {
+			repairBytes(t, filepath.Join(media, folder, name), raw)
+		}
+	}
+	check(media)
+	catMust(t, r.Close())
+	catMust(t, os.Remove(filepath.Join(media, "GROSSE-STRASSE")))
+	cfg := Config{ConfigDir: config, MediaDir: media, MediaPermissionProfile: "shared", ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		check(target.MediaDir)
+	}
+}
+
+func TestPreviewFolderName(t *testing.T) {
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	s := sessionFor(t, g)
+	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, bytes.ReplaceAll([]byte(previewFixture), []byte("Ages & Empires"), []byte("Größe")), "application/rss+xml"), nil
+	})
+	catMust(t, os.Mkdir(filepath.Join(anchorDir(app.Roots.media), "Synthetic-Größe"), 0700))
+	preview := func(n int) url.Values {
+		t.Helper()
+		w := request(h, postRequest("/add/rss-preview", s, url.Values{"url": {fmt.Sprintf("https://publisher.example/%d", n)}}))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `name="folder" value="synthetic-größe-2"`) {
+			t.Fatalf("suggested folder missing: %d %s", w.Code, regexp.MustCompile(`name="folder"[^>]*`).FindString(w.Body.String()))
+		}
+		return url.Values{"choice": {managementHidden(t, w.Body.String(), "choice")}, "confirm": {"yes"}}
+	}
+	form := preview(1)
+	for name, code := range map[string]int{"": 422, "...": 422, "podcairn-private": 422, strings.Repeat("ß", 41): 422, "SYNTHETIC GRÖSSE": 409} {
+		form.Set("folder", name)
+		if w := request(h, postRequest("/add/confirm", s, form)); w.Code != code {
+			t.Fatalf("%q: status %d, want %d", name, w.Code, code)
+		}
+	}
+	form["folder"] = []string{"a", "b"}
+	if w := request(h, postRequest("/add/confirm", s, form)); w.Code != 400 {
+		t.Fatal("ambiguous folder accepted")
+	}
+	// The refusals above left the preview usable.
+	form.Set("folder", " Meine/Größe ")
+	w := request(h, postRequest("/add/confirm", s, form))
+	if w.Code != 202 || !strings.Contains(w.Body.String(), "folder is named meine-größe.") {
+		t.Fatalf("chosen folder not accepted: %d", w.Code)
+	}
+	job, _ := app.scheduler.pop()
+	app.scheduler.runJob(job)
+	if info, e := os.Stat(filepath.Join(anchorDir(app.Roots.media), "meine-größe")); e != nil || !info.IsDir() {
+		t.Fatal("chosen folder not created")
+	}
+	// A name taken between confirmation and the job is refused, not renamed.
+	form = preview(2)
+	form.Set("folder", "later")
+	if w = request(h, postRequest("/add/confirm", s, form)); w.Code != 202 {
+		t.Fatal("free folder refused")
+	}
+	catMust(t, os.Mkdir(filepath.Join(anchorDir(app.Roots.media), "Later"), 0700))
+	job, _ = app.scheduler.pop()
+	app.scheduler.runJob(job)
+	if app.scheduler.jobStatus(job.id) != "failed" {
+		t.Fatal("occupied folder reused")
+	}
+	if _, e := os.Stat(filepath.Join(anchorDir(app.Roots.media), "later")); !os.IsNotExist(e) {
+		t.Fatal("another folder was created")
+	}
+	catalogueCount(t, app.Roots.catalogue, "podcasts", 2)
 }

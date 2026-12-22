@@ -260,6 +260,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 	}
 	data := app.directoryAddData(r)
 	data.Success = "Jobs accepted; results are not yet known."
+	if len(jobs) == 1 && jobs[0].folder != "" {
+		data.Success += " The podcast's folder is named " + jobs[0].folder + "."
+	}
 	data.Jobs = ids
 	app.renderStatus(w, r, http.StatusAccepted, "add.html", data)
 }
