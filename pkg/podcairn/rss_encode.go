@@ -92,7 +92,7 @@ func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a co
 		case "metadata":
 			return encodePublisherMetadata(enc, p.excerpt, false, extra)
 		}
-		return rssEncodeValue(enc, tag, p.excerpt)
+		return rssEncodeValue(enc, tag, presentNoteImages(p.excerpt, base, a.id, extra.linkedImages()))
 	case "chapters":
 		return rssEncodeValue(enc, "podcast:chapters", rssAssetRef{URL: link, MIME: p.mime})
 	case "artwork":

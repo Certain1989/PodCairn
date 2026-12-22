@@ -59,7 +59,7 @@ func resourcePreset(name string) (resourceBudgets, bool) {
 	case "standard":
 	case "constrained":
 		b.FeedBytes, b.FeedItems, b.FeedWorkers = 10<<20, 10000, 1
-		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 512, 5120, 64
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 512, 16384, 64
 		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 1024, 100, 10, 100
 		b.OPMLBytes, b.OPMLFeeds = 2<<20, 100
 		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 8, 4, 1, 1
@@ -67,7 +67,7 @@ func resourcePreset(name string) (resourceBudgets, bool) {
 		b.ManagementRequests, b.ManagementHashWorkers, b.HTTPConnections = 4, 1, 32
 	case "performance":
 		b.FeedBytes, b.FeedItems, b.FeedWorkers = 64<<20, 100000, 2
-		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 2048, 5120, 256
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 2048, 65536, 256
 		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 8192, 200, 50, 400
 		b.OPMLBytes, b.OPMLFeeds = 4<<20, 400
 		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 64, 32, 4, 4

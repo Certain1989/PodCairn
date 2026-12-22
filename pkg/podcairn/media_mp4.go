@@ -72,7 +72,7 @@ type mp4Edit struct {
 	start    int64
 }
 
-const maxMP4Samples = 2_000_000
+const maxMP4Samples = maxTagBytes / 4 // as many as a sample table can hold
 
 func mp4U32(b []byte) uint32 { return binary.BigEndian.Uint32(b) }
 func mp4U64(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
@@ -1575,7 +1575,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 					}
 				}
 				if t.kind == "vide" {
-					if uint64(size) > uint64(maxCoverBytes) {
+					if uint64(size) > maxTagBytes {
 						return errMediaPicture
 					}
 					sample := make([]byte, size)

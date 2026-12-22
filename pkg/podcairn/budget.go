@@ -20,8 +20,11 @@ const (
 	// invalidates retained originals.
 	maxEpisodeBytes     int64 = 4 << 30
 	defaultEpisodeBytes int64 = 2 << 30
-	maxCoverBytes       int64 = 5 << 20
-	maxPassBytes        int64 = 4 << 30
+	// The derivative that PodCairn makes, and the publisher's image it is
+	// made from.
+	maxCoverBytes        int64 = 5 << 20
+	maxArtworkInputBytes int64 = 64 << 20
+	maxPassBytes         int64 = 4 << 30
 	// At most two repair previews hold durable reservations at once; each
 	// may need one complete supported episode.
 	maxRepairReservationBytes = 2 * maxEpisodeBytes

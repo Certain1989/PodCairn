@@ -14,6 +14,15 @@ import (
 // refresh retains the old version and its independent retry delay.
 const companionRefreshInterval = 24 * time.Hour
 
+// The pictures of old show notes do not change. Asking for each of them every
+// day would only burden the publisher's server.
+func companionRefreshDelay(kind string) time.Duration {
+	if kind == noteImageKind {
+		return 100 * 365 * 24 * time.Hour
+	}
+	return companionRefreshInterval
+}
+
 func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key string, a companionAsset, hint string, migration ...bool) error {
 	preserve := len(migration) > 0 && migration[0]
 	var deferMigration bool
@@ -194,7 +203,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshDelay(a.kind))), a.id, a.source, a.generation, a.current))
 	})
 }
 

@@ -38,8 +38,8 @@
   <dl>{{with .Integrity}}
     <dt>Files verified</dt><dd>{{.Verified}} of {{.Owned}}</dd>
     <dt>Last verified</dt><dd>{{formatTime .LastVerification}}</dd>{{end}}
-    {{if not .Meta.Retired}}<dt>Last looked for episodes</dt><dd>{{if .Polled}}{{formatTime .LastPoll}}{{else}}not since PodCairn started{{end}}{{if .Failed}}<br>the last try failed{{end}}</dd>{{end}}
-    {{with .Integrity}}{{if or .CompanionRetained .CompanionIncomplete .CompanionPending}}<dt>Extras</dt><dd>{{.CompanionRetained}} kept{{if .CompanionPending}}, {{.CompanionPending}} to fetch{{end}}{{if .CompanionIncomplete}}, {{.CompanionIncomplete}} incomplete{{end}}</dd>{{end}}
+    {{if not .Meta.Retired}}<dt>Last looked for episodes</dt><dd>{{if .Polled}}{{formatTime .LastPoll}}{{else}}not since PodCairn started{{end}}{{if .Failed}}<br>the last try failed{{with .FeedProblem}}. {{.}}{{end}}{{end}}</dd>{{end}}
+    {{with .Integrity}}{{if or .CompanionRetained .CompanionIncomplete .CompanionPending .NoteImagesMissing}}<dt>Extras</dt><dd>{{.CompanionRetained}} kept{{if .CompanionPending}}, {{.CompanionPending}} to fetch{{end}}{{if .CompanionIncomplete}}, {{.CompanionIncomplete}} incomplete{{end}}{{if .NoteImagesMissing}}<br>{{.NoteImagesMissing}} {{if eq .NoteImagesMissing 1}}picture{{else}}pictures{{end}} in the show notes could not be fetched{{end}}</dd>{{end}}
     {{if .Skipped}}<dt>Skipped by your filters</dt><dd>{{.Skipped}}</dd>{{end}}{{end}}
     {{if .Acquisition}}<dt>Last download</dt><dd role="status">{{.Acquisition}}</dd>{{end}}
   </dl>

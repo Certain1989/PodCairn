@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxID3Chapters   = 512
+	maxID3Chapters   = 4096
 	maxID3GraphDepth = 16
 	// Chapter artwork is ordinary in chaptered episodes: one picture per
 	// chapter plus a small number of episode pictures.

@@ -206,6 +206,8 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 				a.Selection = "Not offered on its own"
 			case a.Kind == audioKind:
 				a.Selection = "Offered as another version of this episode"
+			case a.Kind == noteImageKind:
+				a.Selection = "Shown inside the show notes"
 			case a.Kind == "chapter-art":
 				a.Selection = "Offered together with its chapters"
 			case selected[a.ID]:
@@ -263,7 +265,7 @@ func inspectionNote(ctx context.Context, m *PodcastMeta, b []byte) string {
 	if e != nil {
 		return ""
 	}
-	text, e := publisherPlainText(ctx, []byte(qualified), 6*maxMediaNoteBytes, 65536)
+	text, e := publisherPlainText(ctx, []byte(qualified), 6*maxMediaNoteBytes, 1<<20)
 	if e != nil || !p.notes(text) {
 		return ""
 	}

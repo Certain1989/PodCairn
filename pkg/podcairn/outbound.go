@@ -42,7 +42,7 @@ var (
 	errBodyRead       = errors.New("response body incomplete or unreadable")
 )
 
-const maxLocatorBytes = 8 << 10
+const maxLocatorBytes = 32 << 10
 
 func publicAddress(addr netip.Addr) bool {
 	if addr.Zone() != "" {
@@ -329,7 +329,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	if total == 2*time.Minute {
 		wireMax = int64(c.feedBudget().FeedBytes) + 1 + (64 << 10)
 	} else if total == time.Minute {
-		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
+		wireMax = maxArtworkInputBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
 	} else if total == largeCompanionTimeout {
 		wireMax = maxLargeCompanionBytes + 1
 	}

@@ -33,14 +33,14 @@ func TestID3ChapterArtBeyondSingleItemBounds(t *testing.T) {
 		catMust(t, jpeg.Encode(&b, img, &jpeg.Options{Quality: 95}))
 		return b.Bytes()
 	}
-	const chapters = 40
+	const chapters = 80
 	var body []byte
 	total := 0
 	for i := range chapters {
 		pic := picture(i)
 		total += len(pic)
 		apic := id3Frame("APIC", append([]byte("\x00image/jpeg\x00\x00\x00"), pic...))
-		p := append([]byte{'c', byte('A' + i/26), byte('a' + i%26), 0}, 0, 0, 0, byte(i*5), 0, 0, 0, byte(i*5+5), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
+		p := append([]byte{'c', byte('A' + i/26), byte('a' + i%26), 0}, 0, 0, 0, byte(i*3), 0, 0, 0, byte(i*3+3), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
 		p = append(p, id3Frame("TIT2", []byte("\x03Synthetic chapter"))...)
 		body = append(body, id3Frame("CHAP", append(p, apic...))...)
 	}

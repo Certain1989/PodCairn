@@ -722,7 +722,7 @@ func (s *archiveScheduler) refreshArchive(id string, budget *passBudget, expecte
 		activity.finish(activityOutcome(e, "Feed refresh complete (not media acquisition)"))
 	}
 	if e != nil {
-		s.app.Heartbeat.Fail(id)
+		s.app.Heartbeat.Fail(id, failureReason(e))
 		if !errors.Is(e, errWriterBusy) {
 			s.recordRetry(id, "feed", e)
 		}

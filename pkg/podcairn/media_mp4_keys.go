@@ -74,7 +74,7 @@ func (p *mp4Inspector) indexedMetadata(keys, items []byte) error {
 					return errMediaMetadata
 				}
 			case 2:
-				if len(d)%2 != 0 || len(d) > maxMediaNoteBytes*2 {
+				if len(d)%2 != 0 || len(d) > maxTagBytes {
 					return errMediaMetadata
 				}
 				u := make([]uint16, len(d)/2)

@@ -88,6 +88,7 @@ type PodcastDetailView struct {
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	VerifyOff, Failed, Polled                          bool
+	FeedProblem                                        string // why the feed itself could not be read
 	LastPoll                                           time.Time
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
@@ -161,8 +162,9 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return "", false
 }
 
-// expensivePageTime bounds a page that reads much of the catalogue.
-const expensivePageTime = 8 * time.Second
+// expensivePageTime bounds a page that reads much of the catalogue. A small
+// server with a very large archive needs more than the ordinary response time.
+const expensivePageTime = 30 * time.Second
 
 // At most one expensive page/index/export operation, independent of the
 // authentication slots, lightweight controls and image admission.
@@ -173,6 +175,11 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer app.pageBusy.Store(false)
+		// The page is sent after it is complete, so the time to send it follows.
+		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(expensivePageTime + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			app.unavailablePage(w, r, "archive unavailable")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), expensivePageTime)
 		defer cancel()
 		next(w, r.WithContext(ctx))

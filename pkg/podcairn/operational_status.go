@@ -192,7 +192,7 @@ const operationalRecordedSQL = `SELECT
  EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_paused WHERE paused=1 AND retired=0),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_pending WHERE phase IN ('pending','acquiring','prepared')),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_fault WHERE phase='held' OR error_code IS NOT NULL OR verification_status IN ('missing','mismatch','unreadable','unstable','ambiguous','unsupported','unbaselined','observed_baseline')),
- EXISTS(SELECT 1 FROM companion_assets INDEXED BY companion_operational_unretained WHERE state!='retained'),
+ EXISTS(SELECT 1 FROM companion_assets INDEXED BY companion_operational_unretained WHERE state!='retained' AND kind!='note-image'),
  (EXISTS(SELECT 1 FROM companion_verifications INDEXED BY companion_operational_fault WHERE status!='verified') OR EXISTS(SELECT 1 FROM companion_file_observations INDEXED BY companion_file_operational_fault WHERE status!='verified')),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL)),
  (EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at<?1) OR EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at>?2)),

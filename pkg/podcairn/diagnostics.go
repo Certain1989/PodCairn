@@ -97,6 +97,8 @@ func failureReason(err error) string {
 		return "object-capacity-limit"
 	case errors.Is(err, errFeedCapacity):
 		return "feed-capacity-limit"
+	case errors.Is(err, errXMLBounds):
+		return "unreadable-document"
 	case errors.Is(err, errBodyLimit):
 		return "size-limit"
 	case errors.Is(err, errMediaEncoding):

@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 )
@@ -13,7 +12,7 @@ const atomNS = "http://www.w3.org/2005/Atom"
 
 // maxFeedPages bounds one paged feed (RFC 5005). The configured feed size and
 // item limits apply to all pages together, not to each one.
-const maxFeedPages = 200
+const maxFeedPages = 5000
 
 // nextPageLink returns the address of an atom:link with rel="next".
 func nextPageLink(el publisherElement) string {
@@ -40,9 +39,9 @@ func nextPageLink(el publisherElement) string {
 
 // appendFeedPages follows the publisher's next links and adds the older items
 // to first. The channel, its validators and its relocation evidence stay those
-// of the first page. A page that fails for now refuses the whole snapshot. A
-// page that cannot be reached at all ends it as partial, so that the episodes
-// it does not show are not taken for withdrawn.
+// of the first page. A further page that cannot be read ends the snapshot as
+// partial: what was read is accepted, the episodes it does not show are not
+// taken for withdrawn, and the next refresh reads all pages again.
 func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, requested, effective string, size, limit int, retain func(*feedReferenceEvidence) error) error {
 	first.pages = 1
 	visited := map[string]bool{requested: true, effective: true}
@@ -86,13 +85,13 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			}
 		}
 		page, e := fetchFeedPage(client, budget, next, FeedValidators{}, retain)
-		if status := (*mediaHTTPFailure)(nil); errors.As(e, &status) && (status.status == http.StatusNotFound || status.status == http.StatusGone) {
-			slog.Warn("feed names a further page that does not exist", "pages", first.pages)
-			first.partial = true
-			return nil
+		if errors.Is(e, errFeedCapacity) {
+			return e
 		}
 		if e != nil {
-			return e
+			slog.Warn("a further page of a feed cannot be read; the pages before it are used", "pages", first.pages, "reason", failureReason(e))
+			first.partial = true
+			return nil
 		}
 		size += page.size
 		if size > budget.FeedBytes || len(page.feed.Channel.Items) > budget.FeedItems-len(first.Channel.Items) {

@@ -14,11 +14,11 @@ import (
 type PollHeartbeat struct {
 	mu     sync.RWMutex
 	times  map[string]time.Time
-	failed map[string]bool
+	failed map[string]string // the reason of the last failure
 }
 
 func NewPollHeartbeat() *PollHeartbeat {
-	return &PollHeartbeat{times: make(map[string]time.Time), failed: make(map[string]bool)}
+	return &PollHeartbeat{times: make(map[string]time.Time), failed: make(map[string]string)}
 }
 
 // Mark records that the podcast was polled at time t.
@@ -55,16 +55,16 @@ func (h *PollHeartbeat) Forget(slug string) {
 	delete(h.failed, slug)
 }
 
-func (h *PollHeartbeat) Fail(slug string) {
+func (h *PollHeartbeat) Fail(slug, reason string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.failed == nil {
-		h.failed = make(map[string]bool)
+		h.failed = make(map[string]string)
 	}
-	h.failed[slug] = true
+	h.failed[slug] = reason
 }
 func (h *PollHeartbeat) Failed(slug string) bool {
 	if h == nil {
@@ -72,7 +72,25 @@ func (h *PollHeartbeat) Failed(slug string) bool {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.failed[slug]
+	_, failed := h.failed[slug]
+	return failed
+}
+
+// FeedProblem says in a sentence what about the feed itself kept the last look
+// from succeeding, so that it is not taken for a passing network fault.
+func (h *PollHeartbeat) FeedProblem(slug string) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	switch h.failed[slug] {
+	case "feed-capacity-limit":
+		return "The feed is larger than the feed limits set for PodCairn, so new episodes are not read. Raise “Largest publisher feed” or “Most episodes in one feed” in the settings."
+	case "unreadable-document":
+		return "The feed’s address did not return a podcast feed that can be read."
+	}
+	return ""
 }
 
 // Read both process-local observations under one lock. Neither a missing
@@ -84,5 +102,6 @@ func (h *PollHeartbeat) observation(id string) (time.Time, bool, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	at, ok := h.times[id]
-	return at, ok, h.failed[id]
+	_, failed := h.failed[id]
+	return at, ok, failed
 }

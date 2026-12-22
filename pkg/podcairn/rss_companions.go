@@ -353,11 +353,11 @@ func (d *rssDelivery) visitInlineProofInputs(ctx context.Context, podcast string
 					if row.ref.file || row.ref.damaged {
 						continue
 					}
-					if size+maxCompanionBytes > rssInlineProofBatchBytes {
+					if size > 0 && size+maxCompanionBytes > rssInlineProofBatchBytes {
 						count = i
 						break
 					}
-					a, e := scanInlineCompanion(stmt.QueryRowContext(ctx, row.ref.id, podcast, maxCompanionBytes, row.ref.hash))
+					a, e := scanInlineCompanion(stmt.QueryRowContext(ctx, row.ref.id, podcast, maxInlineCompanionBytes, row.ref.hash))
 					if errors.Is(e, sql.ErrNoRows) {
 						continue
 					}

@@ -9,7 +9,13 @@ import (
 	"unicode/utf8"
 )
 
-const maxMediaNoteBytes = 64 << 10
+// maxMediaNoteBytes bounds show notes that are rendered or delivered as text.
+const maxMediaNoteBytes = 1 << 20
+
+// maxMediaTextBytes bounds one text inside an audio file that is searched for
+// private values. Publishers store complete transcripts in such fields. A
+// longer one is still archived, but its episode is not delivered.
+const maxMediaTextBytes = 8 << 20
 
 var noteLink = regexp.MustCompile(`(?i)https?://[^\s<>"'()]+`)
 
@@ -21,7 +27,7 @@ func noteURLKey(u *url.URL) string {
 // ordinary multiline prose and simple web references without authorizing raw
 // source URLs, credential-bearing URLs, active markup or outbound requests.
 // This is an intentionally bounded disclosure test, not a secret detector.
-func (p *passthroughMetadata) notes(s string) bool { return p.notesBounded(s, maxMediaNoteBytes) }
+func (p *passthroughMetadata) notes(s string) bool { return p.notesBounded(s, maxMediaTextBytes) }
 func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 	if p.strictNotes(s, limit) {
 		return true
@@ -31,7 +37,7 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 func (p *passthroughMetadata) strictNotes(s string, limit int) bool {
 	m := p.meta
 	if m.retentionOnly {
-		return utf8.ValidString(s) && len(s) <= limit
+		return utf8.ValidString(s) // the original is bounded as a whole
 	}
 	if s == "" {
 		return true

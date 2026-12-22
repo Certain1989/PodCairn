@@ -133,7 +133,9 @@ func (p *problemArchive) describe() {
 	add(a.UnknownPaths, problemSentence{Owner: true, Detail: "They are in the podcast’s folder but were not put there by PodCairn. It leaves them alone.", Link: link("unknown"), Next: "Show details"}, "file is unknown.", "files are unknown.")
 	add(a.IntentHeld+a.Preview, problemSentence{Owner: true, Detail: "An interrupted or prepared repair needs a look before it goes on.", Link: link("recovery"), Next: "Show details"}, "repair waits for you.", "repairs wait for you.")
 
-	if feed := p.incident("feed"); feed != nil {
+	if p.FeedProblem != "" {
+		out = append(out, problemSentence{Owner: true, Text: "The feed can’t be read.", Detail: p.FeedProblem + " Archived episodes are not affected.", Link: page + "#feed-address", Next: "Open podcast", Feed: true})
+	} else if feed := p.incident("feed"); feed != nil {
 		out = append(out, problemSentence{Owner: true, Text: "The feed can’t be reached.", Since: recordedTime(feed.First, ""), Detail: "PodCairn keeps trying. Archived episodes are not affected. If the podcast has moved, enter its new address.", Link: page + "#feed-address", Next: "Change address", Feed: true})
 	} else if p.Failed || p.FeedRetry {
 		out = append(out, problemSentence{Text: "The last look at the feed failed.", Detail: "PodCairn tries again by itself.", Feed: true})

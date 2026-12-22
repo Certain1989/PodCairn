@@ -179,6 +179,15 @@ External archive writers are
 unsupported. Filesystem-change observations supplement digest verification;
 they do not replace fresh verification or make external modifications safe.
 
+### Images in show notes
+
+Images in the notes are delivered from `/archive/…/asset/…` with the same
+credential as the feed. Each one is decoded and encoded again as a JPEG of at
+most 3000 pixels per side, so no metadata, script or foreign data of the
+original reaches a client. The publisher's image addresses never appear in the
+notes. An image that is not archived, cannot be decoded or belongs to withheld
+notes is left out, together with its place.
+
 ### Optional integrity hints
 
 `VERIFY_RSS_HINTS` is off by default. When deliberately enabled together with

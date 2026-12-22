@@ -183,7 +183,8 @@ func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logi
 	return cols, rows.Err()
 }
 
-const maxLogicalRecord = 16 << 20
+// One row in its JSON form, with the largest value in base64.
+const maxLogicalRecord = 3 * maxAcceptedFeedBytes / 2
 
 func exportLogical(ctx context.Context, c *catalogue, w io.Writer) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return exportLogicalQuery(ctx, conn, w) })

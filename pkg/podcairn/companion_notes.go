@@ -16,7 +16,7 @@ import (
 // This deliberately supports only well-bounded HTML-like fragments; anything
 // not safely reducible to text remains privately owned rather than rendered.
 func publisherNoteText(ctx context.Context, b []byte) (string, error) {
-	return publisherPlainText(ctx, b, maxMediaNoteBytes, 65536)
+	return publisherPlainText(ctx, b, int(maxInlineCompanionBytes), 1<<20)
 }
 
 func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (string, error) {
@@ -167,14 +167,18 @@ func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previou
 // Only emit inert, balanced markup. All other attributes, active elements,
 // remote embeds, and unqualified links stay in the private original.
 func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
-	return publisherNoteHTMLScoped(p, b, "")
+	return publisherNoteHTMLScoped(p, b, "", false)
 }
 
-func publisherNoteHTMLScoped(p *passthroughMetadata, b []byte, base string) (string, error) {
+// With images, each picture is named by its digest for presentNoteImages;
+// without, the pictures are left out.
+func publisherNoteHTMLScoped(p *passthroughMetadata, b []byte, base string, images bool) (string, error) {
 	if e := p.ctx.Err(); e != nil {
 		return "", e
 	}
-	if len(b) > maxMediaNoteBytes || !utf8.Valid(b) {
+	// Embedded images make the original large and are left out below. What is
+	// delivered has its own bound.
+	if int64(len(b)) > maxInlineCompanionBytes || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}
 	text := string(b)
@@ -200,7 +204,7 @@ func publisherNoteHTMLScoped(p *passthroughMetadata, b []byte, base string) (str
 		if err := p.ctx.Err(); err != nil {
 			return "", err
 		}
-		if count > 65536 {
+		if count > 1<<20 {
 			return "", errMediaHeld
 		}
 		tok, e := d.Token()
@@ -247,6 +251,12 @@ func publisherNoteHTMLScoped(p *passthroughMetadata, b []byte, base string) (str
 					f.tag = tag
 				case "a":
 					f.tag = tag
+				case "img":
+					if images {
+						if src, alt := noteImage(t, base != "", f.scope); src != "" {
+							out.WriteString(qualifiedNoteImage(p, src, alt))
+						}
+					}
 				}
 				if f.tag != "" {
 					out.WriteString("<" + f.tag)

@@ -11,7 +11,7 @@ import (
 // This is semantic source evidence, not XML that may be replayed to clients.
 // Keep mixed content in order, and never rely on publisher prefix bindings.
 const publisherMetadataMIME = "application/vnd.podcairn.publisher-metadata+json"
-const maxPublisherMetadata = 1 << 20
+const maxPublisherMetadata = maxAcceptedFeedBytes
 
 // personPhotoName marks a qualified person whose photo the feed may add. Its
 // value is a digest; no publisher address passes through the projection.

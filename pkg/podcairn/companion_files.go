@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"log/slog"
@@ -89,7 +90,7 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 	case "chapters":
 		_, _, e := companionFileChapterReferences(ctx, f)
 		return e
-	case "artwork", "chapter-art":
+	case "artwork", "chapter-art", noteImageKind:
 		_, e := largeArtwork(ctx, f, false)
 		return e
 	default:
@@ -100,7 +101,12 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
-	if !coverDecode.TryLock() {
+	if render {
+		// A podcast app asks for the pictures of one note at the same time.
+		if e := waitCoverDecode(ctx); e != nil {
+			return nil, e
+		}
+	} else if !coverDecode.TryLock() {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
@@ -113,7 +119,21 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 			if render {
 				return nil, errCover
 			}
-			return nil, inspectWebPStillReader(ctx, f.file, f.size)
+			e := inspectWebPStillReader(ctx, f.file, f.size)
+			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.file, f.size) {
+				return nil, nil
+			}
+			return nil, e
+		}
+	}
+	if !render {
+		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
+			// Too large to decode here, but a complete original.
+			return nil, completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+		}
+		if e != nil && retainableImage(ctx, f.file, f.size) {
+			return nil, ctx.Err()
 		}
 	}
 	im, e := decodeCoverReader(ctx, f.file, f.size)
@@ -125,7 +145,7 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 	}
 	var buf bytes.Buffer
 	w := &limitWriter{w: &buf, remaining: maxCoverBytes}
-	if jpeg.Encode(w, im, &jpeg.Options{Quality: 85}) != nil {
+	if jpeg.Encode(w, coverDerivative(im), &jpeg.Options{Quality: 85}) != nil {
 		return nil, errCover
 	}
 	return buf.Bytes(), ctx.Err()
@@ -138,7 +158,7 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 }
 
 func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) error {
-	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != audioKind && a.kind != wavPackCorrectionKind {
+	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != noteImageKind && a.kind != "chapters" && a.kind != audioKind && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
 	target, e := protectedDirectory(ctx, r, a.podcast, true)
@@ -290,8 +310,10 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		if !now.current(feedScope{requested: p.locator, source: p.source, generation: p.generation}) || now.hash != p.hash {
 			return errAcquisitionHeld
 		}
-		if e = retainPrivateLocators(ctx, tx, a.podcast, map[string]bool{effective: true}); e != nil {
-			return e
+		if effective != a.locator || privateCompanionLocator(a.kind, a.locator) {
+			if e = retainPrivateLocators(ctx, tx, a.podcast, map[string]bool{effective: true}); e != nil {
+				return e
+			}
 		}
 		if effective != a.locator {
 			validators = FeedValidators{}
@@ -490,7 +512,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.
-		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshInterval)), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
+		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshDelay(kind))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
 		if e != nil {
 			return e
 		}

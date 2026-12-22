@@ -314,7 +314,7 @@ func (p *originalID3) note(s string) error {
 	}
 	if p.metadata.ownerRule() {
 		// The owner rule has already judged this text and its links.
-		if len(s) > maxMediaNoteBytes || !utf8.ValidString(s) {
+		if len(s) > maxMediaTextBytes || !utf8.ValidString(s) {
 			return errMediaMetadata
 		}
 		return errMediaPrivacy

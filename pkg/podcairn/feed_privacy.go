@@ -132,7 +132,8 @@ func (r *feedReferenceEvidence) refuseCapacity(bytesExceeded bool) {
 }
 
 func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
-	if raw == "" {
+	// Content that is embedded in the feed itself has no address.
+	if raw == "" || len(raw) >= 5 && strings.EqualFold(raw[:5], "data:") {
 		return
 	}
 	if previous, exists := r.refs[raw]; exists {
@@ -482,7 +483,7 @@ func (r *feedReferenceEvidence) publisherMetadata(raw string) {
 	}
 	var visit func(publisherElement, feedBase, int)
 	visit = func(el publisherElement, parent feedBase, depth int) {
-		if depth > maxXMLDepth || len(el.Attr) > 64 {
+		if depth > maxXMLDepth || len(el.Attr) > maxXMLAttributes {
 			r.incomplete = true
 			return
 		}
@@ -509,10 +510,6 @@ func (r *feedReferenceEvidence) publisherMetadata(raw string) {
 				}
 				visit(*part.Element, scope, depth+1)
 			} else {
-				if len(part.Text) > maxXMLText-text.Len() {
-					r.incomplete = true
-					return
-				}
 				r.links(part.Text)
 				text.WriteString(part.Text)
 			}

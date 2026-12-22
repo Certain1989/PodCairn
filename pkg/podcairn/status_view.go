@@ -311,7 +311,7 @@ var plainWords = map[string]string{
 	"present": "Yes", "absent": "No longer", "unknown": "Not known",
 	"incomplete": "Missing or damaged", "retained": "Kept", "not-recorded": "None",
 	"eligible": "Can be offered", "ineligible": "Can’t be offered", "disabled": "Turned off",
-	"artwork": "Picture", "chapters": "Chapters", "chapter-art": "Chapter pictures", "transcript": "Transcript", "audio": "Other audio", "notes": "Show notes", "wavpack-correction": "WavPack correction file",
+	"artwork": "Picture", "chapters": "Chapters", "chapter-art": "Chapter pictures", noteImageKind: "Pictures in the show notes", "transcript": "Transcript", "audio": "Other audio", "notes": "Show notes", "wavpack-correction": "WavPack correction file",
 	"refresh": "looking for new episodes", "verify": "verifying files", "pause": "pausing downloads", "resume": "resuming downloads",
 	"feed": "Reading the feed", "media": "Downloading audio", "cover": "Downloading the cover", "server": "The publisher’s server", "companion": "Downloading extras",
 	"queued": "Waiting to start", "running": "Running", "complete": "Finished", "degraded": "Finished, with problems", "cancelled": "Cancelled", "failed": "Failed", "upstream retry deferred": "Waiting; the publisher’s server failed recently",

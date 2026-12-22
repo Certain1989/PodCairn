@@ -77,19 +77,23 @@ func TestPagedFeedIsReadCompletely(t *testing.T) {
 	}
 	refresh := func() error { return refreshCatalogue(ctx, r, scopedClient(ctx, s.client(), nil), id, nil) }
 
-	// A failing later page must not look like withdrawn episodes.
-	s.status["/old/last.xml"] = http.StatusBadGateway
-	if e = refresh(); e == nil {
-		t.Fatal("incomplete feed accepted")
+	// A later page that fails must not look like withdrawn episodes, and must
+	// not keep the pages before it from being read.
+	last := s.pages["/old/last.xml"]
+	for _, status := range []int{http.StatusBadGateway, http.StatusNotFound, http.StatusOK} {
+		s.status["/old/last.xml"] = status
+		if status == http.StatusOK {
+			s.pages["/old/last.xml"] = []byte("<html>maintenance")
+		}
+		catMust(t, refresh())
+		if items, present, pages, _ := facts(); items != 4 || present != 5 || pages != 2 {
+			t.Fatalf("page status %d: items=%d present=%d pages=%d", status, items, present, pages)
+		}
 	}
-	if _, present, pages, _ := facts(); present != 5 || pages != 3 {
-		t.Fatalf("incomplete feed changed the archive: %d/%d", present, pages)
-	}
-	// Neither does a page that the server does not have; the rest is read.
-	s.status["/old/last.xml"] = http.StatusNotFound
+	s.pages["/old/last.xml"] = last
 	catMust(t, refresh())
-	if items, present, pages, _ := facts(); items != 4 || present != 5 || pages != 2 {
-		t.Fatalf("missing page: items=%d present=%d pages=%d", items, present, pages)
+	if items, present, pages, _ := facts(); items != 5 || present != 5 || pages != 3 {
+		t.Fatalf("recovered page: items=%d present=%d pages=%d", items, present, pages)
 	}
 	// Only a feed that was read to its end tells what is gone.
 	s.pages["/feed?token=synthetic-secret&page=2"] = pagedFeed("", 3, 2)

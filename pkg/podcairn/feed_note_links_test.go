@@ -42,7 +42,7 @@ func TestPublisherNoteLinksStayReadable(t *testing.T) {
 			t.Fatal("feed not classified")
 		}
 		for i, n := range notes {
-			_, e := publisherNoteHTMLScoped(&passthroughMetadata{ctx: t.Context(), meta: meta}, []byte(feed.Channel.Items[i].Description), source)
+			_, e := publisherNoteHTMLScoped(&passthroughMetadata{ctx: t.Context(), meta: meta}, []byte(feed.Channel.Items[i].Description), source, true)
 			if (e == nil) != n.ok {
 				t.Errorf("private feed %t, note %d: %v, want readable %t", private, i, e, n.ok)
 			}

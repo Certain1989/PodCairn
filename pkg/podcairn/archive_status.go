@@ -14,6 +14,7 @@ type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
 	Downloading                                                                                                                           int // recordings being acquired right now
+	NoteImagesMissing                                                                                                                     int // show-note pictures the publisher no longer delivers
 	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Choices, ChangedAudio                                                                                                                 int // replaced audio and restored credentials to decide on
@@ -129,15 +130,15 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	// retained asset has at most one observation: the catalogue checks exclude
 	// inline verifications for file assets, and file observations require a file
 	// row. All joined tables have an asset_id primary key.
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(kept),0),coalesce(sum(waiting),0),coalesce(sum(NOT kept AND NOT waiting),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?3),coalesce(sum(file),0),
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(kept),0),coalesce(sum(waiting),0),coalesce(sum(NOT kept AND NOT waiting AND NOT missing),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?3),coalesce(sum(missing AND failures>0),0),coalesce(sum(file),0),
  coalesce(sum(kept AND status!='verified'),0),coalesce(sum(kept AND status IS NULL),0),coalesce(sum(kept AND status='verified' AND (checked_at<?1 OR checked_at>?2)),0),coalesce(sum(kept AND status='verified' AND checked_at>=?1 AND checked_at<=?2),0),min(CASE WHEN kept AND checked_at<=?2 THEN checked_at END)
- FROM (SELECT a.state='retained' AS kept,a.state='pending' AND a.failures=0 AS waiting,c.asset_id IS NOT NULL AS file,coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_files c ON c.asset_id=a.asset_id LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?3)`, cutoff, until, id).Scan(&a.CompanionRetained, &a.CompanionPending, &a.CompanionIncomplete, &a.CompanionFiles, &a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified, &companionOldest); e != nil {
+ FROM (SELECT a.state='retained' AS kept,a.state='pending' AND a.failures=0 AND NOT `+missingNoteImageSQL("a")+` AS waiting,`+missingNoteImageSQL("a")+` AS missing,a.failures,c.asset_id IS NOT NULL AS file,coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_files c ON c.asset_id=a.asset_id LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?3)`, cutoff, until, id).Scan(&a.CompanionRetained, &a.CompanionPending, &a.CompanionIncomplete, &a.NoteImagesMissing, &a.CompanionFiles, &a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified, &companionOldest); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += a.CompanionDamaged
 
 	var failed int
-	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=? AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.source_generation=p.source_generation AND d.generation=p.generation`, id).Scan(&failed); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=? AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.kind!='note-image' AND d.source_generation=p.source_generation AND d.generation=p.generation`, id).Scan(&failed); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += failed

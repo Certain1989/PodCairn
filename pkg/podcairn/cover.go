@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"io"
 	"sync"
+	"time"
 )
 
 var errCover = errors.New("cover image invalid or exceeds limits")
@@ -26,13 +28,32 @@ func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
+	return coverCopy(data, inputLimit)
+}
+
+// waitCoverDecode waits for the one decoder of pictures. The caller unlocks it.
+func waitCoverDecode(ctx context.Context) error {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for !coverDecode.TryLock() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
+// coverCopy encodes a picture anew. The caller holds coverDecode.
+func coverCopy(data []byte, inputLimit int64) ([]byte, error) {
 	im, err := decodeCover(data, inputLimit)
 	if err != nil {
 		return nil, err
 	}
 	var buf bytes.Buffer
 	w := &limitWriter{w: &buf, remaining: maxCoverBytes}
-	if jpeg.Encode(w, im, &jpeg.Options{Quality: 85}) != nil {
+	if jpeg.Encode(w, coverDerivative(im), &jpeg.Options{Quality: 85}) != nil {
 		return nil, errCover
 	}
 	return buf.Bytes(), nil
@@ -55,8 +76,40 @@ func qualifyCoverOriginal(data []byte, inputLimit int64) error {
 	return err
 }
 
+// coverDimensions bounds the memory one decoded image may take. A larger
+// original is archived without a derivative.
 func coverDimensions(w, h int) bool {
-	return w > 0 && h > 0 && w <= 4096 && h <= 4096 && int64(w)*int64(h) <= 16_000_000
+	return w > 0 && h > 0 && w <= 16384 && h <= 16384 && int64(w)*int64(h) <= 64_000_000
+}
+
+// maxCoverSide bounds the derivative that pages and podcast clients receive.
+const maxCoverSide = 3000
+
+// coverDerivative averages the pixels of a larger original.
+func coverDerivative(im image.Image) image.Image {
+	b := im.Bounds()
+	side := max(b.Dx(), b.Dy())
+	if side <= maxCoverSide {
+		return im
+	}
+	w, h := max(1, b.Dx()*maxCoverSide/side), max(1, b.Dy()*maxCoverSide/side)
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		y0, y1 := b.Min.Y+y*b.Dy()/h, b.Min.Y+(y+1)*b.Dy()/h
+		for x := range w {
+			x0, x1 := b.Min.X+x*b.Dx()/w, b.Min.X+(x+1)*b.Dx()/w
+			var sum [4]uint64
+			for py := y0; py < y1; py++ {
+				for px := x0; px < x1; px++ {
+					r, g, bl, a := im.At(px, py).RGBA()
+					sum[0], sum[1], sum[2], sum[3] = sum[0]+uint64(r), sum[1]+uint64(g), sum[2]+uint64(bl), sum[3]+uint64(a)
+				}
+			}
+			n := uint64((y1-y0)*(x1-x0)) * 257
+			out.SetRGBA(x, y, color.RGBA{uint8(sum[0] / n), uint8(sum[1] / n), uint8(sum[2] / n), uint8(sum[3] / n)})
+		}
+	}
+	return out
 }
 
 func decodeCover(data []byte, inputLimit int64) (image.Image, error) {

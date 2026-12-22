@@ -187,7 +187,7 @@ func (p *ebmlInspector) float(e ebmlElement) (float64, error) {
 	return v, nil
 }
 func (p *ebmlInspector) text(e ebmlElement) (string, error) {
-	b, er := p.data(e, maxMediaNoteBytes)
+	b, er := p.data(e, maxTagBytes)
 	if er != nil {
 		return "", er
 	}

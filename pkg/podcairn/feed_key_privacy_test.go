@@ -20,7 +20,7 @@ func TestReadableFeedKeyStaysPrivate(t *testing.T) {
 		if got := podcastLabel(meta) != meta.Title; got != want {
 			t.Errorf("title withheld %t, want %t", got, want)
 		}
-		_, e := publisherNoteHTMLScoped(&passthroughMetadata{ctx: t.Context(), meta: meta}, []byte("Listen with "+key+" today"), plain)
+		_, e := publisherNoteHTMLScoped(&passthroughMetadata{ctx: t.Context(), meta: meta}, []byte("Listen with "+key+" today"), plain, true)
 		if got := e != nil; got != want {
 			t.Errorf("notes withheld %t, want %t", got, want)
 		}

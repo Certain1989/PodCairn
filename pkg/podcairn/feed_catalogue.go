@@ -16,8 +16,10 @@ import (
 // source/auth generation. Until scoped conditional transport is enabled,
 // production callers always fetch unconditionally and reject 304 responses.
 const feedRepresentation = "rss-v1"
-const maxPrivateObservation = 128 << 10
-const maxAcceptedItem = 4 << 20
+const maxPrivateObservation = 8 << 20
+
+// One item may be as large as the feed that carries it.
+const maxAcceptedItem = maxAcceptedFeedBytes
 
 const maxObservationsPerPodcast = 200000
 

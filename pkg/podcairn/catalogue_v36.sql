@@ -48,7 +48,7 @@ CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),
     folder_name TEXT NOT NULL UNIQUE CHECK(length(CAST(folder_name AS BLOB)) BETWEEN 1 AND 255 AND substr(folder_name,1,1)!='.' AND lower(folder_name)!='podcairn-private' AND instr(folder_name,'/')=0 AND instr(folder_name,char(92))=0 AND instr(folder_name,char(0))=0),
     folder_claim_key TEXT NOT NULL UNIQUE CHECK(folder_claim_key!='podcairn-private'),
-    source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 8192),
+    source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 32768),
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
     retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR paused=1)),
     strict_metadata INTEGER NOT NULL DEFAULT 0 CHECK(strict_metadata IN (0,1)),
@@ -131,7 +131,7 @@ CREATE TABLE publisher_relocation_hints (
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     status TEXT NOT NULL CHECK(status IN ('publisher','permanent','consistent','temporary','temporary-publisher','mixed','invalid','conflicting')),
-    target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 8192),
+    target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 32768),
     CHECK((target IS NOT NULL)=(status IN ('publisher','permanent','consistent','temporary-publisher')))
 ) STRICT;
 
@@ -173,7 +173,7 @@ CREATE TABLE path_aliases (
 -- query or fragment made it noteworthy. A value with both roles is a locator.
 CREATE TABLE private_locators (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     role TEXT NOT NULL CHECK(role IN ('feed','locator','link')),
     PRIMARY KEY(podcast_id,value)
 ) STRICT;
@@ -236,7 +236,7 @@ CREATE TABLE episodes (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     first_seen INTEGER NOT NULL CHECK(first_seen BETWEEN 0 AND 253402300799999),
     identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guid','guidless')),
-    guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 8192),
+    guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 32768),
     exact_locator TEXT,
     first_title TEXT NOT NULL,
     first_published INTEGER CHECK(first_published BETWEEN -62167219200000 AND 253402300799999),
@@ -330,11 +330,11 @@ CREATE TABLE publisher_identity_links (
     podcast_id TEXT NOT NULL,
     episode_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     snapshot_sha256 TEXT NOT NULL CHECK(length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'),
-    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
     evidence TEXT NOT NULL CHECK(evidence IN ('exact-locator','migration-metadata')),
     item_sha256 TEXT NOT NULL CHECK(length(item_sha256)=64 AND item_sha256 NOT GLOB '*[^0-9a-f]*'),
     advisory_length INTEGER CHECK(advisory_length>0),
@@ -369,7 +369,7 @@ BEGIN SELECT RAISE(ABORT,'immutable first publisher evidence'); END;
 CREATE TABLE publisher_deferrals (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     reason TEXT NOT NULL CHECK(reason IN ('candidate','ambiguous','bulk-history')),
@@ -380,7 +380,7 @@ CREATE TABLE publisher_deferral_witnesses (
     kind TEXT NOT NULL,
     value TEXT NOT NULL,
     digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
     title TEXT NOT NULL,
     published INTEGER CHECK(published BETWEEN -62167219200000 AND 253402300799999),
     published_subms INTEGER NOT NULL CHECK(published_subms BETWEEN 0 AND 999999 AND (published IS NOT NULL OR published_subms=0)),
@@ -453,7 +453,7 @@ CREATE TABLE observations (
     reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*'),
     identity_guid TEXT,
     identity_locator TEXT,
-    private_data BLOB NOT NULL CHECK(length(private_data)<=131072),
+    private_data BLOB NOT NULL CHECK(length(private_data)<=1099511627776),
     UNIQUE(podcast_id,source_generation,fingerprint),
     FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id)
 ) STRICT;
@@ -649,7 +649,7 @@ CREATE TABLE locator_revalidations (
  episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  generation INTEGER NOT NULL CHECK(generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768)
 ) STRICT;
 
 CREATE INDEX observation_episode_kind ON observations(podcast_id,episode_id,kind);
@@ -663,7 +663,7 @@ CREATE TABLE capacity_revalidations (
  podcast_id TEXT NOT NULL REFERENCES feed_capacity_limits(podcast_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  generation INTEGER NOT NULL CHECK(generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -703,7 +703,7 @@ CREATE TABLE companion_scans (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(po
 CREATE TABLE accepted_items (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     item_ordinal INTEGER NOT NULL CHECK(item_ordinal>=0 AND item_ordinal<200000),
-    raw_item BLOB NOT NULL CHECK(length(raw_item)<=4194304),
+    raw_item BLOB NOT NULL CHECK(length(raw_item)<=1099511627776),
     PRIMARY KEY(podcast_id,item_ordinal)
 ) STRICT;
 
@@ -776,7 +776,7 @@ CREATE TABLE companion_assets (
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  CHECK((failed_at IS NULL)=(failures=0)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:') OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 1099511627776 AND substr(locator,1,7)='inline:') OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -882,11 +882,11 @@ CREATE TABLE companion_blob_repair_previews (
  generation INTEGER NOT NULL CHECK(generation>=0), source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
  observed_sha256 TEXT NOT NULL CHECK(length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_sha256!=expected_sha256),
- observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 10485760),
+ observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 1099511627776),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, token_sha256 TEXT NOT NULL CHECK(length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 0 AND 253402300799999),
- candidate BLOB NOT NULL CHECK(length(candidate)<=10485760),
+ candidate BLOB NOT NULL CHECK(length(candidate)<=1099511627776),
  FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -895,8 +895,8 @@ CREATE TABLE companion_blob_repair_history (
  asset_id TEXT NOT NULL REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
  observed_sha256 TEXT NOT NULL CHECK(length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_sha256!=expected_sha256),
- observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 10485760),
- restored_size INTEGER NOT NULL CHECK(restored_size BETWEEN 0 AND 10485760),
+ observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 1099511627776),
+ restored_size INTEGER NOT NULL CHECK(restored_size BETWEEN 0 AND 1099511627776),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, repaired_at INTEGER NOT NULL CHECK(repaired_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
@@ -981,7 +981,7 @@ BEGIN SELECT RAISE(ABORT,'preserve companion original'); END;
 CREATE TABLE wavpack_correction_bindings (
  declaration_id TEXT NOT NULL REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
- base_locator TEXT NOT NULL CHECK(length(CAST(base_locator AS BLOB)) BETWEEN 1 AND 8192),
+ base_locator TEXT NOT NULL CHECK(length(CAST(base_locator AS BLOB)) BETWEEN 1 AND 32768),
  PRIMARY KEY(declaration_id,source_generation)
 ) STRICT;
 
@@ -989,7 +989,7 @@ CREATE TABLE wavpack_base_proofs (
  episode_id TEXT NOT NULL REFERENCES episodes(episode_id) ON DELETE CASCADE,
  sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
  envelope TEXT NOT NULL CHECK(length(envelope)=64 AND envelope NOT GLOB '*[^0-9a-f]*'),
  PRIMARY KEY(episode_id,sha256,source_generation,locator)
 ) STRICT;
@@ -1089,7 +1089,7 @@ CREATE TABLE companion_removals (
 CREATE TABLE audio_changes (
  episode_id TEXT PRIMARY KEY,
  podcast_id TEXT NOT NULL,
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
  state TEXT NOT NULL CHECK(state IN ('observed','open','kept','dismissed','settled')),
  seen_at INTEGER NOT NULL CHECK(seen_at BETWEEN 0 AND 253402300799999),
  first_at INTEGER CHECK(first_at BETWEEN 0 AND 253402300799999),

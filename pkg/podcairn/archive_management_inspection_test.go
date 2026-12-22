@@ -26,7 +26,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
-	app.Heartbeat.Fail(testPodcastID)
+	app.Heartbeat.Fail(testPodcastID, "network-or-upstream")
 	view := func(issue string) problemOverview {
 		t.Helper()
 		v, e := readProblemOverview(ctx, app, issue, "")

@@ -183,7 +183,7 @@ func readSupplementRows(ctx context.Context, q catalogueQuery, podcast, episode 
 
 // recordSupplements replaces the roles of one scope with those of the accepted
 // feed. Withdrawn material stays archived; it only loses its place.
-func recordSupplements(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base, raw, enclosure string) error {
+func recordSupplements(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base, raw, enclosure string, notes []publisherNote) error {
 	found, e := publisherSupplements(raw, base, episode == "", enclosure)
 	if e != nil {
 		return e
@@ -194,6 +194,16 @@ func recordSupplements(ctx context.Context, tx feedMutationQuery, batch *compani
 			return e
 		}
 	}
+	images, more, e := noteImageSupplements(ctx, notes)
+	if e != nil {
+		return e
+	}
+	if more {
+		if e = markCompanionLimit(ctx, tx, podcast); e != nil {
+			return e
+		}
+	}
+	found = append(found, images...)
 	var extra bool
 	for _, v := range found {
 		if v.role == alternateRole {
@@ -225,7 +235,9 @@ func recordSupplements(ctx context.Context, tx feedMutationQuery, batch *compani
 				return e
 			}
 		}
-		batch.locators[v.locator] = true
+		if v.role != noteImageRole {
+			batch.locators[v.locator] = true
+		}
 		next = append(next, row)
 	}
 	old, e := readSupplementRows(ctx, tx, podcast, episode)
@@ -261,6 +273,8 @@ func declareSupplement(ctx context.Context, tx feedMutationQuery, batch *compani
 	kind := audioKind
 	if v.role == imageRole || v.role == personRole {
 		kind, episode = artworkKind, ""
+	} else if v.role == noteImageRole {
+		kind, episode = noteImageKind, ""
 	}
 	key := companionRecognitionKey(podcast, episode, kind, v.locator, v.attributes.Type, "", "")
 	// The same photo can be named by every episode of one feed.
@@ -281,6 +295,7 @@ func declareSupplement(ctx context.Context, tx feedMutationQuery, batch *compani
 // rssSupplements holds what one episode, or the show, can offer in a feed.
 type rssSupplements struct {
 	photos     map[string]string // personPhotoKey to our address
+	noteImages map[string]string // digest of the published address to ours
 	images     []rssSupplementImage
 	trailers   []rssTrailer
 	alternates []rssAlternate
@@ -333,7 +348,7 @@ func trailerDate(raw string) string {
 // empty key stands for the show. The caller holds podcast exclusion.
 func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, episodes []string, meta *PodcastMeta, contextKey string) (map[string]*rssSupplements, error) {
 	type item struct {
-		episode, role, asset, hash, attributes string
+		episode, role, asset, hash, attributes, locator string
 	}
 	var items []item
 	keys := make([]any, 0, len(episodes)+1)
@@ -342,14 +357,14 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 		keys = append(keys, v)
 	}
 	e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT r.episode_key,r.role,a.asset_id,a.sha256,r.attributes FROM supplement_roles r JOIN companion_declarations c ON c.declaration_id=r.declaration_id JOIN companion_assets a ON a.asset_id=c.current_id WHERE r.podcast_id=? AND r.episode_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(episodes)), ",")+`) AND a.state='retained' AND a.storage_kind='file' AND `+companionIntegritySQL("a")+` ORDER BY r.episode_key,r.role,r.position`, keys...)
+		rows, e := q.QueryContext(ctx, `SELECT r.episode_key,r.role,a.asset_id,a.sha256,r.attributes,r.locator FROM supplement_roles r JOIN companion_declarations c ON c.declaration_id=r.declaration_id JOIN companion_assets a ON a.asset_id=c.current_id WHERE r.podcast_id=? AND r.episode_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(episodes)), ",")+`) AND a.state='retained' AND a.storage_kind='file' AND `+companionIntegritySQL("a")+` ORDER BY r.episode_key,r.role,r.position`, keys...)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var v item
-			if e = rows.Scan(&v.episode, &v.role, &v.asset, &v.hash, &v.attributes); e != nil {
+			if e = rows.Scan(&v.episode, &v.role, &v.asset, &v.hash, &v.attributes, &v.locator); e != nil {
 				return e
 			}
 			items = append(items, v)
@@ -376,13 +391,17 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 		link := base + "/asset/" + v.asset
 		s := out[v.episode]
 		if s == nil {
-			s = &rssSupplements{photos: map[string]string{}}
+			s = &rssSupplements{photos: map[string]string{}, noteImages: map[string]string{}}
 			out[v.episode] = s
 		}
-		if v.role == imageRole || v.role == personRole {
+		if v.role == imageRole || v.role == personRole || v.role == noteImageRole {
+			kind := artworkKind
+			if v.role == noteImageRole {
+				kind = noteImageKind
+			}
 			proof, known := images[v.asset]
 			if !known {
-				if proof, e = d.companionProof(ctx, podcast, base, companionRSSRef{id: v.asset, kind: artworkKind, hash: v.hash, file: true}, meta, contextKey, nil); e != nil {
+				if proof, e = d.companionProof(ctx, podcast, base, companionRSSRef{id: v.asset, kind: kind, hash: v.hash, file: true}, meta, contextKey, nil); e != nil {
 					return nil, e
 				}
 				images[v.asset] = proof
@@ -390,9 +409,12 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 			if !proof.allowed {
 				continue
 			}
-			if v.role == personRole {
+			switch v.role {
+			case personRole:
 				s.photos[a.Photo] = link
-			} else {
+			case noteImageRole:
+				s.noteImages[catalogueDigest([]byte(v.locator))] = link
+			default:
 				s.images = append(s.images, rssSupplementImage{URL: link, Alt: text(a.Alt), Ratio: text(a.Ratio), MIME: proof.mime, Purpose: text(a.Purpose)})
 			}
 			continue
@@ -451,6 +473,13 @@ func (s *rssSupplements) encode(enc *xml.Encoder) error {
 		}
 	}
 	return nil
+}
+
+func (s *rssSupplements) linkedImages() map[string]string {
+	if s == nil {
+		return nil
+	}
+	return s.noteImages
 }
 
 func (s *rssSupplements) photo(key string) string {

@@ -309,7 +309,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	feed := len(p) == 4 && p[3] == "feed.xml"
 	media := len(p) == 5 && p[3] == "media" && rssID(p[4])
 	asset := len(p) == 5 && p[3] == "asset" && len(p[4]) == 64 && strings.Trim(p[4], "0123456789abcdef") == ""
-	if !feed && !media && !asset {
+	embedded := isNoteAssetPath(p)
+	if !feed && !media && !asset && !embedded {
 		http.NotFound(w, r)
 		return
 	}
@@ -370,6 +371,22 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	// repair/deletion. The open file pins the admitted inode, not a pathname.
 	if !d.authorize(w, ctx, p[2], cred) {
 		unlock()
+		return
+	}
+	if embedded {
+		unlock()
+		imageCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+		b, e := embeddedNoteImageContent(imageCtx, d.roots, p[2], p[4], p[5])
+		stop()
+		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+			http.Error(w, "archive unavailable", 503)
+			return
+		}
+		if e != nil {
+			http.NotFound(w, r)
+			return
+		}
+		serveAssetBytes(ctx, d, w, r, b, "image/jpeg", func() bool { return d.authorize(w, ctx, p[2], cred) })
 		return
 	}
 	class := verificationClassAudio
@@ -1055,6 +1072,13 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 	if roles["media"] != "" {
 		doc.Channel.MediaImage = &rssThumbnail{URL: roles["media"]}
 	}
+	extra, e := d.supplements(ctx, podcast, base, []string{""}, &meta, companionContext)
+	if e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
+		return "archive companion qualification incomplete"
+	}
 	var showState companionRSSState
 	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, []string{""}, func(page []companionRSSRow) error {
 		for _, row := range page {
@@ -1062,6 +1086,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 				continue
 			}
 			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, nil, func(a companionRSSRef, p companionProof) error {
+				if a.kind == "notes" && a.role != "metadata" {
+					p.excerpt = presentNoteImages(p.excerpt, base, a.id, extra[""].linkedImages())
+				}
 				if a.kind == "notes" && p.excerpt != "" && !meta.MetadataContextRestricted {
 					switch a.role {
 					case "summary":
@@ -1084,13 +1111,6 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 		}
 		return nil
 	})
-	if e != nil {
-		if errors.Is(e, errRSSProofIncomplete) {
-			d.noteLongFeed(podcast)
-		}
-		return "archive companion qualification incomplete"
-	}
-	extra, e := d.supplements(ctx, podcast, base, []string{""}, &meta, companionContext)
 	if e != nil {
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)

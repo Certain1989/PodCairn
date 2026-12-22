@@ -512,7 +512,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if err != nil {
 					return err
 				}
-				if len(v.Chapters) > 10000 || len(b) > maxAcceptedItem/4 {
+				if len(v.Chapters) > 10000 || int64(len(b)) > maxInlineCompanionBytes {
 					item.CompanionOverflow = true
 					item.CompanionOverflowUnknown = true
 				} else {
@@ -752,7 +752,9 @@ func parseFeedScopedWithBudgets(data []byte, header http.Header, effective strin
 		return nil, refs.refusal
 	}
 	feed := RSSFeed{documentURL: effective, inputBudget: budget, expansion: expansion}
-	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.Entity = xml.HTMLEntity
+	if err := d.Decode(&feed); err != nil {
 		if errors.Is(err, errFeedCapacity) {
 			return nil, errFeedCapacity
 		}

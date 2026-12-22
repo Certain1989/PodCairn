@@ -29,14 +29,14 @@ const (
 
 // companionKinds lists what a companion asset can be. Notes are kept inline
 // and never declared as an address.
-var declaredCompanionKinds = []string{artworkKind, chaptersKind, transcriptKind, chapterArtKind, audioKind, wavPackCorrectionKind}
+var declaredCompanionKinds = []string{artworkKind, chaptersKind, transcriptKind, chapterArtKind, noteImageKind, audioKind, wavPackCorrectionKind}
 var companionKinds = append([]string{notesKind}, declaredCompanionKinds...)
 
 var showArtworkRoles = []string{"rss", "itunes", "media"}
 var episodeArtworkRoles = []string{"itunes", "media"}
 
-var showSupplementRoles = []string{imageRole, personRole, trailerRole}
-var episodeSupplementRoles = []string{imageRole, personRole, alternateRole, replacementRole}
+var showSupplementRoles = []string{imageRole, personRole, noteImageRole, trailerRole}
+var episodeSupplementRoles = []string{imageRole, personRole, noteImageRole, alternateRole, replacementRole}
 
 var mediaRestrictionReasons = []string{"interrupted-context", "locator-capacity", "locator-unqualified"}
 

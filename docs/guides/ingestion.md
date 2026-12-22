@@ -20,10 +20,13 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
 | Feed | 64 MiB / 100,000 items; adjustable |
 | OPML import | 2 MiB / 200 feeds; adjustable |
-| Incoming cover / external companion | 5 MiB / 256 MiB; adjustable downward |
-| Image decode | 4096 per dimension, 16 million pixels per image; embedded tag pictures up to 528 per file and 256 million pixels in total; fixed |
-| XML | Depth 64, element text 1 MiB, names/attributes/comments 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
-| Metadata | 128 KiB per private observation; fixed |
+| Incoming cover / external companion | 64 MiB / 256 MiB; adjustable downward |
+| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A larger original is archived without a delivered copy |
+| Tags inside audio | 64 MiB for one ID3 tag, 32 MiB for one item, 4096 chapters; fixed |
+| Show notes | Archived up to the size of the feed; up to 1 MiB of visible text is delivered; 4096 linked images per episode; fixed |
+| RSS XML | Depth 64, 1024 attributes per element, addresses 32 KiB; text, attributes and comments only by the feed size; token budget max(1,048,576, configured feed bytes / 8); fixed |
+| OPML XML | Depth 64, names/attributes/comments 64 KiB, 1,048,576 tokens; fixed |
+| Metadata | 8 MiB per private observation; fixed |
 | Regex filters | Up to 32, each at most 1024 bytes; fixed |
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
 | HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
@@ -38,6 +41,14 @@ decoding validation has a fixed CPU budget of 240 seconds per object. Long
 lossless episodes fit within it on typical hardware, while very long low-bitrate
 lossy files can exceed it at any size. An object that exceeds a bound is deferred
 or held for review, never accepted unvalidated.
+
+A feed beyond its limits is not read at all, because a part of it would look as
+if episodes had been withdrawn. The podcast page and **Problems** then name the
+limit to raise. Archived episodes are not affected.
+
+A document type without declarations of its own, as in RSS 0.91, is accepted and
+never fetched, and HTML's names for characters, such as `&nbsp;`, are
+understood. Documents that declare entities are refused.
 
 See the [deployment resource budgets](installation.md#deployment-resource-budgets)
 for ranges and coupled validation. These are operation and working-set limits,
@@ -222,17 +233,33 @@ archive and are never delivered in feeds, notes or files.
 #### Paged feeds
 
 A feed that names an older page with `atom:link rel="next"` is read to its end,
-so the whole history is archived rather than its newest part. At most 200
+so the whole history is archived rather than its newest part. At most 5000
 pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
-together. When a page fails for the moment, for example because the server is
-overloaded, the whole refresh is refused and tried again later. When a page
-does not exist or its address is unusable, the pages before it are accepted
-and the next refresh reads the feed in full again. In both cases the episodes
-that were not shown do not count as withdrawn. A feed's validators cover only
+together. When a page cannot be read, the pages before it are accepted and the
+next refresh reads the feed in full again. The episodes that were not shown do
+not count as withdrawn. A feed's validators cover only
 its first page. If they say that nothing changed, the older pages are not
 requested, except once a day and after a start, so that a correction on an
 older page arrives within a day. Page addresses are kept as private as the
 feed's own address.
+
+#### Images in show notes
+
+Every image that the show notes of a podcast or an episode link to is archived
+once per podcast as the unchanged original, after the audio. An image embedded
+in the notes themselves is kept with them. The private feed shows both in their
+original place as re-encoded copies from this server, so a podcast app contacts
+nobody else. See [private RSS](private-rss.md#images-in-show-notes).
+
+Images declared with a width or height of one pixel or less only report that the
+notes were opened. They are neither fetched nor shown. The images of episodes
+that your filters skip are not fetched. Pictures in old notes often no longer
+exist: the podcast page counts them, they are no problem of the archive, and
+PodCairn asks for them less and less often, at last once a week. An archived
+image is not requested again.
+
+PNG, JPEG and GIF images are shown. WebP, AVIF, HEIC, SVG, BMP and TIFF
+originals are archived but not delivered.
 
 #### Banner images, photos of people and trailers
 

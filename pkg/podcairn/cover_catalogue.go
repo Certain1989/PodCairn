@@ -171,7 +171,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		return false, upstreamHTTPFailure(resp)
 	}
 	if resp.ContentLength > limit {
-		if limit < maxCoverBytes {
+		if limit < maxArtworkInputBytes {
 			return false, errObjectCapacity
 		}
 		return false, errCover
@@ -183,14 +183,14 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		return false, errCover
 	}
 	data, e := readBounded(resp.Body, limit)
-	if errors.Is(e, errBodyLimit) && limit < maxCoverBytes {
+	if errors.Is(e, errBodyLimit) && limit < maxArtworkInputBytes {
 		return false, errObjectCapacity
 	}
 	closeErr := resp.Body.Close()
 	if e != nil || closeErr != nil || resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
 		return false, errBodyRead
 	}
-	data, e = safeCover(data)
+	data, e = safeCoverBounded(data, limit)
 	if e != nil {
 		return false, e
 	}

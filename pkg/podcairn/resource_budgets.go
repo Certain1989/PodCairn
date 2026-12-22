@@ -21,7 +21,7 @@ func defaultResourceBudgets() resourceBudgets {
 	return resourceBudgets{
 		OPMLBytes: maxOPMLSize, OPMLFeeds: maxOPMLFeeds,
 		FeedBytes: 64 << 20, FeedItems: 100000, FeedWorkers: 1,
-		EpisodeMiB: int(defaultEpisodeBytes >> 20), ArtworkKiB: int(maxCoverBytes >> 10), CompanionMiB: int(maxLargeCompanionBytes >> 20),
+		EpisodeMiB: int(defaultEpisodeBytes >> 20), ArtworkKiB: int(maxArtworkInputBytes >> 10), CompanionMiB: int(maxLargeCompanionBytes >> 20),
 		PassMiB: int(maxPassBytes >> 20), PassAttempts: maxPassAttempts, PollFeeds: 25, QueueJobs: maxQueuedJobs,
 		RSSCacheEntries: rssFileLimit, RSSPartialEntries: rssPartialLimit, RSSRequestsPerSecond: 8,
 		RSSRequests: 32, RSSStreams: 16, RSSLongAssemblies: 2, RSSProofWorkers: 2,
@@ -124,7 +124,7 @@ func (b *resourceBudgets) fields() []resourceBudgetField {
 		{"FEED_MAX_ITEMS", &b.FeedItems, 1, maxSupportedFeedItems},
 		{"FEED_MAX_WORKERS", &b.FeedWorkers, 1, 4},
 		{"ACQUISITION_MAX_EPISODE_MIB", &b.EpisodeMiB, 1, int(maxEpisodeBytes >> 20)},
-		{"ACQUISITION_MAX_ARTWORK_KIB", &b.ArtworkKiB, 64, int(maxCoverBytes >> 10)},
+		{"ACQUISITION_MAX_ARTWORK_KIB", &b.ArtworkKiB, 64, int(maxArtworkInputBytes >> 10)},
 		{"ACQUISITION_MAX_COMPANION_MIB", &b.CompanionMiB, 1, int(maxLargeCompanionBytes >> 20)},
 		{"ACQUISITION_PASS_MIB", &b.PassMiB, 64, 131072},
 		{"ACQUISITION_PASS_ATTEMPTS", &b.PassAttempts, 4, 10000},
