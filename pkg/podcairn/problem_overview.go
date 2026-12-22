@@ -148,6 +148,9 @@ func problemLink(issue, after string, labels ...string) string {
 	return "/problems?" + q.Encode()
 }
 
+// readProblemOverview reads each podcast consistently, but not all of them at
+// one moment. The archive keeps working while the page is read, and starting
+// over after every change would never finish a large one.
 func readProblemOverview(ctx context.Context, app *App, issue, after string, labels ...string) (problemOverview, error) {
 	label := ""
 	if len(labels) > 0 {
@@ -171,15 +174,15 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	if reviewErr != nil {
 		return v, reviewErr
 	}
-	s, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
+	s := managementCapture{c: c}
 	var e error
 	v.Labels, e = labelOptions(ctx, &s, label)
 	if e != nil {
 		return v, e
 	}
 	v.LabelLinks = labelLinks(v.Labels, func(id string) string { return problemLink(issue, "", id) })
-	if e := s.read(ctx, func(q *sql.Conn) error {
+	queued := context.WithValue(ctx, catalogueQueuedContext{}, true)
+	if e := c.read(queued, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds`).Scan(&v.UnknownStaging)
 	}); e != nil {
 		return v, e
@@ -189,7 +192,7 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	var cursor string
 	for {
 		var ids []string
-		if e := s.read(ctx, func(q *sql.Conn) error {
+		if e := c.read(queued, func(q *sql.Conn) error {
 			var e error
 			ids, e = labelIDPage(ctx, q, cursor, label, subscriptionPageSize)
 			return e
@@ -198,11 +201,14 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		}
 		for _, id := range ids {
 			cursor = id
-			v.Total++
-			p, e := readProblemArchive(ctx, app, &s, id, v.Observed, false)
+			p, e := readStableProblemArchive(ctx, app, id, v.Observed, false)
+			if errors.Is(e, sql.ErrNoRows) {
+				continue // deleted meanwhile
+			}
 			if e != nil {
 				return problemOverview{}, e
 			}
+			v.Total++
 			for i, k := range problemCategories {
 				v.Counters[i].Count += p.count(k.Key)
 			}
@@ -230,20 +236,49 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	}
 	// Checking which names may be shown reads all private values of a podcast,
 	// so only the podcasts on this page are read with their names.
-	for _, rows := range [][]problemArchive{v.Owner, v.Waiting} {
-		for i := range rows {
-			p, e := readProblemArchive(ctx, app, &s, rows[i].id, v.Observed, true)
+	for _, rows := range []*[]problemArchive{&v.Owner, &v.Waiting} {
+		named := (*rows)[:0]
+		for _, row := range *rows {
+			p, e := readStableProblemArchive(ctx, app, row.id, v.Observed, true)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && len(p.Issues) == 0 {
+				continue // deleted or settled meanwhile
+			}
 			if e != nil {
 				return problemOverview{}, e
 			}
 			p.describe()
-			rows[i] = p
+			named = append(named, p)
+		}
+		*rows = named
+	}
+	return v, ctx.Err()
+}
+
+// readStableProblemArchive reads one podcast again when the catalogue changed
+// between its parts. If it keeps changing, the podcast is read in one piece,
+// with general names. sql.ErrNoRows means that the podcast is gone.
+func readStableProblemArchive(ctx context.Context, app *App, id string, now time.Time, names bool) (p problemArchive, e error) {
+	c := app.Roots.catalogue
+	for attempt := range managementCaptureAttempts + 1 {
+		s, release := beginManagementCapture(c)
+		p, e = readProblemArchive(ctx, app, &s, id, now, names && attempt < managementCaptureAttempts)
+		release()
+		if !errors.Is(e, errManagementChanged) {
+			break
 		}
 	}
-	if e := s.check(ctx); e != nil {
-		return problemOverview{}, e
+	if errors.Is(e, sql.ErrNoRows) {
+		exists := true
+		if e := c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, id).Scan(&exists)
+		}); e != nil {
+			return p, e
+		}
+		if exists {
+			return p, errCatalogue
+		}
 	}
-	return v, nil
+	return p, e
 }
 
 // readProblemArchive reads the recorded state of one podcast. Without names,
@@ -255,22 +290,20 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 	var m PodcastMeta
 	var e error
 	if names {
-		m, e = s.metadata(ctx, id)
-	} else {
-		e = s.read(ctx, func(q *sql.Conn) (e error) {
+		if m, e = s.metadata(ctx, id); e != nil {
+			return p, e
+		}
+	}
+	e = s.read(ctx, func(q *sql.Conn) error {
+		var e error
+		if !names {
 			if m, e = managementMeta(ctx, q, id); e == nil {
 				_, e = catalogueMetadataPolicy(ctx, q, id, &m)
 			}
-			return e
-		})
-	}
-	if e != nil {
-		return p, e
-	}
-	p.Meta, p.id = publicMeta(m), id
-	p.State = subscriptionState(m)
-	e = s.read(ctx, func(q *sql.Conn) error {
-		var e error
+			if e != nil {
+				return e
+			}
+		}
 		p.Integrity, e = readArchiveStatus(ctx, q, id, now, m.Invalid || (m.MetadataHistoryUnknown && !m.MetadataContextRestricted))
 		if e != nil {
 			return e
@@ -293,6 +326,8 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 	if e != nil {
 		return p, e
 	}
+	p.Meta, p.id = publicMeta(m), id
+	p.State = subscriptionState(m)
 	p.LastPoll, p.Polled, p.Failed = app.Heartbeat.observation(id)
 	p.NextActionKind, p.NextAction = problemActionProjection(p.Integrity, m.Deleting, m.Paused, m.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
 	for _, k := range problemCategories {
@@ -364,17 +399,9 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var v problemOverview
-	for attempt := 0; attempt < managementCaptureAttempts; attempt++ {
-		v, e = readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
-		if !errors.Is(e, errManagementChanged) {
-			break
-		}
-	}
+	v, e := readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
 	if e != nil {
 		switch {
-		case errors.Is(e, errManagementChanged):
-			app.changedPage(w, r, "The catalogue changed while problems were read; retry")
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid problem filter", 400)
 		default:

@@ -1,17 +1,20 @@
 package podcairn
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +33,7 @@ type tracedQuery struct {
 	args []driver.NamedValue
 	runs int
 	max  time.Duration
+	sum  time.Duration
 }
 
 func (q *queryTrace) note(text string, args []driver.NamedValue, took time.Duration) {
@@ -42,6 +46,20 @@ func (q *queryTrace) note(text string, args []driver.NamedValue, took time.Durat
 	}
 	v.runs++
 	v.max = max(v.max, took)
+	v.sum += took
+}
+
+// longest names the statements that took most of the time so far.
+func (q *queryTrace) longest() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	texts := slices.SortedFunc(maps.Keys(q.seen), func(a, b string) int { return cmp.Compare(q.seen[b].sum, q.seen[a].sum) })
+	var out strings.Builder
+	for _, text := range texts[:min(4, len(texts))] {
+		v := q.seen[text]
+		fmt.Fprintf(&out, "\n%s in %d runs, at most %s: %.120q", v.sum, v.runs, v.max, text)
+	}
+	return out.String()
 }
 
 type sqliteConn interface {
@@ -190,13 +208,13 @@ func TestCatalogueQueryPlansAtScale(t *testing.T) {
 			start := time.Now()
 			code, _, b := g.exchangeWithin(t, "GET", path, admin, nil, nil, time.Minute)
 			if spent := time.Since(start); code == http.StatusServiceUnavailable && spent >= expensivePageTime {
-				// A cold disk cache can use up the page's time limit. The page
+				// A slow machine can use up the page's time limit. The page
 				// asks for one more try, which must then succeed.
-				t.Logf("%s ran out of time after %s; trying once more", path, spent)
+				t.Logf("%s ran out of time after %s; trying once more; statements of all pages so far:%s", path, spent, trace.longest())
 				code, _, b = g.exchangeWithin(t, "GET", path, admin, nil, nil, time.Minute)
 			}
 			if code != 200 {
-				t.Errorf("%s: %d %.200s", path, code, b)
+				t.Errorf("%s: %d %.200s%s", path, code, b, trace.longest())
 			}
 		})
 	}
