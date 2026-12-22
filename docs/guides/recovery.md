@@ -102,7 +102,8 @@ cursor is retained for a later pass.
 
 **Verify podcast** works through the whole podcast, oldest observations first,
 in bounded steps. The job page shows how far it is and can cancel it; finished
-checks are kept. Downloads continue between the steps.
+checks are kept. The result covers every file observed since the job started,
+including files that an automatic check reached first. Downloads continue between the steps.
 A manual single episode check can read up to 4 GiB in 10 minutes. Cancelled or incomplete reads
 never create a verified observation. The offline `verify` management action takes an
 opaque archive ID and optional episode ID from `show`. A

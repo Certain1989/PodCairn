@@ -858,14 +858,15 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 }
 
 // How long a feed request waits for another holder of the podcast or of the
-// long assembly slot. Time spent assembling is not limited by it.
+// long assembly slot, including the attempts themselves. Time spent assembling
+// in that slot is not limited by it.
 const rssFeedPatience = 2 * time.Minute
 
 // feed answers with the complete feed. Podcast clients do not retry a failed
 // subscription, so an assembly that exceeds the short ordinary budget goes on
 // in the cancellable long slot within the same request.
 func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential) {
-	reason := d.assembleFeed(w, r, podcast, cred, false)
+	reason := d.assembleFeed(w, r, podcast, cred, nil)
 	if reason == "" {
 		return
 	}
@@ -873,9 +874,15 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		return
 	}
 	const pause = 250 * time.Millisecond
-	for waited := time.Duration(0); waited < d.feedPatience && rssPause(r.Context(), pause); waited += pause {
-		if reason = d.assembleFeed(w, r, podcast, cred, true); reason == "" {
+	for waited := time.Duration(0); waited < d.feedPatience && rssPause(r.Context(), pause); {
+		start := time.Now()
+		admitted := false
+		if reason = d.assembleFeed(w, r, podcast, cred, &admitted); reason == "" {
 			return
+		}
+		waited += pause
+		if !admitted {
+			waited += time.Since(start)
 		}
 	}
 	if r.Context().Err() != nil {
@@ -887,8 +894,10 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 }
 
 // assembleFeed makes one attempt. It returns "" once a response was written,
-// or why the feed is not complete yet, having written nothing.
-func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential, wait bool) (reason string) {
+// or why the feed is not complete yet, having written nothing. An attempt with
+// admitted waits for the long assembly slot and tells whether it got it.
+func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential, admitted *bool) string {
+	wait := admitted != nil
 	ordinary, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	ctx := ordinary
@@ -920,6 +929,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 		}
 		// The slot owns cleanup from here; the deferred finish releases it.
 		ctx, finishAssembly, long = next, finish, true
+		if wait {
+			*admitted = true
+		}
 		return true
 	}
 	defer func() {

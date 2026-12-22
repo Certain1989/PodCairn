@@ -334,21 +334,25 @@ type verificationReport struct {
 }
 
 // Observed outcomes and completeness are independent: a complete pass can find damage.
-func (r *verificationReport) recordAudio(status string) {
-	if r.AudioOutcomes == nil {
-		r.AudioOutcomes = make(map[string]int)
+func (r *verificationReport) record(kind, status string, n int) {
+	count := func(outcomes *map[string]int) {
+		if *outcomes == nil {
+			*outcomes = make(map[string]int)
+		}
+		(*outcomes)[status] += n
 	}
-	r.AudioOutcomes[status]++
-	r.Observed++
-}
-func (r *verificationReport) recordCompanion(status string) {
-	if r.CompanionOutcomes == nil {
-		r.CompanionOutcomes = make(map[string]int)
-	}
-	r.CompanionOutcomes[status]++
-	r.CompanionsObserved++
-	if status != "verified" {
-		r.CompanionsDamaged++
+	switch kind {
+	case "audio":
+		count(&r.AudioOutcomes)
+		r.Observed += n
+	case "cover":
+		r.CoverStatus = status
+	default:
+		count(&r.CompanionOutcomes)
+		r.CompanionsObserved += n
+		if status != "verified" {
+			r.CompanionsDamaged += n
+		}
 	}
 }
 func (r verificationReport) summary() string {
@@ -388,30 +392,6 @@ func (r *verificationReport) settle(episode string) {
 			r.Status = status
 		}
 	}
-}
-
-// add merges the next step of the same verification.
-func (r *verificationReport) add(step verificationReport) {
-	for status, n := range step.AudioOutcomes {
-		if r.AudioOutcomes == nil {
-			r.AudioOutcomes = make(map[string]int)
-		}
-		r.AudioOutcomes[status] += n
-	}
-	for status, n := range step.CompanionOutcomes {
-		if r.CompanionOutcomes == nil {
-			r.CompanionOutcomes = make(map[string]int)
-		}
-		r.CompanionOutcomes[status] += n
-	}
-	r.Observed += step.Observed
-	r.CompanionsObserved += step.CompanionsObserved
-	r.CompanionsDamaged += step.CompanionsDamaged
-	r.Bytes += step.Bytes
-	if step.CoverStatus != "" {
-		r.CoverStatus = step.CoverStatus
-	}
-	r.Status, r.Coverage = step.Status, step.Coverage
 }
 
 func (r verificationReport) checked() int {

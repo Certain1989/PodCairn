@@ -140,16 +140,36 @@ func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionV
 
 type mixedVerificationRow struct{ kind, id string }
 
-const mixedVerificationSQL = `SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=?1 AND phase='archived' AND (?2='' OR episode_id=?2)
-UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?1 AND a.state='retained' AND (?2='' OR a.episode_id=?2)
-UNION ALL SELECT 'cover',podcast_id,checked_at FROM artwork_evidence WHERE podcast_id=?1 AND ?2=''`
+const mixedVerificationSQL = `SELECT 'audio' AS kind,episode_id AS id,checked_at,verification_status AS status FROM episodes WHERE podcast_id=?1 AND phase='archived' AND (?2='' OR episode_id=?2)
+UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at),coalesce(v.status,f.status,'') FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?1 AND a.state='retained' AND (?2='' OR a.episode_id=?2)
+UNION ALL SELECT 'cover',podcast_id,checked_at,verification_status FROM artwork_evidence WHERE podcast_id=?1 AND ?2=''`
 
-// countVerification tells how much a manual verification will look at.
-func countVerification(ctx context.Context, c *catalogue, podcast, episode string) (n int, e error) {
+// observedSince reports what is recorded for all material of a manual
+// verification observed since it started, and how much there is in total. The
+// automatic checks go on between its steps and may observe some of it first, so
+// the records count, not who made them.
+func observedSince(ctx context.Context, c *catalogue, podcast, episode string, since time.Time) (report verificationReport, total int, e error) {
 	e = c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT count(*) FROM (`+mixedVerificationSQL+`)`, podcast, episode).Scan(&n)
+		rows, e := q.QueryContext(ctx, `SELECT kind,status,coalesce(checked_at>=?3,0),count(*) FROM (`+mixedVerificationSQL+`) GROUP BY 1,2,3`, podcast, episode, verificationCutoff(since))
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, status string
+			var observed bool
+			var n int
+			if e = rows.Scan(&kind, &status, &observed, &n); e != nil {
+				return e
+			}
+			total += n
+			if observed {
+				report.record(kind, status, n)
+			}
+		}
+		return rows.Err()
 	})
-	return n, e
+	return report, total, e
 }
 
 // before limits the selection to material not observed since then; the zero
@@ -203,17 +223,17 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 				status, n, e = verifyCatalogueEpisode(ctx, r, podcast, v.id, maxEpisodeBytes)
 			}
 			if e == nil {
-				report.recordAudio(status)
+				report.record("audio", status, 1)
 			}
 		} else if v.kind == "cover" {
 			status, n, e = verifyOwnedCover(ctx, r, podcast, remaining)
 			if e == nil {
-				report.CoverStatus = status
+				report.record("cover", status, 1)
 			}
 		} else {
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
 			if e == nil {
-				report.recordCompanion(status)
+				report.record("companion", status, 1)
 			}
 		}
 		report.Bytes += n

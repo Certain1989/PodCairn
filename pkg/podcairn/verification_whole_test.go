@@ -3,6 +3,8 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +14,7 @@ import (
 // and other jobs run in between.
 func TestVerifyWholePodcastInSteps(t *testing.T) {
 	ctx := t.Context()
-	r, _, _, id, _ := deletionFixture(t)
+	r, _, media, id, _ := deletionFixture(t)
 	// More small companions than one step may look at.
 	const companions = 2*maxVerificationRows + 5
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -44,6 +46,19 @@ func TestVerifyWholePodcastInSteps(t *testing.T) {
 	if state := s.jobStatus(job); state != "running" || !strings.HasPrefix(s.jobInfo(job).verificationSummary, "64 of ") {
 		t.Fatal("first step:", state, s.jobInfo(job).verificationSummary)
 	}
+	// Automatic checks between two steps observe some of the files first, one
+	// of them damaged. The job still accounts for everything.
+	var recording, folder, name, note string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,(SELECT a.asset_id FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.locator LIKE '%synthetic-%' AND v.checked_at IS NULL LIMIT 1) FROM episodes e JOIN podcasts p USING(podcast_id) JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.phase='archived' ORDER BY e.ordinal LIMIT 1`).Scan(&recording, &folder, &name, &note)
+	}))
+	catMust(t, os.Truncate(filepath.Join(media, folder, name), 100))
+	if status, _, e := verifyCatalogueEpisode(ctx, r, id, recording, 1<<30); e != nil || status == "verified" {
+		t.Fatal("damage not observed", status, e)
+	}
+	if status, _, e := verifyCompanion(ctx, r, id, note, 1<<20); e != nil || status != "verified" {
+		t.Fatal(status, e)
+	}
 	step()
 	if s.jobStatus(other[0]) == "queued" {
 		t.Fatal("verification kept another job waiting")
@@ -52,7 +67,7 @@ func TestVerifyWholePodcastInSteps(t *testing.T) {
 		step()
 	}
 	summary := s.jobInfo(job).verificationSummary
-	if s.jobStatus(job) != "complete" || !strings.Contains(summary, "coverage: complete; audio checked: 2; companions checked: 134") {
+	if s.jobStatus(job) != "degraded" || !strings.Contains(summary, "coverage: complete; audio checked: 2; companions checked: 134") || !strings.Contains(summary, "audio mismatch: 1") || strings.Split(summary, " ")[0] != strings.Split(summary, " ")[2] {
 		t.Fatal(s.jobStatus(job), summary)
 	}
 

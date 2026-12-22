@@ -38,7 +38,7 @@ type verificationRun struct {
 }
 
 func (p *verificationRun) summary() string {
-	return fmt.Sprintf("%d of %d files checked; %s", min(p.report.checked(), p.total), p.total, p.report.summary())
+	return fmt.Sprintf("%d of %d files checked; %s", p.report.checked(), p.total, p.report.summary())
 }
 
 func (j schedulerJob) key() string {
@@ -409,16 +409,23 @@ func (s *archiveScheduler) runVerify(ctx context.Context, job schedulerJob) {
 	var e error
 	if job.verify == nil {
 		job.verify = &verificationRun{started: time.Now()}
-		job.verify.total, e = countVerification(ctx, s.app.Roots.catalogue, job.podcastID, job.episode)
 	}
 	p := job.verify
 	if e == nil {
 		var step verificationReport
 		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started)
-		p.report.add(step)
+		bytes := p.report.Bytes + step.Bytes
 		if e == nil && step.Status == "partial" && step.checked() == 0 {
 			e = errVerificationDeferred // nothing left that fits a step
 		}
+		// A cancelled step still tells what was observed until then.
+		report, total, re := observedSince(context.WithoutCancel(ctx), s.app.Roots.catalogue, job.podcastID, job.episode, p.started)
+		if re == nil {
+			p.report, p.total = report, total
+		} else if e == nil {
+			e = re
+		}
+		p.report.Bytes, p.report.Status, p.report.Coverage = bytes, step.Status, step.Coverage
 	}
 	busy := errors.Is(e, errWriterBusy) && ctx.Err() == nil
 	more := e == nil && p.report.Status == "partial"

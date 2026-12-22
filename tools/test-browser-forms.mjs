@@ -557,6 +557,14 @@ try {
     await waitFor(`document.querySelector('[data-view-region=backup-status] [data-observed]').textContent!==${JSON.stringify(observed)}`, 'status refreshed in place');
     await waitFor(written, 'second backup observed without a reload');
     assert(await evaluate(`window.sameDocument===true && document.activeElement===document.querySelector('#backup-zone') && document.activeElement.value==='Europe/Unfinis' && document.querySelector('#move-archive').open`), 'live refresh disturbed the form');
+    // A focused link holds its section too; leaving it lets the section follow.
+    await evaluate(`(() => {const region=document.querySelector('[data-view-region=backup-status]'); region.append('synthetic outdated status'); region.querySelector('[data-observed]+a').focus(); return true;})()`);
+    await delay(1100);
+    await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
+    await delay(1500);
+    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] [data-observed]+a') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
+    await evaluate(`document.activeElement.blur(); true`);
+    await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section follows after the link is left');
     console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
   } else if (mode === 'directory') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});

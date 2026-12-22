@@ -67,6 +67,13 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid action", 400)
 			return
 		}
+		// From here on the action is one of a fixed list and may be logged.
+		switch strings.TrimPrefix(action, "prepare-") {
+		case "enable", "disable", "create", "rotate", "revoke", "reactivate":
+		default:
+			http.Error(w, "invalid action", 400)
+			return
+		}
 		grant := r.PostForm.Get("grant")
 		epoch := r.PostForm.Get("activation")
 		kind := r.PostForm.Get("credential_type")

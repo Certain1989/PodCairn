@@ -310,7 +310,7 @@
 
   // Status sections marked by the server follow running work on their own.
   // They hold no fields to fill in; a section is left alone while anyone
-  // types, selects text or presses a button in it. Without this script the
+  // types, selects text or has a button or link focused in it. Without this script the
   // same sections show their time and a refresh link.
   const live = () => [...document.querySelectorAll('[data-view-region][data-live]')];
   const pace = () => Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
@@ -324,7 +324,7 @@
   const inUse = region => {
     const focus = document.activeElement, selection = getSelection();
     return hasDraft(region) || region.matches(':active') ||
-      region.contains(focus) && focus.matches('input, select, textarea') ||
+      focus !== region && region.contains(focus) ||
       selection && !selection.isCollapsed && region.contains(selection.anchorNode);
   };
   function liveStatus(text) {

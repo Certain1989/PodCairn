@@ -64,8 +64,8 @@ JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results keep themselves
 current while the page is visible: every five seconds while work is running,
 otherwise every minute, for up to 30 minutes after you last used the page. A
-section is never replaced while you are typing, selecting text or using a
-control in it. Each section shows the time it describes and a **Refresh** link,
+section is never replaced while you are typing or selecting text in it, or
+while a button or link in it has the focus. Each section shows the time it describes and a **Refresh** link,
 which is also how it works without JavaScript.
 Recorded problem counts are not a live filesystem scan or a certificate of
 unobserved files. The Archive page links to authenticated operational status, storage reserve
