@@ -44,6 +44,16 @@ when the name or stem is already occupied, including by an unrelated file.
 The full episode ID and exact assigned filename remain in the private
 catalogue; a reserved or archived filename never changes automatically.
 
+Podcast folders and episode files keep the letters, combining marks and digits
+of every script in lower case and composed Unicode form (NFC): *Große Straße*
+becomes `große-straße`. Apostrophes are dropped and all other characters become a
+single hyphen, so *AC/DC* becomes `ac-dc`. Control, invisible and
+bidirectional characters, path separators and dots are never part of the title
+in a name. The title part is limited to 80 bytes for folders and 100 bytes for
+episodes and is never cut inside a character; letters outside ASCII take two to four
+bytes each. Names that differ only in letter case, or only as `ß` and `ss`, count as
+the same name, and names Windows reserves for devices are not used as folders.
+
 Public and premium subscriptions use descriptive podcast and episode titles by
 default, even when ordinary title slugs or episode numbers also appear in RSS
 or signed media URLs. URLs themselves stay private. Metadata redaction checks

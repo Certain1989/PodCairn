@@ -4,24 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"golang.org/x/text/unicode/norm"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 const (
-	maxSlugLen               = 80
 	maxMetaJSON              = 128 << 10
 	maxJSONCollectionEntries = 100000
 	maxFilterCount           = 32
 	maxFilterBytes           = 1024
 )
-
-var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata and request-scoped privacy evidence.
 type PodcastMeta struct {
@@ -292,36 +287,6 @@ func excludedByAcquisitionFilters(patterns []*regexp.Regexp, cutoff *time.Time, 
 
 func beforeAcquisitionCutoff(cutoff *time.Time, published time.Time) bool {
 	return cutoff != nil && !published.IsZero() && published.Before(*cutoff)
-}
-
-// sanitizeName normalizes a string into a filesystem-safe kebab-case form.
-// Used by both Slugify (for directory names) and SanitizeFilename (for episode files).
-func sanitizeName(s string, fallback string, maxLen int) string {
-	s = norm.NFD.String(s)
-	var b strings.Builder
-	for _, r := range s {
-		if r <= unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '-' || r == '_') {
-			b.WriteRune(unicode.ToLower(r))
-		}
-	}
-	s = strings.TrimSpace(b.String())
-	s = strings.ReplaceAll(s, " ", "-")
-	s = multiHyphenRe.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-
-	if s == "" {
-		s = fallback
-	}
-	if len(s) > maxLen {
-		s = s[:maxLen]
-		s = strings.TrimRight(s, "-")
-	}
-	return s
-}
-
-// Slugify converts a title into a filesystem-safe kebab-case directory name.
-func Slugify(title string) string {
-	return sanitizeName(title, "podcast", maxSlugLen)
 }
 
 // IDs are independent of private expressions and are preserved across removals

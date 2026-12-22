@@ -26,7 +26,7 @@ func TestPublicPathNames(t *testing.T) {
 	}
 	m.descriptiveMetadata = true
 	classifyMetadata(m, idx)
-	if podcastLabel(m) != m.Title || publicFolderName(m) != "the-podcast-workshop" || episodeLabel(m, &ep) != ep.Title || publicFilenameTitle(m, &ep) != ep.Title {
+	if podcastLabel(m) != m.Title || publicFolderName(m) != "the-podcast-workshop" || episodeLabel(m, &ep) != ep.Title || publicFileName(m, &ep) != "episode-1" {
 		t.Fatal("public descriptive path overlap suppressed names")
 	}
 	idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: "synthetic-private-guid", EnclosureURL: "https://synthetic-user:synthetic-password@example.invalid/auth/synthetic%2Dpath?key=synthetic%2Dquery"})

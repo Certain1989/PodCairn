@@ -6,35 +6,6 @@ import (
 	"time"
 )
 
-func TestSlugify(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"The Daily", "the-daily"},
-		{"Dan Carlin's Hardcore History", "dan-carlins-hardcore-history"},
-		{"WTF with Marc Maron!", "wtf-with-marc-maron"},
-		{"  Spaces Everywhere  ", "spaces-everywhere"},
-		{"UPPER CASE", "upper-case"},
-		{"already-kebab", "already-kebab"},
-		{"Episode #42: Special!", "episode-42-special"},
-		{"Über Podcast — Great Stuff", "uber-podcast-great-stuff"},
-		{"tagesschau in Einfacher Sprache", "tagesschau-in-einfacher-sprache"},
-		{"", "podcast"},
-		{"---", "podcast"},
-		{"A Really Long Title That Exceeds The Maximum Length Allowed For A Slug Because It Just Goes On And On Forever", "a-really-long-title-that-exceeds-the-maximum-length-allowed-for-a-slug-because-i"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := Slugify(tt.input)
-			if got != tt.want {
-				t.Errorf("Slugify(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestCompileSkipPatterns(t *testing.T) {
 	patterns := []string{`(?i)best\s+of`, `rebroadcast`, `[invalid`}
 	compiled := CompileSkipPatterns(patterns)
