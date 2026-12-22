@@ -36,6 +36,7 @@ type PodcastMeta struct {
 	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
 	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	OfferedAudioFormats       string `json:"-"` // formats the accepted feed offers a choice of
+	PollMinutes               int    `json:"-"` // own check interval; 0 follows the general setting
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`
 	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`

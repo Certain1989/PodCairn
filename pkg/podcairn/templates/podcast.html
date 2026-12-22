@@ -97,6 +97,15 @@
     {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted HTTP fallback</button>{{end}}
   </form>
 </details>
+<details class="settings-disclosure" id="poll-interval"{{if .Meta.PollMinutes}} open{{end}}>
+  <summary>Feed check interval ({{.Meta.PollLabel}})</summary>
+  <p>How often PodCairn looks for new episodes in this feed. Very frequent checks can make a publisher's server slow down or refuse requests. After a restart, every feed is checked once.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/poll-interval"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+    <label for="poll-interval-choice">Check this feed</label>
+    <select id="poll-interval-choice" name="poll_minutes">{{range .Meta.PollOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <button type="submit" data-variant="secondary">Save check interval</button>
+  </form>
+</details>
 <details class="settings-disclosure" id="audio-format"{{if .Meta.AudioFormat}} open{{end}}>
   <summary>Audio format ({{.Meta.AudioFormatLabel}})</summary>
   {{with .Meta.AudioFormatChoices}}<p>This feed declares the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The feed's file names and declared types tell the formats apart before a download; the downloaded file itself is always checked and shown with its real format. The choice applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>

@@ -61,6 +61,8 @@ CREATE TABLE podcasts (
     -- Formats that items with several enclosures declared in the accepted
     -- feed, comma-separated; empty when there is nothing to choose.
     audio_formats_offered TEXT CHECK(length(audio_formats_offered)<=64 AND audio_formats_offered NOT GLOB '*[^a-z0-9,]*'),
+    -- Operator choice; NULL follows the general polling interval.
+    poll_minutes INTEGER CHECK(poll_minutes BETWEEN 1 AND 525600),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
