@@ -249,6 +249,9 @@ CREATE TABLE episodes (
     -- File state observed when the bytes last matched final_sha256. It lets a
     -- feed list an unchanged file without reading it; it never admits media.
     final_stamp TEXT CHECK(final_stamp IS NULL OR (phase='archived' AND length(final_stamp) BETWEEN 1 AND 128 AND final_stamp NOT GLOB '*[^0-9.:]*')),
+    -- Extent and length of the audio frames in the bytes named by final_sha256,
+    -- from their complete inspection. It never replaces a tag or picture check.
+    final_scan TEXT CHECK(final_scan IS NULL OR (phase='archived' AND length(final_scan) BETWEEN 1 AND 128 AND final_scan NOT GLOB '*[^0-9:]*')),
     CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),

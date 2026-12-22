@@ -158,62 +158,73 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 	if size <= metadataEnd {
 		return errMediaHeld
 	}
-	q := flacBits{ctx: ctx, r: r, left: size - metadataEnd}
+	total, e := scanAudioOnce(ctx, metadataEnd, size, nil, func() (uint64, error) {
+		return scanFLACFrames(ctx, r, size-metadataEnd, stream, seeks, cueEnd)
+	})
+	if e != nil {
+		return e
+	}
+	return p.validateChapters(total, uint64(stream.rate))
+}
+
+// scanFLACFrames checks every audio frame and returns the number of samples.
+func scanFLACFrames(ctx context.Context, r *bufio.Reader, length int64, stream flacStreamInfo, seeks []flacSeek, cueEnd uint64) (uint64, error) {
+	q := flacBits{ctx: ctx, r: r, left: length}
 	var frames, total uint64
 	seekIndex := 0
 	priorBlock := 0
 	var variable bool
 	for q.left > 0 {
 		if q.ctx.Err() != nil {
-			return q.ctx.Err()
+			return 0, q.ctx.Err()
 		}
 		if frames >= 16_000_000 {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
-		start := uint64(size - metadataEnd - q.left)
+		start := uint64(length - q.left)
 		q.crc16, q.crc8, q.frameBytes = 0, 0, 0
 		q.header = true
 		h, e := q.frameHeader(stream)
 		if e != nil {
-			return e
+			return 0, e
 		}
 		if frames == 0 {
 			variable = h.variable
 		} else if variable != h.variable || priorBlock < stream.minBlock || !variable && priorBlock != stream.maxBlock {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		if variable && h.number != total || !variable && h.number != frames {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		if h.block > stream.maxBlock || h.block < 1 {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		priorBlock = h.block
 		if seekIndex < len(seeks) {
 			s := seeks[seekIndex]
 			if s.sample < total || s.offset < start {
-				return errMediaHeld
+				return 0, errMediaHeld
 			}
 			if s.sample == total || s.offset == start {
 				if s.sample != total || s.offset != start || int(s.block) != h.block {
-					return errMediaHeld
+					return 0, errMediaHeld
 				}
 				seekIndex++
 			}
 		}
 		if e = q.frameBody(stream, h); e != nil {
-			return e
+			return 0, e
 		}
 		total += uint64(h.block)
 		if stream.total != 0 && total > stream.total {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		frames++
 	}
 	if frames == 0 || stream.total != 0 && total != stream.total || seekIndex != len(seeks) || cueEnd != 0 && cueEnd != total {
-		return errMediaHeld
+		return 0, errMediaHeld
 	}
-	return p.validateChapters(total, uint64(stream.rate))
+	return total, nil
 }
 
 // Shared by the native and Ogg FLAC frame envelope inspectors.

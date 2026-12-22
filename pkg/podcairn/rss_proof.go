@@ -101,7 +101,8 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		allowed, e := currentArchiveProof(work, f, item)
 		return finish(f, allowed, e)
 	}
-	if f.size <= rssInlineProofBytes {
+	_, _, _, scanned := parseAudioScan(item.scan)
+	if scanned || f.size <= rssInlineProofBytes {
 		allowed, e := currentArchiveProof(ctx, f, item)
 		if !errors.Is(e, context.DeadlineExceeded) {
 			return finish(f, allowed, e)
@@ -206,6 +207,7 @@ func archiveProofContext(meta *PodcastMeta) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+	ctx, _ = withAudioScan(ctx, item.scan)
 	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}

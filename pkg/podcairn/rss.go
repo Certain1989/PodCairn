@@ -41,9 +41,6 @@ const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.
 // Different files with identical bytes require independent evidence.
 const rssFileLimit = 131584
 
-// Time a feed assembly spends on proofs that may also finish afterwards.
-const rssFeedProofTime = 3 * time.Second
-
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
 var errRSSSizeMismatch = fmt.Errorf("archive size mismatch: %w", errAcquisitionHeld)
 var errRSSVerificationIncomplete = errors.New("archive digest verification incomplete")
@@ -493,6 +490,7 @@ type rssFile struct {
 	proofMeta                           *PodcastMeta
 	proofContext                        string
 	stamp                               string // file state when the bytes last matched hash
+	scan                                string // audio frame result for the bytes named by hash
 }
 
 func rssMIME(format string) string {
@@ -562,7 +560,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		f.restricted = meta.MetadataContextRestricted
 		f.proofMeta = &meta
 		f.proofContext = archiveProofContext(&meta)
-		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid, &f.stamp)
+		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,''),coalesce(e.final_scan,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid, &f.stamp, &f.scan)
 	})
 	if e != nil {
 		return f, e
@@ -826,7 +824,7 @@ type rssDocument struct {
 
 func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, meta *PodcastMeta, proofContext string, after uint32) (files []rssFile, result error) {
 	result = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,'') FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,''),coalesce(e.final_scan,'') FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
 		if e != nil {
 			return e
 		}
@@ -838,7 +836,7 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 			f.restricted = meta.MetadataContextRestricted
 			f.proofMeta = meta
 			f.proofContext = proofContext
-			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &f.title, &f.published.ms, &f.published.subms, &f.ordinal, &f.guid, &f.stamp); e != nil {
+			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &f.title, &f.published.ms, &f.published.subms, &f.ordinal, &f.guid, &f.stamp, &f.scan); e != nil {
 				return e
 			}
 			if !validQualifiedMedia(format, f.name) {
@@ -937,10 +935,6 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 			return "archive feed waiting for another large feed"
 		}
 	}
-	// Proofs that take longer than this continue in the background.
-	proofCtx, stopProofs := context.WithTimeout(context.WithValue(ctx, rssLongContextKey{}, nil), rssFeedProofTime)
-	defer stopProofs()
-
 	var meta PodcastMeta
 	var folder string
 	var large bool
@@ -1114,22 +1108,13 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 				}
 				continue
 			}
-			stamped := d.trustStamp(f, item)
+			d.trustStamp(f, item)
 			e = d.verify(ctx, f, item.hash)
 			if errors.Is(e, errRSSDigestMismatch) {
 				d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
 			}
 			if e == nil {
-				var allowed bool
-				var proofErr error
-				if !stamped {
-					allowed, proofErr = d.archiveProof(ctx, f, item)
-				} else if allowed, proofErr = d.archiveProof(proofCtx, f, item); proofErr != nil && ctx.Err() == nil && (errors.Is(proofErr, errRSSProofIncomplete) || errors.Is(proofErr, context.DeadlineExceeded)) {
-					// The file is unchanged since it was qualified for the
-					// public folder. List it now; its bytes are served only
-					// after the proof for the current context.
-					allowed, proofErr = true, nil
-				}
+				allowed, proofErr := d.archiveProof(ctx, f, item)
 				if proofErr != nil {
 					if errors.Is(proofErr, errRSSProofIncomplete) {
 						d.noteLongFeed(podcast)

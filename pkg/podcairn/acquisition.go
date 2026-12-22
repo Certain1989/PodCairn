@@ -665,9 +665,13 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	}
 	var done unix.Stat_t
 	stamped := unix.Fstat(int(final.file.Fd()), &done) == nil && done.Nlink == 1
+	scan := ""
+	if s, ok := ctx.Value(audioScanKey{}).(*audioScan); ok {
+		scan = s.recorded // of exactly these bytes, inspected in this acquisition
+	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if stamped {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=? WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), v.episode, v.hash)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,'') WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, v.episode, v.hash)); e != nil {
 				return e
 			}
 		}

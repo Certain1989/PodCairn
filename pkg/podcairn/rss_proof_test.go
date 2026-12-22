@@ -25,11 +25,14 @@ func TestRSSLargeAggregateProofProgress(t *testing.T) {
 	runRSSLongProof(t, 1200, 24, 5*time.Minute)
 }
 
-// clearFileStamps removes the durable digest evidence, as for a file that
+// clearFileStamps removes the durable file evidence, as for an expensive file that
 // changed state since it was archived.
 func clearFileStamps(t *testing.T, r *archiveRoots) {
 	t.Helper()
-	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE episodes SET final_stamp=NULL`); return e }))
+	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET final_stamp=NULL,final_scan=NULL`)
+		return e
+	}))
 }
 
 func longProofFixture(t *testing.T, duration int) []byte {

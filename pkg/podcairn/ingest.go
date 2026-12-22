@@ -405,6 +405,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
+	ctx, _ = withAudioScan(ctx, "")
 	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	// Inspection and decoding also work only on the staged copy.

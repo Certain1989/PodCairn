@@ -133,13 +133,19 @@ A completed check is stamped in the catalogue, so later feeds, also after a
 restart, do not read an unchanged file again. Newly archived files are
 stamped when they are published. The first feed after files were restored or
 touched reads them once: allow roughly the time of copying them.
+The stamp shows only that the bytes are unchanged. Tags, pictures and chapters
+are qualified against the current private values before a feed lists the file,
+and an episode that no longer qualifies is left out. For MP3 and
+FLAC the result of reading through the audio frames is kept with the digest, so
+that this comparison reads little more than the tags. Other formats are read
+again when the private values of a podcast have changed.
 
 Podcast clients do not retry a failed subscription, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary
 assembly has eight seconds. A longer one continues in the same request, in one
 of two separate large-assembly slots by default. That slot uses client/service
 cancellation rather than a fixed whole-feed deadline; per-object limits
-remain. A request waits at most two minutes for a slot or for another holder of
+remain. A request waits about two minutes for a slot or for another holder of
 the podcast. Downloads and verification lend the podcast to feed requests and
 continue afterwards. A client may give up earlier than PodCairn does; finished
 checks are kept, so its next attempt is faster. If the feed still cannot be
