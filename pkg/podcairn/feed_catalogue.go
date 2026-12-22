@@ -388,6 +388,35 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 	}
 	return independent
 }
+
+// sameDeclaredEpisode accepts ordinary publisher corrections. Within one
+// source an episode's own GUID still names that episode when its title, its
+// date or the file its address points to is unchanged; signatures, advisory
+// lengths and the other details may all have changed. The first observed
+// values stay recorded. When all three differ, the publisher may have reused
+// the GUID for another recording, so the episode is held instead. Without a
+// GUID the address is the identity, and an unchanged date confirms it. Repair and
+// requalification keep the stricter corroborateCatalogue.
+func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
+	if m.confirmed || !m.source.Valid || m.source.Int64 != source || ep.EnclosureURL == "" {
+		return false
+	}
+	date := m.firstPublished.Time()
+	sameDate := !date.IsZero() && date.Equal(ep.PubDate)
+	if m.kind == "guidless" {
+		return sameDate && m.firstLocator == ep.EnclosureURL
+	}
+	if m.kind != "guid" || ep.IdentityKind != "guid" {
+		return false
+	}
+	if sameDate || m.firstTitle != "" && m.firstTitle == ep.Title || m.currentLocator == ep.EnclosureURL {
+		return true
+	}
+	host, path := audioAddress(ep.EnclosureURL)
+	oldHost, oldPath := audioAddress(m.currentLocator)
+	return path != "" && host == oldHost && path == oldPath
+}
+
 func stableAdvisoryIdentity(m matchedEpisode, ep EpisodeEntry, source int64) bool {
 	date := m.firstPublished.Time()
 	return !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && ep.EnclosureURL != "" && m.source.Valid && m.source.Int64 == source
@@ -672,7 +701,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				if e != nil {
 					return e
 				}
-				if ep.EnclosureURL == "" || !replaced && !corroborateCatalogue(m, ep, p.source) {
+				if ep.EnclosureURL == "" || !replaced && !sameDeclaredEpisode(m, ep, p.source) && !corroborateCatalogue(m, ep, p.source) {
 					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain", budget); e != nil {
 						return e
 					}
