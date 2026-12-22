@@ -74,7 +74,7 @@ func TestProblemsRendersRestoredReviewChecklistWithoutChangingSeal(t *testing.T)
 	request := httptest.NewRequest(http.MethodGet, "/problems", nil)
 	app.render(recorder, request, "problems.html", v)
 	body := recorder.Body.String()
-	if recorder.Code != http.StatusOK || !strings.Contains(body, "Review archive state before resuming") || !strings.Contains(body, "does not certify external mounts") || !strings.Contains(body, "Restore transaction marker remains") || strings.Contains(body, `href="/settings/network"`+`>Review restored`) {
+	if recorder.Code != http.StatusOK || !strings.Contains(body, "Check your restored archive before you resume") || !strings.Contains(body, "can’t check mounted folders outside it") || !strings.Contains(body, "Restore transaction marker remains") || strings.Contains(body, `href="/settings/network"`+`>Review restored`) {
 		t.Fatalf("restore checklist was not rendered safely: %d %s", recorder.Code, body)
 	}
 	if _, err := os.Stat(filepath.Join(config, restoreMarker)); err != nil {
@@ -104,7 +104,7 @@ func TestRestoreReviewChoicesAndStoppedProjection(t *testing.T) {
 	catMust(t, e)
 	w := httptest.NewRecorder()
 	app.render(w, httptest.NewRequest(http.MethodGet, "/problems", nil), "problems.html", overview)
-	if strings.Contains(w.Body.String(), "id=\"restore-review-heading\"") || !strings.Contains(w.Body.String(), "Not proof of a pending restore review") {
+	if strings.Contains(w.Body.String(), "id=\"restore-review-heading\"") || !strings.Contains(w.Body.String(), "This alone doesn’t mean that a restore still needs review") {
 		t.Fatal("ordinary pause advertised as restore hold")
 	}
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)

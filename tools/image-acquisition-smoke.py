@@ -236,7 +236,7 @@ def main():
         c.post("/settings/network", {"revision": field(page, "revision"), "action": "add", "name": "synthetic publisher", "cidr": gateway + "/32",
                                      "hostname": HOST, "ports": "443", "enabled": "yes", "confirm": "yes"}, 303)
         preview = c.post("/add/rss-preview", {"url": f"https://{HOST}/feed.xml"}, 200)
-        assert TITLE in preview and "Synthetic Narrator" in preview and "Nothing has been subscribed" in preview, "preview"
+        assert TITLE in preview and "Synthetic Narrator" in preview and "Nothing is subscribed or archived yet" in preview, "preview"
         c.post("/add/confirm", {"choice": field(preview, "choice"), "confirm": "yes"}, 202)
 
         folder = f"{root}/media/synthetic-smoke-chronicle"

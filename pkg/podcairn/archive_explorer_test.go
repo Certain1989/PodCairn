@@ -82,7 +82,7 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 	r := protectedRequest("GET", v.First, nil)
 	r.AddCookie(s.cookie)
 	response := request(h, r)
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "66 matching episodes") || strings.Contains(response.Body.String(), "synthetic-secret") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "<strong>66 episodes</strong>") || strings.Contains(response.Body.String(), "synthetic-secret") {
 		t.Fatal("explorer document", response.Code, response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `id="explorer-advanced" open`) || !strings.Contains(response.Body.String(), `name="from" value="2026-01-02"`) || !strings.Contains(response.Body.String(), `value="pending" selected`) {
@@ -95,7 +95,7 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 	r = protectedRequest("GET", v.Rows[0].Detail, nil)
 	r.AddCookie(s.cookie)
 	response = request(h, r)
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "Back to explorer results") || strings.Contains(response.Body.String(), "synthetic-secret") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "← Back to the list") || strings.Contains(response.Body.String(), "synthetic-secret") {
 		t.Fatal("inspection navigation", response.Code, response.Body.String())
 	}
 	for _, path := range []string{"/explorer?sort=raw", "/explorer?q=a&q=b", "/explorer?from=2026-01-03&to=2026-01-02", "/explorer?unknown=1", "/explorer?after=abc"} {

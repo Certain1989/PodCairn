@@ -311,10 +311,11 @@ type activityView struct {
 	Live                 activityLive
 	Rows                 []activityArchive
 	CatalogueUnavailable bool
+	Continued            bool
 }
 
 func readActivityOverview(ctx context.Context, app *App, after, authority string) (activityView, error) {
-	v := activityView{First: "/activity", Observed: time.Now().UTC(), Live: app.activityLive(authority)}
+	v := activityView{First: "/activity", Continued: after != "", Observed: time.Now().UTC(), Live: app.activityLive(authority)}
 	s, releaseCapture := beginManagementCapture(app.Roots.catalogue)
 	defer releaseCapture()
 	var ids []string

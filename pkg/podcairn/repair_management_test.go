@@ -58,15 +58,14 @@ func TestBrowserRepairReplacement(t *testing.T) {
 	}
 	var before, after bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &before))
-	// Keep the episode table independently keyboard-scrollable and settings
-	// inputs labelled; rendering does not authorize any repair operation.
+	// Keep the settings inputs labelled; rendering does not authorize any repair operation.
 	detail := get("/podcasts/"+publicID(testPodcastID), session)
 	expect(detail, 200)
 	for _, markup := range []string{
-		`class="table episode-table" role="region" aria-label="Episode list" tabindex="0"`,
+		`<table class="episodes">`,
 		`<label for="source-url">`, `<input id="source-url"`,
 		`<label for="source-mode">`, `<select id="source-mode"`,
-		`aria-label="Download episodes published after"`,
+		`aria-label="Download episodes published on or after"`,
 		`aria-label="Skip pattern regular expression"`,
 	} {
 		if !strings.Contains(detail.Body.String(), markup) {
@@ -111,7 +110,7 @@ func TestBrowserRepairReplacement(t *testing.T) {
 	}
 	page := get("/jobs/"+preview, session)
 	expect(page, 200)
-	for _, s := range []string{"Not an exact restoration", "Confirm replacement", pv.report.Candidate, catalogueDigest(original)} {
+	for _, s := range []string{"Not an exact restoration", "I approve this different file as the replacement", pv.report.Candidate, catalogueDigest(original)} {
 		if !strings.Contains(page.Body.String(), s) {
 			t.Fatalf("report lacks %s", s)
 		}

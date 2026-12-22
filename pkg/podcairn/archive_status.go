@@ -16,6 +16,7 @@ type archiveStatus struct {
 	Downloading                                                                                                                           int // recordings being acquired right now
 	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
+	Choices, ChangedAudio                                                                                                                 int // replaced audio and restored credentials to decide on
 	Bytes                                                                                                                                 int64
 	LastVerification, OldestKnownObservation                                                                                              time.Time
 	Health, CoverStatus                                                                                                                   string
@@ -98,6 +99,9 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	a.LastVerification = catalogueTime(last)
+	if e = conn.QueryRowContext(ctx, `SELECT count(*),(SELECT count(*) FROM audio_changes INDEXED BY audio_change_open WHERE podcast_id=?1 AND state='open') FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?1`, id).Scan(&a.Choices, &a.ChangedAudio); e != nil {
+		return a, e
+	}
 	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts)
 	if e != nil {
 		return a, e

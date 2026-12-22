@@ -242,7 +242,7 @@ func checkAudioChangePages(t *testing.T, r *archiveRoots, client HTTPClient, id,
 		return request(h, r).Body.String()
 	}
 	base := "/podcasts/" + publicID(id)
-	if b := show(base); !strings.Contains(b, "Audio changed by the publisher (1)") || strings.Contains(b, "media.invalid") {
+	if b := show(base); !strings.Contains(b, "New audio from the publisher (1)") || strings.Contains(b, "media.invalid") {
 		t.Fatal("podcast page without the note")
 	}
 	if b := show(base + "/episode/" + episode); !strings.Contains(b, "The publisher changed the audio") || !strings.Contains(b, "Keep new version") || strings.Contains(b, "media.invalid") {
@@ -266,7 +266,7 @@ func checkAudioChangePages(t *testing.T, r *archiveRoots, client HTTPClient, id,
 			t.Fatalf("%s %v: %d %s", v.path, v.form, w.Code, w.Body)
 		}
 	}
-	if strings.Contains(show(base), "Audio changed by the publisher") {
+	if strings.Contains(show(base), "New audio from the publisher") {
 		t.Fatal("dismissed note still listed")
 	}
 }

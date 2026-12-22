@@ -61,7 +61,7 @@ func TestManagementBrowserDocuments(t *testing.T) {
 		}
 	}
 	for _, doc := range []string{home.Body.String(), add.Body.String()} {
-		for _, required := range []string{`<details class="header-tools" id="management-tools">`, `<summary>Tools &amp; preferences</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains private subscription URLs`, `href="/settings"`, `href="#main-content"`} {
+		for _, required := range []string{`<details class="menu" name="menu" id="management-tools">`, `<summary>Menu</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains your private feed addresses`, `href="/settings"`, `href="#main-content"`} {
 			if !strings.Contains(doc, required) {
 				t.Fatalf("management navigation missing %s", required)
 			}
@@ -103,7 +103,7 @@ func TestManagementBrowserDocuments(t *testing.T) {
 	}
 	r = postRequest("/podcasts", s, url.Values{"url": {"https://add.invalid/feed?token=" + strings.Repeat("x", 300)}})
 	accepted := request(h, r)
-	if accepted.Code != 202 || accepted.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(accepted.Body.String(), "Jobs accepted") || strings.Contains(accepted.Body.String(), strings.Repeat("x", 300)) {
+	if accepted.Code != 202 || accepted.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(accepted.Body.String(), "PodCairn is working on it.") || strings.Contains(accepted.Body.String(), strings.Repeat("x", 300)) {
 		t.Fatal("valid add or response policy failed")
 	}
 	var b bytes.Buffer
@@ -165,7 +165,7 @@ func TestManagementBrowserDocuments(t *testing.T) {
 	jobReq := get(jobPath)
 	jobReq.Header.Set("Accept", "text/html")
 	job := request(h, jobReq)
-	if job.Code != 200 || job.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(job.Body.String(), "<h1>Job status</h1>") || !strings.Contains(job.Body.String(), "<style>") {
+	if job.Code != 200 || job.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(job.Body.String(), "<h1>Action status</h1>") || !strings.Contains(job.Body.String(), "<style>") {
 		t.Fatal("browser job status styling missing")
 	}
 	if len(app.scheduler.queue) != 2 {

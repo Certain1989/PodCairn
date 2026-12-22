@@ -73,7 +73,7 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 	}
 	prepare := func(path, action, grant string) url.Values {
 		b := post(path, url.Values{"action": {"prepare-" + action}, "grant": {grant}}, 200)
-		if !strings.Contains(b, "Confirm "+action) || !strings.Contains(b, "Cancel") || grant != "" && !strings.Contains(b, grant) {
+		if !strings.Contains(b, map[string]string{"rotate": "Replace login?", "revoke": "Revoke login?", "reactivate": "Approve restored login?", "disable": "Turn off "}[action]) || !strings.Contains(b, "Cancel") || grant != "" && !strings.Contains(b, grant) {
 			t.Fatal("incomplete confirmation page")
 		}
 		return url.Values{"action": {action}, "grant": {grant}, "confirmation": {managementHidden(t, b, "confirmation")}, "activation": {managementHidden(t, b, "activation")}}
@@ -137,7 +137,7 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 		t.Fatal("CSRF accepted")
 	}
 	result := post(path, confirm, 200)
-	if !strings.Contains(result, "New archive credential — Phone") || strings.Contains(result, secret) {
+	if !strings.Contains(result, "New login — Phone") || strings.Contains(result, secret) {
 		t.Fatal("rotation result")
 	}
 	catalogueCount(t, r.catalogue, "rss_grants", 2)
@@ -170,7 +170,7 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 		_, e := tx.Exec(`UPDATE podcasts SET held_reason='folder-unavailable' WHERE podcast_id=?`, testPodcastID)
 		return e
 	}))
-	if !strings.Contains(get(path), ">Restricted</span>") {
+	if !strings.Contains(get(path), ">Not right now</span>") {
 		t.Fatal("restricted state missing")
 	}
 	var last string

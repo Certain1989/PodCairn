@@ -113,7 +113,7 @@ func TestBulkPrivateFeedsAndApproval(t *testing.T) {
 	post("add", targets(id(69)), 303)
 	post("preview", url.Values{"action": {"publish"}, "credential_type": {"url"}, "username": {"sam"}}, 303)
 	page = post("apply", nil, 200)
-	if !strings.Contains(page, "Private URL: <code") || !strings.Contains(page, "/archive/"+id(69)+"/url/") || strings.Contains(page, "Password: <code") {
+	if !strings.Contains(page, "Private address: <code") || !strings.Contains(page, "/archive/"+id(69)+"/url/") || strings.Contains(page, "Password: <code") {
 		t.Fatal("private URL publication")
 	}
 

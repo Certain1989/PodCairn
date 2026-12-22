@@ -262,7 +262,7 @@ func TestOtherVersionsSetting(t *testing.T) {
 		r.AddCookie(s.cookie)
 		return request(h, r).Body.String()
 	}
-	if b := page(); !strings.Contains(b, "Other languages and cuts (not archived)") {
+	if b := page(); !strings.Contains(b, "Other languages and cuts<span>Not archived</span>") {
 		t.Fatal("choice not offered")
 	}
 	path := "/podcasts/" + publicID(id) + "/other-versions"
@@ -271,7 +271,7 @@ func TestOtherVersionsSetting(t *testing.T) {
 			t.Fatalf("%q: %d", value, w.Code)
 		}
 	}
-	if b := page(); !strings.Contains(b, "Other languages and cuts (archived too)") {
+	if b := page(); !strings.Contains(b, "Other languages and cuts<span>Archived too</span>") {
 		t.Fatal("choice not shown")
 	}
 }

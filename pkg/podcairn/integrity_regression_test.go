@@ -502,11 +502,15 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, fmt.Sprintf("Showing 6 of %d episodes", n+1)) || !strings.Contains(body, scope+"/episodes/after/"+page.previous+"#episodes") || strings.Contains(body, "Older episodes") {
+	if !strings.Contains(body, fmt.Sprintf("6 of %d<", n+1)) || !strings.Contains(body, scope+"/episodes/after/"+page.previous+"#episodes") || strings.Contains(body, "Older episodes") {
 		t.Fatal("incorrect page count or navigation")
 	}
 	for _, id := range []string{missingID, damagedID, largeID} {
-		if !strings.Contains(body, `value="`+id+`"`) || !strings.Contains(body, scope+"/repair/"+id) {
+		if !strings.Contains(body, scope+"/episode/"+id) || strings.Contains(body, scope+"/repair/"+id) != (id != largeID) {
+			t.Fatal("old episodes or their repairs not linked")
+		}
+		episode := request(h, protectedRequest("GET", scope+"/episode/"+id, nil)).Body.String()
+		if !strings.Contains(episode, `name="episode" value="`+id+`"`) || !strings.Contains(episode, scope+"/repair/"+id) {
 			t.Fatal("old controls not rendered")
 		}
 	}

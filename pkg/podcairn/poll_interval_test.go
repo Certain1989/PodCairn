@@ -46,7 +46,7 @@ func TestPollIntervalPerPodcast(t *testing.T) {
 	}
 	r := protectedRequest("GET", "/podcasts/"+publicID(id), nil)
 	r.AddCookie(s.cookie)
-	if body := request(h, r).Body.String(); !strings.Contains(body, "Feed check interval (every 15 minutes)") || !strings.Contains(body, `<option value="15" selected>`) {
+	if body := request(h, r).Body.String(); !strings.Contains(body, "Look for new episodes<span>every 15 minutes</span>") || !strings.Contains(body, `<option value="15" selected>`) {
 		t.Fatal("interval not shown")
 	}
 	stale := currentPauseForm(t, c, id, url.Values{"poll_minutes": {"0"}})

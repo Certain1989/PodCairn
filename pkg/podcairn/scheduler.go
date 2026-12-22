@@ -40,7 +40,7 @@ type verificationRun struct {
 }
 
 func (p *verificationRun) summary() string {
-	return fmt.Sprintf("%d of %d files checked; %s", p.report.checked(), p.total, p.report.summary())
+	return fmt.Sprintf("%d of %d files checked. %s", p.report.checked(), p.total, p.report.summary())
 }
 
 func (j schedulerJob) key() string {

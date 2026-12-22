@@ -73,7 +73,7 @@ func TestNotificationManagementAndExplicitTest(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	if body := get(); !strings.Contains(body, "Operational delivery disabled") {
+	if body := get(); !strings.Contains(body, "Notifications are off.") {
 		t.Fatal("disabled default missing")
 	}
 	values := url.Values{"action": {"save"}, "revision": {""}, "provider": {"gotify"}, "endpoint": {"https://notify.example.invalid/message"}, "token": {credential}, "credential": {"replace"}, "recovery": {"yes"}, "confirm": {"yes"}}

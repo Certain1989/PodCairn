@@ -35,7 +35,7 @@ conversion. Preserve both roots and their backups.
 - [Optional public directory lookup](#optional-public-directory-lookup)
 - [Operational monitoring](#operational-monitoring)
 - [Headless management](#headless-management)
-- [Exploring the catalogue and current problems](#exploring-the-catalogue-and-current-problems)
+- [Exploring episodes and problems](#exploring-episodes-and-problems)
 - [Acquisition activity and storage](#acquisition-activity-and-storage)
 - [OPML](#opml)
 - [Filtering episodes](#filtering-episodes)
@@ -45,7 +45,7 @@ conversion. Preserve both roots and their backups.
 
 ## Management appearance and feedback
 
-Open **Tools & preferences** in the management header and use **Theme** to
+Open **Menu** in the management header and use **Theme** to
 select System, Light or Dark and apply the preference. System follows the browser's OS color scheme.
 The preference is a validated, browser-local HTTPS cookie, not archive or
 account data; it is retained across navigation and sign-out. The form works
@@ -67,9 +67,15 @@ otherwise every minute, for up to 30 minutes after you last used the page. A
 section is never replaced while you are typing or selecting text in it, or
 while a button or link in it has the focus. Each section shows the time it describes and a **Refresh** link,
 which is also how it works without JavaScript.
+
+Times appear in the time zone of your browser, and point at one to see it in
+UTC. Without JavaScript every time is shown in UTC. Longer explanations and
+rarely needed facts are behind small folds such as **All details** and **What this
+list can and can’t tell you**. The number beside **Problems** counts the
+podcasts, and problems of the installation itself, that wait for you.
 Recorded problem counts are not a live filesystem scan or a certificate of
-unobserved files. The Archive page links to authenticated operational status, storage reserve
-settings and catalogue backup status. Use Settings → Backups to edit the
+unobserved files. The Storage page links to the free space settings
+and the backup status. Use Settings → Backups to edit the
 snapshot policy.
 
 ## Optional public directory lookup
@@ -104,13 +110,13 @@ Results identify their provider and whether an original public RSS locator was
 returned. Text is escaped and known private locator/credential components are
 filtered. A matching existing source URL is marked already subscribed; similar
 names are not merged. Provider results are untrusted hints, not feed authority.
-Select **Preview original RSS** to fetch and validate only the chosen feed
-using the normal checked HTTPS/RSS path, then explicitly **Confirm subscription**
+Select **Preview** to fetch and validate only the chosen feed
+using the normal checked HTTPS/RSS path, then explicitly **Subscribe**
 to queue the usual subscription job. It validates again at acquisition. If the
 feed declares the same `podcast:guid` show identifier as an existing
 subscription, the preview links that archive as a possible duplicate; it does
 not block the subscription. The identifier is kept privately and is not
-delivered in archive RSS. The optional **unencrypted HTTP fallback** is only
+delivered in archive RSS. The optional **unencrypted connection when HTTPS fails** is only
 for feeds whose server has no working HTTPS; see
 [authentication](guides/authentication.md). When items offer the same episode
 in several audio formats, the preview lets you choose which one to archive and
@@ -120,10 +126,10 @@ session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.
 
-Direct RSS Add offers the same **Preview public feed** step for a public HTTPS
+Direct RSS Add offers the same **Preview first** step for a public HTTPS
 feed URL: one checked fetch shows the escaped title, author, description, item
 count, first and latest publication dates and whether the feed names artwork,
-then **Confirm subscription** queues the subscription with the chosen
+then **Subscribe** queues the subscription with the chosen
 redaction mode. Directory and direct previews use one preview model. No
 remote image is embedded. Private or credentialed feed URLs are not previewed;
 subscribe to them directly.
@@ -267,7 +273,7 @@ old one paused; inspect its state before resuming it. Private archive RSS
 is optional and remains disabled until deliberately enabled. `show` returns up to 100 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
 archive. The browser archive detail displays up to 100 episodes per page,
-with **Older episodes**, **Newer episodes** and **Latest** navigation as
+with **Older episodes**, **Newer episodes** and **Newest episodes** navigation as
 applicable. It shows the number of episodes on this page and the total archive episode count,
 not an absolute row rank.
 
@@ -299,10 +305,10 @@ the [supported backup and recovery procedure](guides/backup-and-restore.md#compl
 
 For a published version use an immutable verified image digest, not a moving tag.
 
-## Exploring the catalogue and current problems
+## Exploring episodes and problems
 
-Open **Explorer** from the management navigation, or from an archive page for
-that subscription alone. Search spans safely presentable titles, publishers,
+Open **Episodes** from the management navigation, or **Search and filter** on a
+podcast page for that podcast alone. Search spans safely presentable titles, publishers,
 authors and descriptions, including withdrawn history and retained retired
 subscriptions. Protected text is excluded from search and sorting. Combine date,
 acquisition, integrity, companion, hold, subscription and recorded RSS
@@ -313,7 +319,9 @@ are displayed at a time. Opening an episode and returning retains the filters.
 A concurrent catalogue write can invalidate a read: return to the first page
 and retry. Each page is a new observation, not a frozen search across requests.
 
-**Current problems** summarizes current recorded evidence across subscriptions,
+**Problems** says in one sentence each what is wrong, first what needs you and
+then what PodCairn settles by itself, with the action that fits. Kinds of
+problem without a finding are listed in a fold. It summarizes current recorded evidence across subscriptions,
 including refresh retry, recovery, missing/damaged audio, companion issues and
 stale or unchecked verification. Counts have different units and may overlap;
 never add them as a total number of affected episodes. Pausing or retiring an
@@ -352,7 +360,7 @@ job details remain bound to their management session.
 
 ![Archive storage totals and capacity (synthetic browser capture)](screenshots/archive-storage.png)
 
-**Archive** separates logical catalogue ownership (including protected audio,
+**Storage** separates logical catalogue ownership (including protected audio,
 retained companion versions and archive artwork) from physical allocations.
 Shared companion records are counted once, not once per declaration. Missing
 or damaged retained objects still contribute their recorded sizes. Sort the
@@ -374,10 +382,10 @@ Import subscriptions from another podcast app:
 1. Export OPML from your current app
 2. Open podcairn, go to "Add", upload the OPML file
 
-Export upstream subscriptions deliberately using **Export sensitive OPML** in
-**Tools & preferences**, an authenticated CSRF-protected POST form. The file
+Export upstream subscriptions deliberately using **Export subscriptions (OPML)** in
+**Menu**, an authenticated CSRF-protected POST form. The file
 contains original subscription locators, which may include private credentials;
-protect the download. Separately, **Settings → Distribution** exports local
+protect the download. Separately, **Settings → Private RSS** exports local
 archive RSS addresses without consumer grant secrets. Neither export is a
 catalogue backup. Native exports assemble a complete consistent snapshot,
 using private anonymous staging if needed. They retain the single expensive-operation
@@ -457,13 +465,13 @@ Example patterns:
 
 ### Preview before applying filters
 
-Open **Preview proposed acquisition filters** on the podcast detail page. Select a date
+Open **Filters** and then **Preview a change first** on the podcast page. Select a date
 change and/or add, remove or replace a skip pattern. The preview evaluates the
 combined rules against known catalogue observations without fetching the feed,
 queuing downloads or changing settings. It counts exclusions and shows paged
 examples, including separately retained and not-retained episodes. Protected
 metadata is not exposed or tested through the preview; if it could change the
-result, the count is marked undetermined. Newly published or changed upstream
+result, the count is marked unknown. Newly published or changed upstream
 items may produce different results on subsequent refreshes.
 
 Apply explicitly to save the proposed settings. Proposals expire after ten
@@ -479,8 +487,8 @@ download the page shows **Pausing after this episode**: the current episode is
 finished and kept, and nothing more is downloaded after it. **Stop now** pauses
 and drops the download in progress with its partial file; Resume fetches that
 episode again. Unsubscribe, like Pause, lets the current episode finish. It stops acquisition, retains all media and
-metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
-explicitly restores it. **Export sensitive OPML** under **Tools & preferences**
+metadata, and moves the subscription to **Unsubscribed, files kept**. Resubscribe
+explicitly restores it. **Export subscriptions (OPML)** under **Menu**
 exports private subscription URLs; store the file securely. OPML export contains
 current subscriptions (including paused ones); a full catalogue backup retains unsubscribed archives. Do not
 downgrade to an earlier writer that cannot recognize retirement.
@@ -567,35 +575,35 @@ held, not adopted or overwritten.
 
 ## Bulk actions and local labels
 
-Use **Bulk actions** to select explicit subscriptions across pages, including
+Use **Select several** on the Podcasts page to select explicit subscriptions across pages, including
 when filtering by a local label. Changing pages or filters does not select or
 remove subscriptions implicitly. Preview refresh, verify, pause or resume,
 then confirm the eligible targets. The scheduler retains its existing admission
 and deduplication rules; each target reports its own outcome, including stale
 or ineligible subscriptions and queue refusals. Refresh admission is not a
 successful download. Verification examines current retained evidence; pause and
-resume explicitly set the requested state rather than toggle it. **Add all matching
-subscriptions** selects everything the current filter shows, up to the limit. No bulk deletion,
+resume explicitly set the requested state rather than toggle it. **Add all podcasts
+of this filter** selects everything the current filter shows, up to the limit. No bulk deletion,
 repair approval or other destructive operation is offered. A batch is limited to
 200 targets, independently of the configurable scheduler queue capacity.
 Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
 
-**Publish private feeds** enables the private feed of each selected podcast and
+**Turn on private RSS** enables the private feed of each selected podcast and
 creates one new credential for it: a user name with a generated password, or a
 private access URL. A client name and a user name can be given for all of them;
 every podcast still gets its own password. The new credentials are shown once,
 in the answer to the confirmation, and are not kept with the selection. Existing
 credentials stay valid. Private RSS must already be enabled globally.
 
-**Approve restored RSS credentials** lets every waiting credential of the
+**Approve restored RSS logins** lets every waiting credential of the
 selected podcasts work again after a move or copied restore. A backup may
 predate a later rotation or revocation, so approve in bulk only if you still
 trust all of them; otherwise review them on each podcast's Private RSS page.
 
-Use **Labels** to create, rename or remove private groups, and the archive's
-label page to change its assignments. Names are trimmed, valid UTF-8, at most
+Use **Labels** in the **More** menu of a podcast to change its assignments, and
+**Edit label names** there to create, rename or remove private groups. Names are trimmed, valid UTF-8, at most
 64 Unicode code points and 256 bytes; control and format characters are rejected.
 Uniqueness uses Unicode lowercase, not locale-dependent or canonical Unicode
 normalization. A maximum of 128 labels and 32 assignments per subscription is

@@ -174,7 +174,7 @@ For example, add to the writer's existing run arguments:
 In management, open **Settings → Backups** to configure the policy, then select
 days, a local clock time, an explicit IANA timezone and the number of copies to
 retain. **Backup now** on the same page writes a backup at once; it is also
-under **Archive → Catalogue backup status**. The offered default is daily at 03:00 UTC, seven copies, initially
+under **Storage → Backups**. The offered default is daily at 03:00 UTC, seven copies, initially
 disabled. Zero disables the schedule and never deletes copies. **Backup
 now** works without a schedule and then never removes older copies. Missed runs coalesce into one attempt;
 nonexistent civil times are skipped, repeated times run once at their first

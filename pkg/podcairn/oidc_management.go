@@ -333,7 +333,8 @@ func oidcDestination(u *url.URL) string {
 			ok = k == "after" && validRootBinding(v[0])
 		case u.Path == "/problems":
 			_, offsetErr := parseProblemOffset(v[0])
-			ok = k == "label" && validLabelFilter(v[0]) || k == "after" && validRootBinding(v[0]) || k == "archive" && public(v[0]) || k == "offset" && offsetErr == nil
+			_, _, validAfter := parseProblemAfter(v[0])
+			ok = k == "label" && validLabelFilter(v[0]) || k == "after" && validAfter || k == "archive" && public(v[0]) || k == "offset" && offsetErr == nil
 			if k == "issue" {
 				for _, c := range problemCategories {
 					ok = ok || c.Key == v[0]

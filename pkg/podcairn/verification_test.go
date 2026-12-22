@@ -242,10 +242,10 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 		t.Fatal("no archive verification job")
 	}
 	app.scheduler.runJob(job)
-	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; 1 of 1 files checked; coverage: complete; audio checked: 1") || !strings.Contains(w.Body.String(), "audio missing: 1") {
+	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; 1 of 1 files checked. Episodes: 1 missing.") {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "Degraded") || !strings.Contains(w.Body.String(), "Missing") {
+	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "1 episode file is missing") || !strings.Contains(w.Body.String(), "1 missing episode file") {
 		t.Fatalf("card %d %s", w.Code, w.Body.String())
 	}
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", testFinalName), data, 0640))

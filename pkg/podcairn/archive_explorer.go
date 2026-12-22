@@ -190,6 +190,9 @@ func projectExplorerRow(ctx context.Context, m *PodcastMeta, presented PodcastMe
 }
 
 // setState derives the presented evidence of one episode.
+// From is the position of the first row in the whole result.
+func (v explorerView) From() int { return v.Before + 1 }
+
 func (r *explorerRow) setState(raw rawExplorerRow) {
 	r.Integrity = raw.row.Integrity
 	r.Material = "not-recorded"

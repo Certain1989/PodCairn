@@ -356,21 +356,31 @@ func (r *verificationReport) record(kind, status string, n int) {
 	}
 }
 func (r verificationReport) summary() string {
-	parts := []string{fmt.Sprintf("coverage: %s; audio checked: %d; companions checked: %d", r.Coverage, r.Observed, r.CompanionsObserved)}
-	if r.CoverStatus != "" {
-		parts = append(parts, "owned cover: "+r.CoverStatus)
-	}
+	parts := []string{}
 	for _, group := range []struct {
 		label  string
 		counts map[string]int
-	}{{"audio", r.AudioOutcomes}, {"companions", r.CompanionOutcomes}} {
-		for _, status := range []string{"verified", "missing", "mismatch", "unreadable", "ambiguous", "unstable", "unsupported", "held"} {
-			if n := group.counts[status]; n > 0 {
-				parts = append(parts, fmt.Sprintf("%s %s: %d", group.label, status, n))
+	}{{"Episodes", r.AudioOutcomes}, {"Extras", r.CompanionOutcomes}} {
+		var found []string
+		for _, v := range []struct{ status, text string }{
+			{"verified", "verified"}, {"missing", "missing"}, {"mismatch", "damaged"}, {"unreadable", "unreadable"},
+			{"ambiguous", "not clearly assigned"}, {"unstable", "changing while read"}, {"unsupported", "not checkable"}, {"held", "held back"},
+		} {
+			if n := group.counts[v.status]; n > 0 {
+				found = append(found, fmt.Sprintf("%d %s", n, v.text))
 			}
 		}
+		if len(found) > 0 {
+			parts = append(parts, group.label+": "+strings.Join(found, ", ")+".")
+		}
 	}
-	return strings.Join(parts, "; ")
+	if r.CoverStatus != "" {
+		parts = append(parts, "Cover: "+words(r.CoverStatus)+".")
+	}
+	if r.Coverage != "complete" && r.Coverage != "in progress" {
+		parts = append(parts, "Not every file could be checked.")
+	}
+	return strings.Join(parts, " ")
 }
 
 // settle names the outcome of a finished verification.

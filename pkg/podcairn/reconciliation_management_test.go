@@ -53,7 +53,7 @@ func TestPublisherReconciliationManagement(t *testing.T) {
 	}
 	path := preview(base+"/reconciliation", nil)
 	w := request(h, get(path, session))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Exact locator and consistent metadata") || strings.Contains(w.Body.String(), "replacement-synthetic-secret") || strings.Contains(w.Body.String(), "https://example.invalid/audio.mp3") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Same audio address and matching details") || strings.Contains(w.Body.String(), "replacement-synthetic-secret") || strings.Contains(w.Body.String(), "https://example.invalid/audio.mp3") {
 		t.Fatal("unsafe or missing preview", w.Code, w.Body.String())
 	}
 	if w = request(h, get(path, other)); w.Code != 409 {
@@ -305,7 +305,7 @@ func TestReconciliationPagingAndQueryScope(t *testing.T) {
 		rows  int
 	}{{"", 50}, {"?page=1", 5}, {"?page=0", 50}} {
 		w = get(tc.query)
-		if w.Code != 200 || strings.Count(w.Body.String(), "<td>Exact locator and consistent metadata</td>") != tc.rows {
+		if w.Code != 200 || strings.Count(w.Body.String(), "<td>Same audio address and matching details</td>") != tc.rows {
 			t.Fatal("wrong bounded page", tc.query, w.Code)
 		}
 	}

@@ -67,7 +67,7 @@ credential path markers, including historical values; non-URL GUIDs are
 protected except ordinary numeric identifiers. This is a best-effort filter,
 not a guarantee against arbitrary unmarked path secrets or publisher text
 that reproduces them. Ordinary numeric non-credential query values do not
-suppress titles. Select **Conservative metadata redaction** on RSS Add for
+suppress titles. Select **Careful names** when you add a podcast for
 sensitive feeds requiring all URL path components to be treated as private;
 this can produce generic names. Unknown or unqualifiable protected contexts
 also fall back. Existing paths are not renamed. The choice persists when
@@ -164,8 +164,8 @@ may be the access key. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
 ID3 pictures, stay refused. The same applies to unknown bounded tag items in
 every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska
-and WebM elements, ASF attributes and APEv2 items). **Conservative metadata
-redaction** subscriptions keep the strict structural allow-list. Unknown data
+and WebM elements, ASF attributes and APEv2 items). **Careful
+names** subscriptions keep the strict structural allow-list. Unknown data
 inside the audio stream structure itself (for example AC-3 auxiliary data,
 WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
 and stays private. On Conservative-redaction subscriptions, bounded opaque
@@ -295,7 +295,7 @@ checks. Empty-only removal never discards protected material.
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
 responses with recognized aliases or generic MIME are inspected; contradictory
 media type or partial responses are refused. To retry a held never-published
-episode, open its Requalify page and confirm the single episode. The operation
+episode, choose **Try again** and confirm the single episode. The operation
 checks the local namespace and requires a fresh unconditionally accepted feed
 snapshot. A rotated GUID locator requires independently matching original title
 and publication time, no contradictory length, and consistent same-generation

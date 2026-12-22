@@ -147,7 +147,7 @@ func TestAdminLabelsManagementAndFilters(t *testing.T) {
 	}
 	catMust(t, editCatalogueMeta(ctx, app.Roots, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 	w = testDocument(t, h, s, "/?label="+two)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unsubscribed archives") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unsubscribed, files kept") {
 		t.Fatal("retired archive label lost")
 	}
 	catMust(t, setAdminLabels(ctx, c, other, nil, []string{two}))

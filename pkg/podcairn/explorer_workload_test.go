@@ -47,14 +47,14 @@ func TestExplorerConcurrentRSSMaintenance(t *testing.T) {
 	cred := g.action(t, "/podcasts/"+publicID(testPodcastID)+"/distribution", "create", "", 200)
 	admin := rssTestCredential{"test", "synthetic-password-long"}
 	first := "/explorer?q=synthetic+episode&sort=title"
-	wantTotal := fmt.Sprintf("%d matching episodes", retained+pending)
+	wantTotal := fmt.Sprintf("<strong>%d episodes</strong>", retained+pending)
 	start := time.Now()
 	status, _, body := g.exchange(t, "GET", first, admin, nil, nil)
 	if status != 200 || !strings.Contains(string(body), wantTotal) {
 		t.Fatalf("baseline explorer status=%d", status)
 	}
 	t.Logf("baseline explorer %d rows: %s", retained+pending, time.Since(start))
-	nextLink := regexp.MustCompile(`<a href="([^"]+)">Next results`)
+	nextLink := regexp.MustCompile(`<a href="([^"]+)">More episodes`)
 	link := nextLink.FindSubmatch(body)
 	if len(link) != 2 {
 		t.Fatal("missing continuation")
@@ -145,7 +145,7 @@ func TestExplorerConcurrentRSSMaintenance(t *testing.T) {
 	start = time.Now()
 	status, _, body = g.exchange(t, "GET", second, admin, nil, nil)
 	elapsed := time.Since(start)
-	if status != 200 || !strings.Contains(string(body), wantTotal) || !strings.Contains(string(body), "Showing 50 before this page; through result 100") {
+	if status != 200 || !strings.Contains(string(body), wantTotal) || !strings.Contains(string(body), fmt.Sprintf("51 to 100 of %d<", retained+pending)) {
 		t.Errorf("concurrent continuation status=%d", status)
 	}
 	catMust(t, <-writerDone)

@@ -328,7 +328,7 @@ network and storage pressure before increasing concurrency. Go heap limits are s
 targets, not process or container memory limits. Smaller input budgets refuse new
 oversized inputs in full, without invalidating previously qualified history; smaller
 caches may increase re-verification time. Use [ingestion diagnostics](ingestion.md)
-and **Archive** / **Activity** to decide whether to increase limits. There is no fixed lifetime
+and **Storage** / **Activity** to decide whether to increase limits. There is no fixed lifetime
 archive-size or accumulated episode-count ceiling.
 
 Fixed safety ceilings include XML field size, depth and namespace structure,

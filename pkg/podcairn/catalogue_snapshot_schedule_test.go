@@ -234,7 +234,7 @@ func TestSnapshotManagementForms(t *testing.T) {
 		t.Fatal("anonymous management admitted", w.Code)
 	}
 	w := request(h, protectedRequest("GET", "/backup", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Catalogue backups") || !strings.Contains(w.Body.String(), "Backup now") || len(w.Result().Cookies()) != 1 {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<h1>Backups</h1>") || !strings.Contains(w.Body.String(), "Backup now") || len(w.Result().Cookies()) != 1 {
 		t.Fatal("backup document unavailable", w.Code)
 	}
 	settings := url.Values{"action": {"settings"}, "enabled": {"yes"}, "day": {"1", "4"}, "clock": {"03:30"}, "zone": {"Europe/Berlin"}, "keep": {"4"}, "policy-token": {defaultSnapshotPolicy().token()}}

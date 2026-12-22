@@ -57,6 +57,7 @@ type EpisodeView struct {
 	ProtectedReason string `json:",omitempty"`
 	HoldReason      string `json:",omitempty"`
 	RepairState     string `json:",omitempty"`
+	Downloading     bool   `json:"-"`
 }
 
 // liveView is the time of a status page and how often its status sections may
@@ -82,9 +83,11 @@ type PodcastDetailView struct {
 	ChangedAudio                                       []changedAudioView
 	ChangedAudioTotal                                  int
 	Quiet                                              *quietView
+	Labels                                             []adminLabel
 	CSRF                                               string
 	Meta                                               PodcastMeta
-	VerifyOff                                          bool
+	VerifyOff, Failed, Polled                          bool
+	LastPoll                                           time.Time
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
 	Next, Previous                                     string
@@ -104,6 +107,10 @@ type HomeData struct {
 	Next, FirstPage string
 	NextURL         string
 	Labels          []labelOption
+	LabelLinks      []labelLink
+	Totals          string // for the whole archive, when it fits one page
+	NeedsOwner      int
+	waiting         []string // what needs the owner, in words
 	Label           string
 }
 type JobData struct {
@@ -259,7 +266,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 		return
 	}
 	data := app.directoryAddData(r)
-	data.Success = "Jobs accepted; results are not yet known."
+	data.Success = "PodCairn is working on it. The result is not known yet."
 	if len(jobs) == 1 && jobs[0].folder != "" {
 		data.Success += " The podcast's folder is named " + jobs[0].folder + "."
 	}
@@ -676,7 +683,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Text: words(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
@@ -755,8 +762,14 @@ func (app *App) render(w http.ResponseWriter, r *http.Request, name string, data
 	app.renderStatus(w, r, http.StatusOK, name, data)
 }
 func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	needsOwner := 0
+	if home, ok := data.(HomeData); ok {
+		needsOwner = home.NeedsOwner
+	} else if status < 300 {
+		needsOwner = app.needsOwner(r.Context())
+	}
 	var buf bytes.Buffer
-	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{documentTheme(r), data}); err != nil {
+	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{Theme: documentTheme(r), Data: data, NeedsOwner: needsOwner}); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
 	}
@@ -786,6 +799,7 @@ type managementReply struct {
 	Kind        string   `json:"kind,omitempty"`
 	Back        string   `json:"back,omitempty"`
 	State       string   `json:"state,omitempty"`
+	Text        string   `json:"text,omitempty"` // State in plain words
 	Summary     string   `json:"summary,omitempty"`
 	Cancellable bool     `json:"cancellable,omitempty"`
 }

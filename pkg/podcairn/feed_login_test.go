@@ -162,7 +162,7 @@ func TestFeedLoginSubscription(t *testing.T) {
 			t.Fatalf("page shows %s", v)
 		}
 	}
-	if !strings.Contains(body, "Feed login (stored)") || !strings.Contains(body, "Members") {
+	if !strings.Contains(body, "Feed login<span>Stored</span>") || !strings.Contains(body, "Members") {
 		t.Fatal("page does not describe the login")
 	}
 
@@ -194,7 +194,7 @@ func TestFeedLoginSubscription(t *testing.T) {
 	if code := post(url.Values{"action": {"save"}, "feed_password": {"only-a-password"}}); code != 303 || storedLogin(t, c, id) == nil {
 		t.Fatalf("password only: %d", code)
 	}
-	if code := post(url.Values{"action": {"remove"}}); code != 303 || storedLogin(t, c, id) != nil || strings.Contains(page(), "(stored)") {
+	if code := post(url.Values{"action": {"remove"}}); code != 303 || storedLogin(t, c, id) != nil || strings.Contains(page(), "<span>Stored</span>") {
 		t.Fatalf("remove: %d", code)
 	}
 	var kept int

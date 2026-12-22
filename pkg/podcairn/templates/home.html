@@ -1,63 +1,56 @@
-{{define "title"}}PodCairn{{end}}
+{{define "title"}}Podcasts — PodCairn{{end}}
 
 {{define "content"}}
-<div class="page-heading"><h1>Podcasts</h1><a class="button" href="/add">Add podcast</a></div>
-{{if .Labels}}<form method="GET" action="/" class="filter-bar"><label>Local label <select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter subscriptions</button> <a href="/labels">Manage labels</a> <a href="/bulk?label={{.Label}}">Select for bulk actions</a></form>{{end}}
-
 <section data-view-region="home" data-live="{{.LiveSeconds}}">
-{{if .Podcasts}}{{template "observed" .Observed}}{{end}}
+<div class="page-heading">
+  <div><h1>Podcasts</h1>{{if or .Podcasts .Retired}}<p class="quiet">{{with .Totals}}{{.}} · {{end}}recorded <span data-observed>{{formatObservationTime .Observed}}</span> · <a href="">Refresh</a> <span data-live-note></span></p>{{end}}</div>
+  <div class="archive-actions">{{if .Podcasts}}<a class="action-link" href="/bulk{{if .Label}}?label={{.Label}}{{end}}">Select several</a>{{end}}<a class="action-link primary" href="/add">Add podcast</a></div>
+</div>
+{{with .Attention}}<a class="attention" href="/problems"><span><b>Needs you:</b> {{.}}</span><span>Open Problems</span></a>{{end}}
+{{template "label-chips" .}}
 {{if .Podcasts}}
 <div class="archive-grid">
-  {{range .Podcasts}}
-  <article class="card archive-card" data-podcast="{{.Meta.Slug}}">
-    <a href="/podcasts/{{.Meta.Slug}}" class="card-link">
-      <div class="archive-card-heading">
-        <div class="archive-heading-row">
-          <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover" width="64" height="64">
-          <div class="archive-heading-text">
-            <h3>{{.Meta.Title}}</h3>
-            <div class="archive-heading-status">
-              {{if .Meta.Paused}}
-                <span class="badge warning">{{if and .Integrity .Integrity.Downloading}}Pausing after this episode{{else}}Paused{{end}}</span>
-              {{else}}
-                <span class="badge success">Active</span>
-              {{end}}
-            </div>
-            <p class="form-hint">
-              {{if not .Integrity}}{{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{end}}{{if .Failed}} · last refresh failed{{end}}
-              {{if and .Polled (not .LastActivity.IsZero)}}· checked {{formatTime .LastActivity}}{{end}}
-              {{if and (not .Polled) (not .LastActivity.IsZero)}}updated {{formatTime .LastActivity}}{{end}}
-            </p>
-          </div>
-        </div>
-      </div>
-    </a>
-    <div class="archive-labels">{{if .Labels}}{{range .Labels}}<span class="badge local-label">{{.Name}}</span>{{end}}{{end}}<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a></div>
-    {{if .Integrity}}{{template "integrity" .Integrity}}
-    {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
-    <div class="archive-actions">
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh feed</button></form>
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
-      {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/stop"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary" title="Pauses and drops the download in progress">Stop now</button></form>{{end}}
-    </div>
-    <details class="archive-secondary" id="archive-tools-{{.Meta.Slug}}">
-      <summary>Archive settings and lifecycle</summary>
-      <div class="archive-actions">
-      <a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Repair</a>
-      <a class="action-link" href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
-      </div><div class="lifecycle-actions archive-actions">
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>
-      <a class="action-link danger-link" href="/podcasts/{{.Meta.Slug}}#delete-confirmation">Delete podcast…</a>
-      </div>
-    </details>{{end}}
-  </article>
-  {{end}}
+  {{range .Podcasts}}{{template "podcast-card" (card $ .)}}{{end}}
 </div>
-{{else}}
-{{if or .Next .FirstPage}}<p class="empty-state">No active podcasts on this page.</p>{{else}}<p class="empty-state">No active podcasts. <a href="/add">Add one</a> or <a href="/add">import OPML</a>.</p>{{end}}
-{{end}}
-{{if .Retired}}<h2>Unsubscribed archives</h2><p>Acquisition stopped; media and catalogue retained.</p><div class="archive-grid">{{range .Retired}}<article class="card archive-card" data-podcast="{{.Meta.Slug}}"><h3><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></h3><span class="badge warning">Unsubscribed</span><div class="archive-labels">{{if .Labels}}{{range .Labels}}<span class="badge local-label">{{.Name}}</span>{{end}}{{end}}<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a></div>{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}<div class="archive-actions">{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form><a class="action-link danger-link" href="/podcasts/{{.Meta.Slug}}#delete-confirmation">Delete podcast…</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#subscription">Manage archive</a></div></article>{{end}}</div>{{end}}
-{{if or .Next .FirstPage}}<nav aria-label="Subscription pages">{{if .FirstPage}}<a href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}} <a href="{{if .NextURL}}{{.NextURL}}{{else}}/subscriptions/after/{{.Next}}{{end}}">Next page</a>{{end}}</nav>{{end}}
+{{else if or .Next .FirstPage}}<p class="empty-state">No subscribed podcasts on this page.</p>
+{{else if .Label}}<p class="empty-state">No subscribed podcasts with this label.</p>
+{{else}}<p class="empty-state">No podcasts yet. <a href="/add">Add your first podcast or import an OPML file</a>.</p>{{end}}
+{{if .Retired}}<details class="fold" id="unsubscribed"{{if not .Podcasts}} open{{end}}><summary>Unsubscribed, files kept ({{len .Retired}})</summary>
+<p>PodCairn no longer looks for new episodes of these podcasts. Everything that was archived is still here.</p>
+<div class="archive-grid">{{range .Retired}}{{template "podcast-card" (card $ .)}}{{end}}</div></details>{{end}}
+{{if or .Next .FirstPage}}<nav class="archive-actions" aria-label="Podcast pages">{{if .FirstPage}}<a class="action-link" href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}}<a class="action-link" href="{{if .NextURL}}{{.NextURL}}{{else}}/subscriptions/after/{{.Next}}{{end}}">Next page</a>{{end}}</nav>{{end}}
 </section>
 {{end}}
+
+{{define "podcast-card"}}{{$csrf := .Page.CSRF}}{{with .Podcast}}{{$status := .Status}}{{$path := print "/podcasts/" .Meta.Slug}}
+<article class="card archive-card" data-podcast="{{.Meta.Slug}}">
+  <div class="archive-heading-row">
+    <img src="{{$path}}/cover.jpg" alt="" class="archive-cover" width="80" height="80">
+    <div class="archive-heading-text"><h2><a href="{{$path}}">{{.Meta.Title}}</a></h2>{{template "status" $status}}</div>
+  </div>
+  {{with .Integrity}}<div>{{template "archived" .}}</div>{{end}}
+  {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
+  {{if not .Meta.Deleting}}<div class="card-foot">
+    {{if $status.Next}}<div class="archive-actions"><a class="action-link" href="{{$status.Link}}" aria-label="{{$status.Next}}: {{.Meta.Title}}">{{$status.Next}}</a></div>
+    {{else if .Meta.Retired}}<div class="archive-actions"><form data-inline method="POST" action="{{$path}}/resubscribe">{{template "card-guard" (guard $csrf .Meta)}}<button type="submit" data-variant="secondary">Subscribe again</button></form></div>
+    {{else if .Meta.Paused}}<div class="archive-actions">{{template "pause-form" (guard $csrf .Meta)}}</div>
+    {{else if and .Integrity .Integrity.Downloading}}<div class="archive-actions">{{template "pause-form" (guard $csrf .Meta)}}</div>
+    {{else if .Failed}}<p class="quiet">PodCairn keeps trying</p>
+    {{else if and .Integrity .Integrity.Skipped}}<p class="quiet">{{counted .Integrity.Skipped "episode" "episodes"}} skipped by your filters</p>{{end}}
+    <details class="menu" name="menu" id="archive-tools-{{.Meta.Slug}}"><summary aria-label="More for {{.Meta.Title}}">More</summary><div class="menu-panel">
+      {{if not .Meta.Retired}}<form data-inline method="POST" action="{{$path}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$csrf}}"><button type="submit">Look for new episodes</button></form>{{end}}
+      <form data-inline method="POST" action="{{$path}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$csrf}}"><button type="submit">Verify files</button></form>
+      {{if not .Meta.Retired}}{{if or $status.Next (not (or .Meta.Paused (and .Integrity .Integrity.Downloading)))}}{{template "pause-form" (guard $csrf .Meta)}}{{end}}
+      {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="{{$path}}/stop">{{template "card-guard" (guard $csrf .Meta)}}<button type="submit" aria-describedby="stop-note-{{.Meta.Slug}}">Stop now</button></form><p class="menu-note" id="stop-note-{{.Meta.Slug}}">Pauses and drops the download in progress.</p>{{end}}{{end}}
+      <hr>
+      <a href="{{$path}}/distribution">Private RSS</a>
+      <a href="{{$path}}#settings">Podcast settings</a>
+      <a href="{{$path}}/labels">Labels</a>
+      <hr>
+      {{if not .Meta.Retired}}<form data-inline method="POST" action="{{$path}}/unsubscribe">{{template "card-guard" (guard $csrf .Meta)}}<button type="submit">Unsubscribe, keep files</button></form>{{end}}
+      <a class="danger" href="{{$path}}#delete-confirmation">Delete podcast and files…</a>
+    </div></details>
+  </div>{{end}}
+</article>{{end}}{{end}}
+{{define "card-guard"}}<input type="hidden" name="from" value="home">{{template "change-guard" .}}{{end}}
+{{define "pause-form"}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}">{{template "card-guard" .}}<button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary" aria-label="{{if .Meta.Paused}}Resume{{else}}Pause{{end}} downloads: {{.Meta.Title}}">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>{{end}}

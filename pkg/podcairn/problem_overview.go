@@ -14,26 +14,28 @@ const problemPageSize = 20
 type problemCategory struct{ Key, Label, Unit, Integrity string }
 
 var problemCategories = []problemCategory{
-	{"degraded", "Degraded archives", "archives", ""},
+	{"degraded", "Podcasts with a problem", "podcasts", ""},
 	{"missing", "Missing audio", "episodes", "Missing"},
 	{"damaged", "Damaged audio", "episodes", "Damaged"},
-	{"cover", "Owned cover integrity", "archives", ""},
+	{"cover", "Cover image", "podcasts", ""},
 	{"unreadable", "Unreadable audio", "episodes", "Unreadable"},
-	{"ambiguous", "Ambiguous or unstable audio", "episodes", "Ambiguous"},
-	{"held", "Held episodes", "episodes", "Held"},
-	{"stale", "Stale verification", "episodes", "Stale"},
-	{"unchecked", "Unchecked verification", "episodes", "Unchecked"},
-	{"protected", "Protected originals", "episodes", ""},
-	{"incomplete", "Incomplete companion evidence", "observations", ""},
-	{"companion-damaged", "Damaged, missing or unreadable companions", "assets", ""},
-	{"companion-stale", "Stale companion verification", "assets", ""},
-	{"companion-unchecked", "Unchecked companion verification", "assets", ""},
-	{"conflict", "Identity conflicts or unresolved observations", "observations", ""},
-	{"unknown", "Unknown or ambiguous paths", "observations", ""},
-	{"recovery", "Repair / cleanup / held intents", "observations", ""},
-	{"refresh", "Refresh failure or source retry", "archives", ""},
-	{"upstream", "Other upstream retry", "archives", ""},
-	{"actionable", "Actionable notification incidents", "incidents", ""},
+	{"ambiguous", "Unclear audio files", "episodes", "Ambiguous"},
+	{"held", "Episodes held back", "episodes", "Held"},
+	{"changed", "Changed by the publisher", "episodes", ""},
+	{"credentials", "RSS logins to approve", "logins", ""},
+	{"stale", "Verification due", "episodes", "Stale"},
+	{"unchecked", "Not verified yet", "episodes", "Unchecked"},
+	{"protected", "Kept but not published", "episodes", ""},
+	{"incomplete", "Missing extras", "extras", ""},
+	{"companion-damaged", "Damaged extras", "extras", ""},
+	{"companion-stale", "Extras due for verification", "extras", ""},
+	{"companion-unchecked", "Extras not verified yet", "extras", ""},
+	{"conflict", "Unclear episode identity", "records", ""},
+	{"unknown", "Files PodCairn doesn’t know", "files", ""},
+	{"recovery", "Unfinished repairs", "records", ""},
+	{"refresh", "Feed can’t be reached", "podcasts", ""},
+	{"upstream", "Other downloads being retried", "podcasts", ""},
+	{"actionable", "Lasting problems", "problems", ""},
 }
 
 type problemCounter struct {
@@ -50,6 +52,10 @@ type problemArchive struct {
 	Failed, FeedRetry, OtherRetry, Polled bool
 	LastPoll, RetryUntil                  time.Time
 	State, NextAction, NextActionKind     string
+	Sentences                             []problemSentence
+	NeedsOwner                            bool
+	BrokenID, BrokenTitle                 string // the one episode with a file problem, if exactly one
+	id                                    string
 }
 type problemOverview struct {
 	CSRF, Issue, Next, First, Label           string
@@ -58,10 +64,13 @@ type problemOverview struct {
 	Total, Matching, Affected, UnknownStaging int
 	RootIncomplete, StagingIncomplete         bool
 	Counters                                  []problemCounter
-	Rows                                      []problemArchive
+	Owner, Waiting                            []problemArchive // the two groups of this page
 	NotificationIncidents                     []notificationIncidentView
 	NotificationUnavailable                   bool
 	RestoreReview                             restoreReviewProjection
+	LabelLinks                                []labelLink
+	OwnerCount                                int // podcasts that wait for the owner, on all pages
+	continued                                 bool
 }
 
 func (p problemArchive) count(key string) int {
@@ -87,6 +96,10 @@ func (p problemArchive) count(key string) int {
 		return a.Ambiguous
 	case "held":
 		return a.Held
+	case "changed":
+		return a.ChangedAudio
+	case "credentials":
+		return a.Choices - a.ChangedAudio
 	case "stale":
 		return a.Stale
 	case "unchecked":
@@ -141,12 +154,15 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		label = labels[0]
 	}
 	v := problemOverview{Issue: issue, Observed: time.Now().UTC(), First: problemLink(issue, "", label), Label: label}
+	v.continued = after != ""
 	validIssue := issue == ""
+	waiting, afterID, validAfter := parseProblemAfter(after)
+	pager := problemPager{waiting: waiting, after: afterID}
 	for _, k := range problemCategories {
 		validIssue = validIssue || issue == k.Key
 		v.Counters = append(v.Counters, problemCounter{problemCategory: k, Link: problemLink(k.Key, "", label), Selected: issue == k.Key})
 	}
-	if !validLabelFilter(label) || !validIssue || after != "" && !validRootBinding(after) {
+	if !validLabelFilter(label) || !validIssue || !validAfter {
 		return v, errSettings
 	}
 	c := app.Roots.catalogue
@@ -162,6 +178,7 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	if e != nil {
 		return v, e
 	}
+	v.LabelLinks = labelLinks(v.Labels, func(id string) string { return problemLink(issue, "", id) })
 	if e := s.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds`).Scan(&v.UnknownStaging)
 	}); e != nil {
@@ -169,7 +186,7 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	}
 	v.RootIncomplete = app.Roots.rootInventoryIncomplete.Load()
 	v.StagingIncomplete = app.Roots.stagingInventoryIncomplete.Load()
-	var cursor, last string
+	var cursor string
 	for {
 		var ids []string
 		if e := s.read(ctx, func(q *sql.Conn) error {
@@ -208,15 +225,11 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 				continue
 			}
 			v.Matching++
-			if id <= after {
-				continue
+			p.describe()
+			if p.NeedsOwner {
+				v.OwnerCount++
 			}
-			if len(v.Rows) < problemPageSize {
-				v.Rows = append(v.Rows, p)
-				last = id
-			} else if v.Next == "" {
-				v.Next = problemLink(issue, last, label)
-			}
+			pager.add(p)
 		}
 		if len(ids) < subscriptionPageSize {
 			break
@@ -224,6 +237,10 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	}
 	if e := s.check(ctx); e != nil {
 		return problemOverview{}, e
+	}
+	var next string
+	if v.Owner, v.Waiting, next = pager.page(); next != "" {
+		v.Next = problemLink(issue, next, label)
 	}
 	return v, nil
 }
@@ -236,7 +253,7 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 	if e != nil {
 		return p, e
 	}
-	p.Meta = publicMeta(m)
+	p.Meta, p.id = publicMeta(m), id
 	p.State = subscriptionState(m)
 	e = s.read(ctx, func(q *sql.Conn) error {
 		var e error
@@ -250,6 +267,11 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		}
 		if retry > 0 {
 			p.RetryUntil = time.UnixMilli(retry).UTC()
+		}
+		if p.Integrity.Missing+p.Integrity.Damaged+p.Integrity.Unreadable == 1 {
+			if p.BrokenID, p.BrokenTitle, e = readBrokenEpisode(ctx, q, &m, id); e != nil {
+				return e
+			}
 		}
 		p.NotificationIncidents, _, e = readNotificationViews(ctx, q, id, false)
 		return e

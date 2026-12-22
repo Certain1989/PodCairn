@@ -68,8 +68,9 @@ func TestRealBrowserForms(t *testing.T) {
 	var deletionJob atomic.Pointer[string]
 	var deletionPolls atomic.Int32
 	var contendedCover atomic.Bool
+	var wholeVerifications atomic.Int32
 	// The wrapper is inside the auth gate so it sees the validated form.
-	// Run only the explicit synthetic episode verification, without contacting
+	// Run only the explicit synthetic verifications, without contacting
 	// the upstream locators used by the native fallback admission tests.
 	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The initial home document loads multiple covers in parallel. Make
@@ -97,15 +98,17 @@ func TestRealBrowserForms(t *testing.T) {
 			}
 		}
 		routes.ServeHTTP(w, r)
-		homeVerify := r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/verify" && r.PostForm.Get("from") == "home"
-		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && (r.PostForm.Get("episode") == episode || homeVerify)
+		// The first verification of the whole podcast stays queued: the
+		// browser cancels it. Later ones run.
+		wholeVerify := r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/verify" && r.PostForm.Get("episode") == "" && wholeVerifications.Add(1) > 1
+		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && (r.PostForm.Get("episode") == episode || wholeVerify)
 		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
 		if r.Method == http.MethodPost && r.Header.Get("Accept") == "application/json" && (runVerify || runLifecycle) {
 			// Only advance the explicitly exercised job. The fixture has no
 			// live coordinator: unrelated subscription admissions must stay
 			// queued, not be drained and marked failed by this test seam.
 			matches := func(job schedulerJob) bool {
-				return runVerify && job.kind == "verify" && job.podcastID == testPodcastID && (job.episode == episode || homeVerify && job.episode == "") || runLifecycle && job.podcastID == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
+				return runVerify && job.kind == "verify" && job.podcastID == testPodcastID && (job.episode == episode || wholeVerify && job.episode == "") || runLifecycle && job.podcastID == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
 			}
 			app.scheduler.mu.Lock()
 			found := false

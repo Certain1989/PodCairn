@@ -239,7 +239,7 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		app.render(response, httptest.NewRequest(http.MethodGet, "/problems", nil), "problems.html", view)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Review archive state before resuming") {
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Check your restored archive before you resume") {
 			t.Fatalf("restored checklist not rendered: %d %s", response.Code, response.Body.String())
 		}
 		catMust(t, exportLogical(ctx, rr.catalogue, &sealAfter))

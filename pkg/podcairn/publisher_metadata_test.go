@@ -68,7 +68,7 @@ func TestRSSPublisherMetadataSemanticProjection(t *testing.T) {
 	for _, a := range inspection.Materials {
 		if a.Role == "metadata" {
 			projected = a.Note
-			if !strings.Contains(a.NoteState, "Qualified metadata fields") {
+			if !strings.Contains(a.NoteState, "Details only") {
 				t.Fatal("metadata not marked as projection")
 			}
 		}

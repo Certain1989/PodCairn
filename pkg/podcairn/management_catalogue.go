@@ -116,6 +116,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 					v.RepairState = "Cleanup pending"
 				case "acquiring", "prepared":
 					v.RepairState = "Acquisition incomplete"
+					v.Downloading = hold == ""
 				}
 				if hold != "" {
 					v.RepairState += " (held)"
@@ -294,7 +295,13 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 	working := slices.ContainsFunc(views, func(v PodcastView) bool {
 		return v.Integrity.Downloading > 0 || v.Integrity.working() && !v.Meta.Paused
 	}) || slices.ContainsFunc(retired, func(v PodcastView) bool { return v.Meta.Deleting })
-	app.render(w, r, "home.html", HomeData{liveView: newLiveView(working), CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label})
+	v := HomeData{liveView: newLiveView(working), CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label}
+	v.LabelLinks = labelLinks(options, func(id string) string { return labelURL("/", id) })
+	v.NeedsOwner = app.needsOwner(r.Context())
+	if next == "" && first == "" && label == "" {
+		v.summarize()
+	}
+	app.render(w, r, "home.html", v)
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
@@ -319,6 +326,8 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := PodcastDetailView{liveView: newLiveView(s.integrity.working() && !s.meta.Paused || s.integrity.Downloading > 0 || s.meta.Deleting), CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock, VerifyOff: app.scheduler != nil && app.scheduler.verifyInterval == 0}
+	v.LastPoll, v.Polled, v.Failed = app.Heartbeat.observation(id)
+	v.Labels = s.labels
 	var hint relocationHint
 	e = app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error

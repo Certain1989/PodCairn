@@ -4,9 +4,9 @@
 <section class="card management-panel" aria-labelledby="refusal-reason">
   <h2 id="refusal-reason">What happened</h2>
   <p>{{.Reason}}</p>
-  <p>Return to the current management view to inspect the state before starting another action. A previous preview cannot authorize a new action.</p>
+  <p>Go back and look at the current state before you try again. A preview you made earlier can’t be used any more.</p>
   <div class="archive-actions">
-    <a class="action-link" href="{{.Back}}">Return to management</a>
+    <a class="action-link" href="{{.Back}}">Go back</a>
     {{if ne .Back "/problems"}}<a class="action-link" href="/problems">Problems</a>{{end}}
     <a class="action-link" href="/">Podcasts</a>
   </div>

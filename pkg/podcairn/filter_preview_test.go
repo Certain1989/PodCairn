@@ -92,7 +92,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	get := protectedRequest("GET", path, nil)
 	get.AddCookie(s.cookie)
 	form := request(h, get)
-	if form.Code != 200 || !strings.Contains(form.Body.String(), "Preview without saving") || strings.Contains(form.Body.String(), "old-rule") {
+	if form.Code != 200 || !strings.Contains(form.Body.String(), "Nothing is downloaded or changed") || strings.Contains(form.Body.String(), "old-rule") {
 		t.Fatal("form", form.Code)
 	}
 	var baseline bytes.Buffer
@@ -100,7 +100,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	values := func(pattern string) url.Values {
 		return url.Values{"generation": {"0"}, "date_mode": {"set"}, "date": {"2026-01-02"}, "pattern_mode": {"replace"}, "index": {"0"}, "pattern": {pattern}}
 	}
-	if w := request(h, postRequest(path, s, values("["))); w.Code != 400 || !strings.Contains(w.Body.String(), "Preview without saving") || !strings.Contains(w.Body.String(), "role=\"alert\"") {
+	if w := request(h, postRequest(path, s, values("["))); w.Code != 400 || !strings.Contains(w.Body.String(), "Nothing is downloaded or changed") || !strings.Contains(w.Body.String(), "role=\"alert\"") {
 		t.Fatal("invalid pattern", w.Code)
 	}
 	w := request(h, postRequest(path, s, values("(?i)bonus")))
@@ -110,7 +110,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	if strings.Contains(w.Body.String(), "synthetic-secret") || strings.Contains(w.Body.String(), "old-rule") || strings.Contains(w.Body.String(), "(?i)bonus") {
 		t.Fatal("preview disclosed private fields")
 	}
-	for _, text := range []string{"Excluded by proposed rules</dt><dd>53 (1 undetermined)", "Next examples", "Apply proposed filters", "Replace private pattern 0", "Set inclusive cutoff", "settings generation 0"} {
+	for _, text := range []string{"Skipped with the new filters</dt><dd>53 (1 unknown)", "More episodes", "Use these filters", "Replace private pattern 0", "Set inclusive cutoff"} {
 		if !strings.Contains(w.Body.String(), text) {
 			t.Fatal("missing result", text)
 		}
@@ -118,7 +118,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	id := managementHidden(t, w.Body.String(), "proposal")
 	after := managementHidden(t, w.Body.String(), "after")
 	next := request(h, postRequest(path, s, url.Values{"proposal": {id}, "after": {after}}))
-	if next.Code != 200 || strings.Contains(next.Body.String(), "Next examples") {
+	if next.Code != 200 || strings.Contains(next.Body.String(), "More episodes") {
 		t.Fatal("pagination", next.Code)
 	}
 	var current bytes.Buffer

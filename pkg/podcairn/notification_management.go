@@ -10,9 +10,9 @@ import (
 )
 
 type notificationIncidentView struct {
-	Label, State, Severity, Pending, Link string
-	Count                                 int64
-	First                                 time.Time
+	Rule, Label, State, Severity, Pending, Link string
+	Count                                       int64
+	First                                       time.Time
 }
 type notificationPage struct {
 	CSRF, Revision, Provider, Endpoint, Failure, TestResult            string
@@ -58,7 +58,7 @@ func readNotificationViews(ctx context.Context, q catalogueQuery, scope string, 
 				link = "/activity"
 			}
 		}
-		out = append(out, notificationIncidentView{Label: desc, State: v.state, Severity: event.Severity, Pending: v.pending, Link: link, Count: v.count, First: time.UnixMilli(v.first).UTC()})
+		out = append(out, notificationIncidentView{Rule: v.rule, Label: desc, State: v.state, Severity: event.Severity, Pending: v.pending, Link: link, Count: v.count, First: time.UnixMilli(v.first).UTC()})
 	}
 	return out[:min(len(out), 20)], len(out) > 20, rows.Err()
 }

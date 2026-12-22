@@ -43,7 +43,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		return -1
 	}
 	v := view("missing")
-	if v.Affected != 1 || v.Matching != 1 || len(v.Rows) != 1 || count(v, "missing") != 1 || count(v, "refresh") != 1 {
+	if v.Affected != 1 || v.Matching != 1 || len(v.rows()) != 1 || count(v, "missing") != 1 || count(v, "refresh") != 1 {
 		t.Fatalf("incorrect current problems: %+v", v)
 	}
 	f, e := parseExplorer(url.Values{"integrity": {"Missing"}})
@@ -56,7 +56,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 	// The process-local failure is not durable, but retry evidence is.
 	app.Heartbeat = NewPollHeartbeat()
 	v = view("refresh")
-	if count(v, "refresh") != 1 || !v.Rows[0].FeedRetry || v.Rows[0].Polled {
+	if count(v, "refresh") != 1 || !v.rows()[0].FeedRetry || v.rows()[0].Polled {
 		t.Fatal("lost recorded retry after restart")
 	}
 	g := testGate(t, app)
@@ -128,7 +128,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 	if r.Code != 200 || !strings.Contains(r.Body.String(), "Music and history") || strings.Contains(r.Body.String(), "synthetic-secret") || strings.Contains(r.Body.String(), "unsafe-script") || strings.Contains(r.Body.String(), "damaged synthetic note") {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	for _, text := range []string{`id="episode-evidence"`, `Identity and checksum evidence`, `Local episode identity`, testEpisodeID, `id="associated-material"`, `Associated material summary`} {
+	for _, text := range []string{`id="episode-evidence"`, `Technical details`, `Episode ID`, testEpisodeID, `id="associated-material"`, `Extras by kind`} {
 		if !strings.Contains(r.Body.String(), text) {
 			t.Fatalf("inspection evidence missing %s", text)
 		}

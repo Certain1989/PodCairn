@@ -87,17 +87,17 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		v.CanRequalify = v.Phase == "held" && requalifiable(code) && !m.Deleting
 		switch {
 		case !enabled:
-			v.RSSState = "Distribution disabled"
+			v.RSSState = "Turned off"
 		case !archiveScope:
-			v.RSSState = "Archive not currently eligible for distribution"
+			v.RSSState = "Not offered: the podcast has something to resolve first"
 		case v.Protection != "":
-			v.RSSState = "Protected original — not distributed"
+			v.RSSState = "Not offered: the original could not be fully checked"
 		case v.Phase != "archived":
-			v.RSSState = "Audio not archived"
+			v.RSSState = "Not offered yet: the audio is not archived"
 		case !eligible || !validQualifiedMedia(v.Format, name):
-			v.RSSState = "Recorded integrity, ownership or recovery evidence prevents distribution"
+			v.RSSState = "Not offered: the file has something to resolve first"
 		default:
-			v.RSSState = "Catalogue eligible — live resource proof still required"
+			v.RSSState = "Can be offered; checked once more when an app asks for it"
 			eligibleForSelection = true
 		}
 		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {
@@ -146,12 +146,12 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 				a.Integrity = "Recovery pending"
 			}
 			if a.State == "retained" && preferred {
-				a.Version = "Current declaration or untracked retained asset"
+				a.Version = "Newest kept"
 			} else if a.State == "retained" {
-				a.Version = "Historical version"
+				a.Version = "Older version"
 			}
 			if a.Kind == "wavpack-correction" {
-				a.NoteState = "Private correction material; never distributed separately"
+				a.NoteState = "Correction file, kept privately"
 			}
 			a.intact, a.body = intact, note
 			v.Materials = append(v.Materials, a)
@@ -187,15 +187,15 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		a := &v.Materials[i]
 		switch {
 		case a.Kind == "wavpack-correction":
-			a.Distribution = "Private correction material; never a separate RSS resource"
+			a.Distribution = "Never offered on its own"
 		case a.State != "retained":
-			a.Distribution = "Original not retained"
+			a.Distribution = "The original is not kept"
 		case !a.intact:
-			a.Distribution = "Recorded integrity or recovery evidence prevents qualification"
+			a.Distribution = "Not offered: the file has something to resolve first"
 		case !eligibleForSelection:
 			a.Distribution = v.RSSState
 		default:
-			a.Distribution = "Catalogue permits qualification; live resource proof required"
+			a.Distribution = "Can be offered; checked once more when an app asks for it"
 			if !v.HasGrant {
 				a.Distribution += "; no active consumer grant"
 			}
@@ -203,28 +203,28 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		if eligibleForSelection && a.State == "retained" && a.intact {
 			switch {
 			case a.Kind == "wavpack-correction":
-				a.Selection = "Not separately selected"
+				a.Selection = "Not offered on its own"
 			case a.Kind == audioKind:
-				a.Selection = "Offered as another version of this episode when its live proof succeeds"
+				a.Selection = "Offered as another version of this episode"
 			case a.Kind == "chapter-art":
-				a.Selection = "Conditional on the associated chapter projection and image proof"
+				a.Selection = "Offered together with its chapters"
 			case selected[a.ID]:
-				a.Selection = "Selected catalogue candidate; live proof may change selection"
+				a.Selection = "First choice for this episode"
 				if a.structured {
 					a.Selection += "; qualified inline metadata only, not a raw asset endpoint"
 				}
 			case a.Kind == "artwork":
-				a.Selection = "Retained original; no current qualified publisher artwork association"
+				a.Selection = "Kept; the feed no longer uses this picture"
 			default:
-				a.Selection = "Not a primary catalogue candidate; historical or alternate fallback may qualify"
+				a.Selection = "Not the first choice; may be used if another one fails"
 			}
 		}
 		if a.Kind == "notes" && a.State == "retained" {
-			a.NoteState = "Retained; no qualified text shown"
+			a.NoteState = "Kept; the text can’t be shown safely"
 			if a.intact && len(a.body) > 0 {
 				if catalogueDigest(a.body) != a.Digest {
 					a.Integrity = "Digest mismatch in retained note"
-					a.Distribution = "Retained note digest mismatch; not qualified"
+					a.Distribution = "Not offered: the stored text no longer matches its checksum"
 					a.Selection = ""
 				} else {
 					if a.structured || a.Role == "metadata" {
@@ -233,9 +233,9 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 						a.Note = inspectionNote(ctx, &m, a.body)
 					}
 					if a.Note != "" {
-						a.NoteState = "Qualified text (links and active markup omitted)"
+						a.NoteState = "Text only; links and formatting are left out"
 						if a.structured || a.Role == "metadata" {
-							a.NoteState = "Qualified metadata fields (URLs and raw source omitted)"
+							a.NoteState = "Details only; addresses are left out"
 						}
 					}
 				}

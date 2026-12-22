@@ -66,9 +66,9 @@ func TestDirectRSSPreviewConfirmation(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Synthetic Ages &amp; Empires", "Synthetic Narrator", "A synthetic history show. Support it at today.",
-		"<dd>5 (4 dated)</dd>", "2022-01-03 to 2024-12-01", "Declared by the feed",
-		"2024-12-01</time> — Fourth Dynasty", "2024-10-05</time> — Third Dynasty", "2023-03-01</time> — Second Dynasty",
-		"Nothing has been subscribed or archived yet",
+		"<dd>5 (4 dated)</dd>", "3 Jan 2022 to 1 Dec 2024", "Yes, downloaded and checked after you subscribe",
+		"1 Dec 2024</time> — Fourth Dynasty", "5 Oct 2024</time> — Third Dynasty", "1 Mar 2023</time> — Second Dynasty",
+		"Nothing is subscribed or archived yet",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("preview lacks %q", want)
@@ -111,7 +111,7 @@ func TestDirectRSSPreviewKeepsConservativeRedaction(t *testing.T) {
 		return syntheticResponse(req, []byte(previewFixture), "application/rss+xml"), nil
 	})
 	w := request(h, postRequest("/add/rss-preview", s, url.Values{"url": {source}, "strict_metadata": {"yes"}}))
-	if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic history show") || !strings.Contains(w.Body.String(), "Conservative metadata redaction is selected") {
+	if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic history show") || !strings.Contains(w.Body.String(), "You chose careful names") {
 		t.Fatalf("strict preview status %d", w.Code)
 	}
 	w = request(h, postRequest("/add/confirm", s, url.Values{"choice": {managementHidden(t, w.Body.String(), "choice")}, "confirm": {"yes"}}))

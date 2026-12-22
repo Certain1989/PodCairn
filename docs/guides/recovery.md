@@ -100,7 +100,7 @@ isolated turn of up to 4 GiB with the same deadline and stable-read checks. A
 partially used pass defers an object that exceeds its remaining byte budget; its
 cursor is retained for a later pass.
 
-**Verify podcast** works through the whole podcast, oldest observations first,
+**Verify files** works through the whole podcast, oldest observations first,
 in bounded steps. The job page shows how far it is and can cancel it; finished
 checks are kept. The result covers every file observed since the job started,
 including files that an automatic check reached first. Downloads continue between the steps.
