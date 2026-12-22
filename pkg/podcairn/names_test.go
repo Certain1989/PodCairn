@@ -203,3 +203,14 @@ func TestPreviewFolderName(t *testing.T) {
 	}
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 2)
 }
+
+func TestAvailableFolderFitsLimit(t *testing.T) {
+	r, _, media := syntheticArchive(t)
+	base := strings.Repeat("ß", 40)
+	catMust(t, os.Mkdir(filepath.Join(media, base), 0700))
+	name, e := availableFolder(t.Context(), r, base)
+	catMust(t, e)
+	if name != strings.Repeat("ß", 39)+"-2" || folderName(name) != name {
+		t.Fatalf("suggested folder %q cannot be confirmed", name)
+	}
+}

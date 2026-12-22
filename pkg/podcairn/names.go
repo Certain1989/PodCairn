@@ -189,7 +189,8 @@ func availableFolder(ctx context.Context, r *archiveRoots, base string) (string,
 	for i := 1; i <= 10_000; i++ {
 		name := base
 		if i > 1 {
-			name = fmt.Sprintf("%s-%d", base, i)
+			suffix := fmt.Sprintf("-%d", i)
+			name = strings.TrimRight(cutName(base, maxFolderNameLen-len(suffix)), "-") + suffix
 		}
 		occupied, e := taken(name)
 		if e != nil {

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"path"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -394,7 +396,9 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 // date or the file its address points to is unchanged; signatures, advisory
 // lengths and the other details may all have changed. The first observed
 // values stay recorded. When all three differ, the publisher may have reused
-// the GUID for another recording, so the episode is held instead. Without a
+// the GUID for another recording, so the episode is held instead. An archived
+// episode must not silently absorb a new recording either: with another date,
+// its title, address and declared length have to be unchanged. Without a
 // GUID the address is the identity, and an unchanged date confirms it. Repair and
 // requalification keep the stricter corroborateCatalogue.
 func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
@@ -409,12 +413,17 @@ func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
 	if m.kind != "guid" || ep.IdentityKind != "guid" {
 		return false
 	}
+	if m.phase == "archived" && !date.IsZero() && !sameDate {
+		return m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && (m.length <= 0 || ep.EnclosureLength <= 0 || m.length == ep.EnclosureLength)
+	}
 	if sameDate || m.firstTitle != "" && m.firstTitle == ep.Title || m.currentLocator == ep.EnclosureURL {
 		return true
 	}
-	host, path := audioAddress(ep.EnclosureURL)
-	oldHost, oldPath := audioAddress(m.currentLocator)
-	return path != "" && host == oldHost && path == oldPath
+	// A script address names the file in its query, so only a path that is
+	// itself an audio file identifies it without the query.
+	host, file := audioAddress(ep.EnclosureURL)
+	oldHost, oldFile := audioAddress(m.currentLocator)
+	return audioFormatExtensions[strings.ToLower(path.Ext(file))] != "" && host == oldHost && file == oldFile
 }
 
 func stableAdvisoryIdentity(m matchedEpisode, ep EpisodeEntry, source int64) bool {

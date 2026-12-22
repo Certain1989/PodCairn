@@ -23,6 +23,9 @@ func TestPublisherCorrectionsKeepEpisode(t *testing.T) {
 		"title and new file": {"g", func(v *RSSItem) { v.Title, v.Enclosure.URL = "Corrected", "https://example.invalid/audio/two.mp3" }, "pending", "https://example.invalid/audio/two.mp3"},
 		"file and length":    {"g", func(v *RSSItem) { v.Enclosure.URL, v.Enclosure.Length = "https://example.invalid/audio/two.mp3", "999" }, "pending", "https://example.invalid/audio/two.mp3"},
 		"title and date":     {"g", func(v *RSSItem) { v.Title, v.PubDate = "Corrected", moved }, "pending", address},
+		"script address": {"g", func(v *RSSItem) {
+			v.Title, v.PubDate, v.Enclosure.URL = "Other", moved, "https://example.invalid/get.php?id=2"
+		}, "held", address},
 		"all": {"g", func(v *RSSItem) {
 			v.Title, v.PubDate, v.Enclosure.URL = "Other", moved, "https://example.invalid/audio/two.mp3"
 		}, "held", address},
@@ -56,6 +59,41 @@ func TestPublisherCorrectionsKeepEpisode(t *testing.T) {
 				t.Fatalf("phase %q, first title %q, address %q, title %q", phase, first, current, title)
 			}
 			catalogueCount(t, r.catalogue, "episodes", 1)
+		})
+	}
+}
+
+// An archived episode takes over plain corrections, but never the details of
+// what may be a new recording under a reused GUID.
+func TestArchivedEpisodeKeepsReusedGUIDVisible(t *testing.T) {
+	const date, moved, address = "Mon, 05 Jan 2026 00:00:00 GMT", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/get.php?id=1"
+	for name, tc := range map[string]struct {
+		change func(*RSSItem)
+		held   bool
+	}{
+		"date":            {func(v *RSSItem) { v.PubDate = moved }, false},
+		"title":           {func(v *RSSItem) { v.Title = "Corrected" }, false},
+		"date and file":   {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/b.mp3" }, true},
+		"date and query":  {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/get.php?id=2" }, true},
+		"date and title":  {func(v *RSSItem) { v.PubDate, v.Title = moved, "Other" }, true},
+		"date and length": {func(v *RSSItem) { v.PubDate, v.Enclosure.Length = moved, "999" }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := sampleItem("g", "News", date, address)
+			item.Description = "First"
+			ep, e := observe(item)
+			catMust(t, e)
+			m := matchedEpisode{id: "e", phase: "archived", kind: "guid", firstTitle: item.Title, firstLocator: address, currentLocator: address, length: 100, source: sql.NullInt64{Int64: 3, Valid: true}}
+			m.firstPublished.ms = sql.NullInt64{Int64: ep.PubDate.UnixMilli(), Valid: true}
+			tc.change(&item)
+			ep, e = observe(item)
+			catMust(t, e)
+			if got := sameDeclaredEpisode(m, ep, 3) || corroborateCatalogue(m, ep, 3); got == tc.held {
+				t.Fatalf("accepted %v, want held %v", got, tc.held)
+			}
+			if sameDeclaredEpisode(m, ep, 4) {
+				t.Fatal("rule crossed a source change")
+			}
 		})
 	}
 }
