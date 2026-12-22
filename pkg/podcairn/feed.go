@@ -106,6 +106,7 @@ type RSSFeed struct {
 	releaseInput func()
 	pages        int  // documents read for this snapshot
 	morePages    bool // a limited read left further pages unread
+	partial      bool // the feed names further pages that could not be read
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"

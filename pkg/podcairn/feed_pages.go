@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const atomNS = "http://www.w3.org/2005/Atom"
@@ -39,8 +40,9 @@ func nextPageLink(el publisherElement) string {
 
 // appendFeedPages follows the publisher's next links and adds the older items
 // to first. The channel, its validators and its relocation evidence stay those
-// of the first page. A page that cannot be read refuses the whole snapshot:
-// a shorter one would look as if the publisher had withdrawn the rest.
+// of the first page. A page that fails for now refuses the whole snapshot. A
+// page that cannot be reached at all ends it as partial, so that the episodes
+// it does not show are not taken for withdrawn.
 func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, requested, effective string, size, limit int, retain func(*feedReferenceEvidence) error) error {
 	first.pages = 1
 	visited := map[string]bool{requested: true, effective: true}
@@ -56,6 +58,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 	}
 	for next := first.Channel.next; next != ""; first.pages++ {
 		if visited[next] {
+			// Everything the publisher links to has been read.
 			slog.Warn("feed page links to a page that was already read", "pages", first.pages)
 			return nil
 		}
@@ -69,6 +72,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		if !validNewLocator(next) {
 			// It can never be read, so refusing the feed would not help.
 			slog.Warn("feed names a further page with an unusable address", "pages", first.pages)
+			first.partial = true
 			return nil
 		}
 		visited[next] = true
@@ -84,6 +88,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		page, e := fetchFeedPage(client, budget, next, FeedValidators{}, retain)
 		if status := (*mediaHTTPFailure)(nil); errors.As(e, &status) && (status.status == http.StatusNotFound || status.status == http.StatusGone) {
 			slog.Warn("feed names a further page that does not exist", "pages", first.pages)
+			first.partial = true
 			return nil
 		}
 		if e != nil {
@@ -125,11 +130,22 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		}
 		if repeated || added == 0 {
 			// Some servers answer any page number with a page they have
-			// already sent.
+			// already sent. What they link to next is not worth following.
 			first.pages++
+			first.partial = page.feed.Channel.next != "" && !visited[page.feed.Channel.next]
 			return nil
 		}
 		next = page.feed.Channel.next
 	}
 	return nil
+}
+
+// The validators of a feed cover its first page only. Once a day, and after a
+// start, a paged feed is read without them, so that a correction on an older
+// page is noticed too.
+const olderPagesInterval = 24 * time.Hour
+
+func (r *archiveRoots) olderPagesDue(podcast string, now time.Time) bool {
+	last, ok := r.olderPagesRead.Load(podcast)
+	return !ok || now.Sub(last.(time.Time)) >= olderPagesInterval || now.Before(last.(time.Time))
 }

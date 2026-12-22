@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func pagedFeed(next string, from, to int) []byte {
@@ -84,8 +85,14 @@ func TestPagedFeedIsReadCompletely(t *testing.T) {
 	if _, present, pages, _ := facts(); present != 5 || pages != 3 {
 		t.Fatalf("incomplete feed changed the archive: %d/%d", present, pages)
 	}
-	// A page the server does not have is the end of the feed.
+	// Neither does a page that the server does not have; the rest is read.
 	s.status["/old/last.xml"] = http.StatusNotFound
+	catMust(t, refresh())
+	if items, present, pages, _ := facts(); items != 4 || present != 5 || pages != 2 {
+		t.Fatalf("missing page: items=%d present=%d pages=%d", items, present, pages)
+	}
+	// Only a feed that was read to its end tells what is gone.
+	s.pages["/feed?token=synthetic-secret&page=2"] = pagedFeed("", 3, 2)
 	catMust(t, refresh())
 	if _, present, pages, _ := facts(); present != 4 || pages != 2 {
 		t.Fatalf("shorter feed: %d/%d", present, pages)
@@ -98,11 +105,11 @@ func TestPagedFeedLimits(t *testing.T) {
 		return feed, e
 	}
 	loop := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 4, 3), "/feed?page=2": pagedFeed("/feed", 2, 1)}}
-	if feed, e := read(loop, maxFeedPages); e != nil || len(feed.Channel.Items) != 4 || len(loop.requests) != 2 {
+	if feed, e := read(loop, maxFeedPages); e != nil || len(feed.Channel.Items) != 4 || feed.partial || len(loop.requests) != 2 {
 		t.Fatalf("loop: %v %v", e, loop.requests)
 	}
 	same := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 2, 1), "/feed?page=2": pagedFeed("/feed?page=3", 2, 1), "/feed?page=3": pagedFeed("/feed?page=4", 2, 1)}}
-	if feed, e := read(same, maxFeedPages); e != nil || len(feed.Channel.Items) != 2 || len(same.requests) != 2 {
+	if feed, e := read(same, maxFeedPages); e != nil || !feed.partial || len(feed.Channel.Items) != 2 || len(same.requests) != 2 {
 		t.Fatalf("repeated page: %v %v", e, same.requests)
 	}
 	if feed, e := read(same, 1); e != nil || !feed.morePages || len(feed.Channel.Items) != 2 {
@@ -116,7 +123,7 @@ func TestPagedFeedLimits(t *testing.T) {
 		t.Fatalf("endless: %v after %d", e, len(endless.requests))
 	}
 	unusable := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("ftp://paged.example/2", 2, 1)}}
-	if feed, e := read(unusable, maxFeedPages); e != nil || len(feed.Channel.Items) != 2 {
+	if feed, e := read(unusable, maxFeedPages); e != nil || !feed.partial || len(feed.Channel.Items) != 2 {
 		t.Fatalf("unusable next address: %v", e)
 	}
 	// The configured limits hold for all pages together.
@@ -136,4 +143,47 @@ func TestPagedFeedLimits(t *testing.T) {
 	if e = appendFeedPages(loop.client(), budget, first.feed, "https://paged.example/feed", first.effective, first.size, maxFeedPages, nil); !errors.Is(e, errFeedCapacity) {
 		t.Fatalf("byte limit: %v", e)
 	}
+}
+
+// The validators cover the first page only, so a correction on an older page
+// needs an unconditional read once a day.
+func TestOlderFeedPagesAreReadDaily(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	const locator = "https://paged.example/feed"
+	s := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 4, 3), "/feed?page=2": pagedFeed("", 2, 1)}, status: map[string]int{}}
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.RequestURI() == "/feed" && req.Header.Get("If-None-Match") == `"first"` {
+			s.requests = append(s.requests, "unchanged")
+			resp := syntheticResponse(req, nil, "")
+			resp.StatusCode = http.StatusNotModified
+			return resp, nil
+		}
+		resp, e := s.client()(req)
+		if e == nil {
+			resp.Header.Set("ETag", `"first"`)
+		}
+		return resp, e
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, locator)
+	catMust(t, e)
+	refresh := func(want string) {
+		t.Helper()
+		s.requests = nil
+		catMust(t, refreshCatalogue(ctx, r, scopedClient(ctx, client, nil), id, nil))
+		if got := strings.Join(s.requests, " "); got != want {
+			t.Fatalf("requests %q, want %q", got, want)
+		}
+	}
+	const all = "paged.example/feed paged.example/feed?page=2"
+	refresh(all) // nothing is remembered after a start
+	refresh("unchanged")
+	r.olderPagesRead.Store(id, time.Now().Add(-olderPagesInterval))
+	refresh(all)
+	refresh("unchanged")
+	// An incomplete read keeps no validators.
+	r.olderPagesRead.Delete(id)
+	s.status["/feed?page=2"] = http.StatusNotFound
+	refresh(all)
+	refresh(all)
 }

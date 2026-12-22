@@ -360,7 +360,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if e != nil {
 		return e
 	}
-	if episode != "" {
+	if episode != "" || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
@@ -395,6 +395,9 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 			}
 		}
 		return e
+	}
+	if feed.pages > 1 && !feed.partial {
+		r.olderPagesRead.Store(id, time.Now())
 	}
 	if episode != "" {
 		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)

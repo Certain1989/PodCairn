@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
@@ -33,6 +34,7 @@ type archiveRoots struct {
 	id                                                  string
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
+	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 }
 
 func (r *archiveRoots) Close() error {

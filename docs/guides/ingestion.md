@@ -224,10 +224,15 @@ archive and are never delivered in feeds, notes or files.
 A feed that names an older page with `atom:link rel="next"` is read to its end,
 so the whole history is archived rather than its newest part. At most 200
 pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
-together. A page that cannot be read refuses the whole refresh, so older
-episodes never look withdrawn by mistake. If the first page is unchanged
-according to its validators, the older pages are not requested. Page addresses
-are kept as private as the feed's own address.
+together. When a page fails for the moment, for example because the server is
+overloaded, the whole refresh is refused and tried again later. When a page
+does not exist or its address is unusable, the pages before it are accepted
+and the next refresh reads the feed in full again. In both cases the episodes
+that were not shown do not count as withdrawn. A feed's validators cover only
+its first page. If they say that nothing changed, the older pages are not
+requested, except once a day and after a start, so that a correction on an
+older page arrives within a day. Page addresses are kept as private as the
+feed's own address.
 
 #### Banner images, photos of people and trailers
 
@@ -260,6 +265,8 @@ are not a change. PodCairn cannot tell a correction from new advertising.
 **Keep new version** downloads the newer file as an additional one; the
 original stays the episode's recording and the private feed offers both.
 **Keep only the original** closes the note until the address changes again.
+Both apply only to the version the page showed. If the publisher replaced it
+in the meantime, nothing is changed and you decide again.
 **Remove this version** deletes an additional file after confirmation, never
 the original. For another language or cut this is possible once the podcast no
 longer archives other versions. A backup taken before such a removal names a
@@ -277,7 +284,9 @@ corroborated title/date/positive-length pairs in a broader migration, can be
 proposed as mappings. Exact locator overlap can indicate suspicious turnover
 even if titles and dates have both changed; conflicting entries remain deferred
 rather than becoming automatic acquisitions or mappings. Similar titles, bytes
-or dates alone are not equivalence. Conflicting, missing or competing evidence
+or dates alone are not equivalence. An archived episode whose GUID returns with a
+different title and a different file is treated as a new recording and held for
+review, even when the date is the same. Conflicting, missing or competing evidence
 remains unresolved. Independently
 qualified historical resources remain accessible, subject to integrity and
 privacy checks.

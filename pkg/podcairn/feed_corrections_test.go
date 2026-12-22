@@ -75,6 +75,9 @@ func TestArchivedEpisodeKeepsReusedGUIDVisible(t *testing.T) {
 	}{
 		"date":                         {func(v *RSSItem) { v.PubDate = moved }, false},
 		"title":                        {func(v *RSSItem) { v.Title = "Corrected" }, false},
+		"title and file":               {func(v *RSSItem) { v.Title, v.Enclosure.URL = "Other", "https://example.invalid/b.mp3" }, true},
+		"title and signature":          {func(v *RSSItem) { v.Title, v.Enclosure.URL = "Corrected", signed+"2" }, false},
+		"file":                         {func(v *RSSItem) { v.Enclosure.URL = "https://cdn.example.invalid/b.mp3" }, false},
 		"date and file":                {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/b.mp3" }, true},
 		"date and query":               {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/get.php?id=2" }, true},
 		"date and title":               {func(v *RSSItem) { v.PubDate, v.Title = moved, "Other" }, true},

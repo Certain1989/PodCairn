@@ -397,8 +397,9 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 // lengths and the other details may all have changed. The first observed
 // values stay recorded. When all three differ, the publisher may have reused
 // the GUID for another recording, so the episode is held instead. An archived
-// episode must not silently absorb a new recording either: without an equal
-// date, its title, file and declared length have to be unchanged. Without a
+// episode must not silently absorb a new recording either: an equal date needs
+// the title or the file to agree, and without an equal date its title, file and
+// declared length have to be unchanged. Without a
 // GUID the address is the identity, and an unchanged date confirms it. Repair and
 // requalification keep the stricter corroborateCatalogue.
 func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
@@ -414,10 +415,14 @@ func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
 		return false
 	}
 	sameTitle := m.firstTitle != "" && m.firstTitle == ep.Title
-	if m.phase == "archived" && !sameDate {
-		return sameTitle && sameAudioFile(m.currentLocator, ep.EnclosureURL) && (m.length <= 0 || ep.EnclosureLength <= 0 || m.length == ep.EnclosureLength)
+	sameFile := sameAudioFile(m.currentLocator, ep.EnclosureURL)
+	if m.phase != "archived" {
+		return sameDate || sameTitle || sameFile
 	}
-	return sameDate || sameTitle || sameAudioFile(m.currentLocator, ep.EnclosureURL)
+	if sameDate {
+		return sameTitle || sameFile
+	}
+	return sameTitle && sameFile && (m.length <= 0 || ep.EnclosureLength <= 0 || m.length == ep.EnclosureLength)
 }
 
 func sameAudioFile(a, b string) bool {
@@ -556,6 +561,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	hint := feedRelocationHint(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
+	if feed.partial {
+		etag, lm = "", "" // read the feed again in full next time
+	}
 	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
@@ -646,8 +654,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		skipped := func(ep EpisodeEntry) bool {
 			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
-			return e
+		// Episodes that an incomplete read does not show may still be in the feed.
+		if !feed.partial {
+			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
+				return e
+			}
 		}
 		var latest publicationDate
 		if e = tx.QueryRowContext(ctx, `SELECT first_published,first_published_subms FROM episodes WHERE podcast_id=? AND ordinal IS NOT NULL AND first_published IS NOT NULL ORDER BY first_published DESC,first_published_subms DESC LIMIT 1`, podcast).Scan(&latest.ms, &latest.subms); e != nil && !errors.Is(e, sql.ErrNoRows) {
