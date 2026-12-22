@@ -611,7 +611,6 @@ TestRestoreRemapIdentityQualification	2
 TestRestoreRemapPreparedAlias	16
 TestRestoreRemapRefusalAndInterruption	27
 TestRootInventoryCaptureObservation	30
-TestSanitizeFilename	2
 TestScheduledCompanionVerificationWithoutAudio	4
 TestScheduledVerificationRestartAndRestore	23
 TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives	73
@@ -622,7 +621,6 @@ TestScopedBlankGUIDSourceRotation	8
 TestSessionContextsAndExpiry	3
 TestSimpleChapterTime	2
 TestSimpleChaptersNative	18
-TestSlugify	2
 TestSmallCompanionFilePresentation	46
 TestSnapshotCivilSchedule	2
 TestSnapshotManagementForms	7

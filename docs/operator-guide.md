@@ -409,11 +409,12 @@ separate, service-owned directory on a separate mount:
 podcairn inventory-report /backup/catalogue/snapshot-ID /mnt/archive-media /mnt/report/inventory.jsonl
 ```
 
-With the read-only container image, stop the writer and mount the inputs
-read-only and the report directory writable:
+With the read-only container image, stop the writer, use the
+[user that owns the archive](guides/installation.md#before-the-first-start) and
+mount the inputs read-only and the report directory writable:
 
 ```bash
-docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --user 12345:12345 --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/private-backup,dst=/backup,readonly \
   --mount type=bind,src=/path/to/media,dst=/mnt/archive-media,readonly \
   --mount type=bind,src=/path/to/private-report,dst=/mnt/report \

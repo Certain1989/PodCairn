@@ -71,12 +71,12 @@ task docker:build
 
 This builds `podcairn:local-<full-source-revision>` on the matching native architecture. `task docker:init` and `task docker:run` keep development archive data under `${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev`, outside the build context.
 
-In a separate new deployment directory, prepare two distinct, empty bind-mount roots with the default non-root UID/GID 65534:
+In a separate new deployment directory, prepare two distinct, empty bind-mount roots for the user the Compose example runs as. The user and the sharing mode are fixed at the first start; see [Before the first start](docs/guides/installation.md#before-the-first-start):
 
 ```sh
 test ! -e config && test ! -L config && \
 test ! -e media && test ! -L media && \
-sudo install -d -o 65534 -g 65534 -m 0700 config media
+sudo install -d -o 12345 -g 12345 -m 0700 config media
 ```
 
 Copy the [headless Compose example](docs/guides/installation.md#docker-compose), check the actual host mounts, then run `docker compose up -d`. Remove the initialization command after successful provisioning for strict subsequent startup. Use one exclusive writer per archive.
