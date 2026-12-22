@@ -53,6 +53,8 @@ func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
+	errCatalogueNewer     = fmt.Errorf("%w: created by a newer PodCairn", errCatalogue)
+	errCatalogueOlder     = fmt.Errorf("%w: created by an unsupported earlier PodCairn", errCatalogue)
 	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
 	errRepairUnsupported  = errors.New("repair intent requires supported recovery; held")
 )
@@ -206,9 +208,12 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		return nil, errCatalogue
 	}
 	version, err := catalogueHeaderVersion(f)
-	if err != nil || !supportedCatalogueVersion(version) {
+	if err == nil {
+		err = catalogueVersionError(version)
+	}
+	if err != nil {
 		_ = f.Close()
-		return nil, errCatalogue
+		return nil, err
 	}
 	path := filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName)
 	db, err := cataloguePoolMode(path, mode)
@@ -234,6 +239,20 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		return nil, err
 	}
 	return c, nil
+}
+
+// catalogueVersionError names the cause when a catalogue of this application
+// has a version that this program cannot use.
+func catalogueVersionError(version int) error {
+	switch {
+	case supportedCatalogueVersion(version):
+		return nil
+	case version > catalogueVersion:
+		return errCatalogueNewer
+	case version > 0:
+		return errCatalogueOlder
+	}
+	return errCatalogue
 }
 
 // initCatalogue is called only during explicit empty-root initialization
