@@ -117,17 +117,6 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 			// files, so they need no podcast lock: a leaked credential can be
 			// revoked while downloads run. Requests check the grant again right
 			// before their first byte; already admitted reads may finish.
-			if action == "create" || action == "rotate" {
-				var e error
-				v.CreatedID, e = randomName("")
-				if e == nil {
-					v.CreatedPassword, e = rssGrantSecret()
-				}
-				if e != nil {
-					http.Error(w, "credential creation unavailable", 503)
-					return
-				}
-			}
 			e := c.write(r.Context(), func(tx *sql.Tx) error {
 				ctx := r.Context()
 				if id == "" {
@@ -181,41 +170,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 							return e
 						}
 					}
-					var per int
-					if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM rss_grants WHERE podcast_id=?`, id).Scan(&per); e != nil {
-						return e
-					}
-					if per >= 8 {
-						return errBudget
-					}
-					salt, e := rssRandom(32)
+					issued, e := issueRSSGrant(ctx, tx, app.rss.origin, id, label, kind, login)
 					if e != nil {
 						return e
 					}
-					v.CreatedLabel = label
-					if kind == rssBasic {
-						if login == "" {
-							if login, e = freeRSSLogin(ctx, tx, id); e != nil {
-								return e
-							}
-						}
-						var taken bool
-						if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE podcast_id=? AND login_name=?)`, id, login).Scan(&taken); e != nil {
-							return e
-						}
-						if taken {
-							return errRSSLoginTaken
-						}
-						v.CreatedUser = login
-					}
-					cred := rssCredential{kind, v.CreatedID, v.CreatedPassword}
-					if kind == rssURL {
-						v.CreatedURL = cred.base(app.rss.origin, id) + "/feed.xml"
-					}
-					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type,login_name) VALUES(?,?,?,?,?,?,?,nullif(?,''))`, v.CreatedID, id, salt, cred.verifier(salt), time.Now().UnixMilli(), label, kind, login)
-					if e != nil {
-						return e
-					}
+					v.CreatedID, v.CreatedLabel, v.CreatedUser, v.CreatedPassword, v.CreatedURL = issued.id, label, issued.user, issued.password, issued.url
 					// Construct the one-time result before commit. A failed view
 					// read must not leave a credential the operator never saw.
 					return loadRSSManagementView(ctx, tx, id, &v)
@@ -224,6 +183,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 				}
 			})
 			if e != nil {
+				v.CreatedPassword = ""
 				reason, status := rssChangeRefusal(e)
 				slog.Warn("private RSS change refused", "action", action, "podcast", publicID(id), "reason", failureReason(e))
 				app.managementRefusal(w, r, reason, status, v.Action)
@@ -258,6 +218,51 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		page = "podcast_distribution.html"
 	}
 	app.render(w, r, page, v)
+}
+
+type rssIssued struct{ id, user, password, url string }
+
+// issueRSSGrant creates one credential. The caller shows the secret exactly
+// once; only its salted verifier is stored.
+func issueRSSGrant(ctx context.Context, tx *sql.Tx, origin, podcast, label, kind, login string) (v rssIssued, e error) {
+	if v.id, e = randomName(""); e != nil {
+		return v, e
+	}
+	if v.password, e = rssGrantSecret(); e != nil {
+		return v, e
+	}
+	var per int
+	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM rss_grants WHERE podcast_id=?`, podcast).Scan(&per); e != nil {
+		return v, e
+	}
+	if per >= 8 {
+		return v, errBudget
+	}
+	salt, e := rssRandom(32)
+	if e != nil {
+		return v, e
+	}
+	if kind == rssBasic {
+		if login == "" {
+			if login, e = freeRSSLogin(ctx, tx, podcast); e != nil {
+				return v, e
+			}
+		}
+		var taken bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE podcast_id=? AND login_name=?)`, podcast, login).Scan(&taken); e != nil {
+			return v, e
+		}
+		if taken {
+			return v, errRSSLoginTaken
+		}
+		v.user = login
+	}
+	cred := rssCredential{kind, v.id, v.password}
+	if kind == rssURL {
+		v.url = cred.base(origin, podcast) + "/feed.xml"
+	}
+	_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type,login_name) VALUES(?,?,?,?,?,?,?,nullif(?,''))`, v.id, podcast, salt, cred.verifier(salt), time.Now().UnixMilli(), label, kind, login)
+	return v, e
 }
 
 var errRSSLoginTaken = errors.New("user name already used for this podcast")
