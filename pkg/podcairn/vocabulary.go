@@ -36,7 +36,8 @@ var showArtworkRoles = []string{"rss", "itunes", "media"}
 var episodeArtworkRoles = []string{"itunes", "media"}
 
 var showSupplementRoles = []string{imageRole, personRole, trailerRole}
-var episodeSupplementRoles = []string{imageRole, personRole, alternateRole}
+var episodeSupplementRoles = []string{imageRole, personRole, alternateRole, replacementRole}
+var audioChangeStates = []string{audioChangeObserved, audioChangeOpen, audioChangeKept, audioChangeDismissed, audioChangeSettled}
 
 var mediaRestrictionReasons = []string{"interrupted-context", "locator-capacity", "locator-unqualified"}
 
@@ -65,6 +66,7 @@ func catalogueVocabulary() []catalogueWords {
 		{table: "artwork_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: episodeArtworkRoles, where: "episode_key!=''"},
 		{table: "supplement_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: showSupplementRoles, where: "episode_key=''"},
 		{table: "supplement_roles", column: "role", anchor: "podcast_id", domain: podcastDomain, words: episodeSupplementRoles, where: "episode_key!=''"},
+		{table: "audio_changes", column: "state", anchor: "episode_id", domain: episodeDomain, words: audioChangeStates},
 		{table: "catalogue_backup_policy", column: "result", words: catalogueBackupResults},
 		{table: "catalogue_backup_policy", column: "scheduled_result", words: catalogueBackupResults},
 		{table: "notification_settings", column: "failure", words: notificationFailures},

@@ -595,6 +595,12 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM companion_file_intents WHERE restored=0 ORDER BY podcast_id<=?,podcast_id LIMIT 1`, s.companionRecoveryCursor).Scan(&id)
 	})
+	if errors.Is(e, sql.ErrNoRows) {
+		if e = recoverRecordingRemovals(ctx, r); e != nil && ctx.Err() == nil {
+			slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
+		}
+		return
+	}
 	if e != nil {
 		return
 	}
@@ -691,7 +697,7 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 }
 
 func verifyCompanionInventoryQuery(ctx context.Context, q catalogueQuery, inv treeInventory, p archivePermissions) error {
-	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,x.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' LEFT JOIN companion_removals x ON x.asset_id=a.asset_id ORDER BY a.asset_id`)
 	if e != nil {
 		return e
 	}

@@ -23,6 +23,9 @@ const (
 	personRole    = "person"
 	trailerRole   = "trailer"
 	alternateRole = "alternate"
+	// A newer recording of the episode the operator chose to keep. The feed
+	// does not name this role, so accepting a feed leaves it in place.
+	replacementRole = "replacement"
 )
 
 type supplement struct {
@@ -225,12 +228,23 @@ func recordSupplements(ctx context.Context, tx feedMutationQuery, batch *compani
 		batch.locators[v.locator] = true
 		next = append(next, row)
 	}
+	old, e := readSupplementRows(ctx, tx, podcast, episode)
+	if e != nil {
+		return e
+	}
+	for _, v := range old {
+		if v.role == replacementRole {
+			if v.id, e = declareSupplement(ctx, tx, batch, podcast, episode, source, generation, supplement{role: v.role, locator: v.locator}); e != nil {
+				return e
+			}
+			next = append(next, v)
+		}
+	}
 	slices.SortFunc(next, func(a, b supplementRow) int {
 		return strings.Compare(a.role+"\x00"+strconv.Itoa(100000+a.position), b.role+"\x00"+strconv.Itoa(100000+b.position))
 	})
-	old, e := readSupplementRows(ctx, tx, podcast, episode)
-	if e != nil || slices.Equal(old, next) {
-		return e
+	if slices.Equal(old, next) {
+		return nil
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM supplement_roles WHERE podcast_id=? AND episode_key=?`, podcast, episode); e != nil {
 		return e
@@ -406,6 +420,10 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 			if a.Default == "true" {
 				r.Default = a.Default
 			}
+			r.Source.URL = link
+			s.alternates = append(s.alternates, r)
+		case replacementRole:
+			r := rssAlternate{MIME: f.mime, Length: f.size, Title: "Newer version from the publisher"}
 			r.Source.URL = link
 			s.alternates = append(s.alternates, r)
 		}

@@ -27,7 +27,29 @@
 {{if .CanRequalify}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/requalify/{{.ID}}">Recheck qualification…</a>{{end}}
 </div>
 </section>
-<section class="card management-panel"><h2>Publisher description</h2>{{if .Description}}<p class="publisher-note">{{.Description}}</p>{{else}}<p>No safely displayable description recorded.</p>{{end}}</section>
+{{if or .Change .Recordings .OtherVersions}}<section class="card management-panel" id="other-audio"><h2>Other audio of this episode</h2>
+{{with .Change}}<h3>The publisher changed the audio</h3>
+<p>{{if .Open}}The feed now names another audio file for this episode. The archived original stays as it is, and nothing was downloaded.{{else if eq .State "kept"}}You chose to keep the newer audio file next to the archived original.{{else}}You chose to keep only the archived original.{{end}}</p>
+<dl><dt>First seen at the new address</dt><dd>{{formatTime .Seen}}</dd>
+<dt>Other episodes changed within a day of this</dt><dd>{{.Nearby}}</dd>
+<dt>Audio changes of this episode so far</dt><dd>{{.Changes}}{{if gt .Changes 1}}, since {{formatTime .First}}{{end}}</dd>
+<dt>Title or show notes changed too</dt><dd>{{if .Described}}Yes{{else}}No{{end}}</dd>
+<dt>Size stated in the feed</dt><dd>{{if .PreviousLength}}{{formatSize .PreviousLength}}{{else}}not stated{{end}} before, {{if .Length}}{{formatSize .Length}}{{else}}not stated{{end}} now</dd></dl>
+<p class="form-hint">Many episodes changing together, or one episode changing again and again, usually means other advertising. A single episode that changes together with its title or show notes is more often a correction. PodCairn cannot tell for certain.</p>
+<div class="archive-actions">
+{{if .CanKeep}}<form method="POST" action="/podcasts/{{$.Meta.Slug}}/audio-changes"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="from" value="episode"><input type="hidden" name="episode" value="{{$.ID}}"><button type="submit" name="action" value="keep" data-variant="secondary">Keep new version</button>{{if .Open}} <button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the original</button>{{end}}</form>{{end}}
+</div>
+{{if .CanKeep}}<p class="form-hint">Keep new version downloads the newer file as an additional one. It needs about as much space as the original.</p>{{end}}{{end}}
+{{range .Recordings}}<h3>{{if .Newer}}Newer version from the publisher{{else if .Title}}{{.Title}}{{else}}Other version{{end}}{{if .Language}} ({{.Language}}){{end}}</h3>
+<dl><dt>State</dt><dd>{{.State}}</dd>
+{{if .Format}}<dt>Format and size</dt><dd>{{.Format}} · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}</dd>
+<dt>Archived</dt><dd>{{formatTime .Archived}}</dd>{{end}}
+{{if .Identical}}<dt>Comparison</dt><dd>Exactly the same file as the archived original</dd>{{end}}</dl>
+{{if .Removable}}<details><summary>Remove this version</summary><form class="confirmation-form" method="POST" action="/podcasts/{{$.Meta.Slug}}/recordings/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="from" value="episode"><input type="hidden" name="episode" value="{{$.ID}}"><input type="hidden" name="recording" value="{{.ID}}"><p>Deletes only this additional file. The episode's archived original stays.</p><label><input type="checkbox" name="confirm" value="yes" required> Permanently delete this version</label><button type="submit" data-variant="danger">Remove this version</button></form></details>{{end}}
+{{end}}
+{{if .OtherVersions}}<p>The feed names {{.OtherVersions}} other version{{if ne .OtherVersions 1}}s{{end}} of this episode, such as another language or cut, that {{if ne .OtherVersions 1}}are{{else}}is{{end}} not archived. <a href="/podcasts/{{.Meta.Slug}}#other-versions">Change this for the podcast</a>.</p>{{end}}
+</section>
+{{end}}<section class="card management-panel"><h2>Publisher description</h2>{{if .Description}}<p class="publisher-note">{{.Description}}</p>{{else}}<p>No safely displayable description recorded.</p>{{end}}</section>
 <section class="card management-panel" id="associated-material">
 <h2>Associated material</h2>
 <p>Current declarations and retained originals are separate observations. A zero count means no matching record, not proof the publisher never included that material. Embedded material remains in the audio; this inventory covers separately catalogued assets. Retained material may not qualify for distribution.</p>

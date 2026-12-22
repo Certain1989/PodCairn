@@ -348,6 +348,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/poll-interval", app.handlePollInterval)
 	mux.HandleFunc("POST /podcasts/{slug}/other-versions", app.handleExtraAudio)
 	mux.HandleFunc("POST /podcasts/{slug}/audio-format", app.handleAudioFormat)
+	mux.HandleFunc("POST /podcasts/{slug}/audio-changes", app.handleAudioChanges)
+	mux.HandleFunc("POST /podcasts/{slug}/recordings/remove", app.handleRemoveRecording)
 	mux.HandleFunc("POST /podcasts/{slug}/unsubscribe", app.handleUnsubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/resubscribe", app.handleResubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/remove-empty", app.handleRemoveEmpty)

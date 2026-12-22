@@ -326,6 +326,9 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
+		if v.ChangedAudio, v.ChangedAudioTotal, e = readChangedAudio(ctx, q, &s.meta, id); e != nil {
+			return e
+		}
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, id, s.meta.SourceGeneration, s.meta.Generation).Scan(&v.CompanionDeferred)
 	})
 	if e != nil {

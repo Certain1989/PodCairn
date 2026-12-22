@@ -972,7 +972,8 @@ CREATE VIEW companion_all_verifications AS SELECT asset_id,status,checked_at FRO
 
 CREATE TRIGGER preserve_companion_file BEFORE DELETE ON companion_files WHEN NOT EXISTS(
  SELECT 1 FROM companion_assets a JOIN deletion_intents d ON d.podcast_id=a.podcast_id JOIN deletion_files f ON f.podcast_id=d.podcast_id
- WHERE a.asset_id=OLD.asset_id AND d.phase='catalogue' AND d.held_reason IS NULL AND f.exact_name='companion-'||OLD.asset_id||'.asset' AND f.phase='removed')
+ WHERE a.asset_id=OLD.asset_id AND d.phase='catalogue' AND d.held_reason IS NULL AND f.exact_name='companion-'||OLD.asset_id||'.asset' AND f.phase='removed') AND NOT EXISTS(
+ SELECT 1 FROM companion_removals r WHERE r.asset_id=OLD.asset_id AND r.phase='removed')
 BEGIN SELECT RAISE(ABORT,'preserve companion original'); END;
 
 CREATE TABLE wavpack_correction_bindings (
@@ -1067,6 +1068,39 @@ CREATE TABLE supplement_roles (
 
 CREATE INDEX supplement_role_episode ON supplement_roles(podcast_id,episode_id);
 CREATE INDEX supplement_role_declaration ON supplement_roles(podcast_id,declaration_id);
+
+-- Removal of one further recording, requested by the operator. The row is the
+-- only authority for deleting that single file; 'removed' follows its synced
+-- absence. An episode's own recording cannot be named here.
+CREATE TABLE companion_removals (
+ asset_id TEXT PRIMARY KEY REFERENCES companion_files(asset_id) ON DELETE CASCADE,
+ podcast_id TEXT NOT NULL,
+ phase TEXT NOT NULL CHECK(phase IN ('unlinking','removed')),
+ requested_at INTEGER NOT NULL CHECK(requested_at BETWEEN 0 AND 253402300799999),
+ FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id)
+) STRICT;
+
+-- The publisher's current audio address of an archived episode, once it is no
+-- longer the archived one. One row per episode: nothing is downloaded or kept
+-- because of it. An address counts as a change when a later check, a day or
+-- more after it was first seen, still finds it.
+CREATE TABLE audio_changes (
+ episode_id TEXT PRIMARY KEY,
+ podcast_id TEXT NOT NULL,
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ state TEXT NOT NULL CHECK(length(state) BETWEEN 1 AND 64 AND state NOT GLOB '*[^a-z0-9-]*'),
+ seen_at INTEGER NOT NULL CHECK(seen_at BETWEEN 0 AND 253402300799999),
+ first_at INTEGER CHECK(first_at BETWEEN 0 AND 253402300799999),
+ confirmed_at INTEGER CHECK(confirmed_at BETWEEN 0 AND 253402300799999),
+ changes INTEGER NOT NULL DEFAULT 0 CHECK(changes BETWEEN 0 AND 1000000000),
+ previous_length INTEGER CHECK(previous_length>0),
+ length INTEGER CHECK(length>0),
+ described INTEGER NOT NULL DEFAULT 0 CHECK(described IN (0,1)),
+ CHECK((first_at IS NULL)=(changes=0) AND (confirmed_at IS NULL)=(changes=0)),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX audio_change_state ON audio_changes(podcast_id,state,seen_at);
 
 CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE

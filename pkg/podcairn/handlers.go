@@ -79,6 +79,8 @@ type PodcastDetailView struct {
 	RelocationMessage                                  string
 	RelocationTarget                                   bool
 	CompanionDeferred                                  int
+	ChangedAudio                                       []changedAudioView
+	ChangedAudioTotal                                  int
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	VerifyOff                                          bool

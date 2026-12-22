@@ -304,7 +304,14 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 	return found, nil
 }
 
-func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
+func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) error {
+	if e := pollCatalogue(ctx, r, client, id, expected); e != nil {
+		return e
+	}
+	return confirmAudioChanges(ctx, r.catalogue, id, time.Now())
+}
+
+func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
 		return errAcquisitionHeld

@@ -35,6 +35,9 @@ type episodeInspection struct {
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	Overflow                                                                                                                                                      int
 	Materials                                                                                                                                                     []inspectedMaterial
+	Recordings                                                                                                                                                    []episodeRecording
+	OtherVersions                                                                                                                                                 int
+	Change                                                                                                                                                        *audioChangeView
 	Summary                                                                                                                                                       []materialSummary
 }
 
@@ -96,6 +99,12 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		default:
 			v.RSSState = "Catalogue eligible — live resource proof still required"
 			eligibleForSelection = true
+		}
+		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {
+			return e
+		}
+		if v.Change, e = readAudioChange(ctx, q, podcast, episode); e != nil {
+			return e
 		}
 		// Fixed kinds are the supported inventory vocabulary, not a row cap.
 		// Historical versions are counted separately from declarations and current assets.
@@ -195,6 +204,8 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 			switch {
 			case a.Kind == "wavpack-correction":
 				a.Selection = "Not separately selected"
+			case a.Kind == audioKind:
+				a.Selection = "Offered as another version of this episode when its live proof succeeds"
 			case a.Kind == "chapter-art":
 				a.Selection = "Conditional on the associated chapter projection and image proof"
 			case selected[a.ID]:

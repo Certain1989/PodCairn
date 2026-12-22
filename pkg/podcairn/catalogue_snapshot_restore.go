@@ -18,7 +18,7 @@ var errSnapshotUnfinished = fmt.Errorf("unfinished file work in catalogue snapsh
 
 // Physical changes in progress. They cannot be reconstructed from a database
 // alone, even if the remaining names happen to match the snapshot.
-var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "staging_holds"}
+var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"}
 
 func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
 	for _, table := range snapshotUnfinishedTables {

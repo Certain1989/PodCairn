@@ -42,7 +42,7 @@ func setExtraAudio(ctx context.Context, c *catalogue, expected bulkTarget, on bo
 			return e
 		}
 		if on {
-			return declareKnownVersions(ctx, tx, expected.ID)
+			return declareKnownVersions(ctx, tx, expected.ID, alternateRole)
 		}
 		// Nothing was archived for these yet; the feed still names them.
 		const waiting = `SELECT r.declaration_id FROM supplement_roles r JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.podcast_id=?1 AND r.role='alternate' AND d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_file_intents i WHERE i.declaration_id=d.declaration_id)`
@@ -65,7 +65,7 @@ func setExtraAudio(ctx context.Context, c *catalogue, expected bulkTarget, on bo
 
 // declareKnownVersions queues what the accepted feed already named. If the
 // feed's source changed since, its next accepted check does this instead.
-func declareKnownVersions(ctx context.Context, tx *sql.Tx, podcast string) error {
+func declareKnownVersions(ctx context.Context, tx *sql.Tx, podcast, role string) error {
 	var source, generation int64
 	var current bool
 	if e := tx.QueryRowContext(ctx, `SELECT source_generation,generation,accepted_source_generation IS source_generation AND accepted_generation IS generation FROM podcasts WHERE podcast_id=?`, podcast).Scan(&source, &generation, &current); e != nil || !current {
@@ -76,7 +76,7 @@ func declareKnownVersions(ctx context.Context, tx *sql.Tx, podcast string) error
 		row     supplementRow
 	}
 	var rows []known
-	found, e := tx.QueryContext(ctx, `SELECT episode_key,position,locator,attributes FROM supplement_roles WHERE podcast_id=? AND role='alternate' AND declaration_id IS NULL ORDER BY episode_key,position`, podcast)
+	found, e := tx.QueryContext(ctx, `SELECT episode_key,position,locator,attributes FROM supplement_roles WHERE podcast_id=? AND role=? AND declaration_id IS NULL ORDER BY episode_key,position`, podcast, role)
 	if e != nil {
 		return e
 	}
@@ -93,7 +93,7 @@ func declareKnownVersions(ctx context.Context, tx *sql.Tx, podcast string) error
 	}
 	batch := newCompanionBatch()
 	for _, v := range rows {
-		s := supplement{role: alternateRole, locator: v.row.locator}
+		s := supplement{role: role, locator: v.row.locator}
 		if json.Unmarshal([]byte(v.row.attributes), &s.attributes) != nil {
 			return errCatalogue
 		}
@@ -101,7 +101,7 @@ func declareKnownVersions(ctx context.Context, tx *sql.Tx, podcast string) error
 		if e != nil {
 			return e
 		}
-		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE supplement_roles SET declaration_id=? WHERE podcast_id=? AND episode_key=? AND role='alternate' AND position=?`, id, podcast, v.episode, v.row.position)); e != nil {
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE supplement_roles SET declaration_id=? WHERE podcast_id=? AND episode_key=? AND role=? AND position=?`, id, podcast, v.episode, role, v.row.position)); e != nil {
 			return e
 		}
 	}

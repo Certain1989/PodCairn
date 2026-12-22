@@ -197,7 +197,7 @@ const operationalRecordedSQL = `SELECT
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL)),
  (EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at<?1) OR EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at>?2)),
  (EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_restricted WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1) OR EXISTS(SELECT 1 FROM media_context_restrictions) OR EXISTS(SELECT 1 FROM identity_overflow) OR EXISTS(SELECT 1 FROM feed_capacity_limits) OR EXISTS(SELECT 1 FROM companion_limits) OR EXISTS(SELECT 1 FROM companion_overflow)),
- (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
+ (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM companion_removals) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
  EXISTS(SELECT 1 FROM staging_holds),
  (SELECT min(at) FROM (
  SELECT (SELECT checked_at FROM episodes INDEXED BY episode_observation_age WHERE phase='archived' AND checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1) AS at

@@ -91,6 +91,8 @@ func catalogueLogicalTables(version int) []string {
 		"companion_audio",
 		"companion_intent_audio",
 		"supplement_roles",
+		"companion_removals",
+		"audio_changes",
 		"companion_caption_declarations",
 		"artwork_roles",
 		"admin_labels",

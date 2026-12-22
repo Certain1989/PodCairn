@@ -668,7 +668,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 			if len(found) == 1 {
 				m := found[0]
-				if ep.EnclosureURL == "" || !corroborateCatalogue(m, ep, p.source) {
+				replaced, e := observeAudioChange(ctx, writes, podcast, m, ep, time.Now())
+				if e != nil {
+					return e
+				}
+				if ep.EnclosureURL == "" || !replaced && !corroborateCatalogue(m, ep, p.source) {
 					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain", budget); e != nil {
 						return e
 					}
@@ -693,7 +697,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				// the locator map is shared across the accepted snapshot.
 				episodeCompanions := companionBatch{
 					locators:           companions.locators,
-					corroborated:       independentlyCorroborated(m, ep, p.source),
+					corroborated:       replaced || independentlyCorroborated(m, ep, p.source),
 					preserveHistorical: confirmation != nil && (newMappings[key] && m.confirmed || confirmation.original != scope.requested),
 				}
 				if m.phase == "archived" {
@@ -710,9 +714,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				// unchanged locator alone is not sufficient after a conflict.
 
 				independent := independentlyCorroborated(m, ep, p.source)
-				if independent {
-					if e = recordLocatorRevalidation(ctx, writes, m, ep, p.source, p.generation+1); e != nil {
-						return e
+				if independent || replaced {
+					if independent {
+						if e = recordLocatorRevalidation(ctx, writes, m, ep, p.source, p.generation+1); e != nil {
+							return e
+						}
 					}
 					if e = clearMatchedObservation(ctx, writes, podcast, m, ep, p.source, skipped(ep)); e != nil {
 						return e

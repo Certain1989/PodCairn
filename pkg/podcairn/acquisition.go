@@ -700,6 +700,12 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	if e := recoverCompanionFiles(ctx, r); e != nil {
 		return e
 	}
+	if e := recoverRecordingRemovals(ctx, r); e != nil {
+		if r.catalogue.recoveryRequired() || ctx.Err() != nil {
+			return e
+		}
+		slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
+	}
 	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
 		return e
 	}

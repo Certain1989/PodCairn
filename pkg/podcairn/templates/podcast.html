@@ -62,6 +62,16 @@
   </details>
 </section>{{end}}
 </section>
+{{if and .ChangedAudioTotal (not .Meta.Deleting)}}<section class="card management-panel" id="changed-audio">
+<h2>Audio changed by the publisher ({{.ChangedAudioTotal}})</h2>
+<p>The feed names another audio file for these episodes. The archived originals stay as they are, and nothing was downloaded. Open an episode to see what else changed.</p>
+<form method="POST" action="/podcasts/{{.Meta.Slug}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<ul>{{range .ChangedAudio}}<li><label><input type="checkbox" name="episode" value="{{.ID}}"> {{.Title}}</label> · <a href="/podcasts/{{$.Meta.Slug}}/episode/{{.ID}}#other-audio">What changed</a> · {{formatDate .Seen}}</li>{{end}}</ul>
+<div class="archive-actions"><button type="submit" name="action" value="keep" data-variant="secondary">Keep new version of the selected</button><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of the selected</button></div>
+<p class="form-hint">Each new version is a complete additional download.</p></form>
+<form method="POST" action="/podcasts/{{.Meta.Slug}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="yes"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
+{{if gt .ChangedAudioTotal (len .ChangedAudio)}}<p>Showing the newest {{len .ChangedAudio}}.</p>{{end}}
+</section>{{end}}
 <section data-view-region="source">
 {{if not .Meta.Deleting}}
 <details class="settings-disclosure" id="settings">

@@ -139,9 +139,9 @@ WHERE e.phase='archived' ORDER BY e.episode_id`)
 	// observed baseline result separately while preserving the strict admission
 	// gate used by the bundle copy.
 	if err := r.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, err := c.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,f.size,a.sha256,coalesce(d.phase,'')
+		rows, err := c.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,f.size,a.sha256,coalesce(d.phase,x.phase,'')
 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id
-LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset'
+LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' LEFT JOIN companion_removals x ON x.asset_id=a.asset_id
 ORDER BY a.asset_id`)
 		if err != nil {
 			return err
