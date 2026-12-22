@@ -101,9 +101,9 @@ func runRSSLongProof(t *testing.T, duration, count int, wait time.Duration) {
 	clearFileStamps(t, r)
 	// Exercise independent worker progress on the cold, below-threshold
 	// archive without durable evidence. One request may complete it by moving
-	// to the long slot.
+	// to the long slot, so give it the whole convergence budget.
 	feedPath := "/archive/" + testPodcastID + "/feed.xml"
-	code, _, _ := rssProofExchange(t, g, "GET", feedPath, cred, nil)
+	code, _, _ := rssProofExchangeWithin(t, g, "GET", feedPath, cred, nil, wait)
 	if code != 200 && code != 503 {
 		t.Fatalf("cold proof did not exercise independent progress: %d", code)
 	}
