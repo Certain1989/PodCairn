@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 )
 
@@ -67,16 +68,21 @@ func TestPublisherCorrectionsKeepEpisode(t *testing.T) {
 // what may be a new recording under a reused GUID.
 func TestArchivedEpisodeKeepsReusedGUIDVisible(t *testing.T) {
 	const date, moved, address = "Mon, 05 Jan 2026 00:00:00 GMT", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/get.php?id=1"
+	const signed = "https://example.invalid/a.mp3?signature="
 	for name, tc := range map[string]struct {
 		change func(*RSSItem)
 		held   bool
 	}{
-		"date":            {func(v *RSSItem) { v.PubDate = moved }, false},
-		"title":           {func(v *RSSItem) { v.Title = "Corrected" }, false},
-		"date and file":   {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/b.mp3" }, true},
-		"date and query":  {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/get.php?id=2" }, true},
-		"date and title":  {func(v *RSSItem) { v.PubDate, v.Title = moved, "Other" }, true},
-		"date and length": {func(v *RSSItem) { v.PubDate, v.Enclosure.Length = moved, "999" }, true},
+		"date":                         {func(v *RSSItem) { v.PubDate = moved }, false},
+		"title":                        {func(v *RSSItem) { v.Title = "Corrected" }, false},
+		"date and file":                {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/b.mp3" }, true},
+		"date and query":               {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, "https://example.invalid/get.php?id=2" }, true},
+		"date and title":               {func(v *RSSItem) { v.PubDate, v.Title = moved, "Other" }, true},
+		"date and length":              {func(v *RSSItem) { v.PubDate, v.Enclosure.Length = moved, "999" }, true},
+		"date and signature":           {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = moved, signed+"2" }, false},
+		"undated, date added":          {func(v *RSSItem) { v.PubDate = date }, false},
+		"undated, new file":            {func(v *RSSItem) { v.PubDate, v.Enclosure.URL = "", "https://example.invalid/b.mp3" }, true},
+		"undated, date added and file": {func(v *RSSItem) { v.Enclosure.URL = "https://example.invalid/b.mp3" }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			item := sampleItem("g", "News", date, address)
@@ -85,6 +91,12 @@ func TestArchivedEpisodeKeepsReusedGUIDVisible(t *testing.T) {
 			catMust(t, e)
 			m := matchedEpisode{id: "e", phase: "archived", kind: "guid", firstTitle: item.Title, firstLocator: address, currentLocator: address, length: 100, source: sql.NullInt64{Int64: 3, Valid: true}}
 			m.firstPublished.ms = sql.NullInt64{Int64: ep.PubDate.UnixMilli(), Valid: true}
+			if strings.HasPrefix(name, "undated") {
+				m.firstPublished = publicationDate{}
+			}
+			if strings.HasSuffix(name, "signature") {
+				m.currentLocator = signed + "1"
+			}
 			tc.change(&item)
 			ep, e = observe(item)
 			catMust(t, e)
