@@ -595,7 +595,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
 		}
-		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p.locator, p.image); e != nil {
+		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p); e != nil {
 			return e
 		}
 		f := p.filters
@@ -917,7 +917,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = recordShowCompanions(ctx, writes, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
 			return e
 		}
-		if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
+		if e = companions.retain(ctx, tx, podcast); e != nil {
 			return e
 		}
 		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_scans(podcast_id) VALUES(?) ON CONFLICT DO NOTHING`, podcast); e != nil {
@@ -938,11 +938,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,show_guid=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,show_guid=?,audio_formats_offered=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
 			next, p.source, next, hash,
 			scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm),
 			feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description,
-			image, image, image, image, dbText(feed.Channel.show.guid()),
+			image, image, image, image, dbText(feed.Channel.show.guid()), offeredAudioFormatList(feed),
 			unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(),
 			podcast, p.source, p.generation))
 	})
@@ -1018,7 +1018,10 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&busy); e != nil || busy {
 		return errAcquisitionHeld
 	}
-	if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.locator: true, p.image: true, locator: true}); e != nil {
+	if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.image: true}); e != nil {
+		return e
+	}
+	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
@@ -1037,12 +1040,14 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 }
 
 const (
+	locatorRoleFeed    = "feed" // the subscription's own address, now or earlier
 	locatorRoleLocator = "locator"
 	locatorRoleLink    = "link"
 )
 
 // A retained address only ever becomes stricter: a locator observation
-// upgrades an earlier link, and a later link observation never relaxes it.
+// upgrades an earlier link, the feed's own address upgrades both, and a later
+// weaker observation never relaxes it.
 func retainLocatorRole(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool, role string) error {
 	for v := range values {
 		if len(v) > maxLocatorBytes {
@@ -1056,7 +1061,7 @@ func retainLocatorRole(ctx context.Context, tx *sql.Tx, podcast string, values m
 	if e != nil || restricted {
 		return e
 	}
-	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,?) ON CONFLICT(podcast_id,value) DO UPDATE SET role='locator' WHERE excluded.role='locator' AND role<>'locator'`)
+	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,?) ON CONFLICT(podcast_id,value) DO UPDATE SET role=excluded.role WHERE role='link' AND excluded.role<>'link' OR role='locator' AND excluded.role='feed'`)
 	if e != nil {
 		return e
 	}

@@ -103,7 +103,7 @@ type metadataCaptureStart struct {
 }
 
 func beginMetadataCapture(ctx context.Context, q *sql.Conn, id string, validate func(PodcastMeta) error) (s metadataCaptureStart, e error) {
-	if s.m, e = catalogueMeta(ctx, q, id); e != nil {
+	if s.m, e = managementMeta(ctx, q, id); e != nil {
 		return s, e
 	}
 	if validate != nil {
@@ -139,7 +139,7 @@ func (s metadataCaptureStart) finish(ctx context.Context, id string, read metada
 	add := func(raw string, kind locatorEvidence) bool {
 		return collectMetadataLocator(&m, raw, kind, b.secret, func(v string) bool { return b.add(v, true) })
 	}
-	complete := add(m.FeedURL, evidenceLocator) && add(m.ImageURL, evidenceLocator)
+	complete := add(m.FeedURL, evidenceFeed) && add(m.ImageURL, evidenceLocator)
 	cursor := ""
 	for complete {
 		for _, item := range page {

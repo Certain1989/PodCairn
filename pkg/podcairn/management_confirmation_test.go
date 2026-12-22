@@ -90,11 +90,15 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 	}
 	cred := func(label string) (string, string) {
 		b := post(path, url.Values{"action": {"create"}, "label": {label}}, 200)
-		m := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(b)
+		m := regexp.MustCompile(`Username: <code>([A-Za-z0-9._-]{1,32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(b)
 		if len(m) != 3 {
 			t.Fatal("one-time credentials missing")
 		}
-		return m[1], m[2]
+		var id string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT grant_id FROM rss_grants WHERE podcast_id=? AND login_name=?`, testPodcastID, m[1]).Scan(&id)
+		}))
+		return id, m[2]
 	}
 	a, secret := cred("Phone")
 	b, _ := cred("Phone")

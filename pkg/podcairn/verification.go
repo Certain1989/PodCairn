@@ -28,6 +28,7 @@ type verificationTarget struct {
 	format                                       string
 	size, generation                             int64
 	held, namespaceHold, protected               bool
+	stamp                                        *string // receives the state of a verified file
 }
 
 // Load only a known archived episode. Retain privacy, alias and recovery holds;
@@ -214,6 +215,9 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	if before.Size != v.size || fmt.Sprintf("%x", h.Sum(nil)) != v.hash {
 		return "mismatch", consumed, nil
 	}
+	if v.stamp != nil {
+		*v.stamp = fileStamp(after)
+	}
 	return "verified", consumed, nil
 }
 
@@ -254,7 +258,12 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 			return "", 0, e
 		}
 	}
+	var stamp string
+	v.stamp = &stamp
+	// Hashing only reads; the feed and media stay available meanwhile.
+	reclaim := lendPodcast(podcast)
 	status, n, e := observeOwnedVerification(ctx, r, v, remaining)
+	reclaim()
 	if schedule != nil {
 		schedule.observed(n)
 	}
@@ -262,7 +271,7 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 		return "", n, e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=?,final_stamp=nullif(?,'') WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), stamp, episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
 			return err
 		}
 		if scheduled {
@@ -325,21 +334,25 @@ type verificationReport struct {
 }
 
 // Observed outcomes and completeness are independent: a complete pass can find damage.
-func (r *verificationReport) recordAudio(status string) {
-	if r.AudioOutcomes == nil {
-		r.AudioOutcomes = make(map[string]int)
+func (r *verificationReport) record(kind, status string, n int) {
+	count := func(outcomes *map[string]int) {
+		if *outcomes == nil {
+			*outcomes = make(map[string]int)
+		}
+		(*outcomes)[status] += n
 	}
-	r.AudioOutcomes[status]++
-	r.Observed++
-}
-func (r *verificationReport) recordCompanion(status string) {
-	if r.CompanionOutcomes == nil {
-		r.CompanionOutcomes = make(map[string]int)
-	}
-	r.CompanionOutcomes[status]++
-	r.CompanionsObserved++
-	if status != "verified" {
-		r.CompanionsDamaged++
+	switch kind {
+	case "audio":
+		count(&r.AudioOutcomes)
+		r.Observed += n
+	case "cover":
+		r.CoverStatus = status
+	default:
+		count(&r.CompanionOutcomes)
+		r.CompanionsObserved += n
+		if status != "verified" {
+			r.CompanionsDamaged += n
+		}
 	}
 }
 func (r verificationReport) summary() string {
@@ -360,7 +373,42 @@ func (r verificationReport) summary() string {
 	return strings.Join(parts, "; ")
 }
 
-func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (report verificationReport, err error) {
+// settle names the outcome of a finished verification.
+func (r *verificationReport) settle(episode string) {
+	r.Status = "complete"
+	if r.CompanionsDamaged > 0 || r.CoverStatus != "" && r.CoverStatus != "verified" {
+		r.Status = "degraded"
+		return
+	}
+	if r.AudioOutcomes["verified"] == r.Observed {
+		if episode != "" && r.Observed != 0 {
+			r.Status = "verified"
+		}
+		return
+	}
+	r.Status = "degraded"
+	if episode != "" {
+		for status := range r.AudioOutcomes {
+			r.Status = status
+		}
+	}
+}
+
+func (r verificationReport) checked() int {
+	n := r.Observed + r.CompanionsObserved
+	if r.CoverStatus != "" {
+		n++
+	}
+	return n
+}
+
+func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
+	return verifyPodcastStep(ctx, r, podcast, episode, time.Time{})
+}
+
+// verifyPodcastStep checks one bounded part of the material that was not
+// observed since before. Status "partial" means that more is left.
+func verifyPodcastStep(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time) (report verificationReport, err error) {
 	defer func() {
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -381,7 +429,7 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 		return report, err
 	}
 
-	return verifyArchiveMaterial(ctx, r, podcast, episode)
+	return verifyArchiveMaterial(ctx, r, podcast, episode, before)
 
 }
 

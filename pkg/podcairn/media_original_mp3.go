@@ -101,7 +101,7 @@ func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *P
 		}
 		chapters = append(chapters, c)
 	}
-	duration, e := scan(ctx, f, start, end, offsets)
+	duration, e := scanAudioOnce(ctx, start, end, offsets, func() (uint64, error) { return scan(ctx, f, start, end, offsets) })
 	if e != nil {
 		return e
 	}

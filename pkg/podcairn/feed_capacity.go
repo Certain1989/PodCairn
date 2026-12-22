@@ -45,7 +45,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 		// Replace only obsolete current proofs; repeated rejected snapshots
 		// do not accumulate a history of operational failures.
 		proofs := make(map[string]string)
-		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p.locator, p.image); e != nil {
+		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p); e != nil {
 			return e
 		}
 		budget := &observationBudget{}

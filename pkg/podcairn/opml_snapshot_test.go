@@ -252,7 +252,7 @@ func TestOPMLWriteObservation(t *testing.T) {
 	check("restriction", true, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") })
 	check("local-scope", true, statement(`INSERT INTO rss_global VALUES(1,?);`, strings.Repeat("c", 32)))
 	check("local-feed", true, statement(`INSERT INTO rss_podcasts VALUES(?,?)`, testPodcastID, strings.Repeat("d", 32)))
-	check("grant", true, statement(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at) VALUES(?,?,?,?,1767225600000)`, strings.Repeat("e", 32), testPodcastID, strings.Repeat("1", 64), strings.Repeat("2", 64)))
+	check("grant", true, statement(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,login_name) VALUES(?,?,?,?,1767225600000,'listener')`, strings.Repeat("e", 32), testPodcastID, strings.Repeat("1", 64), strings.Repeat("2", 64)))
 	check("revocation", true, statement(`DELETE FROM rss_grants WHERE podcast_id=?`, testPodcastID))
 	check("trigger-definition", true, statement(`CREATE TRIGGER synthetic_export_change AFTER UPDATE OF last_changed_at ON podcasts BEGIN UPDATE podcasts SET title='Trigger changed title' WHERE podcast_id=NEW.podcast_id; END;`))
 	check("trigger-side-effect", true, statement(`UPDATE podcasts SET last_changed_at=1767484800000 WHERE podcast_id=?`, testPodcastID))

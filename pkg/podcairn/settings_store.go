@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -336,6 +337,22 @@ func (s *settingsStore) Close() error {
 	err := errors.Join(s.db.Close(), s.file.Close())
 	s.db = nil
 	return err
+}
+
+// copyTo writes an exact private copy. All writers in this process use the same
+// mutex and other processes are excluded by the archive lock, so the closed
+// file is a complete database while the mutex is held.
+func (s *settingsStore) copyTo(dir *os.File) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil || s.poisoned || pathExistsAt(s.dir, settingsName+"-journal") || s.checkFile() != nil {
+		return errSettingsUncertain
+	}
+	data, err := privateInput(s.dir, settingsName, settingsMaxBytes)
+	if err != nil {
+		return err
+	}
+	return privateOutput(dir, settingsName, func(w io.Writer) error { _, err := w.Write(data); return err })
 }
 
 func (s *settingsStore) connection(ctx context.Context) (*sql.Conn, error) {

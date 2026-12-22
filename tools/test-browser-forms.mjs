@@ -536,15 +536,35 @@ try {
     await settle();
     await evaluate(`document.querySelector('#backup-zone').value='Europe/Berlin'; document.querySelector('#backup-clock').value='03:30'; document.querySelector('#backup-keep').value='0'; document.querySelector('input[name=enabled]').checked=true; document.querySelector('input[name=action][value=settings]').form.requestSubmit(); true`);
     await waitFor(`document.readyState==='complete' && document.querySelector('#backup-zone')?.defaultValue==='Europe/Berlin' && document.querySelector('#backup-keep')?.defaultValue==='0' && !document.querySelector('input[name=enabled]').checked`, 'native zero-retention policy');
-    await navigate('/backup', 'Catalogue backups');
     await settle();
-    await evaluate(`document.querySelector('input[name=confirm]').checked=true; document.querySelector('input[name=action][value=now]').form.requestSubmit(); true`);
-    await waitFor(`document.readyState==='complete' && location.pathname==='/backup' && ['running','success'].includes(document.querySelector('#backup-result')?.textContent.trim())`, 'native manual backup accepted');
+    const written = `document.querySelector('#backup-result')?.textContent.trim()==='Backup written and verified'`;
+    await evaluate(`document.querySelector('input[name=action][value=now]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && location.pathname==='/settings/backups' && document.querySelector('#backup-result')?.textContent.trim()!=='No backup attempted yet'`, 'native manual backup accepted');
     for(let i=0;i<8;i++) {
-      if(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`))break;
+      if(await evaluate(written))break;
       await navigate('/backup', 'Catalogue backups');
     }
-    assert(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`),'manual backup completion not observed');
+    assert(await evaluate(written),'manual backup completion not observed');
+    // Status follows a second backup without a reload; a half-typed setting,
+    // an opened section and the focused field stay as they are.
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    await navigate('/settings/backups', 'Catalogue backups');
+    await settle();
+    const observed = await evaluate(`(() => {window.sameDocument=true; const zone=document.querySelector('#backup-zone'); zone.focus(); zone.value='Europe/Unfinis'; zone.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#move-archive').open=true; return document.querySelector('[data-view-region=backup-status] [data-observed]').textContent;})()`);
+    await evaluate(`fetch('/settings/backups',{method:'POST',body:new URLSearchParams({csrf:document.querySelector('input[name=csrf]').value,action:'now',confirm:'yes'})}).then(r => r.ok)`);
+    await delay(1100);
+    await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
+    await waitFor(`document.querySelector('[data-view-region=backup-status] [data-observed]').textContent!==${JSON.stringify(observed)}`, 'status refreshed in place');
+    await waitFor(written, 'second backup observed without a reload');
+    assert(await evaluate(`window.sameDocument===true && document.activeElement===document.querySelector('#backup-zone') && document.activeElement.value==='Europe/Unfinis' && document.querySelector('#move-archive').open`), 'live refresh disturbed the form');
+    // A focused link holds its section too; leaving it lets the section follow.
+    await evaluate(`(() => {const region=document.querySelector('[data-view-region=backup-status]'); region.append('synthetic outdated status'); region.querySelector('[data-observed]+a').focus(); return true;})()`);
+    await delay(1100);
+    await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
+    await delay(1500);
+    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] [data-observed]+a') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
+    await evaluate(`document.activeElement.blur(); true`);
+    await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section follows after the link is left');
     console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
   } else if (mode === 'directory') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});

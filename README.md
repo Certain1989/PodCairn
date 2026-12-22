@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.2).** This documentation describes the 2.0.0 beta (schema 34; beta 1 shipped schema 31), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.2).** This documentation describes the 2.0.0 beta (schema 35; beta 1 shipped schema 31), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
 
@@ -32,12 +32,12 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 | **Manage** | Search and filter archives, inspect episodes and associated material, local labels, bulk refresh/verify/pause/resume, activity, storage and problem views. Light, Dark and System themes. |
 | **Configure** | Built-in defaults, saved local preferences and explicit deployment overrides; configurable acquisition, interface and storage budgets. General, Resources and Storage changes take effect after restart. |
 | **Monitor** | Optional actionable administrator alerts via webhook, Gotify or ntfy, with a test notification, bounded retries and optional recovery notices. |
-| **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups and scheduled catalogue-only snapshots. |
+| **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups, on-demand or scheduled database backups and a simple move to another machine. |
 | **Deploy** | Native Linux amd64/arm64 containers, non-root, ordinary files and embedded SQLite. Headless, Basic, trusted external identity or native OIDC management; opt-in trusted private HTTPS destinations. |
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 34). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 35). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>

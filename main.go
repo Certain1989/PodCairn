@@ -71,7 +71,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, "full backup copy verified; private health report unavailable")
 				os.Exit(1)
 			}
-			fmt.Fprintln(os.Stderr, "offline operation failed; preserve all partial state")
+			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(offlineErr))
 			os.Exit(1)
 		}
 

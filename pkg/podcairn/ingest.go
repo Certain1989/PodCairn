@@ -49,7 +49,7 @@ func catalogueMetadataPolicy(ctx context.Context, q catalogueQuery, podcast stri
 	classifyMetadata(m, nil)
 	var unknown bool
 	var strictMetadata bool
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.strict_metadata FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &strictMetadata); e != nil {
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR (NOT ? AND `+mediaProtectionIncompleteSQL+`) OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.strict_metadata FROM podcasts p WHERE podcast_id=?`, m.managementView, podcast).Scan(&unknown, &strictMetadata); e != nil {
 		return false, e
 	}
 	m.descriptiveMetadata = !strictMetadata
@@ -86,7 +86,7 @@ func classifyNativeEvidence(ctx context.Context, q catalogueQuery, podcast strin
 
 // A false callback stops traversal without qualifying any partial context.
 func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, add func(string, locatorEvidence) bool) (bool, error) {
-	if !add(m.FeedURL, evidenceLocator) || !add(m.ImageURL, evidenceLocator) {
+	if !add(m.FeedURL, evidenceFeed) || !add(m.ImageURL, evidenceLocator) {
 		return false, ctx.Err()
 	}
 	var compact bool
@@ -135,8 +135,11 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 		if e = rows.Scan(&v.value, &role, &guid); e != nil {
 			return nil, e
 		}
-		// An identity role is the strongest protection, then any locator.
+		// The feed's own address keeps the strictest reading of its parts,
+		// then an identity role is the strongest, then any locator.
 		switch {
+		case role == locatorRoleFeed:
+			v.kind = evidenceFeed
 		case guid:
 			v.kind = evidenceGUID
 		case role == locatorRoleLink:
@@ -153,7 +156,7 @@ func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after st
 	if compact {
 		for i := range page {
 			v := &page[i]
-			if v.kind != evidenceGUID {
+			if v.kind != evidenceGUID && v.kind != evidenceFeed {
 				var guid bool
 				if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(v.value, "", false)).Scan(&guid); e != nil {
 					return nil, e
@@ -353,7 +356,19 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		return nil
 	}
 	// Preserve uncertain commits/namespace operations; recovery must reopen.
-	if errors.Is(err, errCatalogueUncertain) || ctx.Err() != nil {
+	if errors.Is(err, errCatalogueUncertain) {
+		return err
+	}
+	if ctx.Err() != nil {
+		// A stopped download owns only its private partial file. Discard it
+		// now; anything unproven keeps its journal entry for reconciliation.
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if v, e := loadAcquisitionIntent(clean, r.catalogue, id); fault == nil && e == nil && v.phase == "acquiring" && v.hold == "" {
+			if e = finishAcquisition(clean, r, id, nil); errors.Is(e, errCatalogueUncertain) {
+				return e
+			}
+		}
 		return err
 	}
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -390,13 +405,18 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
+	ctx, _ = withAudioScan(ctx, "")
 	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	// Inspection and decoding also work only on the staged copy.
+	reclaim := lendPodcast(j.podcast)
+	defer reclaim()
 	qualified, e := qualifyCatalogueMedia(qualificationCtx, stage, raw, n, declared, j, fault)
 	if e != nil {
 		return e
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
+	reclaim()
 	if e != nil {
 		return e
 	}
@@ -720,7 +740,11 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	if fault != nil {
 		w = &firstWriteFault{w: w, fault: fault}
 	}
+	// Only private staging is written until the caller continues; the feed and
+	// the already archived recordings stay available meanwhile.
+	reclaim := lendPodcast(j.podcast)
 	n, e := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	reclaim()
 	closeErr := resp.Body.Close()
 	if n > limit {
 		return nil, 0, "", mediaGeneric, incomingCapacityError(limit, maxEpisodeBytes)

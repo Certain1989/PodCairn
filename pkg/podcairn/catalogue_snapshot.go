@@ -20,7 +20,7 @@ const (
 	catalogueSnapshotDir      = "catalogue"
 	snapshotOwnerFile         = "snapshot-owner.json"
 	catalogueSnapshotManifest = "snapshot.json"
-	catalogueSnapshotVersion  = 2
+	catalogueSnapshotVersion  = 3
 	snapshotPages             = 128
 	snapshotGrowth            = 64 << 20
 	snapshotDuration          = 30 * time.Minute
@@ -29,7 +29,7 @@ const (
 var errCatalogueSnapshot = errors.New("catalogue snapshot unavailable or unverified")
 
 // A namespace belongs to one logical archive and one task. It is not a
-// backup of the catalogue's deployment settings or a media ownership claim.
+// backup of the deployment settings or a media ownership claim.
 // A previously unknown nonempty namespace is never adopted.
 type snapshotOwner struct {
 	Version   int    `json:"version"`
@@ -47,6 +47,7 @@ type snapshotManifest struct {
 	SchemaSHA256  string `json:"schema_sha256"`
 	Size          int64  `json:"size"`
 	SHA256        string `json:"sha256"`
+	Settings      string `json:"settings_sha256"`
 }
 
 func (m snapshotManifest) name() string { return "snapshot-" + m.SnapshotID }
@@ -327,6 +328,19 @@ func snapshotDBEvidence(ctx context.Context, dir *os.File, archiveID string, per
 	return v, nil
 }
 
+// The saved operating preferences travel with the catalogue so that a move to
+// another host keeps them. They hold no credentials or deployment settings.
+func snapshotSettingsEvidence(ctx context.Context, dir *os.File, archiveID string) (string, error) {
+	if _, e := readBackupLocalSettings(ctx, dir, archiveID); e != nil {
+		return "", e
+	}
+	data, e := privateInput(dir, settingsName, settingsMaxBytes)
+	if e != nil {
+		return "", errCatalogueSnapshot
+	}
+	return catalogueDigest(data), nil
+}
+
 // Both the DB and its manifest must match. A filename is not evidence of
 // ownership; directories containing extra files are never managed copies.
 func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (snapshotManifest, error) {
@@ -339,20 +353,23 @@ func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, 
 		return m, e
 	}
 	defer d.Close()
-	entries, e := d.ReadDir(3)
-	if (e != nil && e != io.EOF) || len(entries) != 2 {
+	entries, e := d.ReadDir(4)
+	if (e != nil && e != io.EOF) || len(entries) != 3 {
 		return m, errCatalogueSnapshot
 	}
 	if extra, e := d.ReadDir(1); e != io.EOF || len(extra) != 0 {
 		return m, errCatalogueSnapshot
 	}
 	for _, v := range entries {
-		if v.Name() != catalogueName && v.Name() != catalogueSnapshotManifest {
+		if v.Name() != catalogueName && v.Name() != settingsName && v.Name() != catalogueSnapshotManifest {
 			return m, errCatalogueSnapshot
 		}
 	}
 	actual, e := snapshotDBEvidence(ctx, dir, archiveID, permissions)
-	if e != nil || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
+	if e == nil {
+		actual.Settings, e = snapshotSettingsEvidence(ctx, dir, archiveID)
+	}
+	if e != nil || actual.Settings != m.Settings || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
 		return m, errCatalogueSnapshot
 	}
 	return m, nil
@@ -403,8 +420,14 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if e = tripAcquisition(fault, "snapshot-copied"); e != nil {
 		return empty, e
 	}
+	if e = s.archive.settings.copyTo(stage); e != nil {
+		return empty, e
+	}
 	m, e := snapshotDBEvidence(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
 	if e != nil {
+		return empty, e
+	}
+	if m.Settings, e = snapshotSettingsEvidence(ctx, stage, s.owner.ArchiveID); e != nil {
 		return empty, e
 	}
 	m.Version, m.ArchiveID, m.TaskID, m.SnapshotID, m.CreatedAt = catalogueSnapshotVersion, s.owner.ArchiveID, s.owner.TaskID, id, now.UTC().UnixMilli()
@@ -495,4 +518,25 @@ func snapshotFailure(e error) string {
 	default:
 		return "snapshot-unverified"
 	}
+}
+
+// snapshotResultText explains a recorded result to the owner.
+func snapshotResultText(result string) string {
+	switch result {
+	case "never":
+		return "No backup attempted yet"
+	case "running":
+		return "Backup running"
+	case "success":
+		return "Backup written and verified"
+	case "retention-incomplete":
+		return "Backup written and verified, but older copies could not all be removed"
+	case "insufficient-space":
+		return "Failed: not enough free space on the backup volume"
+	case "unsafe-mount":
+		return "Failed: no private directory owned by the service is mounted at /backup"
+	case "interrupted":
+		return "Interrupted before it finished; the last good copy is kept"
+	}
+	return "Failed: the copy could not be verified; the last good copy is kept"
 }

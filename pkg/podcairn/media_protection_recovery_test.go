@@ -175,13 +175,15 @@ func assertMediaProtectionOutputsHeld(t *testing.T, r *archiveRoots, cred rssTes
 	manage := "/podcasts/" + publicID(testPodcastID)
 	for _, path := range []string{"/", manage, manage + "/distribution"} {
 		code, _, b := g.exchange(t, "GET", path, rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
-		if code != 200 || strings.Contains(strings.ToLower(string(b)), strings.ToLower(protectionSentinel)) {
+		// While the request itself is open the owner still sees the publisher's
+		// stored title. Once its result is lost, that title is withheld.
+		if code != 200 || status != 503 && strings.Contains(strings.ToLower(string(b)), strings.ToLower(protectionSentinel)) {
 			t.Fatal("incomplete context exposed in management", code)
 		}
 	}
 	var out bytes.Buffer
 	catMust(t, runCatalogueLocal(ctx, r, nil, localRequest{Action: "list"}, nil, &out))
-	if strings.Contains(strings.ToLower(out.String()), strings.ToLower(protectionSentinel)) {
+	if status != 503 && strings.Contains(strings.ToLower(out.String()), strings.ToLower(protectionSentinel)) {
 		t.Fatal("incomplete context exposed in headless list")
 	}
 	if _, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID); !errors.Is(e, sql.ErrNoRows) {

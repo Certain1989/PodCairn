@@ -310,18 +310,24 @@ func (g *authGate) clientReason(r *http.Request) (netip.Addr, string) {
 // At most one diagnostic per fixed category per minute, independent of
 // untrusted input cardinality. No client/host/header values are logged.
 func (g *authGate) noteDenial(reason string) {
+	if g.logDue(reason, time.Minute) {
+		slog.Warn("management access denied", "reason", reason)
+	}
+}
+
+// logDue admits one diagnostic of a fixed category per interval.
+func (g *authGate) logDue(category string, every time.Duration) bool {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	now := time.Now()
-	if g.lastDenial == nil {
+	if g.lastDenial == nil || len(g.lastDenial) >= 4096 {
 		g.lastDenial = make(map[string]time.Time)
 	}
-	if now.Sub(g.lastDenial[reason]) < time.Minute {
-		g.mu.Unlock()
-		return
+	if last, seen := g.lastDenial[category]; seen && now.Sub(last) < every {
+		return false
 	}
-	g.lastDenial[reason] = now
-	g.mu.Unlock()
-	slog.Warn("management access denied", "reason", reason)
+	g.lastDenial[category] = now
+	return true
 }
 
 func (g *authGate) admit(ip netip.Addr, hash bool) bool {
@@ -383,6 +389,7 @@ func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
 		if ok && subtle.ConstantTimeCompare([]byte(identity), []byte(g.user)) == 1 {
 			return http.StatusOK
 		}
+		g.noteDenial("the reverse proxy sent no accepted X-PodCairn-User header; compare it with AUTH_USER")
 		return http.StatusUnauthorized
 	}
 	auth, ok := singleHeader(r.Header, "Authorization")
@@ -423,6 +430,7 @@ func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
 	digest := hashPassword([]byte(password), g.password.salt[:])
 	defer clear(digest)
 	if subtle.ConstantTimeCompare(digest, g.password.digest[:])&subtle.ConstantTimeCompare([]byte(user), []byte(g.user)) != 1 {
+		g.noteDenial("wrong user name or password")
 		return http.StatusUnauthorized
 	}
 	g.remember(key)

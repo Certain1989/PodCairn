@@ -11,6 +11,22 @@ const (
 	rssURL   = "url"
 )
 
+// validRSSLogin admits names that are easy to type on a phone and unambiguous
+// in an HTTP Basic header. The name is not a secret; the password is.
+func validRSSLogin(s string) bool {
+	if len(s) < 1 || len(s) > 32 {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// A Basic credential is found by its user name within one podcast; a URL
+// credential by its grant identity.
 // A URL grant is an opaque 256-bit capability plus a nonsecret lookup ID.
 // This type is request-local; neither its secret nor its base belongs in a
 // cache, diagnostic or catalogue. URL paths are strictly canonical and never
@@ -41,7 +57,7 @@ func validRSSSecret(s string) bool {
 }
 
 func (c rssCredential) valid() bool {
-	return rssID(c.id) && ((c.kind == rssBasic && len(c.secret) == 43) || (c.kind == rssURL && validRSSSecret(c.secret)))
+	return c.kind == rssBasic && validRSSLogin(c.id) && len(c.secret) == 43 || c.kind == rssURL && rssID(c.id) && validRSSSecret(c.secret)
 }
 
 // Parse a URL capability only in the dedicated path segment. Keep Basic
@@ -60,7 +76,7 @@ func parseRSSCredential(r *http.Request, p []string) (rssCredential, []string, b
 	c := rssCredential{kind: rssBasic}
 	auth, ok := singleHeader(r.Header, "Authorization")
 	id, secret, parsed := r.BasicAuth()
-	c.id, c.secret = id, secret
+	c.id, c.secret = strings.TrimSpace(id), strings.TrimSpace(secret)
 	return c, p, ok && len(auth) <= 512 && parsed && c.valid()
 }
 

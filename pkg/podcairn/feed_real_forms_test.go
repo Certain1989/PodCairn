@@ -91,7 +91,8 @@ func TestRealFeedForms(t *testing.T) {
 			{redirect, false, "Stay Tuned Show", true},
 			{"https://media.example/one.mp3?key=1", true, "Episode 1", false},
 			{"https://media.example/one.mp3?key=sample", true, "A sample show", true},
-			{"https://media.example/one.mp3?ref=Ab3dE5fG7hJ9kL1mN", true, "Ab3dE5fG7hJ9kL1mN", true},
+			{"https://media.example/one.mp3?token=Ab3dE5fG7hJ9kL1mN", true, "Ab3dE5fG7hJ9kL1mN", true},
+			{"https://media.example/one.mp3?ref=Ab3dE5fG7hJ9kL1mN", true, "Ab3dE5fG7hJ9kL1mN", false},
 			{"https://media.example/one.mp3#t=12s", true, "Stay Tuned Show", false},
 		} {
 			f, e := parseFeedScoped([]byte(feed(`<link>`+html.EscapeString(tc.link)+`</link>`, `<description><![CDATA[<a href="`+html.EscapeString(tc.link)+`">x</a>]]></description>`)), nil, base)

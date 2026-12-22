@@ -2,14 +2,14 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
+[Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
 ## Backup and restore
 
 > [!IMPORTANT]
-> A catalogue snapshot or OPML export is not a full archive backup. Preserve both roots and the deployment's external secrets.
+> A catalogue backup contains the database and settings, not your recordings. Copy the media directory and the deployment's external secrets as well. An OPML export is only a list of feeds.
 
 | Task | Supported command or control |
 |---|---|
@@ -17,7 +17,8 @@
 | Restore to empty roots | `podcairn restore /full-backup` |
 | Rebuild from a verified logical export | `podcairn restore-logical /full-backup` |
 | New service identity or permission profile | Explicit `--remap` on restore |
-| Scheduled catalogue-only copy | Settings → Backups (policy); Archive → Catalogue backup status |
+| Database and settings, scheduled or on demand | Settings → Backups: **Backup now** and the schedule |
+| Move to another machine | A backup folder in the new `/config` and a copy of `/media`; see [below](#move-to-another-installation) |
 
 ### Complete backup
 
@@ -51,7 +52,7 @@ a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v34. These three identities
+kind `v4`, and the first supported source schema is v35. These three identities
 are independent. The separately versioned SQLite local settings store is format 3. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
@@ -154,7 +155,8 @@ identities remain held and copied RSS grants require individual review, as in
 ordinary restore. Keep consumers disconnected until restore has completed and
 its private masks and read-only mounts are independently established.
 
-## Optional scheduled catalogue snapshots
+<a id="optional-scheduled-catalogue-snapshots"></a>
+## Catalogue backups
 
 ![Catalogue backup settings (synthetic browser capture).](../screenshots/catalogue-backups.png)
 
@@ -171,11 +173,10 @@ For example, add to the writer's existing run arguments:
 
 In management, open **Settings → Backups** to configure the policy, then select
 days, a local clock time, an explicit IANA timezone and the number of copies to
-retain. Use **Archive → Catalogue backup status** or the policy page's
-**Backup status and manual attempts** link for status and manual snapshots. The offered default is daily at 03:00 UTC, seven copies, initially
-disabled. Zero disables the schedule and never deletes copies. Manual **Backup
-now** is explicitly confirmed and works without enabling automatic snapshots;
-when disabled it never rotates copies. Missed runs coalesce into one attempt;
+retain. **Backup now** on the same page writes a backup at once; it is also
+under **Archive → Catalogue backup status**. The offered default is daily at 03:00 UTC, seven copies, initially
+disabled. Zero disables the schedule and never deletes copies. **Backup
+now** works without a schedule and then never removes older copies. Missed runs coalesce into one attempt;
 nonexistent civil times are skipped, repeated times run once at their first
 occurrence. Settings cannot be changed during an admitted attempt. Cancellation
 stops copying and future pruning; a publication or individual deletion already
@@ -189,8 +190,9 @@ mount, distinct root identity and private task ownership; it never falls back
 into `/config`, `/media` or the container root. Failed or unconfigured backup
 storage is not a readiness failure. The archive's ordinary scheduler does not
 wait for snapshot work. A completed directory under `/backup/catalogue` contains
-`podcairn.sqlite` (the catalogue database) and `snapshot.json` (snapshot format
-2, independent of catalogue schema) with the exact schema and byte digest.
+`podcairn.sqlite` (the catalogue database), `settings.sqlite` (the saved
+settings) and `snapshot.json` (snapshot format 3, independent of catalogue
+schema) with the exact schema and byte digests.
 Only verified owned copies can rotate after a newer verified durable publication; foreign, partially published and partially
 pruned entries remain held for operator investigation. A recorded success is
 not a guarantee that a copy has remained readable. Keep independent backups,
@@ -198,32 +200,65 @@ protect the backup mount at rest, and do not manually edit this namespace.
 
 A snapshot contains private catalogue metadata, upstream credential evidence
 and consumer verifiers. It does **not** contain archived media, file-backed
-companions, deployment settings, external credentials or keys. Retain the
-complete stopped both-root backup, or independent consistent config/media
-copies, separately. A database-only snapshot is not a complete archive backup.
+companions, container settings, external credentials or keys. Keep a copy of the
+media directory as well: PodCairn leaves copying your recordings to your
+own tools.
 If all catalogue copies are lost, ordinary archived files remain usable, but
 PodCairn cannot safely reconstruct complete identity, metadata, history and
 ownership from those files; do not initialize over them.
 
+### Move to another installation
+
+A move takes one backup folder and a copy of the media directory.
+
+1. On the old installation, pause all podcasts and let the current episode
+   finish. Open **Settings → Backups**: if it says **Not ready to move yet**,
+   wait for the listed file work.
+2. Press **Backup now**, wait for the result, then stop the old container. Do
+   not start it again: two running copies of one archive drift apart.
+3. Copy the complete media directory, including `podcairn-private`, with
+   ownership, permissions and links, for example `rsync -aH` or `cp -a`, to
+   ext4 or XFS storage.
+4. Give the new installation an empty config directory and put only the
+   newest `snapshot-…` folder into it, under its original name with all three files.
+   Both directories must belong to the same numeric user and group as before.
+   For another user or permission profile use the
+   [complete backup with `--remap`](#restore-to-a-different-service-identity-or-permission-profile).
+5. Carry over what the backup does not contain: the container's environment,
+   password or hash file, OIDC secret, TLS files and directory credentials.
+   Keep `PUBLIC_ORIGIN`, or every podcast client has to subscribe again.
+6. Start the container normally. It reads every archived file once and compares
+   it with the backup before it continues, which takes a while for a large
+   archive; the log says when it starts and when it is done.
+7. Review the network rules and RSS credentials under **Problems**, turn
+   distribution and the backup schedule on again, and resume the podcasts. Podcasts stay
+   paused until then so that nothing happens unseen.
+   Afterwards you can delete the backup folder from the config directory.
+
+If a file is missing or different, the move is refused, the log names the
+reason and nothing in the media directory is changed. Correct the copy and
+start again. If the log says the move had already begun, first remove
+everything except the backup folder from the new config directory; the old installation
+still has the original. Never do this with a config directory that was in use.
+
 ### Explicit catalogue-only recovery
 
-Stop the writer, keep consumers disconnected, preserve all original evidence,
-and work only on separately retained copies of the config and media roots with
-their matching archive identity, stable lock files, original permission profile
-and non-root numeric owner. Preserve the independently retained, bound `settings.sqlite` and external
-bootstrap and secrets. Catalogue-only recovery never restores stale local settings.
-A missing, corrupt or journal-bearing local store is refused.
-Use an independently retained completed snapshot directory (its original
-`snapshot-…` name and both files intact), available privately to the same
-service identity. The destination config must not contain a catalogue, SQLite
-journal/WAL/SHM or pending restore marker. **Never remove a live catalogue** to
-make this command succeed. If any existing or interrupted state is present,
-retain it and use separate recovery copies. Run the same image and configured
-mounts/identity in a stopped-writer invocation:
+The same check can be run by hand with the writer stopped, for example to go
+back to a backup after the catalogue was lost while the media directory and
+the config directory's binding files survived:
 
 ```bash
 podcairn restore-catalogue /backup/catalogue/snapshot-EXAMPLE
 ```
+
+Preserve all original evidence and work on copies of the roots. The service
+identity and permission profile must be the original ones. The config directory is either
+empty, in which case the settings come from the backup, or still has its own bound
+`settings.sqlite` and lock files, which are kept; a corrupt or
+journal-bearing settings store is refused. Use a completed snapshot directory with its original
+`snapshot-…` name and all files. The config directory must not contain a catalogue, SQLite
+journal/WAL/SHM or pending restore marker. **Never remove a live catalogue** to
+make this command succeed.
 
 The executable verifies the snapshot, both root bindings and locks, current
 configuration, then the complete expected archived audio, sidecar artwork and

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,8 +29,48 @@ func (app *App) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) { return setRetirement(m, true), nil })
+	app.applySettings(w, r, func(id string) (bool, error) {
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
+		}
+		changed, e := changeExpected(r.Context(), app.Roots, id, expected, func(m *PodcastMeta) (bool, error) { return setRetirement(m, true), nil })
+		if errors.Is(e, errWriterBusy) {
+			return false, savePauseWhileBusy(r.Context(), app.Roots, id, true, true, &expected)
+		}
+		return changed, e
+	})
 }
+
+// handleStop pauses the subscription and drops the download in progress. The
+// partial file is private scratch; the episode returns to pending.
+func (app *App) handleStop(w http.ResponseWriter, r *http.Request) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
+		}
+		m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
+		if e != nil {
+			return false, e
+		}
+		if e = savePauseWhileBusy(r.Context(), app.Roots, id, true, m.Retired, &expected); e != nil {
+			return false, e
+		}
+		app.scheduler.cancelPodcast(id)
+		// Show the settled state when the download ends promptly.
+		wait, cancel := context.WithTimeout(r.Context(), stopWait)
+		defer cancel()
+		if unlock, ok := waitPodcast(wait, id, true); ok {
+			unlock()
+		}
+		slog.Info("download stopped by the operator", "podcast", publicID(id))
+		return false, nil
+	})
+}
+
+const stopWait = 4 * time.Second
+
 func (app *App) handleResubscribe(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
 		http.NotFound(w, r)

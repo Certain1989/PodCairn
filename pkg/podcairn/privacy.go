@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"log/slog"
 	"net/url"
 	"strings"
 	"unicode"
@@ -166,8 +167,13 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 			return true
 		})
 	}
-	if !addRaw(meta.FeedURL, evidenceLocator) || !addRaw(meta.ImageURL, evidenceLocator) {
+	if !addRaw(meta.FeedURL, evidenceFeed) || !addRaw(meta.ImageURL, evidenceLocator) {
 		return
+	}
+	for _, raw := range idx.addresses {
+		if !addRaw(raw, evidenceFeed) {
+			return
+		}
 	}
 	for _, raw := range idx.links {
 		if !addRaw(raw, evidenceLink) {
@@ -202,9 +208,10 @@ const (
 	evidenceLocator locatorEvidence = iota // fetched or fetchable address
 	evidenceGUID                           // publisher identity
 	evidenceLink                           // ordinary published link
+	evidenceFeed                           // the subscription's own address
 )
 
-// Links are the weakest role; an identity is the strongest.
+// Links are the weakest role and the feed's own address the strongest.
 func (k locatorEvidence) stronger(than locatorEvidence) bool {
 	rank := func(v locatorEvidence) int {
 		switch v {
@@ -212,6 +219,8 @@ func (k locatorEvidence) stronger(than locatorEvidence) bool {
 			return 0
 		case evidenceGUID:
 			return 2
+		case evidenceFeed:
+			return 3
 		}
 		return 1
 	}
@@ -225,6 +234,12 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 		return true
 	}
 	guid := kind == evidenceGUID
+	// What the subscription's own address carries may be its access key,
+	// whatever the parameter is called and however readable it is.
+	secret := descriptiveSecretValue
+	if kind == evidenceFeed {
+		secret = feedSecretValue
+	}
 	u, err := url.Parse(raw)
 	// A link the publisher itself published, without anything credential-
 	// like in it, is not a private value for descriptive subscriptions.
@@ -278,11 +293,11 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 	}
 	// A stored credential-bearing chapter reference can also carry a
 	// private fragment. Do not copy it into other descriptive fields.
-	if u.Fragment != "" && (!meta.descriptiveMetadata || descriptiveSecretValue("", u.Fragment)) && !add(u.Fragment) {
+	if u.Fragment != "" && (!meta.descriptiveMetadata || secret("", u.Fragment)) && !add(u.Fragment) {
 		return false
 	}
 	return visitQueryValues(u.RawQuery, func(key, v string) bool {
-		if meta.descriptiveMetadata && !descriptiveSecretValue(key, v) {
+		if meta.descriptiveMetadata && !secret(key, v) {
 			return true
 		}
 		return add(v)
@@ -293,13 +308,52 @@ func collectMetadataLocator(meta *PodcastMeta, raw string, kind locatorEvidence,
 // ordinary word cannot be protected that way and only suppresses unrelated
 // text: a one-letter tracking parameter would hide every title containing
 // that letter. For descriptive subscriptions, credential-named values are
-// protected from 4 bytes and other values from the opaque-token length;
-// strict subscriptions protect every value.
+// protected from 4 bytes and other values from the opaque-token length unless
+// they are readable words, such as a show's own name in a tracking parameter,
+// which would otherwise hide the show's title. Readable words are no exception
+// in the subscription's own address, see feedSecretValue. Strict subscriptions protect
+// every value.
 func descriptiveSecretValue(key, v string) bool {
 	if credentialKey(key) {
 		return len(v) >= 4
 	}
+	return feedSecretValue(key, v) && !readableWords(v)
+}
+
+func feedSecretValue(key, v string) bool {
+	if credentialKey(key) {
+		return len(v) >= 4
+	}
 	return len(v) >= 16
+}
+
+// readableWords reports whether v is at least two separated words made only of
+// letters, or short numbers next to such words. Mixed letters and digits, long
+// runs, mixed case inside a word and any other punctuation are not readable.
+func readableWords(v string) bool {
+	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '_' || r == ' ' || r == '+' || r == '.' })
+	named := 0
+	for _, w := range words {
+		if decimalIdentifier(w) {
+			if len(w) > 4 {
+				return false
+			}
+			continue
+		}
+		lower := strings.ToLower(w)
+		if utf8.RuneCountInString(w) > 15 || w != lower && w[1:] != lower[1:] && w != strings.ToUpper(w) {
+			return false
+		}
+		for _, r := range w {
+			if !unicode.IsLetter(r) {
+				return false
+			}
+		}
+		if len(w) > 2 {
+			named++
+		}
+	}
+	return named >= 2
 }
 
 // Publisher links often carry a literal semicolon in the query, for example
@@ -389,6 +443,17 @@ func publicTextContext(ctx context.Context, meta *PodcastMeta, text, fallback st
 	return strings.TrimSpace(text)
 }
 func podcastLabel(meta *PodcastMeta) string { return publicText(meta, meta.Title, "Podcast") }
+
+// titleWithheld reports that the publisher named the podcast, but the name is
+// replaced because it cannot be told apart from a private feed value.
+func titleWithheld(meta *PodcastMeta) bool {
+	return strings.TrimSpace(meta.Title) != "" && podcastLabel(meta) != strings.TrimSpace(meta.Title)
+}
+
+func noteWithheldTitle(podcast string) {
+	slog.Warn("podcast title replaced by a general one", "podcast", publicID(podcast), "reason", "the title matches a private address or value of this podcast's feed", "action", "the original title stays archived; please report it if the title is harmless")
+}
+
 func episodeLabel(meta *PodcastMeta, ep *EpisodeEntry) string {
 	return publicText(meta, ep.Title, "Episode")
 }

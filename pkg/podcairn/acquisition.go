@@ -114,14 +114,14 @@ type acquisitionIntent struct {
 	stageID, rawID                                                                            intentIdentity
 	size, source, generation                                                                  int64
 	currentSource, currentGeneration                                                          int64
-	paused, protected                                                                         bool
+	protected                                                                                 bool
 	podcastHold                                                                               string
 }
 
 func loadAcquisitionIntent(ctx context.Context, c *catalogue, id string) (acquisitionIntent, error) {
 	var v acquisitionIntent
 	err := c.read(ctx, func(conn *sql.Conn) error {
-		e := conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.prepared_format,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.format, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
+		e := conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.prepared_format,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.format, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.podcastHold)
 		if e != nil {
 			return e
 		}
@@ -285,7 +285,7 @@ func holdAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent, rea
 // reserving the immutable final name. No alternate name after reservation.
 func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.paused || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
+	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
 		return errAcquisitionHeld
 	}
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
@@ -412,7 +412,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return e
 			}
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, q.format, id)); e != nil {
@@ -461,7 +461,7 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		}
 		phase := "pending"
 		var reason any
-		if v.source != v.currentSource || v.generation != v.currentGeneration || v.paused {
+		if v.source != v.currentSource || v.generation != v.currentGeneration {
 			phase = "held"
 
 			reason = "stale-generation"
@@ -557,7 +557,9 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	}
 	if v.phase == "prepared" {
 
-		if final == nil && (v.paused || v.source != v.currentSource || v.generation != v.currentGeneration) {
+		if final == nil && (v.source != v.currentSource || v.generation != v.currentGeneration) {
+			// A pause saved during a download keeps the generation, so that
+			// the finished episode is still published.
 
 			// No final publication occurred. The private candidate is proven
 			// by the original prepared identity and digest. Abandon it, not
@@ -661,7 +663,18 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	if e = tripAcquisition(fault, "before-cleanup-commit"); e != nil {
 		return e
 	}
+	var done unix.Stat_t
+	stamped := unix.Fstat(int(final.file.Fd()), &done) == nil && done.Nlink == 1
+	scan := ""
+	if s, ok := ctx.Value(audioScanKey{}).(*audioScan); ok {
+		scan = s.recorded // of exactly these bytes, inspected in this acquisition
+	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if stamped {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,'') WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, v.episode, v.hash)); e != nil {
+				return e
+			}
+		}
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase='published_cleanup' AND held_reason IS NULL`, id))
 	})
 	if e != nil {

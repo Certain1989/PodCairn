@@ -102,7 +102,7 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		mode, outcome, newOrigin = "replacement", "replaced", "approved_replacement"
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=?`, time.Now().UnixMilli(), v.hash, v.size, newOrigin, v.episode, v.expected, v.expectedSize, v.origin)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_scan=CASE WHEN final_sha256=? THEN final_scan END,final_sha256=?,final_size=?,hash_origin=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=?`, time.Now().UnixMilli(), v.hash, v.hash, v.size, newOrigin, v.episode, v.expected, v.expectedSize, v.origin)); e != nil {
 			return e
 		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {

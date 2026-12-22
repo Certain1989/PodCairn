@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPrivateRSSNative(t *testing.T) {
@@ -25,6 +26,7 @@ func TestPrivateRSSNative(t *testing.T) {
 	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	g := testGate(t, app)
 	app.rss = newRSSDelivery(ctx, r, g.origin)
+	app.rss.feedPatience, app.rss.grantWait = time.Second, 200*time.Millisecond
 	g.rss = app.rss
 	h := g.middleware(app.routes())
 	s := sessionFor(t, g)
@@ -51,11 +53,15 @@ func TestPrivateRSSNative(t *testing.T) {
 	if w := request(h, postRequest(manage, s, url.Values{"action": {"create"}})); w.Code != 200 {
 		t.Fatal(w.Code)
 	} else {
-		match := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
+		match := regexp.MustCompile(`Username: <code>([A-Za-z0-9._-]{1,32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
 		if len(match) != 3 {
 			t.Fatal("missing one-time grant")
 		}
 		user, secret := match[1], match[2]
+		var grantID string
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT grant_id FROM rss_grants WHERE login_name=?`, user).Scan(&grantID)
+		}))
 		get := func(method, path, rng string) *http.Request {
 			q := protectedRequest(method, path, nil)
 			q.SetBasicAuth(user, secret)
@@ -134,7 +140,7 @@ func TestPrivateRSSNative(t *testing.T) {
 		if bytes.Contains(exported.Bytes(), []byte(secret)) {
 			t.Fatal("plaintext credential persisted")
 		}
-		if res := post(manage, "revoke", user); res.StatusCode != 303 {
+		if res := post(manage, "revoke", grantID); res.StatusCode != 303 {
 			t.Fatal(res.StatusCode)
 		}
 		if w = request(h, get("GET", mediaPath, "")); w.Code != 401 {

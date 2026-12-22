@@ -4,7 +4,8 @@
 <div class="page-heading"><h1>Podcasts</h1><a class="button" href="/add">Add podcast</a></div>
 {{if .Labels}}<form method="GET" action="/" class="filter-bar"><label>Local label <select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter subscriptions</button> <a href="/labels">Manage labels</a> <a href="/bulk?label={{.Label}}">Select for bulk actions</a></form>{{end}}
 
-<section data-view-region="home">
+<section data-view-region="home" data-live="{{.LiveSeconds}}">
+{{if .Podcasts}}{{template "observed" .Observed}}{{end}}
 {{if .Podcasts}}
 <div class="archive-grid">
   {{range .Podcasts}}
@@ -17,7 +18,7 @@
             <h3>{{.Meta.Title}}</h3>
             <div class="archive-heading-status">
               {{if .Meta.Paused}}
-                <span class="badge warning">Paused</span>
+                <span class="badge warning">{{if and .Integrity .Integrity.Downloading}}Pausing after this episode{{else}}Paused{{end}}</span>
               {{else}}
                 <span class="badge success">Active</span>
               {{end}}
@@ -25,7 +26,7 @@
             <p class="form-hint">
               {{if not .Integrity}}{{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{end}}{{if .Failed}} · last refresh failed{{end}}
               {{if and .Polled (not .LastActivity.IsZero)}}· checked {{formatTime .LastActivity}}{{end}}
-              {{if and (not .Polled) (not .LastActivity.IsZero)}}· updated {{formatTime .LastActivity}}{{end}}
+              {{if and (not .Polled) (not .LastActivity.IsZero)}}updated {{formatTime .LastActivity}}{{end}}
             </p>
           </div>
         </div>
@@ -38,6 +39,7 @@
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh feed</button></form>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
+      {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/stop"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary" title="Pauses and drops the download in progress">Stop now</button></form>{{end}}
     </div>
     <details class="archive-secondary" id="archive-tools-{{.Meta.Slug}}">
       <summary>Archive settings and lifecycle</summary>

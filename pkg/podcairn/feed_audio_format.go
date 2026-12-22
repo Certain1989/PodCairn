@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -120,14 +121,30 @@ type audioFormatOffer struct {
 	Selected    bool
 }
 
-// AudioFormatChoices lists every supported preference for the podcast
-// settings form, marking the current one.
+// AudioFormatChoices lists the formats this podcast's feed offers a choice of,
+// marking the current preference. A saved preference stays listed when the feed
+// no longer offers it. The result is empty when there is nothing to choose.
 func (m PodcastMeta) AudioFormatChoices() []audioFormatOffer {
-	out := make([]audioFormatOffer, 0, len(audioFormats))
+	offered := strings.Split(m.OfferedAudioFormats, ",")
+	var out []audioFormatOffer
 	for _, f := range audioFormats {
-		out = append(out, audioFormatOffer{Value: f, Label: audioFormatLabels[f], Selected: f == m.AudioFormat})
+		if in := slices.Contains(offered, f); in || f == m.AudioFormat {
+			label := audioFormatLabels[f]
+			if !in {
+				label += " (not offered by the current feed)"
+			}
+			out = append(out, audioFormatOffer{Value: f, Label: label, Selected: f == m.AudioFormat})
+		}
 	}
 	return out
+}
+
+func offeredAudioFormatList(feed *RSSFeed) string {
+	var names []string
+	for _, f := range offeredAudioFormats(feed) {
+		names = append(names, f.Value)
+	}
+	return strings.Join(names, ",")
 }
 
 // AudioFormatLabel names the current preference.

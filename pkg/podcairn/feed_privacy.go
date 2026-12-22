@@ -26,12 +26,17 @@ const (
 	feedGUID                                        // publisher identity declaration
 	feedKnownLink                                   // an understood presentation reference
 	feedPublishedLink                               // an ordinary publisher link with a query or fragment
+	feedAddress                                     // the subscription's own address or a hop towards it
 )
 
 // The durable role of a retained address. A value that holds any locator
 // or identity role is a locator; only a value that is nothing but an
-// ordinary published link is stored as a link.
+// ordinary published link is stored as a link. The subscription's own address
+// keeps its role whatever else mentions it.
 func (k feedReferenceKind) role() string {
+	if k&feedAddress != 0 {
+		return locatorRoleFeed
+	}
 	if k&^feedPublishedLink == 0 && k != 0 {
 		return locatorRoleLink
 	}
@@ -371,7 +376,7 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 			unresolved = err != nil || !parsed.IsAbs() || parsed.Scheme == "http" || parsed.Scheme == "https"
 		}
 		if kind&feedLocator != 0 || unresolved || strings.ContainsAny(raw, "?#") || strings.Contains(raw, "://") {
-			r.add(raw, feedLocator)
+			r.add(raw, feedLocator|kind&feedAddress)
 			// A value that names its own scheme is not resolved against a
 			// base, so the retained raw form is the complete evidence even
 			// when it is not a usable web address (for example typing
@@ -385,8 +390,8 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 	}
 	switch {
 	case kind&feedLocator != 0 || credentialPublisherLink(u):
-		r.add(raw, feedLocator)
-		r.add(u.String(), feedLocator)
+		r.add(raw, feedLocator|kind&feedAddress)
+		r.add(u.String(), feedLocator|kind&feedAddress)
 	case sensitivePublisherLink(u):
 		r.add(raw, feedPublishedLink)
 		r.add(u.String(), feedPublishedLink)
@@ -428,29 +433,37 @@ func schemeQualified(raw string) bool {
 	return true
 }
 
-// A publisher link is retained as a locator when anything in it could be a
-// private value: user information, a credential-named or opaque path
-// segment, query or fragment value, a nested address or a malformed escape.
-// Otherwise only its query or fragment made it noteworthy, and it is kept
-// as an ordinary published link.
-func credentialPublisherLink(u *url.URL) bool {
+// A publisher link is retained as a locator when it carries something only
+// this subscription should know: user information, a credential-named path
+// segment, query or fragment value, an address of a person, or a nested
+// address with any of these. An opaque-looking value alone (a channel, post
+// or recording identifier, or an identifier the publisher ran together with
+// the next word) is what the publisher printed for every reader. A private
+// value of the subscription's own addresses stays protected wherever it
+// appears, because those addresses are locators themselves.
+func credentialPublisherLink(u *url.URL) bool { return credentialLinkDepth(u, 0) }
+
+func credentialLinkDepth(u *url.URL, depth int) bool {
 	if u.User != nil || u.Opaque != "" {
 		return true
 	}
 	for _, form := range decodedForms(u.EscapedPath()) {
 		for _, seg := range strings.Split(form, "/") {
 			key, _, _ := strings.Cut(seg, "=")
-			if credentialKey(key) || opaquePathComponent(seg) {
+			if credentialKey(key) {
 				return true
 			}
 		}
 	}
 	ordinary := func(key, value string) bool {
-		if credentialKey(key) || opaquePathComponent(key) || opaquePathComponent(value) {
+		if credentialKey(key) {
 			return false
 		}
-		lower := strings.ToLower(value)
-		return !strings.Contains(lower, "://") && !strings.ContainsAny(value, "=&;?#@") && !strings.Contains(lower, "%")
+		if strings.Contains(value, "://") {
+			nested, err := url.Parse(value)
+			return depth < 2 && err == nil && (nested.Scheme == "https" || nested.Scheme == "http") && nested.Host != "" && !credentialLinkDepth(nested, depth+1)
+		}
+		return !strings.ContainsAny(value, "=&;?#@%")
 	}
 	return !visitQueryValues(u.RawQuery, ordinary) || !visitQueryValues(u.EscapedFragment(), ordinary)
 }
@@ -538,7 +551,10 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 	}
 	// The typed representation supplies current resolved primary locators,
 	// including callers constructing a synthetic feed without an XML pass.
-	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage, feed.Channel.relocation.target} {
+	for _, raw := range []string{requested, effective, feed.Channel.relocation.target} {
+		r.protect(effective, raw, feedLocator|feedAddress)
+	}
+	for _, raw := range []string{feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage} {
 		r.protect(effective, raw, feedLocator)
 	}
 	// Synthetic typed feeds may not have the XML evidence pass. Protect
@@ -605,39 +621,37 @@ func classifyFeedPrivacy(meta *PodcastMeta, r *feedReferenceEvidence) {
 	}
 	idx := &EpisodeIndex{Episodes: make([]EpisodeEntry, 0, len(r.refs))}
 	for raw, kind := range r.refs {
-		if kind.role() == locatorRoleLink {
+		switch role := kind.role(); {
+		case role == locatorRoleLink:
 			idx.links = append(idx.links, raw)
-		} else if kind&feedGUID != 0 {
+		case role == locatorRoleFeed:
+			idx.addresses = append(idx.addresses, raw)
+		case kind&feedGUID != 0:
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: raw, IdentityKind: "guid"})
-		} else {
+		default:
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: raw})
 		}
 	}
 	classifyMetadata(meta, idx)
 }
 
-func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedReferenceEvidence, previous ...string) error {
+func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedReferenceEvidence, previous feedControl) error {
 	if r.refusal != nil {
 		return r.refusal
 	}
-	values := make(map[string]bool, len(r.refs)+len(previous))
-	links := map[string]bool{}
+	roles := map[string]map[string]bool{
+		locatorRoleFeed:    {previous.locator: true},
+		locatorRoleLocator: {previous.image: true},
+		locatorRoleLink:    {},
+	}
 	for raw, kind := range r.refs {
-		if kind.role() == locatorRoleLink {
-			links[raw] = true
-		} else {
-			values[raw] = true
+		roles[kind.role()][raw] = true
+	}
+	// Storing the strictest role first keeps it when a value has several.
+	for _, role := range []string{locatorRoleFeed, locatorRoleLocator, locatorRoleLink} {
+		if e := retainLocatorRole(ctx, tx, podcast, roles[role], role); e != nil {
+			return e
 		}
-	}
-	for _, raw := range previous {
-		values[raw] = true
-		delete(links, raw)
-	}
-	if e := retainPrivateLocators(ctx, tx, podcast, values); e != nil {
-		return e
-	}
-	if e := retainLocatorRole(ctx, tx, podcast, links, locatorRoleLink); e != nil {
-		return e
 	}
 	if r.incomplete {
 		return restrictMediaContext(ctx, tx, podcast, "locator-capacity")

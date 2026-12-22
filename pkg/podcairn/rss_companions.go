@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -483,6 +484,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	c.busy[key] = true
 	d.mu.Unlock()
+	var withheld error
 	qualify := func(work context.Context, foreground bool, asset companionAsset) (companionProof, error) {
 		p := zero
 		if a.file {
@@ -506,6 +508,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				return p, work.Err()
 			}
 			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
+				withheld = e
 				return p, nil
 			}
 			if e != nil {
@@ -537,6 +540,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return p, work.Err()
 		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errCover) {
+			withheld = e
 			return p, nil
 		}
 		if e != nil {
@@ -558,6 +562,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		if e != nil {
 			return zero, e
+		}
+		if !p.allowed && withheld != nil && !errors.Is(withheld, sql.ErrNoRows) {
+			d.noteWithheld(podcast, a.kind, a.role, withheld)
 		}
 		p.checked = time.Now()
 		for c.order.Len() > 0 && (len(c.entries) >= min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries) || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes) {
@@ -744,4 +751,24 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 		}
 	}
 	return links, rssGeneration, true, nil
+}
+
+// noteWithheld says once a day per podcast and kind of item that the private
+// feed leaves something out, and why. No publisher text is logged.
+func (d *rssDelivery) noteWithheld(podcast, kind, role string, e error) {
+	reason, action := failureReason(e), "inspect the companion files on the episode page"
+	switch kind {
+	case "notes":
+		kind, reason, action = "show notes", "contain a private address or value of this podcast's feed, or cannot be read", "the original stays archived; see it on the episode page"
+		if role == "metadata" {
+			kind = "additional publisher metadata"
+		}
+	case "chapters", "transcript":
+		if errors.Is(e, errMediaHeld) {
+			reason, action = "contains a private address or value of this podcast's feed, or cannot be read", "the original stays archived; see it on the episode page"
+		}
+	}
+	if d.limiter.logDue(podcast+"/"+kind, 24*time.Hour) {
+		slog.Warn("item left out of the private feed", "podcast", publicID(podcast), "item", kind, "reason", reason, "action", action)
+	}
 }

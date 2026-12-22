@@ -33,12 +33,12 @@ func (t feedRedirectTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 	var hop feedReferenceEvidence
 	for _, raw := range resp.Header.Values("Location") {
-		hop.protect(req.URL.String(), raw, feedLocator)
+		hop.protect(req.URL.String(), raw, feedLocator|feedAddress)
 	}
 	if len(hop.refs) == 0 && !hop.incomplete {
 		return resp, nil
 	}
-	hop.add(req.URL.String(), feedLocator)
+	hop.add(req.URL.String(), feedLocator|feedAddress)
 	for raw, kind := range hop.refs {
 		t.refs.add(raw, kind)
 	}
@@ -83,12 +83,12 @@ func retainObservedFeedRedirects(ctx context.Context, c *catalogue, podcast stri
 			return e
 		}
 		needed = refs.incomplete
-		for raw := range refs.refs {
+		for raw, kind := range refs.refs {
 			if needed {
 				break
 			}
 			var exists bool
-			if e = q.QueryRowContext(finish, `SELECT EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? AND value=?)`, podcast, raw).Scan(&exists); e != nil {
+			if e = q.QueryRowContext(finish, `SELECT EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? AND value=? AND role IN (?,?))`, podcast, raw, kind.role(), locatorRoleFeed).Scan(&exists); e != nil {
 				return e
 			}
 			needed = !exists
@@ -103,7 +103,7 @@ func retainObservedFeedRedirects(ctx context.Context, c *catalogue, podcast stri
 	}
 	if err == nil {
 		err = c.write(finish, func(tx *sql.Tx) error {
-			return retainFeedPrivacy(finish, tx, podcast, refs)
+			return retainFeedPrivacy(finish, tx, podcast, refs, feedControl{})
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return errAcquisitionHeld

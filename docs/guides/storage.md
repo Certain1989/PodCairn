@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -135,8 +135,17 @@ redaction for such a feed. The catalogue records a role
 for every retained feed address: ordinary links the publisher showed in its
 notes or link fields (for example a show-note page with a tracking query) may
 appear in tags, while fetchable addresses (feed, media, artwork, companions,
-redirects), identities and links with credential-named or opaque parts stay
-private; an address seen in both roles is private. Links carrying user
+redirects), identities and links with user information, credential-named
+parts, an e-mail address or a nested address with any of these stay private; an
+address seen in both roles is private. An opaque-looking identifier in an
+ordinary show-note link (a channel, post or recording number) is public,
+because the publisher printed it for every reader, also when the publisher ran
+the link together with the next word. A private value from the subscription's
+own addresses is still protected wherever it appears. Several separated,
+readable words in an ordinary parameter of a media, artwork or page address,
+such as the show's own name, are not treated as a private value. In the feed's
+own address, including earlier ones and its redirects, they are, because they
+may be the access key. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
 ID3 pictures, stay refused. The same applies to unknown bounded tag items in
 every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska

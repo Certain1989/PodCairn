@@ -80,6 +80,31 @@
   function hasDraft(region) {
     return [...region.querySelectorAll('form')].some(f => dirty.has(f));
   }
+  function replaceRegion(old, next) {
+    const open = new Set([...old.querySelectorAll('details[open][id]')].map(d => d.id));
+    for (const d of next.querySelectorAll('details[id]')) d.open = open.has(d.id);
+    // Restore focus to a stable id or the same action/episode control.
+    const focus = old.contains(document.activeElement) ? document.activeElement : null;
+    const focusID = focus?.id, form = focus?.closest('form');
+    const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
+    const name = focus?.getAttribute('name'), value = focus?.getAttribute('value'), href = focus?.getAttribute('href');
+    const replacement = document.importNode(next, true);
+    // Keep loaded pictures, so that an unchanged cover does not flicker.
+    const pictures = [...old.querySelectorAll('img')];
+    for (const image of replacement.querySelectorAll('img')) {
+      const same = pictures.findIndex(p => p.getAttribute('src') === image.getAttribute('src') && p.className === image.className);
+      if (same >= 0) image.replaceWith(pictures.splice(same, 1)[0]);
+    }
+    old.replaceWith(replacement);
+    let target = focusID ? document.getElementById(focusID) : null;
+    if (!target && action) {
+      const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
+      target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
+    } else if (!target && href !== undefined && href !== null) {
+      target = [...replacement.querySelectorAll('a')].find(a => a.getAttribute('href') === href);
+    }
+    target?.focus({preventScroll: true});
+  }
   // Refresh server-rendered regions, not the document. Never discard an
   // unsubmitted form or silently update its generation/confirmation fields.
   async function refreshView() {
@@ -97,21 +122,7 @@
         if (hasDraft(old)) { draftRetained = true; continue; }
         const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
         if (!next) continue;
-        const open = new Set([...old.querySelectorAll('details[open][id]')].map(d => d.id));
-        for (const d of next.querySelectorAll('details[id]')) d.open = open.has(d.id);
-        // Restore focus to a stable id or the same action/episode control.
-        const focus = old.contains(document.activeElement) ? document.activeElement : null;
-        const focusID = focus?.id, form = focus?.closest('form');
-        const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
-        const name = focus?.getAttribute('name'), value = focus?.getAttribute('value');
-        const replacement = document.importNode(next, true);
-        old.replaceWith(replacement);
-        let target = focusID ? document.getElementById(focusID) : null;
-        if (!target && action) {
-          const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
-          target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
-        }
-        target?.focus({preventScroll: true});
+        replaceRegion(old, next);
       }
       if (draftRetained && !feedback.textContent.includes('Unsaved fields were kept.')) finishNote(notice(''), 'Unsaved fields were kept. Their section may not reflect newer archive data; reload after saving or discarding the draft.', true);
     } catch {
@@ -151,7 +162,8 @@
     } finally { if (item.cancel) item.cancel.disabled = false; }
   }
   async function pollJob(item) {
-    if (Date.now() - item.started > maxWatchMs) {
+    // A whole podcast can take hours to verify.
+    if (Date.now() - item.started > (item.kind === 'verify' ? 24 : 1) * maxWatchMs) {
       stopMonitoring(item, `${item.label}: automatic monitoring ended; check job details or archive state.`, true);
       return;
     }
@@ -170,7 +182,7 @@
     const changed = result.state !== item.state;
     item.state = result.state;
     if (active(result.state)) {
-      item.note.text.textContent = `${item.label}: ${result.state}`;
+      item.note.text.textContent = `${item.label}: ${result.state}${typeof result.summary === 'string' && result.summary ? ` — ${result.summary}` : ''}`;
       if (result.cancellable && !item.cancel) {
         item.cancel = button('Cancel', () => cancelJob(item)); item.note.actions.append(item.cancel);
       }
@@ -295,6 +307,69 @@
     setTimeout(activityTick, 5000);
   }
   if (document.querySelector('[data-activity-live]')) setTimeout(activityTick, 5000);
+
+  // Status sections marked by the server follow running work on their own.
+  // They hold no fields to fill in; a section is left alone while anyone
+  // types, selects text or has a button or link focused in it. Without this script the
+  // same sections show their time and a refresh link.
+  const live = () => [...document.querySelectorAll('[data-view-region][data-live]')];
+  const pace = () => Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
+  let liveUntil = Date.now() + maxWatchMs, liveFailures = 0, liveTimer = 0, liveBusy = false;
+  const comparable = region => {
+    const copy = region.cloneNode(true);
+    for (const node of copy.querySelectorAll('[data-observed]')) node.textContent = '';
+    for (const d of copy.querySelectorAll('details')) d.removeAttribute('open');
+    return copy.innerHTML;
+  };
+  const inUse = region => {
+    const focus = document.activeElement, selection = getSelection();
+    return hasDraft(region) || region.matches(':active') ||
+      focus !== region && region.contains(focus) ||
+      selection && !selection.isCollapsed && region.contains(selection.anchorNode);
+  };
+  function liveStatus(text) {
+    for (const node of document.querySelectorAll('[data-live] [data-live-note]')) node.textContent = text;
+  }
+  async function liveTick() {
+    liveTimer = 0;
+    if (Date.now() > liveUntil) { liveStatus('Automatic refresh paused.'); return; }
+    if (!document.hidden && !submitting && !polling && !refreshNeeded) {
+      liveBusy = true;
+      const seen = revision;
+      try {
+        const fresh = await send(pageView, {headers: html}, true);
+        liveFailures = 0;
+        for (const old of submitting || seen !== revision ? [] : live()) {
+          const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
+          if (!next || inUse(old)) continue;
+          if (comparable(next) === comparable(old)) {
+            old.dataset.live = next.dataset.live || '0';
+            const was = old.querySelector('[data-observed]'), is = next.querySelector('[data-observed]');
+            if (was && is) was.textContent = is.textContent;
+          } else replaceRegion(old, next);
+        }
+      } catch {
+        if (++liveFailures >= 5) { liveStatus('Automatic refresh stopped; reload the page to continue.'); return; }
+      } finally { liveBusy = false; }
+    }
+    scheduleLive();
+  }
+  function scheduleLive() {
+    const wait = pace();
+    if (!liveTimer && Number.isFinite(wait)) liveTimer = setTimeout(liveTick, wait * (1 + liveFailures));
+  }
+  // Show the current state at once when the page comes back into view.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || liveBusy || !liveTimer) return;
+    clearTimeout(liveTimer); liveTick();
+  });
+  // Watching is bounded unless someone still uses the page.
+  for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, () => {
+    const paused = Date.now() > liveUntil;
+    liveUntil = Date.now() + maxWatchMs;
+    if (paused) { liveStatus(''); scheduleLive(); }
+  }, {passive: true});
+  scheduleLive();
 
   if (location.hash === '#delete-confirmation') {
     const details = document.getElementById('delete-confirmation');

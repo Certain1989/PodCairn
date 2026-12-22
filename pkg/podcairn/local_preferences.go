@@ -21,8 +21,16 @@ type localPreferences struct {
 	budgets                      resourceBudgets
 }
 
+// Scheduled verification is on by default. A daily pass of this size rereads
+// roughly 56 GiB a week; new files are verified separately after they arrive.
+const (
+	defaultVerifyInterval       = 24 * time.Hour
+	defaultVerifyBytes    int64 = 8 << 30
+	defaultVerifyObjects        = 512
+)
+
 func defaultLocalPreferences() localPreferences {
-	return localPreferences{poll: time.Hour, verifyBytes: verificationPassBytes, verifyObjects: verificationPassObjects, verifyDuration: verificationPassDuration, logFormat: "text", reserve: defaultDiskReserve(), budgets: defaultResourceBudgets()}
+	return localPreferences{poll: time.Hour, verify: defaultVerifyInterval, verifyBytes: defaultVerifyBytes, verifyObjects: defaultVerifyObjects, verifyDuration: verificationPassDuration, logFormat: "text", reserve: defaultDiskReserve(), budgets: defaultResourceBudgets()}
 }
 
 // Only the bounded set of known names may occur in this transient input or

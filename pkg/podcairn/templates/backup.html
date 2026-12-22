@@ -2,19 +2,23 @@
 {{define "content"}}
 {{if .PolicyPage}}{{template "settings-nav" "backups"}}{{end}}
 <h1>Catalogue backups</h1>
-<p>Private, catalogue-only snapshots to the separately mounted <code>/backup/catalogue</code>. They include catalogue metadata and credentials, but not media, file-backed companions, deployment settings or external keys. Protect the backup volume and keep separate full archive backups.</p>
+<p>A backup holds the database: podcasts, episodes, settings and credentials. It is written to the separately mounted <code>/backup/catalogue</code>. Media files, including the private <code>podcairn-private</code> folder in the media directory, are yours to copy. Container settings and external secrets are not included. Keep backups private.</p>
 {{if not .PolicyPage}}<p><a href="/settings/backups">Configure backup schedule and retention</a></p>
-<section class="card management-panel"><h2>Recorded status</h2><dl>
+<section class="card management-panel" data-view-region="backup-status" data-live="{{.LiveSeconds}}"><h2>Recorded status</h2>{{template "observed" .Observed}}<dl>
 <dt>Schedule</dt><dd>{{if .Enabled}}Enabled{{else}}Disabled{{end}}</dd>
-<dt>Current result</dt><dd id="backup-result">{{.Result}}</dd>
+<dt>Current result</dt><dd id="backup-result">{{.ResultText}}</dd>
 <dt>Next scheduled attempt</dt><dd>{{formatTime .NextUTC}}</dd>
 <dt>Last attempt</dt><dd>{{formatTime .AttemptUTC}}</dd>
 <dt>Last verified success</dt><dd>{{formatTime .SuccessUTC}}</dd>
 </dl><p>A recorded success is not a current mount or backup verification. A failed or interrupted copy does not replace the last good copy.</p>
-{{if .Available}}<form class="confirmation-form" method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><label><input type="checkbox" name="confirm" value="yes" required> Create a private catalogue snapshot now</label><button type="submit">Backup now</button></form>
-{{if eq .Result "running"}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel current attempt</button></form>{{end}}{{end}}
+{{template "backup-now" .}}
 </section>
-{{else}}<p><a href="/backup">Backup status and manual attempts</a></p>
+{{else}}<section class="card management-panel" data-view-region="backup-status" data-live="{{.LiveSeconds}}"><h2>Manual backup</h2>{{template "observed" .Observed}}
+<p>Current result: <span id="backup-result">{{.ResultText}}</span>. Last verified success: {{formatTime .SuccessUTC}}. <a href="/backup">Backup status</a></p>
+{{template "backup-now" .}}
+<details id="move-archive"><summary>Move to another installation</summary><ol><li>Pause every podcast and wait until no work is running.</li><li>Select <strong>Backup now</strong>, wait for the verified success, then stop this installation. Never run both at once.</li><li>Copy the newest <code>snapshot-…</code> folder from <code>/backup/catalogue</code> into the empty config directory of the new installation, and the complete media directory to its media directory. Keep owners and permissions.</li><li>Carry over the container settings, secrets and the public address, then start the new installation.</li></ol>
+<p>{{if .Unfinished}}<strong>Not ready to move yet:</strong> some downloads, repairs or removals are unfinished. Let them finish or review them under <a href="/problems">Problems</a>, then make a new backup.{{else}}No unfinished file work is recorded, so a backup made now can be moved.{{end}}</p></details>
+</section>
 <section class="card management-panel"><h2>Schedule and retention</h2>
 {{if .Available}}<form class="stacked-form" method="POST" action="/settings/backups"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
 <label><input type="checkbox" name="enabled" value="yes" {{if .Enabled}}checked{{end}}> Enable automatic catalogue snapshots</label>
@@ -25,3 +29,5 @@
 <p>Zero disables scheduling and never removes copies. Only a new verified successful snapshot under an enabled schedule authorizes rotation of verified owned older copies. Disabled manual backups do not prune. A missed run is coalesced; nonexistent local times are skipped and repeated local times occur once. Cancel an active attempt before editing its policy.</p><button type="submit">Save backup policy</button></form>{{else}}<p>Backup worker unavailable.</p>{{end}}
 </section>{{end}}
 {{end}}
+{{define "backup-now"}}{{if .Available}}<form class="confirmation-form" method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><input type="hidden" name="confirm" value="yes"><button type="submit">Backup now</button></form>
+{{if eq .Result "running"}}<form method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel current attempt</button></form>{{end}}{{else}}<p>Backup worker unavailable.</p>{{end}}{{end}}

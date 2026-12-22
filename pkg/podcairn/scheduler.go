@@ -25,6 +25,20 @@ type schedulerJob struct {
 	audioFormat                           string
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
+	verify                                *verificationRun
+	notBefore                             time.Time
+}
+
+// A manual verification covers the whole podcast in bounded steps, so that
+// other scheduler work continues in between.
+type verificationRun struct {
+	started time.Time
+	total   int
+	report  verificationReport
+}
+
+func (p *verificationRun) summary() string {
+	return fmt.Sprintf("%d of %d files checked; %s", p.report.checked(), p.total, p.report.summary())
 }
 
 func (j schedulerJob) key() string {
@@ -78,6 +92,7 @@ type archiveScheduler struct {
 	hintBytesQuantum                        int64
 	hintDurationQuantum                     time.Duration
 	hintWindow                              verificationHintWindow
+	catchUp                                 verificationCatchUp // coordinator-owned
 	runningVerifyID, runningVerifyPodcastID string
 	runningVerifyCancel                     context.CancelFunc
 	retryMu                                 sync.Mutex // protects retry fallback across coordinator and acquisition worker
@@ -223,7 +238,8 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	// Work targeting the active acquisition or deletion slot must wait,
 	// without preventing unrelated management jobs from progressing.
 	index := 0
-	for index < len(s.queue) && ((s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].podcastID == s.mediaActive)) {
+	now := time.Now()
+	for index < len(s.queue) && (now.Before(s.queue[index].notBefore) || (s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].podcastID == s.mediaActive)) {
 		index++
 	}
 	if index == len(s.queue) {
@@ -336,20 +352,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		if ctx == nil {
 			ctx = s.turnContext()
 		}
-		report, e := verifyPodcast(ctx, s.app.Roots, job.podcastID, job.episode)
-		state := report.Status
-		if e != nil {
-			state = "failed"
-			if errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				state = "cancelled"
-			}
-		}
-		s.mu.Lock()
-		info := s.navigation[job.id]
-		info.verificationSummary = report.summary()
-		s.navigation[job.id] = info
-		s.finishLocked(job, state)
-		s.mu.Unlock()
+		s.runVerify(ctx, job)
 		return
 	case "requalify":
 		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
@@ -399,6 +402,74 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	if success && readyPodcastID != "" {
 		s.mediaReady[readyPodcastID] = true
 		s.mediaDue = true
+	}
+}
+
+func (s *archiveScheduler) runVerify(ctx context.Context, job schedulerJob) {
+	var e error
+	if job.verify == nil {
+		job.verify = &verificationRun{started: time.Now()}
+	}
+	p := job.verify
+	if e == nil {
+		var step verificationReport
+		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started)
+		bytes := p.report.Bytes + step.Bytes
+		if e == nil && step.Status == "partial" && step.checked() == 0 {
+			e = errVerificationDeferred // nothing left that fits a step
+		}
+		// A cancelled step still tells what was observed until then.
+		report, total, re := observedSince(context.WithoutCancel(ctx), s.app.Roots.catalogue, job.podcastID, job.episode, p.started)
+		if re == nil {
+			p.report, p.total = report, total
+		} else if e == nil {
+			e = re
+		}
+		p.report.Bytes, p.report.Status, p.report.Coverage = bytes, step.Status, step.Coverage
+	}
+	busy := errors.Is(e, errWriterBusy) && ctx.Err() == nil
+	more := e == nil && p.report.Status == "partial"
+	state := "failed"
+	switch {
+	case more || busy:
+		p.report.Coverage = "in progress"
+	case e == nil:
+		p.report.settle(job.episode)
+		state = p.report.Status
+	case errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+		state = "cancelled"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info := s.navigation[job.id]
+	info.verificationSummary = p.summary()
+	s.navigation[job.id] = info
+	if !more && !busy {
+		s.finishLocked(job, state)
+		log := slog.Info
+		if state != "complete" && state != "verified" {
+			log = slog.Warn
+		}
+		log("verification ended", "podcast", publicID(job.podcastID), "result", state, "checked", p.report.checked(), "of", p.total)
+		return
+	}
+	if s.runningVerifyCancel != nil {
+		s.runningVerifyCancel()
+	}
+	s.runningVerifyCancel, s.runningVerifyID, s.runningVerifyPodcastID = nil, "", ""
+	job.verifyCtx = nil
+	if busy {
+		job.notBefore = time.Now().Add(time.Second)
+		time.AfterFunc(time.Second, s.signal)
+	}
+	s.queue = append(s.queue, job)
+	s.signal()
+}
+
+func (s *archiveScheduler) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -633,6 +704,9 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 					media = nil
 				}
 				verificationPrefer = due
+				worked = true
+			} else if s.catchUp.ready(time.Now()) {
+				s.dispatchMedia(nil, mediaWork{catchUp: &s.catchUp.next})
 				worked = true
 			}
 		} else if media != nil && s.mediaActive == "" {

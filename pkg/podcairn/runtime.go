@@ -125,15 +125,33 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 	return feed, effective, validators, nil
 }
 
+// managementMeta reads a podcast for the operator's own pages. A request in
+// progress temporarily withholds the redaction context until a redirect has
+// been recorded; that is ordinary work, not a held archive or an unknown
+// history, and must not hide the titles already qualified. Delivery and
+// acquisition keep using catalogueMeta.
+func managementMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
+	m, e := catalogueMeta(ctx, q, id)
+	if e != nil || !m.fetching {
+		return m, e
+	}
+	m.managementView = true
+	var held bool
+	e = q.QueryRowContext(ctx, `SELECT metadata_history_unknown OR index_history_unknown,coalesce(held_reason,'') NOT IN ('','ancillary-fetch') FROM podcasts WHERE podcast_id=?`, id).Scan(&m.MetadataHistoryUnknown, &held)
+	m.Invalid = held
+	return m, e
+}
+
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
 	var m PodcastMeta
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held, &m.PlainHTTP, &m.AudioFormat)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats)
 	if e != nil {
 		return m, e
 	}
+	m.MetadataHistoryUnknown = m.MetadataHistoryUnknown || m.fetching
 	m.Invalid = held != ""
 	m.Deleting = held == "deletion-in-progress"
 	m.Generation = uint64(generation)
@@ -435,6 +453,9 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		return "", privacy.refusal
 	}
 	classifyFeedPrivacy(meta, privacy)
+	if titleWithheld(meta) {
+		noteWithheldTitle(id)
+	}
 	base := publicFolderName(meta)
 	if !validPodcastFolder(base) {
 		base = "podcast"
@@ -488,7 +509,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
 			return e
 		}
-		return retainPrivateLocators(ctx, tx, id, map[string]bool{locator: true, effective: true})
+		return retainLocatorRole(ctx, tx, id, map[string]bool{locator: true, effective: true}, locatorRoleFeed)
 	})
 	if e != nil {
 		return "", e
@@ -513,6 +534,37 @@ func setCataloguePause(ctx context.Context, r *archiveRoots, id string, paused b
 }
 
 func setCataloguePauseExpected(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget, replay bool) (bool, error) {
+	changed, e := changeCataloguePause(ctx, r, id, paused, expected, replay)
+	if errors.Is(e, errWriterBusy) {
+		return false, savePauseWhileBusy(ctx, r, id, paused, false, expected)
+	}
+	return changed, e
+}
+
+// savePauseWhileBusy records a pause, or takes it back, while an episode is
+// being acquired. Selection reads the flag before every episode, so it takes
+// effect after the current one. The generation stays the same: changing it
+// would discard the episode that is about to finish.
+func savePauseWhileBusy(ctx context.Context, r *archiveRoots, id string, paused, retired bool, expected *bulkTarget) error {
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		m, e := managementMeta(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if expected != nil && !matchesSettings(&m, *expected) {
+			return errStaleSettings
+		}
+		if m.Deleting || m.Retired && !retired || retired && !paused {
+			return errSettings
+		}
+		if m.Paused == paused && m.Retired == retired {
+			return nil
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=? WHERE podcast_id=? AND generation=?`, paused, retired, id, m.Generation))
+	})
+}
+
+func changeCataloguePause(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget, replay bool) (bool, error) {
 	return changeCatalogueMeta(ctx, r, id, func(m *PodcastMeta) (bool, error) {
 		if m.Retired {
 			return false, errSettings
@@ -582,6 +634,22 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 					return e
 				}
 			}
+		}
+		// A pause saved while this change was being prepared keeps the
+		// generation, so it is not covered by the check above. Leave it in
+		// place unless this change is itself about pausing; then the newer
+		// request wins and this one was based on an outdated view.
+		control := m.Paused != old.Paused || m.Retired != old.Retired
+		var paused, retired bool
+		if e := tx.QueryRowContext(ctx, `SELECT paused,retired FROM podcasts WHERE podcast_id=? AND generation=?`, id, old.Generation).Scan(&paused, &retired); errors.Is(e, sql.ErrNoRows) {
+			return errStaleSettings
+		} else if e != nil {
+			return e
+		}
+		if !control {
+			m.Paused, m.Retired = paused, retired
+		} else if paused != old.Paused || retired != old.Retired {
+			return errStaleSettings
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,audio_format=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
 			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, dbText(m.AudioFormat), cutoff,
@@ -851,6 +919,7 @@ type mediaWork struct {
 	coverDone, inventoried, companionDone bool
 	afterOrdinal                          uint32
 	verification                          bool
+	catchUp                               *catchUpCursor
 	hint                                  *verificationHint
 	hintStarted, hintDeadline             time.Time
 }
@@ -871,6 +940,7 @@ type mediaWorkResult struct {
 	mediaWork
 	disposition              mediaTurnDisposition
 	clearReadiness, progress bool
+	caughtUp                 catchUpCursor
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -898,6 +968,10 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		defer cancel()
 		v.hintErr = s.verifyRSSHint(ctx, *w.hint)
 		v.hintDuration = time.Since(w.hintStarted)
+		return
+	}
+	if w.catchUp != nil {
+		v.caughtUp, v.verificationErr = verifyCatchUp(ctx, s.app.Roots, *w.catchUp)
 		return
 	}
 	if w.verification {
@@ -1054,7 +1128,7 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 		s.hintOpportunities = min(s.hintOpportunities+1, 4)
 	}
 	slug := w.podcastID
-	if w.verification {
+	if w.verification || w.catchUp != nil {
 		slug = "scheduled-verification"
 	} else if w.hint != nil {
 		// RSS hints share the coordinator's one asynchronous media lane. Give
@@ -1088,6 +1162,10 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 			s.hintWindow.postPassDuration += v.hintDuration
 		}
 		s.rssHints.finish(v.hint.key, v.hintErr, time.Now())
+		return
+	}
+	if v.catchUp != nil {
+		s.catchUp.apply(v.caughtUp, v.verificationErr, time.Now())
 		return
 	}
 	if v.verification {
@@ -1167,7 +1245,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	var hash string
 	var size int64
 	if e := r.catalogue.read(ctx, func(c *sql.Conn) error {
-		meta, e := catalogueMeta(ctx, c, id)
+		meta, e := managementMeta(ctx, c, id)
 		if e != nil {
 			return e
 		}

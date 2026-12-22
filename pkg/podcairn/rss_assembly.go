@@ -30,7 +30,7 @@ func (d *rssDelivery) beginLongAssembly(parent context.Context, podcast string, 
 	ctx = context.WithValue(ctx, rssLongContextKey{}, true)
 	a := &rssAssembly{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
-	if d.stopping || parent.Err() != nil {
+	if d.stopping || parent.Err() != nil || d.assemblies[podcast] != nil {
 		d.mu.Unlock()
 		stop()
 		cancel()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -33,7 +34,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 	}
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var e error
-		s.meta, e = catalogueMeta(ctx, conn, id)
+		s.meta, e = managementMeta(ctx, conn, id)
 		if e != nil {
 			return e
 		}
@@ -290,7 +291,10 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		}
 		last = id
 	}
-	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label})
+	working := slices.ContainsFunc(views, func(v PodcastView) bool {
+		return v.Integrity.Downloading > 0 || v.Integrity.working() && !v.Meta.Paused
+	}) || slices.ContainsFunc(retired, func(v PodcastView) bool { return v.Meta.Deleting })
+	app.render(w, r, "home.html", HomeData{liveView: newLiveView(working), CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
@@ -314,7 +318,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		app.unavailablePage(w, r, "archive unavailable")
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	v := PodcastDetailView{liveView: newLiveView(s.integrity.working() && !s.meta.Paused || s.integrity.Downloading > 0 || s.meta.Deleting), CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock, VerifyOff: app.scheduler != nil && app.scheduler.verifyInterval == 0}
 	var hint relocationHint
 	e = app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error

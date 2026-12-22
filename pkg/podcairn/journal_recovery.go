@@ -139,7 +139,7 @@ func abandonRestoredEmptyAcquisition(ctx context.Context, r *archiveRoots, v acq
 		if code != "" && replayableJournalHold("acquire", code) {
 			code = ""
 		}
-		if v.paused || v.source != v.currentSource || v.generation != v.currentGeneration {
+		if v.source != v.currentSource || v.generation != v.currentGeneration {
 			if code == "" {
 				code = "stale-generation"
 			}

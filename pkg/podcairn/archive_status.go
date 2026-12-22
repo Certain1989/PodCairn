@@ -13,6 +13,8 @@ const verificationFreshness = 7 * 24 * time.Hour
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
+	Downloading                                                                                                                           int // recordings being acquired right now
+	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Bytes                                                                                                                                 int64
 	LastVerification, OldestKnownObservation                                                                                              time.Time
@@ -27,7 +29,7 @@ func integrityBucket() string {
  WHEN e.phase='archived' AND e.verification_status='mismatch' THEN 'Damaged'
  WHEN e.phase='archived' AND e.verification_status='unreadable' THEN 'Unreadable'
  WHEN e.phase='archived' AND e.verification_status IN ('ambiguous','unstable') THEN 'Ambiguous'
- WHEN e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR (e.phase!='archived' AND NOT ` + locatorEligibilitySQL("e", "p") + `) OR i.held_reason IS NOT NULL OR (e.phase='archived' AND (e.final_sha256 IS NULL OR e.verification_status IN ('unbaselined','observed_baseline','unsupported'))) THEN 'Held'
+ WHEN e.phase='held' OR e.error_code IS NOT NULL OR (p.held_reason IS NOT NULL AND p.held_reason!='ancillary-fetch') OR (e.phase!='archived' AND NOT ` + locatorEligibilitySQL("e", "p") + `) OR (i.held_reason IS NOT NULL AND i.held_reason NOT IN ` + mediaProtectionStatesSQL + `) OR (e.phase='archived' AND (e.final_sha256 IS NULL OR e.verification_status IN ('unbaselined','observed_baseline','unsupported'))) THEN 'Held'
  WHEN e.phase='skipped' THEN 'Skipped'
  WHEN e.phase='pending' AND (e.locator_source_generation IS NULL OR e.locator_source_generation!=p.source_generation) THEN 'Held'
  WHEN e.phase!='archived' THEN 'Pending'
@@ -91,7 +93,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
-	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+`),0),coalesce(sum(i.kind='acquire' AND (i.held_reason IS NULL OR i.held_reason IN `+mediaProtectionStatesSQL+`)),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld, &a.Downloading)
 	if e != nil {
 		return a, e
 	}
@@ -106,7 +108,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	a.Conflicts += compact
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state!='retained'),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionIncomplete); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state='pending' AND failures=0),0),coalesce(sum(state!='retained' AND NOT (state='pending' AND failures=0)),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionPending, &a.CompanionIncomplete); e != nil {
 		return a, e
 	}
 
@@ -129,12 +131,15 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionUnpaired = unmatched
 	a.CompanionIncomplete += unmatched
 
-	var pending int
-	if e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=?1),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1)`, id).Scan(&a.CompanionFiles, &pending); e != nil {
+	var pending, restoredFiles int
+	if e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=?1),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=0),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=1)`, id).Scan(&a.CompanionFiles, &pending, &restoredFiles); e != nil {
 		return a, e
 	}
-	a.CompanionIncomplete += pending
-	a.IntentHeld += pending
+	// A file being received is ordinary progress; only one restored from a
+	// backup needs review.
+	a.CompanionPending = max(a.CompanionPending, pending)
+	a.CompanionIncomplete += restoredFiles
+	a.IntentHeld += restoredFiles
 
 	var repairs int
 	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_file_repairs WHERE podcast_id=?`, id).Scan(&repairs); e != nil {
@@ -188,10 +193,17 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.Health = "Unchecked"
 	if privacyHeld || coverFault || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
 		a.Health = "Degraded"
-	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 && !coverUnchecked && !coverStale {
+	} else if a.Pending+a.CompanionPending > 0 {
+		a.Health = "In progress"
+	} else if a.Owned > 0 && a.Verified == a.Owned && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 && !coverUnchecked && !coverStale {
 		a.Health = "Healthy"
 	} else if a.Stale+a.CompanionStale > 0 || coverStale {
 		a.Health = "Stale"
 	}
 	return a, nil
+}
+
+// working reports recorded work that changes the status without the owner.
+func (s *archiveStatus) working() bool {
+	return s.Downloading > 0 || s.Pending > 0 || s.CompanionPending > 0 || s.RepairPending > 0 || s.CleanupPending > 0
 }

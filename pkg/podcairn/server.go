@@ -92,8 +92,17 @@ type startupFailure struct {
 func (e *startupFailure) Error() string { return e.phase + ": " + e.category }
 func (e *startupFailure) Unwrap() error { return e.cause }
 func startupError(phase string, cause error) error {
+	return &startupFailure{phase: phase, category: failureCategory(cause), cause: cause}
+}
+
+func failureCategory(cause error) string {
 	category := "operation failed; state preserved or held"
+	var moved *movedArchiveError
 	switch {
+	case errors.As(cause, &moved):
+		category = "moving the archive here from the backup folder in the config directory was refused: " + restoreRefusal(moved.cause) + ". Correct this and start again; if the config directory now holds more than the backup folder, remove the other files first"
+	case errors.Is(cause, errSnapshotMediaMismatch), errors.Is(cause, errCatalogueSnapshot):
+		category = restoreRefusal(cause)
 	case errors.Is(cause, errUpgradeBackup):
 		category = "catalogue upgrade backup failed; check free space and the restricted config/backups directory; preserve existing backup files"
 	case errors.Is(cause, errUpgradeHeld):
@@ -115,7 +124,34 @@ func startupError(phase string, cause error) error {
 	case errors.Is(cause, errManagementConfig):
 		category = "management configuration or listener invalid"
 	}
-	return &startupFailure{phase: phase, category: category, cause: cause}
+	return category
+}
+
+func restoreRefusal(cause error) string {
+	switch {
+	case errors.Is(cause, errPlacedSnapshot):
+		return "the config directory must hold exactly one backup folder (snapshot-…) and nothing else"
+	case errors.Is(cause, errSnapshotUnfinished):
+		return "downloads or repairs were unfinished when the backup was made; finish them on the original installation and make a new backup"
+	case errors.Is(cause, errSnapshotMediaMismatch):
+		return "the media directory differs from the backup: files are missing, changed or additional, or have a different owner or permissions"
+	case errors.Is(cause, errUnsafePath):
+		return "a directory or file has the wrong owner or permissions, or config and media are not separate mounts"
+	case errors.Is(cause, errWriterBusy):
+		return "the lock in the media directory is missing or held by a running instance"
+	case errors.Is(cause, errManagementConfig):
+		return "the management, permission or listener configuration does not fit"
+	case errors.Is(cause, errBudget):
+		return "not enough free space, or a limit was exceeded"
+	case errors.Is(cause, context.Canceled):
+		return "interrupted"
+	}
+	return "the backup folder is incomplete, renamed, damaged or from an incompatible version, or the media directory belongs to another archive"
+}
+
+// OfflineDiagnostic names a fixed category for a failed stopped command.
+func OfflineDiagnostic(err error) string {
+	return "offline operation failed (" + failureCategory(err) + "); preserve all partial state"
 }
 
 // StartupDiagnostic is safe for a CLI diagnostic, even for an unknown error.
@@ -305,6 +341,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/stop", app.handleStop)
 	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/plain-http", app.handlePlainHTTP)
 	mux.HandleFunc("POST /podcasts/{slug}/audio-format", app.handleAudioFormat)

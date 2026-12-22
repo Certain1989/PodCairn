@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 34).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -46,7 +46,7 @@ edit catalogue rows to force progress. Review recorded verification results
 separately from distribution eligibility: a matching digest is evidence about
 the observed bytes, not proof of codec health or publisher correctness.
 
-Optional scheduled verification, catalogue snapshots and notifications are
+Scheduled verification, catalogue snapshots and notifications are
 local policy. Review their effective values and restart requirements before
 enabling them. A restored archive does not automatically resume those jobs.
 Check external deployment references, TLS/identity-provider configuration,
@@ -73,11 +73,23 @@ and can silently alter catalogue or settings state; follow the
 
 ### Schedule and run checks
 
-The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
-to at least `1h` when initializing/configuring the stopped archive. Configure
-`VERIFY_BYTES` (64 MiB–64 GiB), `VERIFY_OBJECTS` (1–4096), and `VERIFY_DURATION`
-(1–30 minutes) to bound each pass; defaults are 1 GiB, 64 objects, and 10 minutes.
-It shares the
+Verification is on by default and runs once a day. Change it or
+switch it off under **Settings**, or with the variables below; a change
+applies after a restart. The podcast page says when it is off.
+
+| Variable | Default | Range |
+|---|---|---|
+| `VERIFY_INTERVAL` | `24h` | `off`, or `1h` to `8760h` |
+| `VERIFY_BYTES` | 8 GiB per pass | 64 MiB–64 GiB |
+| `VERIFY_OBJECTS` | 512 files per pass | 1–4096 |
+| `VERIFY_DURATION` | `10m` per pass | `1m`–`30m` |
+
+New files do not wait for a pass. Soon after they were archived, recordings,
+covers and companions that were never verified are checked one at a time while
+no download is ready. This includes the whole back catalogue of a newly added
+podcast and does not count against the limits above.
+
+A scheduled pass shares the
 native coordinator and media lane with acquisition, taking one bounded object
 turn at a time while the coordinator continues polling and servicing management.
 Durable class cursors and a round-robin rotor cover archived audio, owned covers,
@@ -86,35 +98,29 @@ and elapsed-time budgets; each object turn has a 10-minute deadline and stable-r
 When the first audio object in a pass exceeds its remaining byte budget, it may receive an
 isolated turn of up to 4 GiB with the same deadline and stable-read checks. A
 partially used pass defers an object that exceeds its remaining byte budget; its
-cursor is retained for a later pass. A manual podcast pass uses
-oldest observations first with the same limits and isolated-file allowance.
+cursor is retained for a later pass.
+
+**Verify podcast** works through the whole podcast, oldest observations first,
+in bounded steps. The job page shows how far it is and can cancel it; finished
+checks are kept. The result covers every file observed since the job started,
+including files that an automatic check reached first. Downloads continue between the steps.
 A manual single episode check can read up to 4 GiB in 10 minutes. Cancelled or incomplete reads
-never create a verified observation. Use the authenticated Verify buttons and
-job status/cancel links, or the offline `verify` management action with an
-opaque archive ID and optional episode ID from `show`. A partial pass is not
-an archive-wide health certificate. A completed pass can report degraded health;
+never create a verified observation. The offline `verify` management action takes an
+opaque archive ID and optional episode ID from `show`. A
+completed check can report degraded health;
 its result distinguishes coverage from observed audio, cover, and companion outcomes.
-At a 24-hour interval, seven-day freshness permits at most 448 scheduled
-observations in seven days, often fewer because of byte and time limits or
-acquisition activity. For an idle archive with similarly sized objects that fit
-within the ordinary byte budget, the theoretical ceiling is the smaller of
-64 objects and 1 GiB divided by each object's size, rounded down, per pass.
-For example, 20 MiB audio files permit at most 51 per day (357 per week);
-100 MiB files permit at most 10 per day (70 per week). A thousand 100 MiB files
-would require at least 100 passes, or roughly 100 days at the 24-hour preset interval,
-even without companions, failed reads or acquisition contention. Companions
-consume the same budgets; large isolated-file passes and deferred or missed
-turns reduce coverage further. These are capacity bounds, not freshness or
-completion promises. Longer configured intervals and smaller pass budgets reduce coverage proportionally.
-Larger archives cannot rely on scheduled verification alone to keep every object
-fresh; use manual passes as needed and expect truthful stale status. Media and
-source locators are not exposed.
+
+The defaults read at most 56 GiB and 3,584 files in the seven days that count
+as fresh. For a larger archive raise the byte limit, shorten the interval or
+accept that older checks are shown as stale: that is a statement about age, not
+damage. Divide the archive size by the bytes per pass for the number of
+passes one round takes. Media and source locators are not exposed.
 
 The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
 provisional schemas are refused rather than automatically converted.
 
-Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 
 ### Controlled repair
 

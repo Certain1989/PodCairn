@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -16,6 +17,10 @@ func (app *App) managementRefusal(w http.ResponseWriter, r *http.Request, reason
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Add("Vary", "Accept")
+	if status == http.StatusConflict || status >= 500 {
+		// The reason is the same fixed text the page shows.
+		slog.Warn("management action not completed", "reason", reason)
+	}
 	// Script-enhanced actions retain their established plain-text error contract.
 	if inlineAction(r) || app.Tmpl["management_refusal.html"] == nil {
 		http.Error(w, reason, status)

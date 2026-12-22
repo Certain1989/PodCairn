@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -12,6 +14,21 @@ import (
 )
 
 var errSnapshotMediaMismatch = errors.New("retained media does not match catalogue snapshot; preserve all evidence")
+var errSnapshotUnfinished = fmt.Errorf("unfinished file work in catalogue snapshot: %w", errSnapshotMediaMismatch)
+
+// Physical changes in progress. They cannot be reconstructed from a database
+// alone, even if the remaining names happen to match the snapshot.
+var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "staging_holds"}
+
+func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
+	for _, table := range snapshotUnfinishedTables {
+		var present bool
+		if e := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+")").Scan(&present); e != nil || present {
+			return present, e
+		}
+	}
+	return false, nil
+}
 
 // A catalogue-only snapshot does not contain media or in-flight physical
 // evidence. Only admit an independently retained, exactly matching inventory.
@@ -33,16 +50,10 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 		return e
 	}
 	if e = c.read(ctx, func(q *sql.Conn) error {
-		// These physical mutation states cannot be reconstructed from a DB
-		// alone, even if the remaining names happen to match the snapshot.
-		for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "staging_holds"} {
-			var present bool
-			if e := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+")").Scan(&present); e != nil {
-				return e
-			}
-			if present {
-				return errSnapshotMediaMismatch
-			}
+		if unfinished, e := snapshotUnfinished(ctx, q); e != nil {
+			return e
+		} else if unfinished {
+			return errSnapshotUnfinished
 		}
 		for _, name := range []string{archivePrivate, archivePrivate + "/" + archiveStaging, archivePrivate + "/" + archiveRecovery} {
 			if e := add(name, "dir", privateDirMode, 0, ""); e != nil {
@@ -212,21 +223,75 @@ func snapshotRestoreVacant(d *os.File) bool {
 	return true
 }
 
-// Restore only to stopped, independently retained archive roots with their
-// original binding, locks, permissions and settings. This is not an implicit
-// rebind or an alternative to full backup/restore. Never replace a live DB.
+// RestoreCatalogueSnapshot restores to stopped archive roots: either to the
+// original config root, whose binding, lock and settings are kept, or to a new
+// config root that holds nothing but the snapshot itself. The media root must
+// match the snapshot exactly in both cases. Never replace a live database.
 func RestoreCatalogueSnapshot(cfg Config, path string) error {
 	return restoreCatalogueSnapshot(context.Background(), cfg, path, true, nil)
 }
+
+// errPlacedSnapshot reports a backup folder next to other files, but without an
+// archive: a move that cannot start yet.
+var errPlacedSnapshot = errors.New("backup folder is not alone in the config directory")
+
+// placedSnapshot names the one snapshot directory an operator put into an
+// otherwise empty config root to move an archive here.
+func placedSnapshot(config *os.File) (string, error) {
+	d, e := openArchiveDir(anchorDir(config))
+	if e != nil {
+		return "", e
+	}
+	defer d.Close()
+	entries, e := d.ReadDir(16)
+	if e != nil && e != io.EOF {
+		return "", e
+	}
+	name, others := "", 0
+	for _, v := range entries {
+		// A new ext4 filesystem mounted as config has the first; the second
+		// lies next to the snapshots and is easily copied along.
+		if v.Name() == "lost+found" || v.Name() == snapshotOwnerFile {
+			continue
+		}
+		if snapshotCandidateName(v.Name()) && name == "" {
+			name = v.Name()
+		} else {
+			others++
+		}
+	}
+	if name != "" && others != 0 && !pathExistsAt(config, catalogueName) && !pathExistsAt(config, settingsName) {
+		return "", errPlacedSnapshot
+	}
+	if name == "" || others != 0 {
+		return "", nil
+	}
+	return name, nil
+}
+
 func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requireMount bool, fault acquisitionFault) error {
 	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if e != nil {
 		return e
 	}
 	defer r.Close()
-	r.configLock, e = takeStableArchiveLock(r.config, false)
+	placed, e := placedSnapshot(r.config)
 	if e != nil {
 		return e
+	}
+	vacant, e := openArchiveDir(anchorDir(r.config))
+	if e != nil {
+		return e
+	}
+	fresh := placed != "" && path == filepath.Join(cfg.ConfigDir, placed) || emptyDir(vacant)
+	vacant.Close()
+	// Until the snapshot, the configuration and all media are accepted, a new
+	// config root stays untouched, so that a refused move can be corrected and
+	// repeated. The retained media lock excludes another writer meanwhile.
+	if !fresh {
+		if r.configLock, e = takeStableArchiveLock(r.config, false); e != nil {
+			return e
+		}
 	}
 	if !snapshotRestoreVacant(r.config) {
 		return errOccupied
@@ -238,7 +303,16 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e != nil {
 		return e
 	}
-	d, e := externalRoot(path, r.config, r.media)
+	var d *os.File
+	if fresh && placed != "" {
+		d, e = openChildDir(r.config, placed)
+		if e == nil && !ownedPrivateDir(d) {
+			d.Close()
+			e = errUnsafePath
+		}
+	} else {
+		d, e = externalRoot(path, r.config, r.media)
+	}
 	if e != nil {
 		return e
 	}
@@ -258,6 +332,11 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e != nil {
 		return e
 	}
+	if fresh {
+		if r.settings, e = openSettingsStore(ctx, d, r.id, true); e != nil {
+			return e
+		}
+	}
 	effective, e := readArchiveConfig(ctx, r, cfg)
 	if e != nil {
 		return e
@@ -270,6 +349,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if filepath.Base(path) != m.name() {
 		return errCatalogueSnapshot
 	}
+	slog.Info("checking all archived files against the catalogue backup before restoring it; a large archive takes a while")
 	inv, e := inventoryTree(ctx, r.media)
 	if e != nil {
 		return e
@@ -290,11 +370,26 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if !snapshotRestoreVacant(r.config) {
 		return errOccupied
 	}
+	if fresh {
+		if r.configLock, e = takeStableArchiveLock(r.config, true); e != nil {
+			return e
+		}
+	}
 	if e = privateOutput(r.config, restoreMarker, func(w io.Writer) error { _, e := io.WriteString(w, r.id); return e }); e != nil {
 		return e
 	}
 	if e = tripAcquisition(fault, "snapshot-restore-marked"); e != nil {
 		return e
+	}
+	if fresh {
+		e = r.settings.copyTo(r.config)
+		if e = errors.Join(e, r.settings.Close()); e != nil {
+			return e
+		}
+		r.settings = nil
+		if _, e = readArchiveConfig(ctx, r, cfg); e != nil {
+			return e
+		}
 	}
 	var st unix.Stat_t
 	if unix.Fstat(int(source.file.Fd()), &st) != nil || st.Size != m.Size || source.checkFile() != nil {
@@ -333,12 +428,36 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e = upgradeLockedCatalogue(ctx, r); e != nil {
 		return e
 	}
+	// Confirm that the retained tree did not change during recovery: the same
+	// names, file identities, sizes and times as when every byte was checked.
+	if e = snapshotMediaUnchanged(ctx, r, inv); e != nil {
+		return e
+	}
+	if e = restampVerifiedMedia(ctx, r, inv); e != nil {
+		return e
+	}
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
 	}
-	// Confirm that the retained tree did not change during recovery. Compare
-	// exact identities as well as bytes, not only portable copy evidence.
-	final, e := inventoryTree(ctx, r.media)
+	if e = tripAcquisition(fault, "snapshot-restore-validated"); e != nil {
+		return e
+	}
+	if e = verifyRestoreDestination(ctx, r, cfg, requireMount); e != nil {
+		return e
+	}
+	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
+		return e
+	}
+	return r.config.Sync()
+}
+
+func snapshotMediaUnchanged(ctx context.Context, r *archiveRoots, inv treeInventory) error {
+	none, e := newScratchIndex(ctx, expectedMediaIndexDDL)
+	if e != nil {
+		return e
+	}
+	defer none.Close()
+	final, e := inventoryTreeWithExpected(ctx, r.media, none)
 	if e != nil {
 		return e
 	}
@@ -354,23 +473,54 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e != nil || a != b {
 		return errSnapshotMediaMismatch
 	}
-	if e = inv.each(ctx, false, func(v inventoryEntry) error {
+	return inv.each(ctx, false, func(v inventoryEntry) error {
 		w, ok, e := final.entry(ctx, v.Path)
+		v.SHA256, w.SHA256 = "", ""
 		if e != nil || !ok || v != w {
 			return errSnapshotMediaMismatch
 		}
 		return nil
-	}); e != nil {
-		return e
-	}
-	if e = tripAcquisition(fault, "snapshot-restore-validated"); e != nil {
-		return e
-	}
-	if e = verifyRestoreDestination(ctx, r, cfg, requireMount); e != nil {
-		return e
-	}
-	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
-		return e
-	}
-	return r.config.Sync()
+	})
+}
+
+// restampVerifiedMedia records the state of the copied files whose bytes were
+// just compared with the catalogue. The first feed request after a move then
+// does not read the whole archive again.
+func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventory) error {
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=NULL WHERE final_stamp IS NOT NULL`); e != nil {
+			return e
+		}
+		after := ""
+		for {
+			var id, folder, name string
+			e := tx.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id>? AND e.phase='archived' AND NOT EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) ORDER BY e.episode_id LIMIT 1`, after).Scan(&id, &folder, &name)
+			if errors.Is(e, sql.ErrNoRows) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			after = id
+			checked, ok, e := inv.entry(ctx, folder+"/"+name)
+			if e != nil || !ok {
+				return errSnapshotMediaMismatch
+			}
+			dir, e := r.openMediaDirectory(folder)
+			if e != nil {
+				return e
+			}
+			var st unix.Stat_t
+			e = unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+			dir.Close()
+			current := inventoryStat(checked.Path, "file", st)
+			current.SHA256 = checked.SHA256
+			if e != nil || current != checked {
+				return errSnapshotMediaMismatch
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=? WHERE episode_id=?`, fileStamp(st), id); e != nil {
+				return e
+			}
+		}
+	})
 }
