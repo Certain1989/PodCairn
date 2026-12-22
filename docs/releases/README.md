@@ -5,7 +5,7 @@
 | Published | [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) | [Historical release notes at the tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/releases/v1.0.0.md); use the [tagged operator guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) and the image digest recorded in the release. |
 | Published pre-release | [v2.0.0-beta.1](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.1) | [Beta notes](v2.0.0-beta.1.md). A beta for testing with no upgrade guarantee to later betas or 2.0.0; see the [version policy](../maintenance.md#release-preparation). |
 | Published pre-release | [v2.0.0-beta.2](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.2) | [Beta notes](v2.0.0-beta.2.md). Schema 34; archives created with beta 1 are refused. |
-| Prepared pre-release | v2.0.0-beta.3 | [Beta notes](v2.0.0-beta.3.md). Schema 35; archives created with beta 2 or earlier are refused, so testers reinstall. Changes since then: [unreleased](unreleased.md). |
+| Prepared pre-release | v2.0.0-beta.3 | [Beta notes](v2.0.0-beta.3.md). Schema 36; archives created with beta 2 or earlier are refused, so testers reinstall. Changes since then: [unreleased](unreleased.md). |
 
 For each publication, maintain versioned notes covering actual changes,
 supported platforms, compatibility, limitations and verified image identity.

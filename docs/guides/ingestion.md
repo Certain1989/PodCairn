@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -184,7 +184,7 @@ Some feeds declare the same episode in several audio formats. The public
 feed preview lists the formats such items offer and preselects the
 recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
 the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 35) and can be changed in the podcast's
+choice is stored per podcast (schema 36) and can be changed in the podcast's
 settings, which list only the formats the accepted feed declares and keep a
 saved choice visible if the feed drops it. With a single format there is
 nothing to choose. For each item with a GUID, the first declaration of the chosen
@@ -197,8 +197,74 @@ are not archived yet. Archived episodes keep their file; a later repair from
 the publisher would offer the newly selected edition only as a replacement
 that needs separate approval. Adding a podcast without the preview keeps the
 publisher's first declaration until a format is chosen. The choice covers
-standard enclosures only; `podcast:alternateEnclosure` declarations keep
-their existing role as a private fallback.
+standard enclosures; for `podcast:alternateEnclosure` see
+[other languages and cuts](#other-languages-and-cuts).
+
+#### Check interval per podcast
+
+Every podcast follows the general `POLL_INTERVAL` unless its settings name an
+interval of its own, from five minutes to a week. The scheduler wakes at the
+shortest interval in use and skips feeds that are not due. A changed setting,
+a changed source and a failed refresh do not wait for the interval; retry
+backoff applies as usual.
+
+#### Feeds with a user name and password
+
+Enter the login when adding a feed, or later in the podcast's settings. It is
+sent only over HTTPS and only to the scheme, host and port of the feed's own
+address; every redirect is decided anew, and the optional HTTP fallback never
+carries it. Changing the subscription to another server removes the login.
+Media on the same origin receives it too. The stored password is never shown
+again, but it is part of the catalogue and therefore of every backup: protect
+backups accordingly. User name and password count as private values of this
+archive and are never delivered in feeds, notes or files.
+
+#### Paged feeds
+
+A feed that names an older page with `atom:link rel="next"` is read to its end,
+so the whole history is archived rather than its newest part. At most 200
+pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
+together. A page that cannot be read refuses the whole refresh, so older
+episodes never look withdrawn by mistake. If the first page is unchanged
+according to its validators, the older pages are not requested. Page addresses
+are kept as private as the feed's own address.
+
+#### Banner images, photos of people and trailers
+
+`podcast:image`, `podcast:person` photos and `podcast:trailer` audio are
+archived as companion files and offered in the private feed at local
+addresses. Moving images and the superseded `podcast:images` form are not
+archived.
+
+#### Other languages and cuts
+
+A feed can name further audio versions of an episode with
+`podcast:alternateEnclosure`, for example another language, another cut or
+another sound quality. They are not archived unless you choose **Archive other
+versions too** in the podcast's settings. Every version is a complete further
+file, so this can multiply the storage a podcast needs. Video versions are
+never downloaded. Archived versions appear on the episode page and in the
+private feed next to the episode's own recording. Stopping keeps what is
+already archived.
+
+#### Replaced audio
+
+When a feed names a new audio file for an archived episode, PodCairn keeps the
+original and downloads nothing. If the new address is still there at a
+successful check at least 24 hours later, the podcast and the episode show a
+note with what the feed says: when the change was seen, how many episodes
+changed at the same time, how often this one changed, whether title or notes
+changed too, and the stated sizes. Changing query values and tracking prefixes
+are not a change. PodCairn cannot tell a correction from new advertising.
+
+**Keep new version** downloads the newer file as an additional one; the
+original stays the episode's recording and the private feed offers both.
+**Keep only the original** closes the note until the address changes again.
+**Remove this version** deletes an additional file after confirmation, never
+the original. For another language or cut this is possible once the podcast no
+longer archives other versions. A backup taken before such a removal names a
+file that is gone: restoring only the catalogue then reports the difference
+instead of continuing, so take a new backup after removing files.
 
 ### Publisher feed changes and source rotation
 

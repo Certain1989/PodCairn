@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 35), a pre-release for testing, not the published v1.0.0 release. For
+schema 36), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Earlier archive formats are not admitted, and the format may still change
@@ -557,7 +557,7 @@ journals from different points in time. See [complete backup](guides/backup-and-
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
 work at one-minute intervals, and backs off failed podcasts without overlapping
-acquisition turns or same-archive writes. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
+acquisition turns or same-archive writes. Feed polling still uses `POLL_INTERVAL` or the podcast's own interval. The RSS enclosure size is advisory
 when an independently framed HTTP response is complete; discrepancies are
 logged, and incomplete transport, caps, identity conflicts and media validation
 still cause refusal. Artwork uses bounded safe local reencoding and no-clobber
@@ -573,12 +573,25 @@ then confirm the eligible targets. The scheduler retains its existing admission
 and deduplication rules; each target reports its own outcome, including stale
 or ineligible subscriptions and queue refusals. Refresh admission is not a
 successful download. Verification examines current retained evidence; pause and
-resume explicitly set the requested state rather than toggle it. No bulk deletion,
+resume explicitly set the requested state rather than toggle it. **Add all matching
+subscriptions** selects everything the current filter shows, up to the limit. No bulk deletion,
 repair approval or other destructive operation is offered. A batch is limited to
 200 targets, independently of the configurable scheduler queue capacity.
 Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
+
+**Publish private feeds** enables the private feed of each selected podcast and
+creates one new credential for it: a user name with a generated password, or a
+private access URL. A client name and a user name can be given for all of them;
+every podcast still gets its own password. The new credentials are shown once,
+in the answer to the confirmation, and are not kept with the selection. Existing
+credentials stay valid. Private RSS must already be enabled globally.
+
+**Approve restored RSS credentials** lets every waiting credential of the
+selected podcasts work again after a move or copied restore. A backup may
+predate a later rotation or revocation, so approve in bulk only if you still
+trust all of them; otherwise review them on each podcast's Private RSS page.
 
 Use **Labels** to create, rename or remove private groups, and the archive's
 label page to change its assignments. Names are trimmed, valid UTF-8, at most
@@ -617,6 +630,19 @@ acquisition do not generate alerts. Repeated evidence is grouped by affected
 archive and rule, with an opening, at most one severity escalation, and optional
 recovery. Uncertain evidence stops dispatch rather than claiming recovery.
 Inspect **Problems** for current detail and act there, not in the notification.
+
+**Waiting choices and quiet podcasts** is a separate setting, off by default. It
+reports a choice that waits for you: a publisher replaced the audio of an
+archived episode, or restored RSS credentials need approval. It also reports a
+podcast whose feed loads normally but has had no new episode for far longer than
+usual: at least 45 days, four times its usual gap and one and a half times its
+longest recent gap, judged from at least five dated episodes. Paused, retired
+and completed podcasts are left out, and so are podcasts that were already quiet
+when added. Choose one summary a day at a time and zone of your choice, sent
+only when something is new, or a message as it happens, at most one per podcast
+and check. An unchanged choice is reported once. Titles are included only as
+far as they may be disclosed. Choices that already count as an archive problem
+are sent as such and not repeated here.
 
 **Send test notification** sends a synthetic test using the saved destination,
 even if operational delivery is disabled. Save changes first. Test status is

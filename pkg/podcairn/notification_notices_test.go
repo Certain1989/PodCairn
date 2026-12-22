@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +209,57 @@ func TestQuietPodcastNotice(t *testing.T) {
 		if quiet(later) {
 			t.Fatal("quiet despite " + change)
 		}
+	}
+}
+
+func TestNoticeSettingsForm(t *testing.T) {
+	ctx := t.Context()
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	app.notifications = newNotificationWorker(ctx, app)
+	app.notifications.ready.Store(true)
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	session := sessionFor(t, g)
+	const path = "/settings/notifications"
+	save := func(change url.Values) int {
+		t.Helper()
+		s, e := loadNotificationSettings(ctx, c)
+		catMust(t, e)
+		form := url.Values{"action": {"save"}, "revision": {s.Revision}, "provider": {"gotify"}, "endpoint": {"https://notify.example.invalid/message"}, "token": {"synthetic-notification-credential"}, "credential": {"replace"}, "recovery": {"yes"}, "confirm": {"yes"}}
+		for k, v := range change {
+			form[k] = v
+		}
+		return request(h, postRequest(path, session, form)).Code
+	}
+	stored := func() noticeSchedule {
+		t.Helper()
+		s, e := loadNotificationSettings(ctx, c)
+		catMust(t, e)
+		return s.Notices
+	}
+	if code := save(nil); code != 303 || stored().Mode != "off" {
+		t.Fatal("notices are not off by default", code, stored())
+	}
+	daily := url.Values{"notices": {"daily"}, "notices-time": {"07:45"}, "notices-zone": {"Europe/Berlin"}}
+	if code := save(daily); code != 303 || stored() != (noticeSchedule{Mode: "daily", Minute: 465, Zone: "Europe/Berlin"}) {
+		t.Fatal("daily summary not stored", code, stored())
+	}
+	page := testDocument(t, h, session, path).Body.String()
+	if !strings.Contains(page, `value="07:45"`) || !strings.Contains(page, `value="Europe/Berlin"`) {
+		t.Fatal("stored choice not shown")
+	}
+	for _, bad := range []url.Values{
+		{"notices": {"hourly"}, "notices-time": {"07:45"}, "notices-zone": {"UTC"}},
+		{"notices": {"daily"}, "notices-time": {"25:00"}, "notices-zone": {"UTC"}},
+		{"notices": {"daily"}, "notices-time": {"07:45"}, "notices-zone": {"Nowhere/Else"}},
+	} {
+		if code := save(bad); code != 400 {
+			t.Error("invalid choice", bad, code)
+		}
+	}
+	// A form without the choice, such as an older open page, keeps it.
+	if code := save(nil); code != 303 || stored().Mode != "daily" {
+		t.Fatal("missing choice changed the stored one", code, stored())
 	}
 }

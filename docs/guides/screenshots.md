@@ -2,7 +2,7 @@
 
 [Project overview](../../README.md) · [Operator guide](../operator-guide.md)
 
-These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta development application (schema 35). Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
+These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta development application (schema 36). Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
 
 ## Catalogue and subscription
 
