@@ -97,6 +97,18 @@
     {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted HTTP fallback</button>{{end}}
   </form>
 </details>
+<details class="settings-disclosure" id="feed-login">
+  <summary>Feed login{{if .Meta.FeedLogin}} (stored){{end}}</summary>
+  <p>For feeds whose server asks for a user name and password. PodCairn sends them only over HTTPS and only to the feed's own server, which includes episodes stored there. Moving the subscription to another server removes them. They are stored in the catalogue and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/feed-login"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="action" value="save">
+    <label for="feed-login-username">User name</label>
+    <input id="feed-login-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="feed-login-password">Password</label>
+    <input type="password" id="feed-login-password" name="feed_password" maxlength="1024" autocomplete="new-password">
+    <button type="submit" data-variant="secondary">{{if .Meta.FeedLogin}}Replace feed login{{else}}Save feed login{{end}}</button>
+  </form>
+  {{if .Meta.FeedLogin}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/feed-login"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="action" value="remove"><button type="submit" data-variant="secondary">Remove feed login</button></form>{{end}}
+</details>
 <details class="settings-disclosure" id="poll-interval"{{if .Meta.PollMinutes}} open{{end}}>
   <summary>Feed check interval ({{.Meta.PollLabel}})</summary>
   <p>How often PodCairn looks for new episodes in this feed. Very frequent checks can make a publisher's server slow down or refuse requests. After a restart, every feed is checked once.</p>

@@ -245,6 +245,9 @@ func checkedPolicyRedirect(req *http.Request, via []*http.Request, privateDestin
 	req.Header.Del("Proxy-Authorization")
 	req.Header.Del("If-None-Match")
 	req.Header.Del("If-Modified-Since")
+	if login, ok := req.Context().Value(originLoginKey{}).(*originLogin); ok {
+		login.authorize(req)
+	}
 	// Do not drain redirect bodies outside the bounded final-body reader.
 	if req.Response != nil && req.Response.Body != nil {
 		if req.Response.Body.Close() != nil {
@@ -263,6 +266,7 @@ type checkedClient struct {
 	feedSlots           chan struct{}
 	wireLimit           int64 // optional narrower per-new-acquisition wire bound, including detection byte
 	plainHTTP           bool  // per-podcast operator opt-in, see allowPlainHTTP
+	login               *originLogin
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
@@ -341,6 +345,9 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		}
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, total)
+	if c.login != nil {
+		ctx = context.WithValue(ctx, originLoginKey{}, c.login)
+	}
 	req = req.Clone(ctx)
 	req.Host = ""
 	// Construct requests from the URL and purpose, not caller-controlled headers.
@@ -358,10 +365,12 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 			req.Header.Set("If-Modified-Since", v)
 		}
 	}
+	c.login.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil && c.plainHTTP && ctx.Err() == nil && !errors.Is(err, errOutboundPolicy) && plainHTTPLocator(declared) {
 		plain := req.Clone(context.WithValue(ctx, plainHTTPRequest{}, true))
 		plain.URL = declared
+		plain.Header.Del("Authorization")
 		resp, err = c.http.Do(plain)
 	}
 	if err != nil {
@@ -449,6 +458,7 @@ type testableContextClient struct {
 	base      HTTPClient
 	budget    *passBudget
 	plainHTTP bool
+	login     *originLogin
 }
 
 // Fixtures observe the plain-HTTP choice as the request context mark.
@@ -460,7 +470,9 @@ func (c *testableContextClient) requestContext() context.Context {
 }
 
 func (c *testableContextClient) Do(req *http.Request) (*http.Response, error) {
-	resp, e := c.base.Do(req.Clone(c.requestContext()))
+	req = req.Clone(c.requestContext())
+	c.login.authorize(req)
+	resp, e := c.base.Do(req)
 	if e == nil {
 		observeAcquisitionResponse(c.ctx, resp)
 	}
@@ -471,6 +483,7 @@ func (c *testableContextClient) Get(raw string) (*http.Response, error) {
 	if err != nil {
 		return nil, errOutboundPolicy
 	}
+	c.login.authorize(req)
 	resp, e := c.base.Do(req)
 	if e == nil {
 		observeAcquisitionResponse(c.ctx, resp)
@@ -504,14 +517,24 @@ func readBounded(r io.Reader, max int64) ([]byte, error) {
 }
 
 // podcastClient scopes client like scopedClient and applies the podcast's
-// plain-HTTP choice. If the choice cannot be read, it stays HTTPS-only.
+// plain-HTTP choice and feed login. If they cannot be read, it stays
+// HTTPS-only and unauthenticated.
 func podcastClient(ctx context.Context, c *catalogue, client HTTPClient, budget *passBudget, podcast string) HTTPClient {
 	scoped := scopedClient(ctx, client, budget)
 	var plain bool
+	var source string
+	var login *feedLogin
 	if c == nil || c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT plain_http FROM podcasts WHERE podcast_id=?`, podcast).Scan(&plain)
-	}) != nil || !plain {
+		e := q.QueryRowContext(ctx, `SELECT plain_http,source_url FROM podcasts WHERE podcast_id=?`, podcast).Scan(&plain, &source)
+		if e == nil {
+			login, e = loadFeedLogin(ctx, q, podcast)
+		}
+		return e
+	}) != nil {
 		return scoped
 	}
-	return allowPlainHTTP(scoped)
+	if plain {
+		scoped = allowPlainHTTP(scoped)
+	}
+	return withFeedLogin(scoped, source, login)
 }

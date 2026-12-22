@@ -102,6 +102,14 @@ CREATE TABLE podcasts (
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
 ) STRICT;
 
+-- Operator-supplied login for the server of source_url; sent only there.
+CREATE TABLE feed_credentials (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    username TEXT NOT NULL CHECK(length(CAST(username AS BLOB))<=255 AND instr(username,':')=0),
+    password TEXT NOT NULL CHECK(length(CAST(password AS BLOB))<=1024),
+    CHECK(username!='' OR password!='')
+) STRICT;
+
 -- First accepted show metadata is provenance, independent of the current view.
 CREATE TABLE publisher_show_origin (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,

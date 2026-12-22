@@ -28,6 +28,7 @@ func catalogueLogicalTables(version int) []string {
 		"trusted_network_rules",
 		"catalogue_backup_policy",
 		"podcasts",
+		"feed_credentials",
 		"publisher_show_origin",
 		"publisher_relocation_hints",
 		"acquisition_rules",

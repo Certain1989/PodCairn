@@ -78,6 +78,13 @@
       <p class="form-hint">By default, public and premium feeds use readable titles with targeted credential filtering. Enable this for sensitive subscriptions to also redact ordinary URL path matches; names may become generic.</p>
       <label class="source-change-confirm"><input type="checkbox" name="plain_http" value="yes"><span>Allow unencrypted HTTP fallback (optional)</span></label>
       <p class="form-hint">Only for feeds whose server has no working HTTPS. Declared <code>http://</code> addresses are still tried over HTTPS first and fall back to unencrypted HTTP only when that connection fails, so others on the network can read and alter those requests. Can be changed later in the podcast's settings.</p>
+      <details class="settings-disclosure"><summary>Feed needs a user name and password (optional)</summary>
+        <label for="feed-username">User name</label>
+        <input id="feed-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <label for="feed-password">Password</label>
+        <input type="password" id="feed-password" name="feed_password" maxlength="1024" autocomplete="new-password">
+        <p class="form-hint">Sent only over HTTPS and only to the feed's own server. They are not shown again and can be changed later in the podcast's settings. A feed with a login is added directly, without a preview.</p>
+      </details>
       {{if .PreviewAvailable}}<p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
       <button type="submit">Add Podcast</button>{{if .PreviewAvailable}}
       <button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>{{end}}

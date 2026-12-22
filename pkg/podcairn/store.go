@@ -36,6 +36,7 @@ type PodcastMeta struct {
 	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
 	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	OfferedAudioFormats       string `json:"-"` // formats the accepted feed offers a choice of
+	FeedLogin                 bool   `json:"-"` // a user name and password are stored for the feed's server
 	PollMinutes               int    `json:"-"` // own check interval; 0 follows the general setting
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`
@@ -45,6 +46,9 @@ type PodcastMeta struct {
 	// fetching reports a request whose redirects are not recorded yet;
 	// managementView keeps labels readable for the operator meanwhile.
 	fetching, managementView bool
+
+	newLogin     *feedLogin // requested replacement, applied when loginChanged
+	loginChanged bool
 
 	// LastChangedAt describes the last accepted feed change, not poll liveness.
 	LastChangedAt time.Time `json:"last_changed_at,omitzero"`

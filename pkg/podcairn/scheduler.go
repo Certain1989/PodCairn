@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,6 +24,7 @@ type schedulerJob struct {
 	deleteRetire                          bool
 	strictMetadata, plainHTTP             bool
 	audioFormat                           string
+	login                                 *feedLogin
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
 	verify                                *verificationRun
@@ -55,13 +57,17 @@ func (j schedulerJob) key() string {
 		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.podcastID, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
 	}
 	if j.kind == "add" {
-		return fmt.Sprintf("add:%t:%t:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, j.locator)
+		login := ""
+		if j.login != nil {
+			login = fmt.Sprintf("%x", sha256.Sum256([]byte(j.login.evidence())))
+		}
+		return fmt.Sprintf("add:%t:%t:%s:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, login, j.locator)
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
 }
 
 func (j schedulerJob) options() subscriptionOptions {
-	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat}
+	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat, login: j.login}
 }
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }

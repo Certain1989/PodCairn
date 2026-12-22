@@ -1024,6 +1024,12 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
 		return e
 	}
+	if feedOrigin(p.locator) != feedOrigin(locator) {
+		// A login belongs to the server it was entered for.
+		if e = storeFeedLogin(ctx, tx, podcast, nil); e != nil {
+			return e
+		}
+	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
 		return e
 	}

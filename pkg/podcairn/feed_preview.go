@@ -207,7 +207,7 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "invalid HTTPS feed locator", 400, "/add")
 		return
 	}
-	if !validPublicLocator(u) || directoryPrivateLocator(u) || directoryContainsSecret(u, app.directory.providerSecrets()...) {
+	if opts.login != nil || !validPublicLocator(u) || directoryPrivateLocator(u) || directoryContainsSecret(u, app.directory.providerSecrets()...) {
 		app.managementRefusal(w, r, "Preview is available only for public feed URLs. A private subscription URL can be added directly without a preview", 422, "/add")
 		return
 	}

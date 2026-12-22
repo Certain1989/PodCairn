@@ -213,7 +213,7 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, SourceGeneration: m.SourceGeneration, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...),
-		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats, PollMinutes: m.PollMinutes}
+		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats, PollMinutes: m.PollMinutes, FeedLogin: m.FeedLogin}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +278,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid subscription option", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat, login: opts.login}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {

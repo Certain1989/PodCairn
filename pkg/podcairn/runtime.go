@@ -147,7 +147,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.FeedLogin)
 	if e != nil {
 		return m, e
 	}
@@ -380,6 +380,7 @@ type subscriptionOptions struct {
 	strict      bool   // Conservative metadata redaction
 	plainHTTP   bool   // cleartext retry of declared http:// locators
 	audioFormat string // preferred format among several enclosures; "" keeps the first
+	login       *feedLogin
 }
 
 // subscriptionForm reads the optional Add choices. Each is either absent or
@@ -403,7 +404,12 @@ func subscriptionForm(r *http.Request) (subscriptionOptions, int, bool) {
 		o.audioFormat = v[0]
 		fields++
 	}
-	return o, fields, true
+	login, n, ok := feedLoginForm(r)
+	if !ok {
+		return subscriptionOptions{}, 0, false
+	}
+	o.login = login
+	return o, fields + n, true
 }
 
 func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, strictMetadata bool) (string, error) {
@@ -418,6 +424,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if opts.plainHTTP {
 		client = allowPlainHTTP(client)
 	}
+	client = withFeedLogin(client, locator, opts.login)
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
 	if e == nil {
@@ -449,6 +456,9 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	privacy := collectFeedPrivacy(feed, locator, effective)
+	if opts.login != nil {
+		privacy.add(opts.login.evidence(), feedLocator|feedAddress)
+	}
 	if privacy.refusal != nil {
 		return "", privacy.refusal
 	}
@@ -505,6 +515,11 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata,plain_http,audio_format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata, opts.plainHTTP, dbText(opts.audioFormat)); e != nil {
 			return e
+		}
+		if opts.login != nil {
+			if e := storeFeedLogin(ctx, tx, id, opts.login); e != nil {
+				return e
+			}
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
 			return e
@@ -650,6 +665,11 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 			m.Paused, m.Retired = paused, retired
 		} else if paused != old.Paused || retired != old.Retired {
 			return errStaleSettings
+		}
+		if m.loginChanged {
+			if e := storeFeedLogin(ctx, tx, id, m.newLogin); e != nil {
+				return e
+			}
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,audio_format=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
 			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, dbText(m.AudioFormat), cutoff,
