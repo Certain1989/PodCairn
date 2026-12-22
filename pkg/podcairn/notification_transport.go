@@ -321,7 +321,9 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	}
 	defer resp.Body.Close()
 	n, e := io.Copy(io.Discard, io.LimitReader(resp.Body, notificationByteLimit+1))
-	if e != nil || n > notificationByteLimit {
+	// Closing our side at the deadline can make the receiver end its response
+	// cleanly just before the connection is gone. That is still a timeout.
+	if e != nil || n > notificationByteLimit || ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return result("cancelled")
 		}

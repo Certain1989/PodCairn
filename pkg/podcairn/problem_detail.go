@@ -99,7 +99,7 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 
 	capture, releaseCapture := beginManagementCapture(c)
 	defer releaseCapture()
-	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed)
+	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed, true)
 	if e != nil {
 		return v, e
 	}

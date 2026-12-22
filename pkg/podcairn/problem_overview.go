@@ -199,23 +199,12 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		for _, id := range ids {
 			cursor = id
 			v.Total++
-			p, e := readProblemArchive(ctx, app, &s, id, v.Observed)
+			p, e := readProblemArchive(ctx, app, &s, id, v.Observed, false)
 			if e != nil {
 				return problemOverview{}, e
 			}
 			for i, k := range problemCategories {
-				n := p.count(k.Key)
-				v.Counters[i].Count += n
-				if n == 0 {
-					continue
-				}
-				link := "/podcasts/" + p.Meta.Slug
-				if problemDetailQuery(k.Key) != "" {
-					link = problemDetailLink(p.Meta.Slug, k.Key, 0)
-				} else if k.Integrity != "" {
-					link = explorerFilters{Archive: p.Meta.Slug, Integrity: k.Integrity, Sort: "date"}.link()
-				}
-				p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
+				v.Counters[i].Count += p.count(k.Key)
 			}
 			if len(p.Issues) == 0 {
 				continue
@@ -235,21 +224,46 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 			break
 		}
 	}
-	if e := s.check(ctx); e != nil {
-		return problemOverview{}, e
-	}
 	var next string
 	if v.Owner, v.Waiting, next = pager.page(); next != "" {
 		v.Next = problemLink(issue, next, label)
 	}
+	// Checking which names may be shown reads all private values of a podcast,
+	// so only the podcasts on this page are read with their names.
+	for _, rows := range [][]problemArchive{v.Owner, v.Waiting} {
+		for i := range rows {
+			p, e := readProblemArchive(ctx, app, &s, rows[i].id, v.Observed, true)
+			if e != nil {
+				return problemOverview{}, e
+			}
+			p.describe()
+			rows[i] = p
+		}
+	}
+	if e := s.check(ctx); e != nil {
+		return problemOverview{}, e
+	}
 	return v, nil
 }
 
-func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time) (problemArchive, error) {
+// readProblemArchive reads the recorded state of one podcast. Without names,
+// its title and that of an episode stay the general ones.
+func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time, names bool) (problemArchive, error) {
 	var p problemArchive
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	m, e := s.metadata(ctx, id)
+	var m PodcastMeta
+	var e error
+	if names {
+		m, e = s.metadata(ctx, id)
+	} else {
+		e = s.read(ctx, func(q *sql.Conn) (e error) {
+			if m, e = managementMeta(ctx, q, id); e == nil {
+				_, e = catalogueMetadataPolicy(ctx, q, id, &m)
+			}
+			return e
+		})
+	}
 	if e != nil {
 		return p, e
 	}
@@ -281,6 +295,19 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 	}
 	p.LastPoll, p.Polled, p.Failed = app.Heartbeat.observation(id)
 	p.NextActionKind, p.NextAction = problemActionProjection(p.Integrity, m.Deleting, m.Paused, m.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
+	for _, k := range problemCategories {
+		n := p.count(k.Key)
+		if n == 0 {
+			continue
+		}
+		link := "/podcasts/" + p.Meta.Slug
+		if problemDetailQuery(k.Key) != "" {
+			link = problemDetailLink(p.Meta.Slug, k.Key, 0)
+		} else if k.Integrity != "" {
+			link = explorerFilters{Archive: p.Meta.Slug, Integrity: k.Integrity, Sort: "date"}.link()
+		}
+		p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
+	}
 	return p, nil
 }
 
