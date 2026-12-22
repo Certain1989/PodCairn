@@ -25,13 +25,13 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 35
+const catalogueVersion = 36
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
 const catalogueApplicationID = 0x50434331
 
-//go:embed catalogue_v35.sql
+//go:embed catalogue_v36.sql
 var catalogueBaseline string
 
 // The current baseline is the only admitted schema.
@@ -655,7 +655,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id WHERE /*affected*/ (r.source_generation>p.source_generation OR r.last_generation>p.generation))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r WHERE /*affected*/ (r.fallback_asset_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artwork_roles old JOIN companion_versions v ON v.declaration_id=old.declaration_id AND v.podcast_id=old.podcast_id AND v.source_generation=old.source_generation WHERE old.podcast_id=r.podcast_id AND old.episode_key=r.episode_key AND old.role=r.role AND old.first_generation<=r.fallback_generation AND old.last_generation>=r.fallback_generation AND v.asset_id=r.fallback_asset_id)))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles WHERE /*affected*/ 1 GROUP BY podcast_id,episode_key HAVING count(DISTINCT role)!=CASE WHEN episode_key='' THEN 3 ELSE 2 END OR max(CASE WHEN role='itunes' THEN last_generation END)!=max(CASE WHEN role='media' THEN last_generation END) OR (episode_key='' AND max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END)))`, "podcast_id"))
-	return checks
+	return append(checks, vocabularyInvariants()...)
 }
 
 func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error {

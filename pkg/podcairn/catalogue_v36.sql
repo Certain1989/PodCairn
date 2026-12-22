@@ -1,9 +1,12 @@
--- Canonical fresh catalogue schema (v35).
+-- Canonical fresh catalogue schema (v36).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
--- stored object sizes share one fixed structural ceiling of 1 TiB.
+-- stored object sizes share one fixed structural ceiling of 1 TiB. Lists that
+-- grow with the product (formats, kinds, roles, providers, rules and reason
+-- codes) are checked here only as bounded tokens. The application owns the
+-- accepted words and checks them in every transaction (see vocabulary.go).
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=35;
+PRAGMA user_version=36;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -54,7 +57,7 @@ CREATE TABLE podcasts (
     plain_http INTEGER NOT NULL DEFAULT 0 CHECK(plain_http IN (0,1)),
     -- Operator choice among several standard enclosures of one item; NULL
     -- keeps the publisher's first declaration.
-    audio_format TEXT CHECK(audio_format IS NULL OR audio_format IN ('flac','wav','aiff','opus','m4a','ogg','mp3')),
+    audio_format TEXT CHECK(audio_format IS NULL OR (length(audio_format) BETWEEN 1 AND 64 AND audio_format NOT GLOB '*[^a-z0-9-]*')),
     -- Formats that items with several enclosures declared in the accepted
     -- feed, comma-separated; empty when there is nothing to choose.
     audio_formats_offered TEXT CHECK(length(audio_formats_offered)<=64 AND audio_formats_offered NOT GLOB '*[^a-z0-9,]*'),
@@ -589,7 +592,7 @@ BEGIN SELECT RAISE(ABORT,'immutable deletion authorization'); END;
 
 CREATE TABLE media_context_restrictions (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
-    reason TEXT NOT NULL CHECK(reason IN ('interrupted-context','locator-capacity','locator-unqualified'))
+    reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*')
 ) STRICT;
 
 CREATE TABLE requalification_retry (
@@ -600,7 +603,7 @@ CREATE TABLE requalification_retry (
 
 CREATE TABLE upstream_retry (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- operation TEXT NOT NULL CHECK(operation IN ('feed','media','cover','server')),
+ operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64 AND operation NOT GLOB '*[^a-z0-9-]*'),
  failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 7),
  retry_at INTEGER NOT NULL CHECK(retry_at BETWEEN 0 AND 253402300799999),
  PRIMARY KEY(podcast_id,operation)
@@ -663,7 +666,7 @@ CREATE TABLE artwork_intents (
 
 CREATE TABLE protected_originals (
  episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
- reason TEXT NOT NULL CHECK(reason IN ('unqualified-media','unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-codec','unqualified-media-disclosure','media-inspection-limit'))
+ reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*')
 ) STRICT;
 
 CREATE TABLE protected_deletion_dirs (
@@ -724,7 +727,7 @@ CREATE TABLE companion_assets (
  recognition_key TEXT UNIQUE CHECK(recognition_key IS NULL OR (recognition_key<>asset_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*')),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
- kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','notes','chapter-art','wavpack-correction')),
+ kind TEXT NOT NULL CHECK(length(kind) BETWEEN 1 AND 64 AND kind NOT GLOB '*[^a-z0-9-]*'),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
@@ -751,7 +754,7 @@ CREATE TABLE companion_assets (
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  CHECK((failed_at IS NULL)=(failures=0)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:' AND ((kind='notes' AND mime IN ('text/plain','text/html','application/vnd.podcairn.publisher-metadata+json')) OR (kind='chapters' AND mime='application/vnd.podlove.simple-chapters+json' AND episode_id IS NOT NULL))) OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:') OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -768,12 +771,12 @@ CREATE TABLE companion_declarations (
  recognition_key TEXT NOT NULL UNIQUE CHECK(recognition_key<>declaration_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*'),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
- kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','chapter-art','wavpack-correction')),
+ kind TEXT NOT NULL CHECK(length(kind) BETWEEN 1 AND 64 AND kind NOT GLOB '*[^a-z0-9-]*'),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL,
  parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  hint TEXT NOT NULL DEFAULT '', current_id TEXT CHECK(current_id IS NULL OR current_id<>declaration_id),
- migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR (current_id IS NULL AND kind IN ('artwork','chapters','transcript','chapter-art')))),
+ migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR current_id IS NULL)),
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
  failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
@@ -991,26 +994,12 @@ CREATE INDEX companion_clone_rebinding_podcast ON companion_clone_rebindings(pod
 
 CREATE TABLE companion_representation_mimes (
  asset_id TEXT PRIMARY KEY REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
- mime TEXT NOT NULL CHECK(length(mime) BETWEEN 1 AND 128 AND (
-  mime IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') OR (
-   instr(mime,'; charset=')>0 AND
-   substr(mime,1,instr(mime,'; charset=')-1) IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') AND
-   length(substr(mime,instr(mime,'; charset=')+10))>0 AND
-   substr(mime,instr(mime,'; charset=')+10) NOT GLOB '*[^a-z0-9._-]*'
-  )
- ))
+ mime TEXT NOT NULL CHECK(length(mime) BETWEEN 3 AND 128 AND instr(mime,'/')>1 AND mime NOT GLOB '*[^ -~]*' AND mime=lower(mime))
 ) STRICT;
 
 CREATE TABLE companion_intent_mimes (
  podcast_id TEXT PRIMARY KEY REFERENCES companion_file_intents(podcast_id) ON DELETE CASCADE,
- mime TEXT NOT NULL CHECK(length(mime) BETWEEN 1 AND 128 AND (
-  mime IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') OR (
-   instr(mime,'; charset=')>0 AND
-   substr(mime,1,instr(mime,'; charset=')-1) IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') AND
-   length(substr(mime,instr(mime,'; charset=')+10))>0 AND
-   substr(mime,instr(mime,'; charset=')+10) NOT GLOB '*[^a-z0-9._-]*'
-  )
- ))
+ mime TEXT NOT NULL CHECK(length(mime) BETWEEN 3 AND 128 AND instr(mime,'/')>1 AND mime NOT GLOB '*[^ -~]*' AND mime=lower(mime))
 ) STRICT;
 
 CREATE INDEX companion_file_asset_ref ON companion_assets(file_asset_id);
@@ -1027,7 +1016,7 @@ CREATE TABLE companion_caption_declarations (
 CREATE TABLE artwork_roles (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_key TEXT NOT NULL,
- role TEXT NOT NULL CHECK(role IN ('rss','itunes','media') AND (role!='rss' OR episode_key='')),
+ role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 64 AND role NOT GLOB '*[^a-z0-9-]*'),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  role_key TEXT NOT NULL,
  declaration_id TEXT,
@@ -1105,8 +1094,8 @@ CREATE TABLE catalogue_backup_policy (
     next_due INTEGER CHECK(next_due BETWEEN 1 AND 253402300799999),
     last_attempt INTEGER CHECK(last_attempt BETWEEN 1 AND 253402300799999),
     last_success INTEGER CHECK(last_success BETWEEN 1 AND 253402300799999),
-    result TEXT NOT NULL CHECK(result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
-    scheduled_result TEXT NOT NULL DEFAULT 'never' CHECK(scheduled_result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
+    result TEXT NOT NULL CHECK(length(result) BETWEEN 1 AND 64 AND result NOT GLOB '*[^a-z0-9-]*'),
+    scheduled_result TEXT NOT NULL DEFAULT 'never' CHECK(length(scheduled_result) BETWEEN 1 AND 64 AND scheduled_result NOT GLOB '*[^a-z0-9-]*'),
     CHECK((enabled=1 AND retain_count>0 AND next_due IS NOT NULL) OR (enabled=0 AND next_due IS NULL)),
     CHECK((result='never')=(last_attempt IS NULL)),
     CHECK(last_success IS NULL OR last_attempt IS NOT NULL)
@@ -1118,7 +1107,7 @@ CREATE TABLE catalogue_backup_policy (
 CREATE TABLE notification_settings (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     revision TEXT NOT NULL CHECK(length(revision)=32 AND revision NOT GLOB '*[^0-9a-f]*'),
-    provider TEXT NOT NULL CHECK(provider IN ('gotify','ntfy','webhook')),
+    provider TEXT NOT NULL CHECK(length(provider) BETWEEN 1 AND 64 AND provider NOT GLOB '*[^a-z0-9-]*'),
     endpoint TEXT NOT NULL CHECK(length(CAST(endpoint AS BLOB)) BETWEEN 1 AND 2048 AND substr(endpoint,1,8)='https://' AND instr(endpoint,'?')=0 AND instr(endpoint,'#')=0 AND instr(endpoint,'%')=0),
     token TEXT NOT NULL CHECK(length(CAST(token AS BLOB))<=1024 AND token NOT GLOB '*[^!-~]*' AND instr(token,char(0))=0),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
@@ -1127,12 +1116,12 @@ CREATE TABLE notification_settings (
     review_required INTEGER NOT NULL CHECK(review_required IN (0,1)),
     last_success INTEGER CHECK(last_success BETWEEN 0 AND 253402300799999),
     last_failure INTEGER CHECK(last_failure BETWEEN 0 AND 253402300799999),
-    failure TEXT CHECK(failure IN ('invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
+    failure TEXT CHECK(length(failure) BETWEEN 1 AND 64 AND failure NOT GLOB '*[^a-z0-9-]*'),
     blocked_until INTEGER CHECK(blocked_until BETWEEN 0 AND 253402300799999),
     test_attempt INTEGER CHECK(test_attempt BETWEEN 0 AND 253402300799999),
     test_not_before INTEGER CHECK(test_not_before BETWEEN 0 AND 253402300799999),
-    test_result TEXT CHECK(test_result IN ('pending','accepted','interrupted','superseded','invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
-    CHECK(enabled=0 OR (review_required=0 AND (provider!='gotify' OR token!=''))),
+    test_result TEXT CHECK(length(test_result) BETWEEN 1 AND 64 AND test_result NOT GLOB '*[^a-z0-9-]*'),
+    CHECK(enabled=0 OR review_required=0),
     CHECK((last_failure IS NULL)=(failure IS NULL)),
     -- A corrected wall clock can put a scheduling deadline before an
     -- earlier observed failure time. Keep those responsibilities separate.
@@ -1146,7 +1135,7 @@ CREATE TABLE notification_settings (
 CREATE TABLE notification_incidents (
     scope TEXT NOT NULL,
     podcast_id TEXT REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
-    rule TEXT NOT NULL CHECK(rule IN ('feed','identity','media','cover','companion','repair','integrity','storage','scheduler','verification','snapshot')),
+    rule TEXT NOT NULL CHECK(length(rule) BETWEEN 1 AND 64 AND rule NOT GLOB '*[^a-z0-9-]*'),
     occurrence TEXT NOT NULL UNIQUE CHECK(length(occurrence)=32 AND occurrence NOT GLOB '*[^0-9a-f]*'),
     first_at INTEGER NOT NULL CHECK(first_at BETWEEN 0 AND 253402300799999),
     state TEXT NOT NULL CHECK(state IN ('active','uncertain','resolved')),
@@ -1162,8 +1151,7 @@ CREATE TABLE notification_incidents (
     storage_media_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_media_need>=0),
     PRIMARY KEY(scope,rule),
     CHECK(rule='storage' OR (storage_config_need=0 AND storage_media_need=0)),
-    CHECK((podcast_id IS NULL AND scope='' AND rule IN ('storage','scheduler','verification','snapshot')) OR
-          (podcast_id IS NOT NULL AND scope=podcast_id AND rule IN ('feed','identity','media','cover','companion','repair','integrity'))),
+    CHECK(scope=coalesce(podcast_id,'')),
     CHECK((pending='')=(due_at IS NULL) AND (pending='')=(event_at IS NULL)),
     CHECK(pending!='' OR attempts=0),
     CHECK(delivery_revision!='' OR (pending='' AND delivered_severity=0)),
