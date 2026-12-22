@@ -46,6 +46,7 @@ func TestFeedLoginStaysAtItsOrigin(t *testing.T) {
 	tr := client.http.Transport.(*http.Transport)
 	tr.TLSClientConfig.InsecureSkipVerify = true // synthetic hosts on a loopback server
 	tr.TLSClientConfig.RootCAs = x509.NewCertPool()
+	tr.DisableKeepAlives = true // a connection that turns idle late would hide the broken server
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if strings.HasSuffix(addr, ":80") {
 			return (&net.Dialer{}).DialContext(ctx, network, plain.Listener.Addr().String())
@@ -87,7 +88,6 @@ func TestFeedLoginStaysAtItsOrigin(t *testing.T) {
 		}
 	}
 	broken = true
-	client.http.CloseIdleConnections()
 	get("http://feeds.example/audio.mp3")
 	if got, ok := seen["http://feeds.example/audio.mp3"]; !ok || got != "" {
 		t.Fatalf("cleartext retry: requested %v, authorization %q", ok, got)

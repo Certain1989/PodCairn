@@ -62,7 +62,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	response := request(h, protectedRequest("GET", "/problems?issue=missing", nil))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "Missing audio") || !strings.Contains(response.Body.String(), "integrity=Missing") || strings.Contains(response.Body.String(), "synthetic-private-value") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "Missing audio") || !strings.Contains(response.Body.String(), "/repair/"+episode) || strings.Contains(response.Body.String(), "synthetic-private-value") {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	// Restore the exact original on the synthetic test filesystem and verify it.
