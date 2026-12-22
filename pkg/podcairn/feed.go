@@ -104,6 +104,8 @@ type RSSFeed struct {
 	inputBudget  resourceBudgets
 	expansion    feedExpansionBudget
 	releaseInput func()
+	pages        int  // documents read for this snapshot
+	morePages    bool // a limited read left further pages unread
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -113,6 +115,7 @@ const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 type RSSChannel struct {
 	relocation        relocationHint
 	show              showIdentity
+	next              string             // address of the next, older page
 	MediaImage        string             `xml:"-" json:",omitempty"`
 	PublisherMetadata string             `xml:"-" json:",omitempty"`
 	NoteBases         publisherNoteBases `xml:"-" json:",omitzero"`
@@ -275,6 +278,11 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				}
 				if name == (xml.Name{Space: podcastNamespace, Local: "guid"}) {
 					ch.show.observe(el)
+				}
+				if link := nextPageLink(el); link != "" && ch.next == "" {
+					if ch.next, e = scope.acquisition(link); e != nil {
+						ch.next = link // unusable; reported when it is followed
+					}
 				}
 				metadata = append(metadata, el)
 			}

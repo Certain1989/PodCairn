@@ -46,7 +46,7 @@
 {{if and .Integrity (not .Meta.Deleting)}}
 <section id="subscription" class="subscription-panel" aria-labelledby="subscription-heading">
   <h2 id="subscription-heading">Subscription</h2>
-  <p>Catalogue version {{.CatalogueVersion}}.</p>
+  <p>Catalogue version {{.CatalogueVersion}}.{{if gt .Meta.FeedPages 1}} The publisher splits this feed into {{.Meta.FeedPages}} pages; all of them are read.{{end}}</p>
   {{if .Meta.Retired}}<p>Acquisition stopped. Existing media and metadata remain intact.</p>
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
   {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata. A download in progress finishes first.</p>

@@ -37,6 +37,7 @@ type PodcastMeta struct {
 	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	OfferedAudioFormats       string `json:"-"` // formats the accepted feed offers a choice of
 	FeedLogin                 bool   `json:"-"` // a user name and password are stored for the feed's server
+	FeedPages                 int    `json:"-"` // documents that make up the accepted feed
 	PollMinutes               int    `json:"-"` // own check interval; 0 follows the general setting
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`

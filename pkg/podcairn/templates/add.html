@@ -23,7 +23,7 @@
   {{if .TitleMissing}}<p>The feed supplies no title; a generic name will be used.</p>{{end}}
   <dl class="feed-preview-facts">
     <dt>Author</dt><dd>{{if .Author}}{{.Author}}{{else}}Not supplied{{end}}</dd>
-    <dt>Feed items</dt><dd>{{.Episodes}}{{if lt .Dated .Episodes}} ({{.Dated}} dated){{end}}</dd>
+    <dt>Feed items</dt><dd>{{.Episodes}}{{if lt .Dated .Episodes}} ({{.Dated}} dated){{end}}{{if .MorePages}} on the first page; older pages are read after you subscribe{{end}}</dd>
     {{if .Dated}}<dt>Published</dt><dd>{{if eq (formatDate .Oldest) (formatDate .Newest)}}{{formatDate .Newest}}{{else}}{{formatDate .Oldest}} to {{formatDate .Newest}}{{end}}</dd>{{end}}
     <dt>Artwork</dt><dd>{{if .Artwork}}Declared by the feed; retrieved and checked after subscription{{else}}None declared{{end}}</dd>
   </dl>

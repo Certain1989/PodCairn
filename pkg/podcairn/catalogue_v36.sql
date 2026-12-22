@@ -77,6 +77,7 @@ CREATE TABLE podcasts (
     last_modified TEXT CHECK(length(CAST(last_modified AS BLOB))<=8192),
     last_changed_at INTEGER CHECK(last_changed_at BETWEEN 0 AND 253402300799999),
     observed_item_count INTEGER NOT NULL DEFAULT 0 CHECK(observed_item_count>=0),
+    feed_pages INTEGER NOT NULL DEFAULT 1 CHECK(feed_pages>=1),
     title TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     publisher TEXT NOT NULL DEFAULT '',

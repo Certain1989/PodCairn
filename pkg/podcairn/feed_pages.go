@@ -1,0 +1,135 @@
+package podcairn
+
+import (
+	"encoding/xml"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+)
+
+const atomNS = "http://www.w3.org/2005/Atom"
+
+// maxFeedPages bounds one paged feed (RFC 5005). The configured feed size and
+// item limits apply to all pages together, not to each one.
+const maxFeedPages = 200
+
+// nextPageLink returns the address of an atom:link with rel="next".
+func nextPageLink(el publisherElement) string {
+	if el.Name != (xml.Name{Space: atomNS, Local: "link"}) {
+		return ""
+	}
+	var rel, href string
+	for _, a := range el.Attr {
+		if a.Name.Space != "" {
+			continue
+		}
+		switch a.Name.Local {
+		case "rel":
+			rel = a.Value
+		case "href":
+			href = strings.TrimSpace(a.Value)
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(rel), "next") {
+		return ""
+	}
+	return href
+}
+
+// appendFeedPages follows the publisher's next links and adds the older items
+// to first. The channel, its validators and its relocation evidence stay those
+// of the first page. A page that cannot be read refuses the whole snapshot:
+// a shorter one would look as if the publisher had withdrawn the rest.
+func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, requested, effective string, size, limit int, retain func(*feedReferenceEvidence) error) error {
+	first.pages = 1
+	visited := map[string]bool{requested: true, effective: true}
+	// The same item on two pages differs in the page address its evidence
+	// was read from, so compare what the publisher declared.
+	type declaration struct{ guid, url, length, title, date, description string }
+	declared := func(v *RSSItem) declaration {
+		return declaration{v.GUID, v.Enclosure.URL, v.Enclosure.Length, v.Title, v.PubDate, v.Description}
+	}
+	seen := map[declaration]bool{}
+	for i := range first.Channel.Items {
+		seen[declared(&first.Channel.Items[i])] = true
+	}
+	for next := first.Channel.next; next != ""; first.pages++ {
+		if visited[next] {
+			slog.Warn("feed page links to a page that was already read", "pages", first.pages)
+			return nil
+		}
+		if first.pages == limit {
+			first.morePages = true
+			if limit == maxFeedPages {
+				return errFeedCapacity
+			}
+			return nil
+		}
+		if !validNewLocator(next) {
+			// It can never be read, so refusing the feed would not help.
+			slog.Warn("feed names a further page with an unusable address", "pages", first.pages)
+			return nil
+		}
+		visited[next] = true
+		// A page address repeats what the feed's own address carries, such as
+		// an access key, and has to be retained before it is requested.
+		address := &feedReferenceEvidence{}
+		address.protect(effective, next, feedLocator|feedAddress)
+		if retain != nil {
+			if e := retain(address); e != nil {
+				return e
+			}
+		}
+		page, e := fetchFeedPage(client, budget, next, FeedValidators{}, retain)
+		if status := (*mediaHTTPFailure)(nil); errors.As(e, &status) && (status.status == http.StatusNotFound || status.status == http.StatusGone) {
+			slog.Warn("feed names a further page that does not exist", "pages", first.pages)
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		size += page.size
+		if size > budget.FeedBytes || len(page.feed.Channel.Items) > budget.FeedItems-len(first.Channel.Items) {
+			return errFeedCapacity
+		}
+		for _, refs := range []*feedReferenceEvidence{address, page.redirects} {
+			for raw, kind := range refs.refs {
+				first.redirectRefs.add(raw, kind)
+			}
+			first.redirectRefs.incomplete = first.redirectRefs.incomplete || refs.incomplete
+		}
+		refs := first.privateRefs
+		refs.byteLimit = min(refs.byteLimit+page.feed.privateRefs.byteLimit, 4*budget.FeedBytes)
+		for raw, kind := range page.feed.privateRefs.refs {
+			// Relative references belong to the page that declared them.
+			refs.protect(page.effective, raw, kind)
+		}
+		refs.incomplete = refs.incomplete || page.feed.privateRefs.incomplete
+		if refs.refusal != nil {
+			return refs.refusal
+		}
+		repeated := visited[page.effective] && page.effective != next
+		visited[page.effective] = true
+		added := 0
+		for _, item := range page.feed.Channel.Items {
+			// An episode published between two requests moves items across
+			// the page boundary, so the same item can be read twice.
+			k := declared(&item)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			first.Channel.Items = append(first.Channel.Items, item)
+			added++
+		}
+		if repeated || added == 0 {
+			// Some servers answer any page number with a page they have
+			// already sent.
+			first.pages++
+			return nil
+		}
+		next = page.feed.Channel.next
+	}
+	return nil
+}

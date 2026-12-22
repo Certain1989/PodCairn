@@ -19,6 +19,7 @@ import (
 type feedPreviewView struct {
 	Title, Author, Description string
 	TitleMissing, Strict       bool
+	MorePages                  bool
 	Episodes, Dated            int
 	Newest, Oldest             time.Time
 	Recent                     []feedPreviewEpisode
@@ -152,7 +153,9 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	if opts.plainHTTP {
 		client = allowPlainHTTP(client)
 	}
-	feed, effective, _, e := fetchCatalogueSnapshot(client, locator)
+	// Older pages of a paged feed are read after subscribing; the preview has
+	// only a few seconds.
+	feed, effective, _, e := fetchFeedPages(client, locator, FeedValidators{}, 1, nil)
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
@@ -181,6 +184,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
+	data.Preview.MorePages = feed.morePages
 	data.Preview.AudioFormats = offeredAudioFormats(feed)
 	for i := range data.Preview.AudioFormats {
 		f := &data.Preview.AudioFormats[i]

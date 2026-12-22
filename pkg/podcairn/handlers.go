@@ -213,7 +213,7 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, SourceGeneration: m.SourceGeneration, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...),
-		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats, PollMinutes: m.PollMinutes, FeedLogin: m.FeedLogin}
+		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats, PollMinutes: m.PollMinutes, FeedLogin: m.FeedLogin, FeedPages: m.FeedPages}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {

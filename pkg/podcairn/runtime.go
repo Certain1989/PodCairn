@@ -55,6 +55,11 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 }
 
 func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
+	return fetchFeedPages(client, locator, sent, maxFeedPages, retain)
+}
+
+// fetchFeedPages reads a feed and up to limit pages of it in one input slot.
+func fetchFeedPages(client HTTPClient, locator string, sent FeedValidators, limit int, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
 	budget, release, e := feedRequestBudget(client)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
@@ -64,9 +69,35 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 			release()
 		}
 	}()
+	page, e := fetchFeedPage(client, budget, locator, sent, retain)
+	if e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	if page.feed == nil {
+		return nil, page.effective, page.validators, nil
+	}
+	page.feed.redirectRefs = page.redirects
+	if e = appendFeedPages(client, budget, page.feed, locator, page.effective, page.size, limit, retain); e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	page.feed.releaseInput = release
+	release = nil
+	return page.feed, page.effective, page.validators, nil
+}
+
+// feedPage is one response. A nil feed is a confirmed 304.
+type feedPage struct {
+	feed       *RSSFeed
+	redirects  *feedReferenceEvidence
+	effective  string
+	validators FeedValidators
+	size       int
+}
+
+func fetchFeedPage(client HTTPClient, budget resourceBudgets, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (feedPage, error) {
 	req, e := http.NewRequest(http.MethodGet, locator, nil)
 	if e != nil {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	var resp *http.Response
 	redirects := &feedReferenceEvidence{}
@@ -83,46 +114,43 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 		resp, e = client.Do(req)
 	}
 	if e != nil {
-		return nil, "", FeedValidators{}, safeFetchFailure(e)
+		return feedPage{}, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
 	effective := locator
 	if resp.Request != nil && resp.Request.URL != nil {
 		effective = resp.Request.URL.String()
 	} else if _, ok := client.(*checkedClient); ok {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	if !validNewLocator(effective) {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	validators := FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}
 	if resp.StatusCode == http.StatusNotModified {
 		if sent.ETag == "" && sent.LastModified == "" || effective != locator || resp.Request == nil || resp.Request.Header.Get("If-None-Match") != sent.ETag || resp.Request.Header.Get("If-Modified-Since") != sent.LastModified || resp.Body.Close() != nil {
-			return nil, "", FeedValidators{}, errOutboundFetch
+			return feedPage{}, errOutboundFetch
 		}
-		return nil, effective, validators, nil
+		return feedPage{effective: effective, validators: validators}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
+		return feedPage{}, upstreamHTTPFailure(resp)
 	}
 	raw, e := readFeedBody(resp, budget.FeedBytes)
 	if e != nil {
 		if errors.Is(e, errBodyLimit) {
 			e = errors.Join(errFeedCapacity, e)
 		}
-		return nil, "", FeedValidators{}, e
+		return feedPage{}, e
 	}
 	feed, e := parseFeedScopedWithBudgets(raw, resp.Header, effective, budget)
 	if e != nil {
 		if errors.Is(e, errBodyLimit) {
 			e = errors.Join(errFeedCapacity, e)
 		}
-		return nil, "", FeedValidators{}, e
+		return feedPage{}, e
 	}
-	feed.redirectRefs = redirects
-	feed.releaseInput = release
-	release = nil
-	return feed, effective, validators, nil
+	return feedPage{feed, redirects, effective, validators, len(raw)}, nil
 }
 
 // managementMeta reads a podcast for the operator's own pages. A request in
@@ -147,7 +175,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.FeedLogin)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),feed_pages,EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.FeedPages, &m.FeedLogin)
 	if e != nil {
 		return m, e
 	}
