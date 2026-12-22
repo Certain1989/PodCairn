@@ -635,6 +635,22 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 				}
 			}
 		}
+		// A pause saved while this change was being prepared keeps the
+		// generation, so it is not covered by the check above. Leave it in
+		// place unless this change is itself about pausing; then the newer
+		// request wins and this one was based on an outdated view.
+		control := m.Paused != old.Paused || m.Retired != old.Retired
+		var paused, retired bool
+		if e := tx.QueryRowContext(ctx, `SELECT paused,retired FROM podcasts WHERE podcast_id=? AND generation=?`, id, old.Generation).Scan(&paused, &retired); errors.Is(e, sql.ErrNoRows) {
+			return errStaleSettings
+		} else if e != nil {
+			return e
+		}
+		if !control {
+			m.Paused, m.Retired = paused, retired
+		} else if paused != old.Paused || retired != old.Retired {
+			return errStaleSettings
+		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,audio_format=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
 			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, dbText(m.AudioFormat), cutoff,
 			id, old.Generation))
