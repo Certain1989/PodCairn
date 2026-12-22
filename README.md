@@ -15,7 +15,7 @@
 > [!WARNING]
 > **Beta for testing (2.0.0-beta.3).** This documentation describes the 2.0.0 beta (schema 36; beta 2 shipped schema 34), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
-<a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
+<a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
 PodCairn keeps successfully archived podcasts on **your own storage**, independent of later publisher changes or withdrawals. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and use your existing compatible podcast client.
 
@@ -41,11 +41,11 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta development base
 
 <table>
   <tr>
-    <td width="50%"><strong>Manage a subscription</strong><br><a href="docs/screenshots/subscription-detail.png"><img src="docs/screenshots/subscription-detail.png" alt="Dark subscription detail with archive status and acquisition controls"></a><br>Inspect recorded archive status and manage acquisition.</td>
-    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark publisher identity reconciliation preview with mapping counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
+    <td width="50%"><strong>Manage a subscription</strong><br><a href="docs/screenshots/subscription-detail.png"><img src="docs/screenshots/subscription-detail.png" alt="Dark podcast page with its actions, archive status and episodes"></a><br>Inspect recorded archive status and manage acquisition.</td>
+    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark comparison of a feed with the archive, with counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
   </tr>
   <tr>
-    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with profile selector and restart status"></a><br>Review capacity settings before restarting.</td>
+    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with the profile choice and restart status"></a><br>Review capacity settings before restarting.</td>
     <td width="50%"><strong>Administrator notifications</strong><br><a href="docs/screenshots/notifications.png"><img src="docs/screenshots/notifications.png" alt="Dark notification destination settings with Gotify selected and delivery disabled"></a><br>Configure a receiver for actionable problems.</td>
   </tr>
 </table>

@@ -683,7 +683,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Text: words(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Text: jobWords(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")

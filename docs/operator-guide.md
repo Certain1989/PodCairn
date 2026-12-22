@@ -277,7 +277,7 @@ with **Older episodes**, **Newer episodes** and **Newest episodes** navigation a
 applicable. It shows the number of episodes on this page and the total archive episode count,
 not an absolute row rank.
 
-![Episode pagination controls (synthetic browser capture)](screenshots/episode-pagination.png)
+![End of a long episode list and podcast settings (synthetic browser capture)](screenshots/episode-pagination.png)
 
 For trusted network recovery in headless mode, first use the explicit private
 settings listing (protect its output):
@@ -343,7 +343,7 @@ consumer access continues to require the existing resource proofs.
 
 ## Acquisition activity and storage
 
-![Acquisition activity (synthetic browser capture)](screenshots/activity.png)
+![Activity page (synthetic browser capture)](screenshots/activity.png)
 
 **Activity** combines scheduler observations, bounded recent outcomes and
 management jobs with paged catalogue pending, held and retry counts. It does
@@ -358,7 +358,7 @@ observations, not publication evidence. Declared HTTP lengths and percentages
 are advisory; absent or inconsistent lengths remain indeterminate. Repair
 job details remain bound to their management session.
 
-![Archive storage totals and capacity (synthetic browser capture)](screenshots/archive-storage.png)
+![Storage page with disk space and totals (synthetic browser capture)](screenshots/archive-storage.png)
 
 **Storage** separates logical catalogue ownership (including protected audio,
 retained companion versions and archive artwork) from physical allocations.
@@ -608,15 +608,15 @@ Use **Labels** in the **More** menu of a podcast to change its assignments, and
 Uniqueness uses Unicode lowercase, not locale-dependent or canonical Unicode
 normalization. A maximum of 128 labels and 32 assignments per subscription is
 supported. Concurrent assignment edits must be reviewed and retried. Removing a
-label removes its assignments only. Labels filter subscriptions, the explorer,
-problem overview and bulk selection, including an unlabelled filter. They are
+label removes its assignments only. Labels filter **Podcasts**,
+**Episodes**, **Problems** and **Select several**, including an unlabelled filter. They are
 included in private physical and logical backups and removed from assignments
 when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
 
 ## Administrator notifications
 
-![Administrator notification settings (synthetic browser capture)](screenshots/notifications.png)
+![Notification settings (synthetic browser capture)](screenshots/notifications.png)
 
 Open **Settings → Notifications**. Delivery is disabled by default;
 select one receiver and save the exact HTTPS endpoint with explicit approval.

@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1>Action status</h1>
 {{if .Kind}}<p>{{.Kind}}</p>{{end}}
-<section class="card management-panel"><p role="status"><strong>{{words .State}}</strong></p>
+<section class="card management-panel"><p role="status"><strong>{{jobWords .State}}</strong></p>
 {{if .Summary}}<p>{{.Summary}}</p>{{end}}
 <p>Reload this page to see the current status. Episodes of a new podcast, and new episodes, are downloaded one after another once this is complete.</p>
 <div class="archive-actions">

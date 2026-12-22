@@ -210,6 +210,8 @@ try {
       label.startsWith('notification destination disabled') ? '#notification-destination-status' :
       label.startsWith('notification active incident') || label.startsWith('notification recovered incident') ? '#notification-current-incidents' :
       label.startsWith('notification operational acceptance') ? '#notification-operational-result' : null;
+    // A theme change fades the colours; wait for its end. Endless animations stay.
+    await waitFor(`document.getAnimations().every(a=>a.playState!=='running'||a.effect?.getComputedTiming().endTime===Infinity)`, 'capture settled');
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);

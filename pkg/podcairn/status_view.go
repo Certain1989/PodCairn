@@ -307,3 +307,19 @@ func words(state string) string {
 	}
 	return state
 }
+
+// jobWords shows the state of a started action. A single-file check ends with
+// what it found.
+func jobWords(state string) string {
+	switch state {
+	case "verified":
+		return "Finished, the file is intact"
+	case "missing":
+		return "Finished, the file is missing"
+	case "mismatch":
+		return "Finished, the file is damaged"
+	case "unreadable":
+		return "Finished, the file can’t be read"
+	}
+	return words(state)
+}
