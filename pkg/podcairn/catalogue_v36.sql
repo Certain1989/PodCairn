@@ -111,8 +111,8 @@ CREATE TABLE podcasts (
 -- Operator-supplied login for the server of source_url; sent only there.
 CREATE TABLE feed_credentials (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
-    username TEXT NOT NULL CHECK(length(CAST(username AS BLOB))<=255 AND instr(username,':')=0),
-    password TEXT NOT NULL CHECK(length(CAST(password AS BLOB))<=1024),
+    username TEXT NOT NULL CHECK(length(CAST(username AS BLOB))<=255 AND instr(username,':')=0 AND instr(CAST(username AS BLOB),x'00')=0 AND username NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||']*'),
+    password TEXT NOT NULL CHECK(length(CAST(password AS BLOB))<=1024 AND instr(CAST(password AS BLOB),x'00')=0 AND password NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||']*'),
     CHECK(username!='' OR password!='')
 ) STRICT;
 
@@ -1090,7 +1090,7 @@ CREATE TABLE audio_changes (
  episode_id TEXT PRIMARY KEY,
  podcast_id TEXT NOT NULL,
  locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
- state TEXT NOT NULL CHECK(length(state) BETWEEN 1 AND 64 AND state NOT GLOB '*[^a-z0-9-]*'),
+ state TEXT NOT NULL CHECK(state IN ('observed','open','kept','dismissed','settled')),
  seen_at INTEGER NOT NULL CHECK(seen_at BETWEEN 0 AND 253402300799999),
  first_at INTEGER CHECK(first_at BETWEEN 0 AND 253402300799999),
  confirmed_at INTEGER CHECK(confirmed_at BETWEEN 0 AND 253402300799999),
@@ -1099,6 +1099,7 @@ CREATE TABLE audio_changes (
  length INTEGER CHECK(length>0),
  described INTEGER NOT NULL DEFAULT 0 CHECK(described IN (0,1)),
  CHECK((first_at IS NULL)=(changes=0) AND (confirmed_at IS NULL)=(changes=0)),
+ CHECK(state NOT IN ('open','kept','dismissed') OR changes>0),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
 ) STRICT;
 

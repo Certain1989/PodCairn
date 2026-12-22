@@ -178,6 +178,21 @@ func TestFeedLoginSubscription(t *testing.T) {
 	if code := post(url.Values{"action": {"save"}, "feed_username": {"reader"}, "feed_password": {"second-pass"}}); code != 303 || *storedLogin(t, c, id) != (feedLogin{"reader", "second-pass"}) {
 		t.Fatalf("replace: %d", code)
 	}
+	// The database refuses what the form refuses, so a restore cannot bring it.
+	for _, bad := range []string{"\x00", "a\x00b", "a\nb", "\x1f", "a\x7f"} {
+		for _, column := range []string{"username", "password"} {
+			if e := c.write(t.Context(), func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(t.Context(), `UPDATE feed_credentials SET `+column+`=? WHERE podcast_id=?`, bad, id)
+				return e
+			}); e == nil {
+				t.Fatalf("%s %q stored", column, bad)
+			}
+		}
+	}
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(t.Context(), `UPDATE feed_credentials SET password=? WHERE podcast_id=?`, "pä ss]^-~*[", id)
+		return e
+	}))
 	// Same server keeps the login; another server drops it.
 	move := func(to string) {
 		t.Helper()
