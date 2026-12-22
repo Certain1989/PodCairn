@@ -384,7 +384,7 @@ func (s *archiveScheduler) retryProtectedPromotion(ctx context.Context) {
 	var episode, podcast string
 	var pending bool
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))) ORDER BY e.episode_id<=?,e.episode_id LIMIT 1`, s.promotionCursor).Scan(&episode, &podcast, &pending)
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))) ORDER BY e.episode_id<=?,e.episode_id LIMIT 1`, s.promotionCursor).Scan(&episode, &podcast, &pending)
 	})
 	if e != nil {
 		return

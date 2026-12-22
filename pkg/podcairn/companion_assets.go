@@ -1135,10 +1135,14 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 		}
 	}
 	result = c.read(ctx, func(q *sql.Conn) error {
-		due := companionDueSQL()
-
-		from := ` FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE ` + due + ` AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND ` + companionEpisodeEligibilitySQL() + ` AND a.podcast_id>?2`
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id`+from+` ORDER BY a.podcast_id LIMIT ?3`, now.UnixMilli(), after, subscriptionPageSize)
+		// Two selections, each with its own index: files still to be fetched
+		// are few, and of the kept ones only those due for a check matter.
+		union := func(columns, limit string) string {
+			rest := ` LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.migration_deferred=0 AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND ` + companionEpisodeEligibilitySQL() + ` AND p.podcast_id>?2` + limit
+			return `SELECT ` + columns + ` FROM companion_assets pending INDEXED BY companion_operational_unretained CROSS JOIN companion_declarations a ON a.declaration_id=pending.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id` + rest + ` AND pending.state!='retained' AND ` + companionFirstDueSQL() +
+				` UNION SELECT ` + columns + ` FROM podcasts p CROSS JOIN companion_declarations a INDEXED BY companion_declaration_due ON a.podcast_id=p.podcast_id` + rest + ` AND ` + companionRefreshDueSQL() + ` ORDER BY 1`
+		}
+		rows, e := q.QueryContext(ctx, union(`a.podcast_id`, "")+` LIMIT ?3`, now.UnixMilli(), after, subscriptionPageSize)
 		if e != nil {
 			return e
 		}
@@ -1175,7 +1179,7 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 			}
 			policies[id] = f
 		}
-		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0)`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.UnixMilli(), after, last)
+		rows, e = q.QueryContext(ctx, union(`a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0)`, ` AND a.podcast_id<=?3`), now.UnixMilli(), after, last)
 		if e != nil {
 			return e
 		}

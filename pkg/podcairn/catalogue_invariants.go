@@ -82,6 +82,18 @@ func acquisitionRuleInvariant() catalogueInvariant {
 	return catalogueInvariant{query: `SELECT pattern FROM acquisition_rules WHERE /*affected*/ 1`, domain: podcastDomain, anchor: "podcast_id", rulePatterns: true}
 }
 
+// podcastSQL limits a check to everything that belongs to some podcasts.
+func (c catalogueInvariant) podcastSQL(count int) string {
+	scope := strings.TrimSuffix(strings.Repeat("?,", count), ",")
+	switch c.domain {
+	case episodeDomain:
+		scope = "SELECT episode_id FROM episodes WHERE podcast_id IN (" + scope + ")"
+	case assetDomain:
+		scope = "SELECT asset_id FROM companion_assets WHERE podcast_id IN (" + scope + ")"
+	}
+	return strings.Replace(c.query, "/*affected*/", c.anchor+" IN ("+scope+") AND", 1)
+}
+
 type compiledCatalogueInvariant struct {
 	catalogueInvariant
 	reads invariantColumns
@@ -218,19 +230,28 @@ func (m *catalogueMutation) row(data sqlite.SQLitePreUpdateData) {
 	if data.Op != sqlite3.SQLITE_UPDATE || data.Depth() > 0 || len(m.changed[data.TableName]) == 0 {
 		m.changed.add(data.TableName, "")
 	}
-	if m.wide {
+	if m.wide && m.keys == nil {
 		return
 	}
 	m.rows++
-	if m.rows > maxInvariantRows {
-		m.wide, m.keys = true, nil
-		return
+	if m.rows == maxInvariantRows+1 {
+		m.widen()
 	}
 	m.observeKeys(data)
 }
 
+// A feed with a long history changes more rows than are worth naming one by
+// one, usually all in one podcast. Keep only the podcasts from here on: every
+// table with such a key also binds its episodes and assets to that podcast.
+func (m *catalogueMutation) widen() {
+	m.wide = true
+	for _, k := range m.keys {
+		k.episodes, k.assets = nil, nil
+	}
+}
+
 func (m *catalogueMutation) validate(ctx context.Context, q catalogueQuery) error {
-	if m.full || m.wide {
+	if m.full || m.wide && m.keys == nil {
 		return checkCatalogueInvariants(ctx, q)
 	}
 	if e := checkCatalogueInvariantVersion(ctx, q); e != nil {
@@ -248,7 +269,8 @@ func (m *catalogueMutation) validate(ctx context.Context, q catalogueQuery) erro
 }
 
 // A finite observation budget is a performance choice, never a validity
-// limit. Larger transactions use the original full checker.
+// limit. Larger transactions check the podcasts they changed, and beyond that
+// many podcasts the complete catalogue.
 const maxInvariantRows = 64
 
 type invariantRowKeys struct {
@@ -310,6 +332,9 @@ func invariantAssetPosition(table string) int {
 func (m *catalogueMutation) observeKeys(data sqlite.SQLitePreUpdateData) {
 	episode, podcast := invariantKeyPositions(data.TableName)
 	asset := invariantAssetPosition(data.TableName)
+	if m.wide {
+		episode, asset = -1, -1
+	}
 	if episode < 0 && podcast < 0 && asset < 0 {
 		return
 	}
@@ -357,10 +382,13 @@ func (m *catalogueMutation) observeKeys(data sqlite.SQLitePreUpdateData) {
 	if data.Op != sqlite3.SQLITE_DELETE {
 		capture(data.New)
 	}
+	if m.wide && len(k.podcasts) > maxInvariantRows {
+		m.keys = nil
+	}
 }
 
 func (m *catalogueMutation) validationSQL(check compiledCatalogueInvariant) (string, []any) {
-	if check.domain == globalDomain || m.full || m.wide {
+	if check.domain == globalDomain || m.full || m.wide && m.keys == nil {
 		return check.query, nil
 	}
 	ids := make(map[string]bool)
@@ -369,11 +397,11 @@ func (m *catalogueMutation) validationSQL(check compiledCatalogueInvariant) (str
 			continue
 		}
 		k := m.keys[table]
-		if k == nil || check.domain == episodeDomain && k.episodeUnknown || check.domain == podcastDomain && k.podcastUnknown || check.domain == assetDomain && k.assetUnknown {
+		if k == nil || m.wide && k.podcastUnknown || !m.wide && (check.domain == episodeDomain && k.episodeUnknown || check.domain == podcastDomain && k.podcastUnknown || check.domain == assetDomain && k.assetUnknown) {
 			return check.query, nil
 		}
 		keys := k.episodes
-		if check.domain == podcastDomain {
+		if m.wide || check.domain == podcastDomain {
 			keys = k.podcasts
 		} else if check.domain == assetDomain {
 			keys = k.assets
@@ -396,6 +424,9 @@ func (m *catalogueMutation) validationSQL(check compiledCatalogueInvariant) (str
 	args := make([]any, len(ordered))
 	for i, id := range ordered {
 		args[i] = id
+	}
+	if m.wide {
+		return check.podcastSQL(len(args)), args
 	}
 	return check.scopedSQL(len(args)), args
 }

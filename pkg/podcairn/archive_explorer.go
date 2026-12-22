@@ -124,7 +124,7 @@ type explorerView struct {
 const explorerIncompleteSQL = `EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND (a.state!='retained' OR NOT (`
 const explorerDeclarationsIncompleteSQL = `EXISTS(SELECT 1 FROM companion_assets da INDEXED BY companion_rss JOIN companion_declarations d INDEXED BY companion_declaration_current ON d.current_id=da.asset_id WHERE da.podcast_id=e.podcast_id AND da.episode_id=e.episode_id AND ((d.source_generation=p.source_generation AND d.generation=p.generation AND d.retry_at>0) OR (d.kind='wavpack-correction' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_versions v ON v.declaration_id=b.declaration_id AND v.source_generation=b.source_generation AND v.asset_id=d.current_id JOIN wavpack_correction_proofs c ON c.asset_id=v.asset_id JOIN wavpack_base_proofs w ON w.episode_id=e.episode_id AND w.sha256=e.final_sha256 AND w.source_generation=b.source_generation AND w.locator=b.base_locator AND w.envelope=c.envelope WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation AND e.phase='archived' AND e.format='wv'))))`
 
-func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exact string, now time.Time, withText bool) (out []rawExplorerRow, result error) {
+func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exact string, now time.Time, withText, withState bool) (out []rawExplorerRow, result error) {
 	result = s.read(ctx, func(q *sql.Conn) error {
 		// Read descriptions only when search needs them. Keep one bounded page of
 		// native rows, and perform potentially expensive text qualification outside
@@ -133,14 +133,21 @@ func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exac
 		if withText {
 			description = publisherDisplayDescriptionSQL
 		}
-		query := `SELECT e.episode_id,` + publisherDisplayTitleSQL + `,e.author,e.publisher,` + description + `,e.published,e.published_subms,e.phase,` + integrityBucket() + `,coalesce(e.final_size,0),coalesce(e.format,''),coalesce(n.exact_name,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssArchiveScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL + ` AND ` + rssEpisodeSQL + `),(e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR i.held_reason IS NOT NULL OR EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id)),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=?`
 		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
+		integrity := integrityBucket() + `,coalesce(e.format,''),coalesce(n.exact_name,'')`
+		state := `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssArchiveScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL + ` AND ` + rssEpisodeSQL + `),(e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR i.held_reason IS NOT NULL OR EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id)),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained')`
+		if !withState {
+			// Without the evidence columns a row costs a fraction, which a
+			// scan of every episode needs. See explorerFilters.needsState.
+			integrity, state, args = `'','',''`, `0,0,0,0,0`, args[2:]
+		}
+		query := `SELECT e.episode_id,` + publisherDisplayTitleSQL + `,e.author,e.publisher,` + description + `,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),` + integrity + `,` + state + ` FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=?`
 		if exact != "" {
 			query += ` AND e.episode_id=?`
 			args = append(args, exact)
 		} else {
-			query += ` AND e.episode_id>? ORDER BY e.episode_id LIMIT 64`
-			args = append(args, after)
+			query += ` AND e.episode_id>? ORDER BY e.episode_id LIMIT ?`
+			args = append(args, after, explorerScanPage(withState))
 		}
 		rows, e := q.QueryContext(ctx, query, args...)
 		if e != nil {
@@ -150,7 +157,7 @@ func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exac
 		for rows.Next() {
 			var r rawExplorerRow
 			var date publicationDate
-			if e = rows.Scan(&r.row.ID, &r.title, &r.author, &r.publisher, &r.description, &date.ms, &date.subms, &r.row.Phase, &r.row.Integrity, &r.row.Size, &r.format, &r.name, &r.rssEnabled, &r.rssEligible, &r.held, &r.incomplete, &r.retained); e != nil {
+			if e = rows.Scan(&r.row.ID, &r.title, &r.author, &r.publisher, &r.description, &date.ms, &date.subms, &r.row.Phase, &r.row.Size, &r.row.Integrity, &r.format, &r.name, &r.rssEnabled, &r.rssEligible, &r.held, &r.incomplete, &r.retained); e != nil {
 				return e
 			}
 			r.row.Published = date.Time()
@@ -178,6 +185,13 @@ func projectExplorerRow(ctx context.Context, m *PodcastMeta, presented PodcastMe
 	r.Podcast = presented.Title
 	r.Title = episodeLabel(m, &EpisodeEntry{Title: raw.title})
 	r.Subscription = subscriptionState(*m)
+	r.setState(raw)
+	return
+}
+
+// setState derives the presented evidence of one episode.
+func (r *explorerRow) setState(raw rawExplorerRow) {
+	r.Integrity = raw.row.Integrity
 	r.Material = "not-recorded"
 	if raw.incomplete {
 		r.Material = "incomplete"
@@ -194,7 +208,20 @@ func projectExplorerRow(ctx context.Context, m *PodcastMeta, presented PodcastMe
 	} else if raw.rssEligible && validQualifiedMedia(raw.format, raw.name) {
 		r.RSS = "eligible"
 	}
-	return
+}
+
+// explorerScanPage bounds how long one read holds the catalogue.
+func explorerScanPage(withState bool) int {
+	if withState {
+		return 64
+	}
+	return 512
+}
+
+// needsState reports whether choosing or sorting rows depends on recorded
+// evidence, which is expensive to derive for every episode of an archive.
+func (f explorerFilters) needsState() bool {
+	return f.Integrity != "" || f.Material != "" || f.Hold != "" || f.RSS != "" || f.Sort == "status"
 }
 func matchesExplorer(ctx context.Context, f explorerFilters, m *PodcastMeta, presented PodcastMeta, raw rawExplorerRow, r explorerRow) bool {
 	for _, v := range [][2]string{{f.Phase, r.Phase}, {f.Integrity, r.Integrity}, {f.Material, r.Material}, {f.Hold, r.Hold}, {f.RSS, r.RSS}, {f.Subscription, r.Subscription}} {
@@ -295,7 +322,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		if e != nil {
 			return v, e
 		}
-		rows, e := readExplorerRows(anchorCtx, &s, id, "", f.After, v.Observed, f.Query != "")
+		rows, e := readExplorerRows(anchorCtx, &s, id, "", f.After, v.Observed, f.Query != "", f.needsState())
 		if e != nil {
 			return v, e
 		}
@@ -341,7 +368,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		}
 		cursor := ""
 		for {
-			raw, e := readExplorerRows(ctx, &s, id, cursor, "", v.Observed, f.Query != "")
+			raw, e := readExplorerRows(ctx, &s, id, cursor, "", v.Observed, f.Query != "", f.needsState())
 			if e != nil {
 				return e
 			}
@@ -370,7 +397,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 					v.Rows = v.Rows[:explorerPageSize+1]
 				}
 			}
-			if len(raw) < 64 {
+			if len(raw) < explorerScanPage(f.needsState()) {
 				return nil
 			}
 		}
@@ -401,11 +428,28 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 			}
 		}
 	}
+	more := len(v.Rows) > explorerPageSize
+	if more {
+		v.Rows = v.Rows[:explorerPageSize]
+	}
+	for i := range v.Rows {
+		if f.needsState() {
+			break
+		}
+		id := strings.TrimPrefix(v.Rows[i].Archive, "p-")
+		rows, e := readExplorerRows(ctx, &s, id, "", v.Rows[i].ID, v.Observed, false, true)
+		if e != nil {
+			return explorerView{}, e
+		}
+		if len(rows) != 1 {
+			return explorerView{}, errManagementChanged
+		}
+		v.Rows[i].setState(rows[0])
+	}
 	if e := s.check(ctx); e != nil {
 		return explorerView{}, e
 	}
-	if len(v.Rows) > explorerPageSize {
-		v.Rows = v.Rows[:explorerPageSize]
+	if more {
 		next := f
 		next.After = v.Rows[len(v.Rows)-1].ID
 		v.Next = next.link()

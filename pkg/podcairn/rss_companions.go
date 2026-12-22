@@ -83,7 +83,7 @@ type companionRSSRow struct {
 // in its current verified batch (or the explicit show-level selection).
 func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, episodes []string, visit func([]companionRSSRow) error, only ...[]string) error {
 	cursor := companionRSSRow{ordinal: -1}
-	filter := ""
+	filter, scope := "", "e.podcast_id"
 	show := episodes == nil
 	var ids []any
 	if episodes != nil {
@@ -102,6 +102,8 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 				placeholders = append(placeholders, "?"+strconv.Itoa(7+i))
 			}
 			filter = " AND e.episode_id IN (" + strings.Join(placeholders, ",") + ")"
+			// Seek the named episodes instead of walking the whole podcast.
+			scope = "+e.podcast_id"
 		}
 	}
 	// Management can ask for membership of its bounded visible asset page.
@@ -157,16 +159,18 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 	// inner transcript predicate prevents rescanning an arbitrarily large
 	// history prefix within one episode on every page.
 	position := `(e.ordinal>?2 OR (e.ordinal=?2 AND coalesce(e.episode,'')>?3) OR (e.ordinal=?2 AND coalesce(e.episode,'')=?3 AND (a.generation<?4 OR (a.generation=?4 AND (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END>?5 OR (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END=?5 AND a.asset_id>?6))))))`
+	// CROSS JOIN fixes the order: without it the planner walks every asset of
+	// the whole archive and looks each one up in the few selected ones.
 	query := `WITH eligible(episode,ordinal) AS MATERIALIZED (
  SELECT e.episode_id,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=?1 AND n.episode_id=e.episode_id AND n.reason='owned'
- WHERE e.podcast_id=?1 AND e.ordinal>=?2 AND ` + rssEpisodeSQL + filter + showSQL + `
+ WHERE ` + scope + `=?1 AND e.ordinal>=?2 AND ` + rssEpisodeSQL + filter + showSQL + `
 ), kinds(kind,role) AS (VALUES ('notes','description'),('notes','summary'),('notes','encoded'),('notes','legacy'),('notes','metadata'),('chapters','external'),('chapters','inline')), singles AS (
  SELECT e.episode,e.ordinal,` + single + ` AS id FROM eligible e CROSS JOIN kinds k
 ), selected AS (
  SELECT e.episode,e.ordinal,a.asset_id,0 AS artwork_roles FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,0 FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,sum(CASE k.role WHEN 'itunes' THEN 1 WHEN 'media' THEN 2 ELSE 4 END) FROM eligible e CROSS JOIN (SELECT 'itunes' AS role UNION ALL SELECT 'media' UNION ALL SELECT 'rss') k` + currentArtworkJoin("?1", "coalesce(e.episode,'')") + ` WHERE a.asset_id IS NOT NULL AND ` + position + ` GROUP BY e.episode,e.ordinal,a.asset_id
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s CROSS JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e

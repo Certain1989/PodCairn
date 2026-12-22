@@ -69,7 +69,8 @@ type catalogue struct {
 	managementEpoch    *byte // management-relevant committed writes
 	opmlCaptures       atomic.Int64
 	managementCaptures atomic.Int64
-	db                 *sql.DB
+	db                 *sql.DB  // one fresh connection per write
+	reads              *sql.DB  // one validated connection, kept between reads
 	dir                *os.File // borrowed from the writer's retained root
 	file               *os.File // retain the exact opened catalogue inode
 	archiveID          string
@@ -209,12 +210,21 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	db, err := cataloguePoolMode(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName), mode)
+	path := filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName)
+	db, err := cataloguePoolMode(path, mode)
 	if err != nil {
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
+	reads, err := cataloguePoolMode(path, mode)
+	if err != nil {
+		_, _ = db.Close(), f.Close()
+		return nil, errCatalogue
+	}
+	// Opening SQLite and parsing the schema costs more than most reads.
+	// Every use still checks the file identity and all connection settings.
+	reads.SetMaxIdleConns(1)
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -289,8 +299,8 @@ func (c *catalogue) Close() error {
 	if c.db == nil {
 		return nil
 	}
-	err := errors.Join(c.db.Close(), c.file.Close())
-	c.db = nil
+	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
+	c.db, c.reads = nil, nil
 	return err
 }
 
@@ -399,12 +409,16 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 	if c.db == nil || c.checkFile() != nil {
 		return errCatalogue
 	}
-	conn, err := checkedCatalogueConn(ctx, c.db)
+	conn, err := checkedCatalogueConn(ctx, c.reads)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if conn.Close() != nil && result == nil {
+		if result != nil {
+			// Keep only a connection whose last use ended normally.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		if e := conn.Close(); e != nil && !errors.Is(e, sql.ErrConnDone) && result == nil {
 			result = errCatalogue
 		}
 	}()
