@@ -116,7 +116,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 - Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time.
 - Preserve original media and independent deployment secrets. An unavailable publisher episode cannot be reconstructed if it was never archived; verification records evidence, not a guarantee of complete health.
-- Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Use conservative redaction for sensitive feeds.
+- Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Select **Careful names** when you add a sensitive feed.
 - Filesystem consumers need a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging.
 - Notifications supplement, not replace, external liveness, storage and backup monitoring.
 

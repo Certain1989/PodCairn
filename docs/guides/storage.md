@@ -145,8 +145,8 @@ URL or a private identifier, in plain, case-folded or UTF-16 form. The
 episode's own GUID is not private for its file, also inside longer text such
 as a title that embeds it; a private value reaching beyond the GUID still
 counts. A publisher that places a subscriber token inside item GUIDs
-therefore discloses it in those episodes' own tags; choose Conservative
-redaction for such a feed. The catalogue records a role
+therefore discloses it in those episodes' own tags; choose **Careful
+names** for such a feed. The catalogue records a role
 for every retained feed address: ordinary links the publisher showed in its
 notes or link fields (for example a show-note page with a tracking query) may
 appear in tags, while fetchable addresses (feed, media, artwork, companions,
@@ -168,7 +168,7 @@ and WebM elements, ASF attributes and APEv2 items). **Careful
 names** subscriptions keep the strict structural allow-list. Unknown data
 inside the audio stream structure itself (for example AC-3 auxiliary data,
 WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
-and stays private. On Conservative-redaction subscriptions, bounded opaque
+and stays private. On subscriptions with **Careful names**, bounded opaque
 metadata, including other picture representations, is retained without being
 qualified for delivery; notes beyond the qualified size bound are retained
 privately on every subscription. Where audio

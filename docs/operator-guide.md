@@ -97,7 +97,7 @@ Compose YAML, archives, snapshots, repository files or browser scripts. Invalid
 optional configuration disables the affected provider, with a fixed warning;
 it does not prevent archive startup, acquisition, restoration or RSS delivery.
 
-Use Add → Find a public podcast feed, choose a provider (or all enabled), and
+Use **Add podcast** and **Search for a podcast**, choose a provider (or all enabled), and
 enter a **public show or publisher name**. For Apple, choose the two-letter
 storefront country (default US). Submitted search terms and the server's IP
 address go to the selected external services. Do not paste private subscription
@@ -126,7 +126,7 @@ session-bound selection tokens expire after five minutes. No result or preview
 alone subscribes, acquires or changes archive state. Use direct RSS for private
 feeds or feeds not returned as usable public HTTPS locators.
 
-Direct RSS Add offers the same **Preview first** step for a public HTTPS
+**Add by feed address** offers the same **Preview first** step for a public HTTPS
 feed URL: one checked fetch shows the escaped title, author, description, item
 count, first and latest publication dates and whether the feed names artwork,
 then **Subscribe** queues the subscription with the chosen
@@ -272,7 +272,7 @@ redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Private archive RSS
 is optional and remains disabled until deliberately enabled. `show` returns up to 100 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
-archive. The browser archive detail displays up to 100 episodes per page,
+archive. The podcast page displays up to 100 episodes per page,
 with **Older episodes**, **Newer episodes** and **Newest episodes** navigation as
 applicable. It shows the number of episodes on this page and the total archive episode count,
 not an absolute row rank.
@@ -329,11 +329,14 @@ archive is not itself a fault. Last successful refresh and failure observations
 are process-local; persisted retry evidence remains after restart. Use the
 linked archive/episode views and existing verification or repair actions.
 Resolved observations cease appearing once their underlying evidence clears.
-Neither this dashboard nor the explorer scans or hashes the filesystem.
+Each podcast is read at one moment, but not all of them at the same one, so the
+page also loads while downloads and checks keep changing the catalogue.
+Neither **Problems** nor **Episodes** scans or hashes the filesystem.
 
 Open an **episode** to inspect its local identity, recorded audio and digest
 provenance, acquisition and verification states, publisher description and
-associated assets. Current declarations, retained versions and historical
+associated assets. **Original file** says what the last recorded check found,
+not that the file was looked at just now. Current declarations, retained versions and historical
 versions are distinguished, with up to 20 asset records per page and further
 asset pages when necessary. Only qualified safe note text is displayed; original bytes remain unchanged and
 private links and active markup are not rendered. A zero material count means
@@ -380,7 +383,7 @@ policy. Concurrent catalogue changes may require a reload.
 
 Import subscriptions from another podcast app:
 1. Export OPML from your current app
-2. Open podcairn, go to "Add", upload the OPML file
+2. Open **Add podcast** on the Podcasts page and upload the file under **Import from another app**
 
 Export upstream subscriptions deliberately using **Export subscriptions (OPML)** in
 **Menu**, an authenticated CSRF-protected POST form. The file
@@ -535,7 +538,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 35. This baseline does not
+Fresh archives use the canonical catalogue version 36. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the

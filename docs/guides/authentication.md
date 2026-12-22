@@ -199,9 +199,10 @@ writer, missing required credential, ambiguous credential source or invalid
 listener configuration is refused. Recreating the service invalidates old
 management sessions; archive identity, stable episode paths and independent
 RSS grants are not reset by administrator or transport changes. The upstream
-subscription's credentials are separate: use the confirmed source rotation
-operation for the same archive, never delete and re-add to replace its
-locator. Private upstream locators must enter only through the protected
+subscription's credentials are separate. A user name and password are changed
+under **Feed login** on the podcast page; for a new address use the confirmed
+source rotation operation for the same archive, never delete and re-add to
+replace its locator. Private upstream locators must enter only through the protected
 management channel, not command arguments or logs. Rotating a distribution
 grant itself remains an explicit separate authorization change.
 

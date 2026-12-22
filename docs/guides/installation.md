@@ -95,7 +95,7 @@ saved fallback and effective vector must be valid; removing an override reveals 
 saved preference or the built-in default if no preference was saved. Invalid or incompatible configuration refuses admission.
 
 Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
-and Distribution. General, Resources and Storage edits are pending until restart;
+and Private RSS. General, Resources and Storage edits are pending until restart;
 locked environment values cannot be edited or reset. Backup policy, notifications,
 network rules and distribution grants are catalogue policy, not local preferences.
 Byte-size preferences are shown in binary units with the exact byte count, for

@@ -291,7 +291,7 @@ remains unresolved. Independently
 qualified historical resources remain accessible, subject to integrity and
 privacy checks.
 
-Use the archive settings' reconciliation preview to inspect the current feed
+Use **Compare feed and archive** in the podcast's settings to inspect the current feed
 or explicitly validate a prospective HTTPS locator. Permanent redirects and
 publisher relocation declarations are indications, not authority to replace
 subscription settings. The preview does not adopt a source. Confirming the
