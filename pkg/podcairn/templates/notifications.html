@@ -15,6 +15,11 @@
 <label><input type="checkbox" name="enabled" value="yes"{{if .Enabled}} checked{{end}}> Enable operational notifications</label>
 <label><input type="checkbox" name="recovery" value="yes"{{if .Recovery}} checked{{end}}> Send recovery after a reported incident resolves</label>
 <label><input type="checkbox" name="include-title" value="yes"{{if .IncludeTitle}} checked{{end}}> Include qualified podcast titles (optional disclosure to receiver)</label>
+<fieldset><legend>Waiting choices and quiet podcasts</legend>
+<p>A choice waits for you when a publisher replaces the audio of an archived episode, or when restored RSS credentials need your approval. A podcast counts as quiet when its feed loads normally but no new episode came for far longer than usual. Choices that already count as an archive problem are always sent as such and not repeated here.</p>
+<label for="notification-notices">Tell me</label><select id="notification-notices" name="notices"><option value="off"{{if eq .Notices.Mode "off"}} selected{{end}}>Not at all</option><option value="daily"{{if eq .Notices.Mode "daily"}} selected{{end}}>In one summary a day, only when something is new (suggested)</option><option value="each"{{if eq .Notices.Mode "each"}} selected{{end}}>As it happens, once per podcast</option></select>
+<label for="notification-notices-time">Time of the daily summary</label><input id="notification-notices-time" type="time" name="notices-time" required value="{{.NoticesTime}}">
+<label for="notification-notices-zone">IANA timezone (for example Europe/Berlin)</label><input id="notification-notices-zone" name="notices-zone" maxlength="128" required value="{{.Notices.Zone}}" spellcheck="false"></fieldset>
 {{if .ReviewRequired}}<label><input type="checkbox" name="review" value="yes" required> I reviewed this restored destination for this deployment.</label>{{end}}
 <label><input type="checkbox" name="confirm" value="yes" required> I authorize the saved destination and these settings.</label><button type="submit">Save settings</button>
 </form></section>

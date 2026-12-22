@@ -161,6 +161,9 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 		}
 
 	}
+	if e = readPodcastNotices(ctx, q, id, deleting, now, apply); e != nil {
+		return e
+	}
 	// Local ownership and retained bytes remain relevant for paused archives.
 	var damage, unknown, repair, inFlight int64
 	e = q.QueryRowContext(ctx, `SELECT

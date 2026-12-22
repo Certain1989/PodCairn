@@ -81,6 +81,8 @@ CREATE TABLE podcasts (
     last_changed_at INTEGER CHECK(last_changed_at BETWEEN 0 AND 253402300799999),
     observed_item_count INTEGER NOT NULL DEFAULT 0 CHECK(observed_item_count>=0),
     feed_pages INTEGER NOT NULL DEFAULT 1 CHECK(feed_pages>=1),
+    -- The publisher declared that no further episodes will follow.
+    complete INTEGER NOT NULL DEFAULT 0 CHECK(complete IN (0,1)),
     title TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     publisher TEXT NOT NULL DEFAULT '',
@@ -1101,6 +1103,7 @@ CREATE TABLE audio_changes (
 ) STRICT;
 
 CREATE INDEX audio_change_state ON audio_changes(podcast_id,state,seen_at);
+CREATE INDEX audio_change_open ON audio_changes(podcast_id,confirmed_at) WHERE state='open';
 
 CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE
@@ -1211,6 +1214,11 @@ CREATE TABLE notification_settings (
     recovery INTEGER NOT NULL CHECK(recovery IN (0,1)),
     include_title INTEGER NOT NULL CHECK(include_title IN (0,1)),
     review_required INTEGER NOT NULL CHECK(review_required IN (0,1)),
+    -- Waiting choices and quiet podcasts: not sent, sent as they arise, or
+    -- summarised once a day at a local time.
+    notices TEXT NOT NULL DEFAULT 'off' CHECK(notices IN ('off','each','daily')),
+    notices_minute INTEGER NOT NULL DEFAULT 480 CHECK(notices_minute BETWEEN 0 AND 1439),
+    notices_zone TEXT NOT NULL DEFAULT 'UTC' CHECK(length(notices_zone) BETWEEN 1 AND 128),
     last_success INTEGER CHECK(last_success BETWEEN 0 AND 253402300799999),
     last_failure INTEGER CHECK(last_failure BETWEEN 0 AND 253402300799999),
     failure TEXT CHECK(length(failure) BETWEEN 1 AND 64 AND failure NOT GLOB '*[^a-z0-9-]*'),
@@ -1246,6 +1254,8 @@ CREATE TABLE notification_incidents (
     attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 7),
     storage_config_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_config_need>=0),
     storage_media_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_media_need>=0),
+    -- What a notice already covers; later evidence is a new occasion.
+    evidence_at INTEGER NOT NULL DEFAULT 0 CHECK(evidence_at BETWEEN 0 AND 253402300799999),
     PRIMARY KEY(scope,rule),
     CHECK(rule='storage' OR (storage_config_need=0 AND storage_media_need=0)),
     CHECK(scope=coalesce(podcast_id,'')),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -19,13 +20,15 @@ type notificationPage struct {
 	LastSuccess, LastFailure, TestAttempt, BlockedUntil                time.Time
 	Incidents                                                          []notificationIncidentView
 	More                                                               bool
+	Notices                                                            noticeSchedule
+	NoticesTime                                                        string
 }
 
 func readNotificationViews(ctx context.Context, q catalogueQuery, scope string, all bool) ([]notificationIncidentView, bool, error) {
 	query := `SELECT ` + notificationIncidentColumns + ` FROM notification_incidents WHERE state!='resolved'`
 	var args []any
 	if !all {
-		query += ` AND scope=?`
+		query += ` AND scope=? AND rule NOT IN ('decision','quiet','summary')` // not archive problems
 		args = append(args, scope)
 	}
 	query += ` ORDER BY scope,rule LIMIT 21`
@@ -74,7 +77,7 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 				return e
 			}
 			_, testErr := normalizeNotificationDestination(s.Destination)
-			view = notificationPage{CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt), BlockedUntil: catalogueTime(s.BlockedUntil)}
+			view = notificationPage{Notices: s.Notices, NoticesTime: fmt.Sprintf("%02d:%02d", s.Notices.Minute/60, s.Notices.Minute%60), CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt), BlockedUntil: catalogueTime(s.BlockedUntil)}
 			view.Incidents, view.More, e = readNotificationViews(ctx, q, "", true)
 			return e
 		})
@@ -88,7 +91,7 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 	action := field(r, "action")
 	allowed := map[string]bool{"csrf": true, "action": true, "revision": true}
 	if action == "save" {
-		for _, k := range []string{"provider", "endpoint", "token", "credential", "enabled", "recovery", "include-title", "review", "confirm"} {
+		for _, k := range []string{"provider", "endpoint", "token", "credential", "enabled", "recovery", "include-title", "review", "confirm", "notices", "notices-time", "notices-zone"} {
 			allowed[k] = true
 		}
 	} else if action != "test" {
@@ -112,7 +115,12 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		if field(r, "confirm") != "yes" {
 			e = errNotificationConfig
 		} else {
-			e = saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: field(r, "revision"), Provider: field(r, "provider"), Endpoint: field(r, "endpoint"), Token: field(r, "token"), CredentialAction: field(r, "credential"), Enabled: field(r, "enabled") == "yes", Recovery: field(r, "recovery") == "yes", IncludeTitle: field(r, "include-title") == "yes", Review: field(r, "review") == "yes"})
+			notices, ok := noticesFromForm(r)
+			if !ok {
+				app.managementRefusal(w, r, "Choose when to be told about waiting choices, with a time and an IANA timezone such as Europe/Berlin.", 400, "/settings/notifications")
+				return
+			}
+			e = saveNotificationSettings(ctx, c, notificationSettingsChange{Notices: notices, Expected: field(r, "revision"), Provider: field(r, "provider"), Endpoint: field(r, "endpoint"), Token: field(r, "token"), CredentialAction: field(r, "credential"), Enabled: field(r, "enabled") == "yes", Recovery: field(r, "recovery") == "yes", IncludeTitle: field(r, "include-title") == "yes", Review: field(r, "review") == "yes"})
 		}
 		if e == nil {
 			app.notifications.interrupt()
@@ -137,4 +145,15 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/settings/notifications", http.StatusSeeOther)
+}
+
+// noticesFromForm returns nil when the form does not carry the choice.
+func noticesFromForm(r *http.Request) (*noticeSchedule, bool) {
+	mode := field(r, "notices")
+	if mode == "" {
+		return nil, len(r.PostForm["notices"]) == 0
+	}
+	at, e := time.Parse("15:04", field(r, "notices-time"))
+	s := &noticeSchedule{Mode: mode, Minute: at.Hour()*60 + at.Minute(), Zone: field(r, "notices-zone")}
+	return s, e == nil && s.valid()
 }

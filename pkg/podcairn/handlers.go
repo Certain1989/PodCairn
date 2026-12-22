@@ -81,6 +81,7 @@ type PodcastDetailView struct {
 	CompanionDeferred                                  int
 	ChangedAudio                                       []changedAudioView
 	ChangedAudioTotal                                  int
+	Quiet                                              *quietView
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	VerifyOff                                          bool

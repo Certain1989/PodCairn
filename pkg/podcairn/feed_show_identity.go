@@ -1,6 +1,10 @@
 package podcairn
 
-import "strings"
+import (
+	"encoding/json"
+	"encoding/xml"
+	"strings"
+)
 
 // showIdentity is the channel's podcast:guid declaration. It is retained
 // privately as corroboration (duplicate hints, relocation previews) and
@@ -59,4 +63,26 @@ func compareShowIdentity(accepted, prospective string) string {
 	default:
 		return "different"
 	}
+}
+
+// complete reports the publisher's statement that the show has ended.
+func (ch *RSSChannel) complete() bool {
+	var elements []publisherElement
+	if ch.PublisherMetadata == "" || json.Unmarshal([]byte(ch.PublisherMetadata), &elements) != nil {
+		return false
+	}
+	for _, el := range elements {
+		switch canonicalFeedName(el.Name) {
+		case xml.Name{Space: itunesNS, Local: "complete"}:
+			text, _ := publisherLiteral(el)
+			if text = strings.ToLower(strings.TrimSpace(text)); text == "yes" || text == "true" {
+				return true
+			}
+		case xml.Name{Space: podcastNamespace, Local: "updateFrequency"}:
+			if strings.TrimSpace(unqualifiedAttribute(el.Attr, "complete")) == "true" {
+				return true
+			}
+		}
+	}
+	return false
 }

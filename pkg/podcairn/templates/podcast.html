@@ -25,6 +25,7 @@
 
 {{if .Integrity}}{{template "integrity" .Integrity}}{{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify podcast. <a href="/settings">Change it in the settings</a>.</p>{{end}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
 {{template "observed" .Observed}}
+{{with .Quiet}}<p class="observation-note">No new episode since {{formatDate .Last}}. New episodes usually came about every {{if eq .Usual 1}}day{{else}}{{.Usual}} days{{end}}. The feed still loads normally, so nothing is wrong with this archive; the podcast may be taking a break, have ended or have moved.</p>{{end}}
 {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}

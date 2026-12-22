@@ -75,16 +75,18 @@ func notificationPathChar(c rune) bool {
 }
 
 type notificationEvent struct {
-	Version      int       `json:"version"`
-	ID           string    `json:"event_id"`
-	Category     string    `json:"category"`
-	Transition   string    `json:"transition"`
-	Severity     string    `json:"severity"`
-	Consequence  string    `json:"consequence"`
-	Action       string    `json:"action"`
-	Count        int64     `json:"affected_count"`
-	OccurredAt   time.Time `json:"occurred_at"`
-	PodcastTitle string    `json:"podcast_title,omitempty"`
+	Version      int            `json:"version"`
+	ID           string         `json:"event_id"`
+	Category     string         `json:"category"`
+	Transition   string         `json:"transition"`
+	Severity     string         `json:"severity"`
+	Consequence  string         `json:"consequence"`
+	Action       string         `json:"action"`
+	Count        int64          `json:"affected_count"`
+	OccurredAt   time.Time      `json:"occurred_at"`
+	PodcastTitle string         `json:"podcast_title,omitempty"`
+	PodcastCount int64          `json:"affected_podcasts,omitempty"`
+	Podcasts     []noticeDetail `json:"podcasts,omitempty"`
 }
 
 // Only fixed categories and descriptions may reach a receiver. The optional
@@ -101,6 +103,9 @@ var notificationDescriptions = map[string][2]string{
 	"storage":      {"Archive storage problem", "Review archive and host storage"},
 	"scheduler":    {"Scheduled archive progress interrupted", "Review operational status"},
 	"verification": {"Archive verification interrupted", "Review operational status"},
+	decisionRule:   {"A choice is waiting for you", "Open the podcast to decide; nothing changes until you do"},
+	quietRule:      {"No new episode for much longer than usual", "Open the podcast; the feed itself still loads"},
+	summaryRule:    {"Waiting choices and quiet podcasts", "Open PodCairn to decide; nothing changes until you do"},
 	"snapshot":     {"Scheduled catalogue snapshot failed", "Review snapshot settings and destination"},
 }
 
@@ -129,7 +134,7 @@ func normalizeNotificationEvent(event notificationEvent) (notificationEvent, boo
 			return notificationEvent{}, false
 		}
 	case "test":
-		if event.Category != "test" || event.Count != 0 || event.PodcastTitle != "" {
+		if event.Category != "test" || event.Count != 0 || event.PodcastTitle != "" || len(event.Podcasts) != 0 {
 			return notificationEvent{}, false
 		}
 	default:
@@ -147,6 +152,9 @@ func normalizeNotificationEvent(event notificationEvent) (notificationEvent, boo
 	}
 	event.OccurredAt = event.OccurredAt.UTC()
 	event.PodcastTitle = notificationTitle(event.PodcastTitle)
+	if len(event.Podcasts) > noticeDetailLimit || len(event.Podcasts) != 0 && event.Category != summaryRule {
+		return notificationEvent{}, false
+	}
 	return event, true
 }
 
@@ -248,6 +256,12 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	message := fmt.Sprintf("%s: %s\n%s\nAffected: %d\n%s\nEvent: %s", event.Transition, event.Severity, event.Consequence, event.Count, event.Action, event.ID)
 	if event.PodcastTitle != "" {
 		message += "\nPodcast: " + event.PodcastTitle
+	}
+	for _, v := range event.Podcasts {
+		message += "\n- " + v.line()
+	}
+	if more := event.PodcastCount - int64(len(event.Podcasts)); more > 0 && len(event.Podcasts) != 0 {
+		message += fmt.Sprintf("\n- and %d more", more)
 	}
 	priority := 5
 	if event.Severity == "critical" {

@@ -24,6 +24,7 @@ type notificationWorker struct {
 	nextGlobal   time.Time
 	nextScopes   time.Time
 	nextAttempt  time.Time
+	nextNotices  time.Time
 	ready        atomic.Bool
 	testRevision string
 	testAt       sql.NullInt64
@@ -81,6 +82,10 @@ func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 // One scope read, plus a short write only if its projection changed. Source
 // evidence is selected again in that transaction. No writes merely to poll.
 func (w *notificationWorker) reconcile(now time.Time, scope string) error {
+	return w.reconcileWith(now, scope, false)
+}
+
+func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary bool) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
 	verify := w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0
@@ -89,7 +94,10 @@ func (w *notificationWorker) reconcile(now time.Time, scope string) error {
 			// Reobserve capacity when reselecting committed source evidence.
 			// A sample from before a newly recorded denial cannot clear it.
 			storage, scheduler := w.globalObservations(now)
-			return readGlobalNotificationEvidence(ctx, q, storage, scheduler, verify, apply)
+			if e := readGlobalNotificationEvidence(ctx, q, storage, scheduler, verify, apply); e != nil || !summary {
+				return e
+			}
+			return readNoticeSummary(ctx, q, now, apply)
 		}
 		return readPodcastNotificationEvidence(ctx, q, scope, now, apply)
 	}
@@ -146,8 +154,14 @@ func (w *notificationWorker) step(now time.Time) error {
 	w.nextScopes = minTime(w.nextScopes, now.Add(15*time.Second))
 	w.nextAttempt = minTime(w.nextAttempt, now.Add(time.Second))
 	if !now.Before(w.nextGlobal) {
-		if e := w.reconcile(now, ""); e != nil {
+		// The summary looks at every podcast, so it is considered less often.
+		w.nextNotices = minTime(w.nextNotices, now.Add(5*time.Minute))
+		summary := !now.Before(w.nextNotices)
+		if e := w.reconcileWith(now, "", summary); e != nil {
 			return e
+		}
+		if summary {
+			w.nextNotices = now.Add(5 * time.Minute)
 		}
 		w.nextGlobal = now.Add(30 * time.Second)
 	}
@@ -209,7 +223,7 @@ func (w *notificationWorker) step(now time.Time) error {
 	} else if e != nil {
 		return e
 	}
-	if e = w.reconcile(now, v.scope); e != nil {
+	if e = w.reconcileWith(now, v.scope, v.rule == summaryRule); e != nil {
 		return e
 	}
 	// Do not deliver a stale projection. A deletion, suppression or newer
@@ -224,21 +238,12 @@ func (w *notificationWorker) step(now time.Time) error {
 		return e
 	}
 	event := v.event()
-	if s.IncludeTitle && v.scope != "" {
-		// Reuse the complete established redaction classifier. A failed or
-		// restricted classification omits the optional title, never raw metadata.
-		bounded, cancel := context.WithTimeout(ctx, time.Second)
-		capture, release := beginManagementCapture(c)
-		titleCtx, close := withMetadataScope(bounded)
-		if m, e := capture.metadata(titleCtx, v.scope); e == nil && m.descriptiveMetadata && !m.MetadataContextRestricted && !m.MetadataHistoryUnknown {
-			title := publicTextContext(titleCtx, &m, m.Title, "")
-			if !strings.ContainsAny(title, "<>/\\@[]{}") && (s.Destination.Token == "" || !strings.Contains(title, s.Destination.Token)) && capture.check(titleCtx) == nil {
-				event.PodcastTitle = notificationTitle(title)
-			}
+	if v.scope != "" {
+		event.PodcastTitle = w.qualifiedTitle(s, v.scope)
+	} else if v.rule == summaryRule {
+		if event.Podcasts, event.PodcastCount, e = w.summaryDetails(ctx, s, now); e != nil {
+			return e
 		}
-		close()
-		release()
-		cancel()
 	}
 	// Recheck source authority at each transport admission, including after
 	// DNS and TLS. No catalogue lock spans network I/O. If the event ceased
@@ -260,7 +265,9 @@ func (w *notificationWorker) step(now time.Time) error {
 			}
 			return nil
 		}
-		if v.scope == "" {
+		if v.rule == summaryRule {
+			e = readNoticeSummary(ctx, q, time.Now(), apply)
+		} else if v.scope == "" {
 			storage, scheduler := w.globalObservations(time.Now())
 			e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
 		} else {
@@ -289,4 +296,27 @@ func (w *notificationWorker) attempt(s notificationSettings, event notificationE
 	w.mu.Unlock()
 	defer func() { cancel(); w.mu.Lock(); w.cancel = nil; w.mu.Unlock() }()
 	return w.send(ctx, s.Destination, event, notificationAdmissionFor(w.app.Roots.catalogue, s.Revision, test, guards...))
+}
+
+// qualifiedTitle reuses the complete established redaction classifier. A failed
+// or restricted classification omits the optional title, never raw metadata.
+func (w *notificationWorker) qualifiedTitle(s notificationSettings, podcast string) string {
+	if !s.IncludeTitle {
+		return ""
+	}
+	bounded, cancel := context.WithTimeout(w.ctx, time.Second)
+	defer cancel()
+	capture, release := beginManagementCapture(w.app.Roots.catalogue)
+	defer release()
+	ctx, close := withMetadataScope(bounded)
+	defer close()
+	m, e := capture.metadata(ctx, podcast)
+	if e != nil || !m.descriptiveMetadata || m.MetadataContextRestricted || m.MetadataHistoryUnknown {
+		return ""
+	}
+	title := publicTextContext(ctx, &m, m.Title, "")
+	if strings.ContainsAny(title, "<>/\\@[]{}") || s.Destination.Token != "" && strings.Contains(title, s.Destination.Token) || capture.check(ctx) != nil {
+		return ""
+	}
+	return notificationTitle(title)
 }

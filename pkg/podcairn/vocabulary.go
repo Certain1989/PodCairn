@@ -49,8 +49,8 @@ var catalogueBackupResults = []string{"never", "running", "success", "retention-
 
 var notificationFailures = []string{"invalid-configuration", "invalid-event", "destination-denied", "cancelled", "timeout", "tls-rejected", "connection-failed", "response-incomplete", "authentication-rejected", "rate-limited", "redirect-rejected", "receiver-failed", "request-rejected"}
 var notificationTestResults = append([]string{"pending", "accepted", "interrupted", "superseded"}, notificationFailures...)
-var archiveNotificationRules = []string{"storage", "scheduler", "verification", "snapshot"}
-var podcastNotificationRules = []string{"feed", "identity", "media", "cover", "companion", "repair", "integrity"}
+var archiveNotificationRules = []string{"storage", "scheduler", "verification", "snapshot", summaryRule}
+var podcastNotificationRules = []string{"feed", "identity", "media", "cover", "companion", "repair", "integrity", decisionRule, quietRule}
 
 var transcriptMIMEs = []string{"text/plain", "text/vtt", "text/srt", "application/x-subrip", "text/html", "application/xhtml+xml", "application/json", "application/json+transcript"}
 
