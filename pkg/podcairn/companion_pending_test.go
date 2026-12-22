@@ -104,8 +104,9 @@ func TestPrivateWebPOriginal(t *testing.T) {
 	if state != "retained" || hash != catalogueDigest(art) || !bytes.Equal(testCompanionOriginal(t, r, id), art) {
 		t.Fatal("original WebP not preserved")
 	}
-	if _, _, e = testFileCompanionContent(ctx, r, id); e == nil {
-		t.Fatal("unqualified original exposed")
+	shown, mime, e := testFileCompanionContent(ctx, r, id)
+	if e != nil || mime != "image/jpeg" || !bytes.HasPrefix(shown, []byte{0xff, 0xd8}) || bytes.Contains(shown, []byte("WEBP")) {
+		t.Fatal("no clean copy of the WebP original", mime, e)
 	}
 	if qualifyCoverOriginal(art[:len(art)-1], maxCompanionBytes) == nil {
 		t.Fatal("truncated WebP accepted")

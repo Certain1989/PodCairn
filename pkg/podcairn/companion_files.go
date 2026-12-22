@@ -110,23 +110,14 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
-	var header [12]byte
-	if f.size >= int64(len(header)) {
-		if _, e := f.file.ReadAt(header[:], 0); e != nil {
-			return nil, e
-		}
-		if string(header[:4]) == "RIFF" && string(header[8:]) == "WEBP" {
-			if render {
-				return nil, errCover
-			}
+	if !render {
+		if isWebP(f.file, f.size) {
 			e := inspectWebPStillReader(ctx, f.file, f.size)
 			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.file, f.size) {
 				return nil, nil
 			}
 			return nil, e
 		}
-	}
-	if !render {
 		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
 		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
 			// Too large to decode here, but a complete original.

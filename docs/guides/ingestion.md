@@ -258,8 +258,8 @@ exist: the podcast page counts them, they are no problem of the archive, and
 PodCairn asks for them less and less often, at last once a week. An archived
 image is not requested again.
 
-PNG, JPEG and GIF images are shown. WebP, AVIF, HEIC, SVG, BMP and TIFF
-originals are archived but not delivered.
+PNG, JPEG, GIF and still WebP images are shown. Animated WebP, AVIF, HEIC, SVG,
+BMP and TIFF originals are archived but not delivered.
 
 #### Banner images, photos of people and trailers
 

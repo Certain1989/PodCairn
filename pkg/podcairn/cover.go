@@ -69,7 +69,7 @@ func qualifyCoverOriginal(data []byte, inputLimit int64) error {
 	if int64(len(data)) > inputLimit {
 		return errCover
 	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+	if isWebP(bytes.NewReader(data), int64(len(data))) {
 		return inspectWebPStill(data)
 	}
 	_, err := decodeCoverReader(context.Background(), bytes.NewReader(data), int64(len(data)))
@@ -85,14 +85,17 @@ func coverDimensions(w, h int) bool {
 // maxCoverSide bounds the derivative that pages and podcast clients receive.
 const maxCoverSide = 3000
 
-// coverDerivative averages the pixels of a larger original.
+// coverDerivative averages the pixels of a larger original. JPEG knows no
+// transparency, so transparent parts become white, as on a page.
 func coverDerivative(im image.Image) image.Image {
 	b := im.Bounds()
 	side := max(b.Dx(), b.Dy())
-	if side <= maxCoverSide {
+	w, h := b.Dx(), b.Dy()
+	if side > maxCoverSide {
+		w, h = max(1, w*maxCoverSide/side), max(1, h*maxCoverSide/side)
+	} else if v, ok := im.(interface{ Opaque() bool }); !ok || v.Opaque() {
 		return im
 	}
-	w, h := max(1, b.Dx()*maxCoverSide/side), max(1, b.Dy()*maxCoverSide/side)
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
 		y0, y1 := b.Min.Y+y*b.Dy()/h, b.Min.Y+(y+1)*b.Dy()/h
@@ -106,7 +109,8 @@ func coverDerivative(im image.Image) image.Image {
 				}
 			}
 			n := uint64((y1-y0)*(x1-x0)) * 257
-			out.SetRGBA(x, y, color.RGBA{uint8(sum[0] / n), uint8(sum[1] / n), uint8(sum[2] / n), uint8(sum[3] / n)})
+			white := 255*n - sum[3]
+			out.SetRGBA(x, y, color.RGBA{uint8((sum[0] + white) / n), uint8((sum[1] + white) / n), uint8((sum[2] + white) / n), 255})
 		}
 	}
 	return out
@@ -122,6 +126,9 @@ func decodeCover(data []byte, inputLimit int64) (image.Image, error) {
 // Identical complete-original qualification for small and file-backed raster
 // assets. The consumer still gets only a separately encoded safe thumbnail.
 func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (image.Image, error) {
+	if isWebP(source, size) {
+		return decodeWebP(ctx, source, size)
+	}
 	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(source, 0, size)} }
 	cfg, kind, err := image.DecodeConfig(reader())
 	if err != nil || !coverDimensions(cfg.Width, cfg.Height) {

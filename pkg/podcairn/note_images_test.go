@@ -86,7 +86,7 @@ func TestNoteImagesInPrivateFeed(t *testing.T) {
 	r, _, media := syntheticArchive(t)
 	episode := readSemanticFixture(t, "media/plain.mp3")
 	const linked, tracked, gone = "https://cdn.invalid/a8f3c9d1e5b7204f6a8c/picture.png", "https://cdn.invalid/open?user=1", "https://cdn.invalid/gone.png"
-	embedded := "data:image/png;base64," + base64.StdEncoding.EncodeToString(noteTestPNG(t, 9))
+	embedded := "data:image/webp;base64," + webpFixtures["lossy"]
 	note := `<p>Before</p><p><a href="` + linked + `"><img src="` + linked + `" alt="A chart"></a></p><img src="` + tracked + `" width="1" height="1"><img src="` + gone + `"><img src="` + embedded + `" alt="Inside"><p>After a8f3c9d1e5b7204f6a8c</p>`
 	raw := string(nativeTestFeed(1))
 	raw = strings.Replace(raw, "<item>", `<description>`+html.EscapeString(`Show <img src="`+linked+`" alt="Logo">`)+`</description><item>`, 1)
@@ -160,7 +160,7 @@ func TestNoteImagesInPrivateFeed(t *testing.T) {
 		if code, _, _ = g.exchange(t, "GET", path, rssTestCredential{}, nil, nil); code != http.StatusUnauthorized {
 			t.Fatal("picture served without a credential: ", code)
 		}
-		if im.Bounds().Dx() == 9 {
+		if im.Bounds().Dx() == 48 {
 			// Only a picture that this note shows has an address under it.
 			for _, other := range []string{strings.Repeat("0", 64), catalogueDigest([]byte(linked))} {
 				if code, _, _ = g.exchange(t, "GET", path[:len(path)-64]+other, cred, nil, nil); code != http.StatusNotFound {
@@ -169,7 +169,7 @@ func TestNoteImagesInPrivateFeed(t *testing.T) {
 			}
 		}
 	}
-	if widths[7] != 2 || widths[9] != 1 {
+	if widths[7] != 2 || widths[48] != 1 {
 		t.Fatal(widths)
 	}
 	// A podcast app loads all pictures of a note at once.

@@ -262,10 +262,9 @@ links, complete qualified description, summary and encoded-content notes in
 their respective RSS fields (including inert formatting and qualified ordinary
 hyperlinks), qualified JSON transcripts, bounded HTML-to-text transcripts,
 bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and
-bounded JPEG derivatives of JPEG, PNG or GIF artwork (first image for GIF;
-complete original retained after frame/container validation). Structurally
-inspected still WebP originals, including large file-backed images, are retained
-privately; no WebP derivative or raw serving is provided. Recognized RSS, iTunes
+bounded JPEG derivatives of JPEG, PNG, GIF or still WebP artwork (first image for
+GIF; complete original retained after frame/container validation; transparent
+parts become white). Raw originals are never served. Recognized RSS, iTunes
 and Podcasting 2.0 metadata and qualified Podlove inline chapters can be
 presented; unknown extensions remain private. Optional unavailable material is
 omitted, without inventing fields or adding operational diagnostics to the feed.
@@ -278,7 +277,7 @@ alternatives remain unresolved rather than selecting a different edition
 arbitrarily; successful alternatives have private repair provenance.
 Large plain-text transcripts can be streamed through qualified authenticated
 asset links, including byte ranges, after a bounded content and digest check.
-Large qualified JPEG/PNG/GIF artwork can receive a bounded metadata-free JPEG
+Large qualified JPEG/PNG/GIF/WebP artwork can receive a bounded metadata-free JPEG
 derivative; the complete original is preserved.
 Large non-UTF-8 transcripts, structured transcripts and chapter JSON remain private when consumer
 transformation cannot be qualified; their original bytes and explicitly declared

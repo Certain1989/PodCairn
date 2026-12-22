@@ -95,7 +95,7 @@ func decodeEmbeddedImage(src string) []byte {
 		b = []byte(v)
 	}
 	switch http.DetectContentType(b) {
-	case "image/jpeg", "image/png", "image/gif":
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
 		return b
 	}
 	return nil
