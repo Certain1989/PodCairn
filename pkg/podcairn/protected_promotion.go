@@ -107,7 +107,9 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 		return false, errInspectionUncertain
 	}
 	j := catalogueJob{reserved: v.name, meta: meta, ep: ep}
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	})
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

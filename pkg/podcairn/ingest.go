@@ -410,12 +410,10 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
-	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	// Inspection and decoding also work only on the staged copy.
 	reclaim := lendPodcast(j.podcast)
 	defer reclaim()
-	qualified, e := qualifyCatalogueMedia(qualificationCtx, stage, raw, n, declared, j, fault)
+	qualified, e := qualifyCatalogueMedia(ctx, stage, raw, n, declared, j, fault)
 	if e != nil {
 		return e
 	}

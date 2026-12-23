@@ -487,11 +487,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 			return report, errRepairHeld
 		}
 	} else {
-		qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		job.allowProtected = target.protected
-		qualified, qualErr := qualifyCatalogueMedia(qualificationCtx, f, raw, rawSize, declared, job, fault)
+		qualified, qualErr := qualifyCatalogueMedia(ctx, f, raw, rawSize, declared, job, fault)
 		e = qualErr
-		cancel()
 		if e != nil {
 			return report, e
 		}

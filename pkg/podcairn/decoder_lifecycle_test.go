@@ -117,12 +117,10 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 	if len(decoderAdmission) != 1 {
 		t.Fatal("missing admission permit")
 	}
-	if v, e := validateDecoderFileWithin(t.Context(), second, 100*time.Millisecond); v != decoderBudget || e != nil {
-		t.Fatalf("queued deadline: %s %v", v, e)
-	}
+	// The wait for the decoder is not taken from a file's own time.
 	queued, cancelQueued := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancelQueued()
-	if v, e := validateDecoderFile(queued, second); v != decoderInterrupted || !errors.Is(e, context.DeadlineExceeded) {
+	if v, e := validateDecoderFileWithin(queued, second, time.Millisecond); v != decoderInterrupted || !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatalf("queued cancellation: %s %v", v, e)
 	}
 	if waitDecoderFixture(t, decoderExecutable) != pid {

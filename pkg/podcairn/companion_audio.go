@@ -46,15 +46,13 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 		return v, e
 	}
 	ctx, scan := withAudioScan(ctx, "")
-	work, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	q, e := inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
-	if errors.Is(e, errMediaHeld) && work.Err() == nil {
-		j.meta.retentionOnly = true
-		q, e = inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	inspect := func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
 	}
-	if e == nil && work.Err() != nil {
-		e = work.Err()
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
+	if errors.Is(e, errMediaHeld) && !errors.Is(e, errMediaTime) {
+		j.meta.retentionOnly = true
+		q, e = inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
 	}
 	if e != nil {
 		return v, e

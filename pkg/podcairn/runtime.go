@@ -1062,7 +1062,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		return
 	}
 	if w.promotion != nil {
-		ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+		ctx, cancel := context.WithTimeout(ctx, 2*mediaCheckMaximum)
 		defer cancel()
 		v.examined = tryProtectedPromotion(ctx, s.app.Roots, *w.promotion)
 		return

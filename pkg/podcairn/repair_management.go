@@ -34,7 +34,11 @@ func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	if ctx == nil {
 		ctx = s.turnContext()
 	}
-	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+	limit := verificationTimeout
+	if job.kind == "repair-preview" {
+		limit = mediaCheckMaximum // includes a download and both checks
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var report repairReport
 	var e error

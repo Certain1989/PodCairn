@@ -92,7 +92,7 @@ static int pc_decoder_confine(void)
                         fstat(3, &input) || !S_ISREG(input.st_mode))) return -1;
     if (pc_close_extra_fds() ||
         pc_limit(RLIMIT_AS, 768UL*1024*1024) ||
-        pc_limit(RLIMIT_CPU, 240) ||
+        pc_limit(RLIMIT_CPU, 3600) ||
         pc_limit(RLIMIT_NOFILE, 32) || pc_limit(RLIMIT_FSIZE, 0) ||
         pc_limit(RLIMIT_CORE, 0) ||
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) ||

@@ -34,6 +34,7 @@ var (
 	errMediaTag             = fmt.Errorf("leading tag not qualified: %w", errMediaHeld)
 	errMediaFrames          = fmt.Errorf("audio frame sequence not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
+	errMediaTime            = fmt.Errorf("structure check out of time: %w", errMediaInspectionLimit)
 )
 
 const (
@@ -470,7 +471,10 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 	if scan == nil {
 		ctx, scan = withAudioScan(ctx, "")
 	}
-	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
+	inspect := func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, src, size, declared, j)
+	}
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(size), inspect)
 	if !j.fullyReceived && slices.Contains(scan.findings, findingCutFrame) {
 		return qualifiedMedia{}, errMediaLength
 	}
@@ -478,7 +482,10 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
 		reason := failureReason(e)
 		j.meta.retentionOnly = true
-		q, e = inspectCatalogueMedia(ctx, src, size, declared, j)
+		if !errors.Is(e, errMediaTime) {
+			// A second complete check would not be any faster.
+			q, e = inspectMediaWithin(ctx, mediaCheckLimit(size), inspect)
+		}
 		if e == nil {
 			q.protected = true
 			q.protectedReason = reason

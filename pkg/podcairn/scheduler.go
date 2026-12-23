@@ -372,7 +372,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.runVerify(ctx, job)
 		return
 	case "requalify":
-		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(s.turnContext(), mediaCheckMaximum)
 		defer cancel()
 		if s.retryBlocked(job.podcastID, "feed", s.retryNow()) {
 			s.finish(job, "upstream retry deferred")
