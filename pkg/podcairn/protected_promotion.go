@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -555,10 +556,22 @@ func (p *promotionSweep) due(waiting bool, now time.Time) bool {
 	return true
 }
 
+func (p *promotionSweep) selectNext(ctx context.Context, c *catalogue, query, cursor string, now time.Time) (promotionTarget, error) {
+	return selectPromotion(ctx, c, query+` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`, cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli()))
+}
+
 // next selects the following original without using the media lane. After the
 // last one it plans the next sweep.
 func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
-	v, e := selectPromotion(ctx, c, promotableSQL+` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`, p.cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli()))
+	v, e := p.selectNext(ctx, c, promotableSQL, p.cursor, now)
+	if errors.Is(e, sql.ErrNoRows) {
+		// A podcast is passed over while one of its pictures or transcripts is
+		// received. That is over soon, so the sweep must not count as complete.
+		passed := strings.Replace(promotableSQL, "p.held_reason IS NULL", "p.held_reason='ancillary-fetch'", 1)
+		if _, busy := p.selectNext(ctx, c, passed, "", now); busy == nil {
+			p.failed = true
+		}
+	}
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
 		wait, failures := promotionSweepInterval, 0

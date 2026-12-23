@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,6 +78,24 @@ func TestPromotionSweepNative(t *testing.T) {
 		t.Fatal("refused originals examined more than once", n)
 	}
 	catalogueCount(t, r.catalogue, "protected_originals", 3)
+	// While something else is received for the podcast, its originals wait, but
+	// not until the next regular sweep.
+	receiving := func(reason any) {
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE podcasts SET held_reason=?`, reason)
+			return e
+		}))
+	}
+	receiving("ancillary-fetch")
+	busy := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
+	now := time.Now()
+	if _, ok := busy.next(ctx, r.catalogue, now); ok || !busy.due(false, now.Add(promotionSweepRetry)) {
+		t.Fatal("sweep complete without the busy podcast")
+	}
+	receiving(nil)
+	if _, ok := busy.next(ctx, r.catalogue, now.Add(promotionSweepRetry)); !ok {
+		t.Fatal("originals not found afterwards")
+	}
 	decoderExecutable = decoder
 	if n := sweep(); n != 3 {
 		t.Fatal("sweep incomplete", n)
