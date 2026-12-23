@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 )
 
@@ -135,14 +137,53 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 	return nil
 }
 
-// The fresh supported baseline has no predecessor. Before a future release
-// admits a known predecessor, register its exact source schema and invoke the
-// backed-up transition below under both writer locks, before runtime access.
+// upgradeLockedCatalogue brings a released schema up to date, under both writer
+// locks and before the catalogue is used. A refused step leaves the old schema
+// in place, which the release that wrote it still opens.
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
-	if ctx.Err() != nil || r.catalogue == nil || r.catalogue.version != catalogueVersion {
+	if ctx.Err() != nil || r.catalogue == nil {
+		return errUpgradeSchema
+	}
+	if r.catalogue.version == 36 {
+		if e := upgradeCatalogue37(ctx, r); e != nil {
+			return e
+		}
+		slog.Info("catalogue upgraded", "from", 36, "to", 37)
+	}
+	if r.catalogue.version != catalogueVersion {
 		return errUpgradeSchema
 	}
 	return nil
+}
+
+// Schema 37 only adds two empty tables. Every existing row must stay the same.
+func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
+	want, e := expectedSchemaDigest(ctx, 37)
+	if e != nil {
+		return e
+	}
+	tables := catalogueLogicalTables(36)
+	digest := func(ctx context.Context, q catalogueQuery) (string, error) {
+		h := sha256.New()
+		_, e := exportLogicalRows(ctx, q, h, tables)
+		return hex.EncodeToString(h.Sum(nil)), e
+	}
+	var before string
+	return commitCatalogueTransition(ctx, r, 37, nil, func(tx *sql.Tx) (e error) {
+		if before, e = digest(ctx, tx); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, catalogueAdditions37)
+		return e
+	}, func(ctx context.Context, q catalogueQuery) error {
+		if e := validateCatalogueStructure(ctx, q, r.id, false, true, 37, want); e != nil {
+			return e
+		}
+		if after, e := digest(ctx, q); e != nil || after != before {
+			return errUpgradeSchema
+		}
+		return checkCatalogueInvariants(ctx, q)
+	})
 }
 
 // commitCatalogueTransition is used only while both writer roots are held,
@@ -193,5 +234,9 @@ func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int,
 		c.poison()
 		return errCatalogueUncertain
 	}
-	return nil
+	if target != catalogueVersion {
+		return nil
+	}
+	// Ordinary writes compare the schema with the one validated here.
+	return c.validate(ctx, false)
 }

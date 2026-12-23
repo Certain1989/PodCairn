@@ -9,8 +9,14 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "f1d28496af153a51fe476869dcd479525f40e21359f1ff219d523b666721a22d"
+	const want = "5c04d2b6aade9a86f90c2f9fee180f1839e0187f95c6f6b3de4d0a44011bc4bf"
 	ctx := t.Context()
+	// A released schema never changes: archives of 2.0.0-beta.3 have this one.
+	released, err := buildExpectedSchemaDigest(ctx, 36)
+	catMust(t, err)
+	if released != "f1d28496af153a51fe476869dcd479525f40e21359f1ff219d523b666721a22d" {
+		t.Fatalf("released schema 36 changed: %s", released)
+	}
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
 	if got != want {

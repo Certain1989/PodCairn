@@ -1,0 +1,228 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// asReleased36 turns an archive into the one that 2.0.0-beta.3 would have
+// written. The exact released schema is checked, not assumed.
+func asReleased36(t *testing.T, r *archiveRoots) {
+	t.Helper()
+	ctx := t.Context()
+	want, e := expectedSchemaDigest(ctx, 36)
+	catMust(t, e)
+	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`DROP TABLE media_findings; DROP TABLE media_assessments; PRAGMA user_version=36`)
+		return e
+	}, func(ctx context.Context, q catalogueQuery) error {
+		return validateCatalogueStructure(ctx, q, r.id, false, true, 36, want)
+	}))
+	r.catalogue.version = 36
+	catMust(t, r.catalogue.validate(ctx, false))
+}
+
+func rows36(t *testing.T, r *archiveRoots) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		_, e := exportLogicalRows(t.Context(), q, &b, catalogueLogicalTables(36))
+		return e
+	}))
+	return b.Bytes()
+}
+
+// An archive of beta 3 opens after the update with every row and file, and
+// stays usable: also after a restart, and from its own backups.
+func TestUpgradeReleased36(t *testing.T) {
+	ctx := t.Context()
+	r, config, media := syntheticArchive(t)
+	cfg := remapConfig(config, media, "shared")
+	fixture := remapFixture(t, r, cfg)
+	asReleased36(t, r)
+	before := rows36(t, r)
+	catMust(t, r.Close())
+	old, e := os.ReadFile(filepath.Join(config, catalogueName))
+	catMust(t, e)
+	bundle := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, bundle, false))
+	audio, e := os.ReadFile(filepath.Join(media, fixture.Audio))
+	catMust(t, e)
+
+	for range 2 {
+		r, _, e = openStartupArchive(ctx, cfg, false, false)
+		catMust(t, e)
+		if r.catalogue.version != catalogueVersion || !bytes.Equal(rows36(t, r), before) {
+			t.Fatal("rows changed by the upgrade")
+		}
+		catMust(t, r.Close())
+	}
+	assertUpgradeBytes(t, filepath.Join(config, "backups", "catalogue-v36-to-v37", catalogueName), old)
+	assertUpgradeBytes(t, filepath.Join(media, fixture.Audio), audio)
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	writeAssessment := func(r *archiveRoots) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`INSERT INTO media_assessments(episode_id,rules,assessed_at) SELECT episode_id,1,1 FROM episodes; INSERT INTO media_findings SELECT episode_id,'cut-last-frame' FROM media_assessments`)
+			return e
+		}))
+	}
+	writeAssessment(r)
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE media_findings SET finding='invented'`)
+		return e
+	}); !errors.Is(e, errCatalogue) {
+		t.Fatal("unknown finding accepted", e)
+	}
+	catMust(t, r.Close())
+
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, target, bundle, false, logical))
+		r, _, e = openStartupArchive(ctx, target, false, false)
+		catMust(t, e)
+		if r.catalogue.version != catalogueVersion {
+			t.Fatal("restored archive not upgraded")
+		}
+		writeAssessment(r)
+		catMust(t, r.Close())
+		assertUpgradeBytes(t, filepath.Join(target.MediaDir, fixture.Audio), audio)
+	}
+}
+
+// The first write of an upgraded archive happens in the process that upgraded
+// it, not only after another restart.
+func TestUpgradeReleased36WritableAtOnce(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, _, media := currentStartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	asReleased36(t, r)
+	catMust(t, r.Close())
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET title='Changed'`)
+		return e
+	}))
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
+// Without a verified copy of the old catalogue nothing is changed, so that the
+// previous release can still open it.
+func TestUpgradeReleased36Refused(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, _, media := currentStartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	asReleased36(t, r)
+	catMust(t, r.Close())
+	path := filepath.Join(cfg.ConfigDir, catalogueName)
+	old, e := os.ReadFile(path)
+	catMust(t, e)
+	backup := filepath.Join(cfg.ConfigDir, "backups", "catalogue-v36-to-v37", catalogueName)
+	catMust(t, os.MkdirAll(filepath.Dir(backup), 0700))
+	catMust(t, os.WriteFile(backup, []byte("something else"), 0600))
+	if r, _, e = openStartupArchive(ctx, cfg, false, false); !errors.Is(e, errUpgradeBackup) {
+		t.Fatal(r, e)
+	}
+	assertUpgradeBytes(t, path, old)
+	assertUpgradeBytes(t, backup, []byte("something else"))
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
+// A held episode is not downloaded again at every restart: the recorded
+// revision of the checks shows that nothing new can be expected.
+func TestHeldAssessmentSurvivesRestart(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	junk := bytes.Repeat([]byte("not audio"), 1000)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, junk, "audio/mpeg"), nil
+	})
+	if e = ingestCatalogueEpisode(ctx, r, client, j); !errors.Is(e, errMediaHeld) {
+		t.Fatal(e)
+	}
+	catalogueCount(t, r.catalogue, "media_assessments", 1)
+	due := func() int {
+		r.heldRetried.Clear() // a restart
+		ids, _, e := startupRequalifications(ctx, r, testPodcastID)
+		catMust(t, e)
+		return len(ids)
+	}
+	if n := due(); n != 0 {
+		t.Fatal("refused episode retried after a restart", n)
+	}
+	// Written by an earlier revision, or before assessments were recorded.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM media_assessments`); return e }))
+	if n := due(); n != 1 {
+		t.Fatal("episode of an earlier revision not retried", n)
+	}
+}
+
+// What was noticed is stored with the episode and shown on its page, also for
+// a delivered file.
+func TestMediaFindingsRecordedNative(t *testing.T) {
+	ctx := t.Context()
+	raw, e := os.ReadFile("testdata/media/truncated.mp3")
+	catMust(t, e)
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	v, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
+	catMust(t, e)
+	if v.Protection != "" || len(v.Findings) != 1 || v.Findings[0] != mediaFindingText[findingCutFrame] {
+		t.Fatal(v.Protection, v.Findings)
+	}
+	// A private original with a result under the current checks is left alone.
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var n int
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM media_assessments WHERE episode_id=? AND rules=?`, j.id, mediaRules).Scan(&n); e != nil || n != 1 {
+			t.Fatal("no assessment", n, e)
+		}
+		return nil
+	}))
+}
+
+// A private original that the current checks refuse is examined once, not at
+// every start.
+func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 1)
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	at := mp3FrameLength(raw[:4])
+	damaged := bytes.Join([][]byte{bytes.Repeat(raw, 3), []byte("foreign"), raw[at:]}, nil)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(damaged), j))
+	requirePrivateOriginal(t, r, j.id)
+	next := func() bool {
+		p := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
+		v, ok := p.next(ctx, r.catalogue, time.Now())
+		return ok && tryProtectedPromotion(ctx, r, v)
+	}
+	if next() {
+		t.Fatal("fresh result examined again")
+	}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM media_assessments`); return e }))
+	if !next() || next() {
+		t.Fatal("original of an earlier revision not examined exactly once")
+	}
+	requirePrivateOriginal(t, r, j.id)
+}
