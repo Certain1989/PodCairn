@@ -114,6 +114,7 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 		return false, errInspectionUncertain
 	}
+	noteAssessed(ctx, e)
 	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
 		return false, nil
 	}
@@ -121,6 +122,9 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 		return false, e
 	}
 	result, e := validateDecoderFile(ctx, f)
+	if result != decoderQualified {
+		noteUndecided(ctx)
+	}
 	return e == nil && result == decoderQualified, e
 }
 
@@ -160,9 +164,13 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 	if e = promotionMatches(ctx, f, v, privateFileMode); e != nil {
 		return e
 	}
+	ctx, _ = withAudioScan(ctx, "")
 	ok, e := promotionQualified(ctx, r, v, f)
-	if e != nil || !ok {
+	if e != nil {
 		return e
+	}
+	if !ok {
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error { return recordAssessment(ctx, tx, v.episode) })
 	}
 	v.privateID, e = directoryIdentity(private)
 	if e != nil {
@@ -182,6 +190,9 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 		return e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := recordAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
 		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO protected_promotions(episode_id,private_mount,private_device,private_inode,public_mount,public_device,public_inode,file_mount,file_device,file_inode,size,sha256) SELECT e.episode_id,?,?,?,?,?,?,?,?,?,?,? FROM episodes e JOIN protected_originals pr ON pr.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND p.generation=? AND p.held_reason IS NULL AND e.error_code IS NULL AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)`, v.privateID.mount, v.privateID.device, v.privateID.inode, v.publicID.mount, v.publicID.device, v.publicID.inode, v.fileID.mount, v.fileID.device, v.fileID.inode, v.size, v.hash, v.episode, v.podcast, v.hash, v.size, v0.generation, v.name))
 	})
 	if e != nil {
@@ -376,31 +387,100 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
+// promotableSQL leaves out originals whose declared type contradicted their
+// content: that is not visible in the stored file.
+const promotableSQL = `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND pr.reason<>'unsupported-content-type' AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id)))`
+
+// promotionTarget is a protected original that may be examined again. pending
+// marks a promotion that has begun and only needs finishing.
+type promotionTarget struct {
+	episode, podcast string
+	pending          bool
+}
+
+func selectPromotion(ctx context.Context, c *catalogue, query string, args ...any) (v promotionTarget, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, query, args...).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	return v, e
+}
+
+// tryProtectedPromotion reports false when the podcast is in use.
+func tryProtectedPromotion(ctx context.Context, r *archiveRoots, v promotionTarget) bool {
+	unlock, ok := tryLockPodcast(v.podcast)
+	if !ok {
+		return false
+	}
+	defer unlock()
+	var e error
+	if v.pending {
+		e = finishProtectedPromotion(ctx, r, v.episode, nil)
+	} else {
+		e = beginProtectedPromotion(ctx, r, v.podcast, v.episode, nil)
+	}
+	if e != nil {
+		slog.Warn("protected promotion incomplete", "reason", failureReason(e), "podcast", publicID(v.podcast))
+	}
+	return true
+}
+
 func (s *archiveScheduler) retryProtectedPromotion(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return
 	}
-	var episode, podcast string
-	var pending bool
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))) ORDER BY e.episode_id<=?,e.episode_id LIMIT 1`, s.promotionCursor).Scan(&episode, &podcast, &pending)
-	})
+	v, e := selectPromotion(ctx, r.catalogue, promotableSQL+` ORDER BY e.episode_id<=?,e.episode_id LIMIT 1`, s.promotionCursor)
 	if e != nil {
 		return
 	}
-	s.promotionCursor = episode
-	unlock, ok := tryLockPodcast(podcast)
-	if !ok {
-		return
+	s.promotionCursor = v.episode
+	tryProtectedPromotion(ctx, r, v)
+}
+
+// promotionSweep examines every original that was protected before the start
+// and has no result under the current checks. An update, or a repaired host,
+// can make a whole archive eligible, which the single attempt per poll pass
+// would take weeks to work through. Results are recorded, so an interrupted
+// sweep continues after a restart. It shares the media lane and takes turns
+// with downloads.
+// Coordinator-owned.
+type promotionSweep struct {
+	cursor         string
+	before         int64 // start, in milliseconds; later originals are new
+	finished, turn bool
+	notBefore      time.Time
+}
+
+const promotionSweepRetry = 5 * time.Second
+
+// due reports whether the sweep may take the free media lane. While downloads
+// are active they go first and the sweep gets every second turn.
+func (p *promotionSweep) due(downloads bool, now time.Time) bool {
+	if p.finished || now.Before(p.notBefore) {
+		return false
 	}
-	defer unlock()
-	if pending {
-		e = finishProtectedPromotion(ctx, r, episode, nil)
+	if downloads && !p.turn {
+		p.turn = true
+		return false
+	}
+	p.turn = false
+	return true
+}
+
+// next selects the following original without using the media lane.
+func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
+	v, e := selectPromotion(ctx, c, promotableSQL+` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM media_assessments a WHERE a.episode_id=e.episode_id AND a.rules>=?)) ORDER BY pr.episode_id LIMIT 1`, p.cursor, p.before, mediaRules)
+	p.finished = errors.Is(e, sql.ErrNoRows)
+	if e != nil {
+		p.notBefore = now.Add(promotionSweepRetry)
+	}
+	return v, e == nil
+}
+
+func (p *promotionSweep) apply(v promotionTarget, examined bool, now time.Time) {
+	if examined {
+		p.cursor = v.episode
 	} else {
-		e = beginProtectedPromotion(ctx, r, podcast, episode, nil)
-	}
-	if e != nil {
-		slog.Warn("protected promotion incomplete", "reason", failureReason(e), "podcast", publicID(podcast))
+		p.notBefore = now.Add(promotionSweepRetry)
 	}
 }

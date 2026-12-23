@@ -35,6 +35,8 @@ type archiveRoots struct {
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
 	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
+	covers                                              coverCache
+	heldRetried                                         sync.Map // podcast ID to the ordinal up to which held episodes without a current assessment were retried since the start
 }
 
 func (r *archiveRoots) Close() error {

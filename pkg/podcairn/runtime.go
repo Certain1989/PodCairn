@@ -360,7 +360,13 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if e != nil {
 		return e
 	}
-	if episode != "" || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
+	// The first check after a start retries the held episodes together: an
+	// update may have changed what PodCairn accepts.
+	held, heldLeft, e := startupRequalifications(ctx, r, id)
+	if e != nil {
+		return e
+	}
+	if episode != "" || len(held) > 0 || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
@@ -405,7 +411,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 			return e
 		}
 	}
-	return nil
+	return requalifyHeld(ctx, r, id, scope, feed, held, heldLeft)
 }
 
 func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HTTPClient, locator string) (string, error) {
@@ -835,8 +841,14 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 		delete(s.mediaReady, id)
 		return p.walk.exhausted()
 	}
-	// Local ownership evidence is independent of permission to poll the publisher.
 	backedOff := s.retryBlocked(id, "feed", s.retryNow())
+	if id == s.mediaPromotes && !m.Paused && !backedOff && s.pollDue(id, &m, p.started) {
+		// After an update the sweep occupies a podcast for hours. The queued
+		// check runs between two of its recordings instead of being skipped.
+		s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+		return p.walk.exhausted()
+	}
+	// Local ownership evidence is independent of permission to poll the publisher.
 	if m.Paused || backedOff {
 		if m.Paused {
 			delete(s.mediaReady, id)
@@ -859,8 +871,27 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 	if s.refreshArchive(id, p.budget, nil) {
 		s.polled[id] = polledFeed{p.started, m.Generation, m.SourceGeneration}
 		s.mediaReady[id] = true
+		s.retryRemainingHeld(id)
 	}
 	return p.walk.exhausted() || p.attempted == p.budget.limits.effective().PollFeeds
+}
+
+func (s *archiveScheduler) queueFeedCheck(id string, generation, source uint64) {
+	if _, e := s.enqueue([]schedulerJob{{kind: "refresh", podcastID: id, generation: generation, sourceGeneration: source}}); e != nil {
+		slog.Warn("feed check not queued", "reason", failureReason(e), "podcast", publicID(id))
+	}
+}
+
+// retryRemainingHeld continues the retries after a start when one check could
+// not take all held episodes. Every check advances, so this ends.
+func (s *archiveScheduler) retryRemainingHeld(id string) {
+	if v, ok := s.app.Roots.heldRetried.Load(id); !ok || v.(uint32) == math.MaxUint32 {
+		return
+	}
+	// The retries may have changed the generation.
+	if m, e := loadCatalogueMeta(s.turnContext(), s.app.Roots.catalogue, id); e == nil && !m.Paused {
+		s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+	}
 }
 
 func (s *archiveScheduler) pollArchive() {
@@ -974,6 +1005,7 @@ type mediaWork struct {
 	afterOrdinal                          uint32
 	verification                          bool
 	catchUp                               *catchUpCursor
+	promotion                             *promotionTarget
 	hint                                  *verificationHint
 	hintStarted, hintDeadline             time.Time
 }
@@ -995,6 +1027,7 @@ type mediaWorkResult struct {
 	disposition              mediaTurnDisposition
 	clearReadiness, progress bool
 	caughtUp                 catchUpCursor
+	examined                 bool
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -1026,6 +1059,12 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	}
 	if w.catchUp != nil {
 		v.caughtUp, v.verificationErr = verifyCatchUp(ctx, s.app.Roots, *w.catchUp)
+		return
+	}
+	if w.promotion != nil {
+		ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+		defer cancel()
+		v.examined = tryProtectedPromotion(ctx, s.app.Roots, *w.promotion)
 		return
 	}
 	if w.verification {
@@ -1184,6 +1223,8 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 	slug := w.podcastID
 	if w.verification || w.catchUp != nil {
 		slug = "scheduled-verification"
+	} else if w.promotion != nil {
+		slug = "protected-promotion"
 	} else if w.hint != nil {
 		// RSS hints share the coordinator's one asynchronous media lane. Give
 		// them an explicit owner so collectMedia and shutdown always join them.
@@ -1197,6 +1238,9 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 		return
 	}
 	s.mediaActive = slug
+	if w.promotion != nil {
+		s.mediaPromotes = w.promotion.podcast
+	}
 	results := s.mediaResults
 	go func() {
 		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
@@ -1220,6 +1264,10 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	}
 	if v.catchUp != nil {
 		s.catchUp.apply(v.caughtUp, v.verificationErr, time.Now())
+		return
+	}
+	if v.promotion != nil {
+		s.promotions.apply(*v.promotion, v.examined, time.Now())
 		return
 	}
 	if v.verification {
@@ -1344,8 +1392,19 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
 		return nil, errCover
 	}
-	return safeCover(data)
-
+	if v := r.covers.get(hash); v != nil {
+		return v, nil
+	}
+	if e = waitCoverDecode(ctx); e != nil {
+		return nil, e
+	}
+	defer coverDecode.Unlock()
+	v, e := coverCopy(ctx, data, maxCoverBytes)
+	if e != nil {
+		return nil, e
+	}
+	r.covers.put(hash, v)
+	return v, nil
 }
 
 // Inventory reserves observed root names. Only v4 observations with explicit

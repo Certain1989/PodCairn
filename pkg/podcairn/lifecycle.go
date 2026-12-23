@@ -77,6 +77,9 @@ func (app *App) handleResubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) { return setRetirement(m, false), nil })
+	if app.scheduler != nil {
+		app.scheduler.pollChanged()
+	}
 }
 
 // Empty-only removal does not delete any filesystem object. Even the empty

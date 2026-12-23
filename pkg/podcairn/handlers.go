@@ -453,13 +453,37 @@ func changeExpected(ctx context.Context, roots *archiveRoots, id string, expecte
 }
 
 func (app *App) handleAcquisitionState(w http.ResponseWriter, r *http.Request, paused bool) {
+	var resumed string
 	app.applySettings(w, r, func(id string) (bool, error) {
 		expected, e := expectedSettings(r, id)
 		if e != nil {
 			return false, e
 		}
-		return setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &expected, true)
+		changed, e := setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &expected, true)
+		if e == nil && !paused {
+			resumed = id
+		}
+		return changed, e
 	})
+	if resumed != "" {
+		app.checkResumed(r.Context(), resumed)
+	}
+}
+
+// checkResumed checks a resumed podcast's feed now instead of at the next
+// polling pass, so that new and held episodes do not wait for up to the whole
+// interval. It runs after work under the earlier settings was cancelled.
+func (app *App) checkResumed(ctx context.Context, id string) {
+	m, e := loadCatalogueMeta(ctx, app.Roots.catalogue, id)
+	if e == nil {
+		if m.Paused || m.Deleting {
+			return
+		}
+		_, e = app.scheduler.enqueue([]schedulerJob{{kind: "refresh", podcastID: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	}
+	if e != nil {
+		app.scheduler.pollChanged()
+	}
 }
 func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
 	app.handleAcquisitionState(w, r, true)
@@ -751,14 +775,17 @@ func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
 		app.fallbackCover(w)
 		return
 	}
+	// A page asks for all its covers at once, so wait for a turn.
+	ctx, cancel := context.WithTimeout(r.Context(), coverWait)
+	defer cancel()
 	select {
 	case app.coverSlots <- struct{}{}:
 		defer func() { <-app.coverSlots }()
-	default:
+	case <-ctx.Done():
 		app.fallbackCover(w)
 		return
 	}
-	if data, e := catalogueCover(r.Context(), app.Roots, slug); e == nil {
+	if data, e := catalogueCover(ctx, app.Roots, slug); e == nil {
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write(data)
 		return

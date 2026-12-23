@@ -85,7 +85,8 @@ func TestInlineManagementResponses(t *testing.T) {
 	if p.Kind != "add" || len(p.Jobs) != 1 {
 		t.Fatal(p)
 	}
-	if len(app.scheduler.queue) != 2 {
+	// The feed check, the verification and one check for the resumed podcast.
+	if len(app.scheduler.queue) != 3 {
 		t.Fatalf("unexpected queue length %d", len(app.scheduler.queue))
 	}
 	// Native non-JavaScript form stays on the landing page for pause.
