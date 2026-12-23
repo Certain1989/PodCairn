@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"slices"
 	"time"
 )
 
@@ -22,7 +21,7 @@ type catalogueJob struct {
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
 	allowProtected                           bool
-	fullyReceived                            bool // the transfer itself proved the response complete
+	transfer                                 transferProof
 	alternate, selectedAlternate             string
 	alternateLength                          int64
 	receipt                                  *mediaReceipt
@@ -762,7 +761,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	// complete, explicitly sized response disagrees, record the discrepancy
 	// and still require the ordinary structural/tag/readback checks. Without
 	// a transport length, retain the conservative mismatch refusal.
-	j.fullyReceived = resp.ContentLength >= 0 || resp.ProtoMajor >= 2 || slices.Contains(resp.TransferEncoding, "chunked") || j.ep.EnclosureLength == n
+	j.transfer = proveTransfer(resp, n, j.ep.EnclosureLength)
 	if j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
 		if resp.ContentLength < 0 {
 			return nil, 0, "", mediaGeneric, errMediaLength
@@ -779,6 +778,6 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 		return nil, 0, "", mediaGeneric, e
 	}
 	complete = true
-	j.receipt = newMediaReceipt(resp, j.ep.EnclosureURL)
+	j.receipt = newMediaReceipt(resp, j.ep.EnclosureURL, j.transfer)
 	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), declared, nil
 }

@@ -121,7 +121,7 @@ func TestResolvedAcquisitionFailureDoesNotStopWriter(t *testing.T) {
 				if !unqualified {
 					return nil, errors.New("synthetic transport failure")
 				}
-				return &http.Response{StatusCode: 200, Request: req, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader("synthetic"))}, nil
+				return &http.Response{StatusCode: 200, Request: req, ContentLength: 9, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader("synthetic"))}, nil
 			})
 			if e = ingestCatalogueEpisode(ctx, r, client, job); e == nil || errors.Is(e, errCatalogueUncertain) {
 				t.Fatalf("unexpected acquisition outcome: %v", e)

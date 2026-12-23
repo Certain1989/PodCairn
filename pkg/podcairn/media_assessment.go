@@ -28,7 +28,7 @@ var mediaFindings = []string{findingStrayZeros, findingCutFrame, findingLateChap
 // Statements about the publisher's file for the episode page.
 var mediaFindingText = map[string]string{
 	findingStrayZeros:  "There are single empty bytes between audio frames, usually where parts were joined. Players skip them.",
-	findingCutFrame:    "The recording ends in the middle of its last audio frame, a fraction of a second. The download itself was complete.",
+	findingCutFrame:    "The recording ends in the middle of its last audio frame, a fraction of a second.",
 	findingLateChapter: "A chapter ends after the audio does.",
 	findingTag:         "The tag with title, pictures and chapters is damaged or unusual.",
 	findingFrames:      "The audio data has gaps or foreign bytes.",
@@ -41,6 +41,8 @@ func noteFinding(ctx context.Context, finding string) {
 		s.findings = append(s.findings, finding)
 	}
 }
+
+func (s *audioScan) found(finding string) bool { return slices.Contains(s.findings, finding) }
 
 // noteAssessed marks the examination in ctx as begun and names the refused
 // part, if there is one.

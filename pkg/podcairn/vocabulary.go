@@ -41,7 +41,11 @@ var episodeSupplementRoles = []string{imageRole, personRole, noteImageRole, alte
 
 var mediaRestrictionReasons = []string{"interrupted-context", "locator-capacity", "locator-unqualified"}
 
-var protectedReasons = []string{"unqualified-media", "unqualified-media-metadata", "unqualified-embedded-artwork", "unqualified-media-codec", "unqualified-media-disclosure", "media-inspection-limit", "unsupported-content-type"}
+var protectedReasons = []string{"unqualified-media", "unqualified-media-metadata", "unqualified-embedded-artwork", "unqualified-media-codec", "unqualified-media-disclosure", "media-inspection-limit", unprovenTransferReason}
+
+// unprovenTransferReason: the audio passed every check, but neither the server
+// nor the feed said how long it is.
+const unprovenTransferReason = "unproven-transfer"
 
 var retryOperations = []string{"feed", "media", "cover", "server"}
 

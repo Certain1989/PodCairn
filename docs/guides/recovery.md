@@ -301,7 +301,8 @@ At most four current retry records per subscription survive restart; successful
 work clears elapsed corresponding records without shortening newer upstream
 holds. The native scheduler reads these rows by subscription instead of
 loading the entire retry registry into memory. Ordinary scheduler refresh can
-requalify one eligible never-published held episode per subscription every 15 minutes.
+requalify one eligible never-published held episode per subscription every 15 minutes,
+each at most once a day after the current checks refused its file.
 User pause, filtering, retirement and explicit archive actions remain separate
 from operational recovery. Restore copies with changed physical identities,
 unknown files and genuinely contradictory evidence still need investigation.

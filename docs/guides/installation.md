@@ -358,15 +358,18 @@ For explicitly mounted empty directories owned by the
 [chosen user](#before-the-first-start):
 
 ```bash
-docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image" init-archive
-docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image"
 ```
+
+Keep `--pids-limit`, or `pids_limit` with Compose. The audio decoder reads files from
+publishers and sets no process limit of its own, so this is the only one.
 
 ### Docker Compose
 
@@ -559,13 +562,20 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v36-to-v37`. If that or the upgrade fails, the catalogue
-stays as it was and the start ends with an error.
+`config/backups/catalogue-v36-to-v37`. If the start is interrupted or ends with an
+error, start the same version again: it continues or repeats the upgrade by itself.
 
-**Going back.** If the new version did not start and the log has no line
-`catalogue upgraded`, select the old image again and start it. After the upgrade
-the old version refuses the archive. The copy of the config directory only fits as
-long as the new version has not worked on the archive: it moves recordings and
-stores new ones, and an older catalogue does not know about that. So do not restore
-the copy over an archive that has been running; keep both directories and correct the
-problem forward. Never start two versions on the same archive.
+**Going back.** Whether the old version still fits depends on that directory, not on
+the log:
+
+- **`config/backups/catalogue-v36-to-v37` does not exist:** nothing was changed.
+  Select the old image again and start it.
+- **It exists:** the upgrade has begun and may be complete, even if the log has no
+  line `catalogue upgraded`. Do not start the old version. If the new one keeps
+  failing, stop it, leave both directories as they are and look for the cause.
+
+The copy of the config directory from step 3 only fits together with the media
+directory of the same moment, for example from a snapshot of both that was taken
+while the container was stopped. The new version moves recordings and stores new ones,
+and an older catalogue does not know about that. So do not restore the config copy on
+its own. Never start two versions on the same archive.

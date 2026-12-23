@@ -149,6 +149,10 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 	var calls int
 	s := newScheduler(ctx, &App{Roots: r, Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected fetch") }), Heartbeat: NewPollHeartbeat()})
 	s.pollArchive()
+	target, ok := s.promotions.next(ctx, r.catalogue, time.Now())
+	if !ok || tryProtectedPromotion(ctx, r, target) != promotionExamined {
+		t.Fatal("original not examined by the next sweep", target)
+	}
 	if calls != 0 {
 		t.Fatal("paused upstream request")
 	}

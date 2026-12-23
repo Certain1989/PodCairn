@@ -104,10 +104,11 @@ type RSSFeed struct {
 	inputBudget  resourceBudgets
 	expansion    feedExpansionBudget
 	releaseInput func()
-	pages        int  // documents read for this snapshot
-	morePages    bool // a limited read left further pages unread
-	partial      bool // further pages could not be read, or entries were left out
-	omitted      int  // damaged entries that were left out
+	pages        int               // documents read for this snapshot
+	morePages    bool              // a limited read left further pages unread
+	partial      bool              // further pages could not be read, or entries were left out
+	omitted      int               // damaged entries that were left out
+	left         []feedDeclaration // what those declare
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"

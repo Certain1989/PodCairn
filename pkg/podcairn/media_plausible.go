@@ -45,9 +45,6 @@ func retainPlausibleMedia(ctx context.Context, src *os.File, size int64, reserve
 		return qualifiedMedia{}, cause
 	}
 	q.protected, q.protectedReason = true, failureReason(cause)
-	if q.protectedReason == "unsupported-content-type" {
-		noteFinding(ctx, findingType)
-	}
 	if !slices.Contains(protectedReasons, q.protectedReason) {
 		// The format was recognized after all.
 		q.protectedReason = failureReason(errMediaHeld)

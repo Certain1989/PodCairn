@@ -31,8 +31,8 @@ type episodeInspection struct {
 	Meta                                                                                                                                                          PodcastMeta
 	Length                                                                                                                                                        string
 	Size                                                                                                                                                          int64
-	ServerType, ServerDate                                                                                                                                        string
-	Withdrawn, Received, Published, Archived, FirstSeen, Checked, Observed                                                                                        time.Time
+	ServerType                                                                                                                                                    string
+	Withdrawn, ServerDate, Received, Published, Archived, FirstSeen, Checked, Observed                                                                            time.Time
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	HeldReason, HeldCode                                                                                                                                          string
 	Findings                                                                                                                                                      []string
@@ -100,9 +100,14 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			}
 		}
 		var gone, received sql.NullInt64
-		if e = q.QueryRowContext(ctx, `SELECT (SELECT noticed_at FROM feed_absences WHERE episode_id=?1),(SELECT received_at FROM media_receipts WHERE episode_id=?1),coalesce((SELECT content_type FROM media_receipts WHERE episode_id=?1),''),coalesce((SELECT last_modified FROM media_receipts WHERE episode_id=?1),'')`, episode).Scan(&gone, &received, &v.ServerType, &v.ServerDate); e != nil {
+		if e = q.QueryRowContext(ctx, `SELECT (SELECT noticed_at FROM feed_absences WHERE episode_id=?)`, episode).Scan(&gone); e != nil {
 			return e
 		}
+		var kind, modified string
+		if e = q.QueryRowContext(ctx, `SELECT received_at,coalesce(content_type,''),coalesce(last_modified,'') FROM media_receipts WHERE episode_id=? AND sha256=?`, episode, v.Digest).Scan(&received, &kind, &modified); e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		v.ServerType, v.ServerDate = shownReceipt(kind, modified)
 		v.Received = catalogueTime(received)
 		if v.Availability == "absent" {
 			v.Withdrawn = catalogueTime(gone)

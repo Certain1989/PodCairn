@@ -548,6 +548,10 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 
 const requalificationInterval = 15 * time.Minute
 
+// What the current checks have refused is downloaded again once a day: servers
+// also answer with an error page or an empty file that claims to be audio.
+const assessedRetryInterval = 24 * time.Hour
+
 // Schedule one held-media recheck at a time, independently of feed validators.
 // A durable ordinal cursor provides fairness across restarts without a row per error.
 func scheduledRequalification(ctx context.Context, c *catalogue, id string, now time.Time) (string, error) {
@@ -562,7 +566,7 @@ func scheduledRequalification(ctx context.Context, c *catalogue, id string, now 
 		if retry > now.UnixMilli() {
 			return nil
 		}
-		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.ordinal FROM episodes e LEFT JOIN requalification_retry r ON r.podcast_id=e.podcast_id WHERE e.podcast_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.ordinal IS NOT NULL AND e.error_code IN (`+requalifiableSQL+`) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND coalesce(r.retry_at,0)<=? ORDER BY e.ordinal<=coalesce(r.last_ordinal,0),e.ordinal LIMIT 1`, id, now.UnixMilli()).Scan(&episode, &ordinal)
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.ordinal FROM episodes e LEFT JOIN requalification_retry r ON r.podcast_id=e.podcast_id WHERE e.podcast_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.ordinal IS NOT NULL AND e.error_code IN (`+requalifiableSQL+`) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM media_assessments a WHERE a.episode_id=e.episode_id AND a.rules>=? AND a.assessed_at BETWEEN ? AND ?) AND coalesce(r.retry_at,0)<=? ORDER BY e.ordinal<=coalesce(r.last_ordinal,0),e.ordinal LIMIT 1`, id, mediaRules, now.Add(-assessedRetryInterval).UnixMilli(), now.UnixMilli(), now.UnixMilli()).Scan(&episode, &ordinal)
 	})
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", nil

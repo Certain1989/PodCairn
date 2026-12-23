@@ -134,6 +134,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			return refs.refusal
 		}
 		first.partial, first.omitted = first.partial || page.feed.partial, first.omitted+page.feed.omitted
+		first.left = append(first.left, page.feed.left...)
 		repeated := visited[page.effective] && page.effective != next
 		visited[page.effective] = true
 		added := 0

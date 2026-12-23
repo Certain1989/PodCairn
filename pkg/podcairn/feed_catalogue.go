@@ -979,10 +979,8 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 		}
 
-		if !feed.partial {
-			if e = recordAbsences(ctx, tx, podcast, unknownSince, time.Now()); e != nil {
-				return e
-			}
+		if e = recordAbsences(ctx, tx, podcast, unknownSince, !feed.partial, time.Now()); e != nil {
+			return e
 		}
 		if e = recordDamagedEntries(ctx, tx, podcast, p.source, feed.omitted); e != nil {
 			return e

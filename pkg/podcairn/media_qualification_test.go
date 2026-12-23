@@ -16,24 +16,18 @@ import (
 
 func TestMediaDeclaration(t *testing.T) {
 	for _, tc := range []struct {
-		mime   string
-		want   mediaFamily
-		reject bool
+		mime string
+		want mediaFamily
 	}{
-		{"", mediaGeneric, false}, {"binary/octet-stream", mediaGeneric, false}, {"application/octet-stream", mediaGeneric, false},
-		{"Audio/X-MP3; charset=binary", mediaMP3, false}, {"audio/mpeg3", mediaMP3, false},
-		{"video/mp4", mediaMP4, false}, {"audio/x-m4a", mediaMP4, false}, {"audio/flac", mediaFLAC, false}, {"audio/x-flac", mediaFLAC, false},
-		{"application/ogg", mediaOgg, false}, {"audio/opus", mediaOpus, false}, {"audio/vorbis", mediaVorbis, false},
-		{"audio/x-unknown-synthetic", mediaGeneric, false}, {"text/html", mediaGeneric, true}, {"audio/aac", mediaAAC, false}, {"audio/mpeg, audio/flac", mediaGeneric, true},
+		{"", mediaGeneric}, {"binary/octet-stream", mediaGeneric}, {"application/octet-stream", mediaGeneric},
+		{"Audio/X-MP3; charset=binary", mediaMP3}, {"audio/mpeg3", mediaMP3},
+		{"video/mp4", mediaMP4}, {"audio/x-m4a", mediaMP4}, {"audio/flac", mediaFLAC}, {"audio/x-flac", mediaFLAC},
+		{"application/ogg", mediaOgg}, {"audio/opus", mediaOpus}, {"audio/vorbis", mediaVorbis},
+		{"audio/x-unknown-synthetic", mediaGeneric}, {"text/html", mediaOther}, {"audio/aac", mediaAAC}, {"audio/mpeg, audio/flac", mediaOther},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
-			h := http.Header{}
-			if tc.mime != "" {
-				h.Set("Content-Type", tc.mime)
-			}
-			got, e := declaredMediaType(h)
-			if (e != nil) != tc.reject || got != tc.want {
-				t.Fatalf("declaration %q: %v, %v", tc.mime, got, e)
+			if got := declaredMediaType([]string{tc.mime}); got != tc.want {
+				t.Fatalf("declaration %q: %v", tc.mime, got)
 			}
 		})
 	}
@@ -41,7 +35,6 @@ func TestMediaDeclaration(t *testing.T) {
 		h    http.Header
 		want error
 	}{
-		{http.Header{"Content-Type": {"audio/mpeg", "audio/mpeg"}}, errMediaType},
 		{http.Header{"Content-Range": {"bytes 0-9/100"}}, errMediaRange},
 		{http.Header{"Content-Range": {""}}, errMediaRange},
 		{http.Header{"Content-Encoding": {"identity", "gzip"}}, errMediaEncoding},
@@ -92,7 +85,7 @@ func TestMediaHTTPAdmissionNative(t *testing.T) {
 	}{
 		{name: "alias", mime: "audio/x-mp3", status: 200},
 		{name: "generic", mime: "binary/octet-stream", status: 200},
-		{name: "contradiction", mime: "audio/flac", status: 200, want: "unsupported-content-type"},
+		{name: "contradiction", mime: "audio/flac", status: 200},
 		{name: "range", mime: "audio/mpeg", contentRange: "bytes 0-416/1000", status: 200, want: "unexpected-content-range"},
 		{name: "partial", mime: "audio/mpeg", status: 206, want: "http-status"},
 		{name: "truncated", mime: "audio/mpeg", status: 200, truncate: true, want: "incomplete-response"},

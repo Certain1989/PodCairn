@@ -93,17 +93,21 @@ accepted. Raise the deployment limits only after considering available memory.
 two steps, so that one slip does not keep every other episode from being archived:
 
 1. Slips in the text with only one possible reading are repaired: an `&` that starts
-   no known character name stands for itself, control characters are dropped, and in
-   a UTF-8 feed an undecodable byte becomes the replacement character `�`. Such a
-   feed is complete, and the log says that it was repaired.
+   no known character name stands for itself. In titles, descriptions and similar
+   texts, control characters are dropped, and in a UTF-8 feed an undecodable byte
+   becomes the replacement character `�`. Such a feed is complete, and the log says
+   that it was repaired. A GUID, address or date is never changed like this: its
+   entry is left out instead.
 2. Entries that are still damaged are left out, for example one with two different
-   GUIDs, titles or dates, broken tags or an unusable audio address. So is an entry
-   whose GUID or address contains an undecodable byte. The other entries are read
-   as usual. The podcast then appears under **Problems** until a check finds
-   the feed intact.
+   GUIDs, titles or dates, broken tags or an unusable audio address. An entry that
+   has the same GUID or audio address as one that is left out waits with it. The
+   other entries are read as usual. The podcast then appears under **Problems**
+   until a check finds the feed intact.
 
-While entries are left out, no missing episode is taken for withdrawn. A feed that
-is damaged outside its entries, ends early or exceeds a limit is still refused.
+While entries are left out, no missing episode is taken for withdrawn. Entries that
+are repaired or left out still count towards the limits of the feed. A feed that is
+damaged outside its entries, ends early, exceeds a limit or would take too much work
+to repair is still refused.
 
 **Withdrawn episodes.** When a complete reading no longer shows an episode, its
 page says when that was first noticed. Its archived files stay. Episodes that were
@@ -115,8 +119,9 @@ With every episode audio file PodCairn stores what the server answered: when it 
 received, the media type, length, file date and entity tag it stated, and the
 address that finally delivered it. These facts can't be asked for later, because
 servers replace files and disappear. They are private, never part of the RSS feed,
-and exist for files downloaded with schema 37 or later. The episode page shows the
-date of receipt, the file date and the type.
+and exist for files downloaded with schema 37 or later. PodCairn also records what
+proves that the file is complete. The episode page shows the date of receipt, the file
+date and the type.
 
 ### Relative locators and identity
 

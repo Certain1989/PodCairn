@@ -3,9 +3,8 @@ package podcairn
 import (
 	"net/http"
 	"path"
+	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // readableErrors shows a signed-in person the ordinary page layout where a
@@ -67,6 +66,40 @@ func (p *errorPageWriter) Write(b []byte) (int, error) {
 	return p.ResponseWriter.Write(b)
 }
 
+// errorTexts are the fixed messages that help the person on. Any other text,
+// such as one that a library wrote, is replaced by a sentence for its status.
+var errorTexts = []string{
+	"Label change not confirmed. Check duplicate names, selection, limits or concurrent changes.",
+	"New subscription not queued; original archive was paused. Review archive state.",
+	"Only retired, empty, unheld subscriptions without owned paths can be removed. No media was deleted.",
+	"Selection changed; reload bulk actions",
+	"Selection exceeds 200 targets; no selection changes saved",
+	"Selection not saved; reload or retry",
+	"Subscription state changed or archive held; reload before confirming deletion",
+	"Too many selected targets",
+	"archive held or paused",
+	"archive page unavailable; return to first page",
+	"archive settings changed",
+	"backup confirmation required",
+	"backup policy confirmation required",
+	"confirmation missing or expired; return to settings",
+	"confirmation required",
+	"directory search invalid or busy",
+	"episode selection changed; return to podcast",
+	"explicit removal confirmation required",
+	"invalid HTTPS feed locator",
+	"invalid HTTPS locator in OPML",
+	"invalid explorer filters",
+	"invalid or duplicate network rule; check the private range, exact hostname, ports and rule limit",
+	"invalid theme",
+	"network change not confirmed; reload settings before retrying",
+	"network change requires explicit confirmation and acknowledgement of broader trust when applicable; return to Network settings",
+	"network settings changed; reload before saving",
+	"one OPML file required",
+	"selection changed or confirmation expired",
+	"use a nonsecret client name of at most 40 characters",
+}
+
 func errorSentence(status int, text string) string {
 	text = strings.TrimSpace(text)
 	switch text {
@@ -80,15 +113,30 @@ func errorSentence(status int, text string) string {
 		return "Your session has ended. Reload the page, then try again."
 	case "archive unavailable":
 		return "The archive is busy or unavailable at the moment. Try again shortly."
-	case "":
-		text = http.StatusText(status)
 	}
-	first, n := utf8.DecodeRuneInString(text)
-	text = string(unicode.ToUpper(first)) + text[n:]
-	if !strings.HasSuffix(text, ".") {
-		text += "."
+	if slices.Contains(errorTexts, text) {
+		text = strings.ToUpper(text[:1]) + text[1:]
+		if !strings.HasSuffix(text, ".") {
+			text += "."
+		}
+		return text
 	}
-	return text
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "PodCairn did not allow this request. Reload the page, then try again."
+	case status == http.StatusNotFound:
+		return "This page does not exist. The podcast or episode may have been removed."
+	case status == http.StatusConflict:
+		return "Something has changed in the meantime. Reload the page, then try again."
+	case status == http.StatusRequestEntityTooLarge:
+		return "The submitted data is too large."
+	case status == http.StatusTooManyRequests:
+		return "PodCairn is busy at the moment. Wait a few seconds, then try again."
+	case status < 500:
+		return "PodCairn could not use this request. Go back, reload the page and try again."
+	default:
+		return "PodCairn could not complete this request. Try again shortly; the log may name the reason."
+	}
 }
 
 // errorBack names a page that can be opened after the error: the same page

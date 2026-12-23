@@ -16,13 +16,24 @@ func TestPromotionSweepTurns(t *testing.T) {
 	if !p.due(false, now) || !p.due(false, now) {
 		t.Fatal("idle lane not used")
 	}
-	p.apply(promotionTarget{episode: "b"}, false, now)
+	p.apply(promotionTarget{episode: "b"}, promotionBusy, now)
 	if p.due(false, now) || !p.due(false, now.Add(promotionSweepRetry)) || p.cursor != "" {
 		t.Fatal("busy podcast not retried later")
 	}
-	p.apply(promotionTarget{episode: "b"}, true, now)
+	p.apply(promotionTarget{episode: "b"}, promotionExamined, now)
 	if p.cursor != "b" {
 		t.Fatal("examined original not passed")
+	}
+	// A failure is tried again soon, a lasting one ever more rarely.
+	r, _, _ := syntheticArchive(t)
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+		p.apply(promotionTarget{episode: "b"}, promotionFailed, now)
+		if _, ok := p.next(t.Context(), r.catalogue, now); ok || p.cursor != "" || !p.notBefore.Equal(now.Add(want)) {
+			t.Fatal(i, p.notBefore.Sub(now))
+		}
+	}
+	if _, ok := p.next(t.Context(), r.catalogue, now); ok || !p.notBefore.Equal(now.Add(promotionSweepInterval)) || p.failures != 0 {
+		t.Fatal(p.notBefore.Sub(now), p.failures)
 	}
 }
 
@@ -47,19 +58,19 @@ func TestPromotionSweepNative(t *testing.T) {
 		for ; ; steps++ {
 			v, ok := p.next(ctx, r.catalogue, time.Now())
 			if !ok {
-				if !p.finished || p.due(false, time.Now().Add(time.Hour)) {
+				if now := time.Now(); p.due(false, now.Add(time.Hour)) || !p.due(false, now.Add(promotionSweepInterval+time.Minute)) {
 					t.Fatal("sweep not finished")
 				}
 				return steps
 			}
-			if !tryProtectedPromotion(ctx, r, v) {
+			if tryProtectedPromotion(ctx, r, v) != promotionExamined {
 				t.Fatal("sweep blocked")
 			}
-			p.apply(v, true, time.Now())
+			p.apply(v, promotionExamined, time.Now())
 		}
 	}
 	recent := promotionSweep{before: 1}
-	if _, ok := recent.next(ctx, r.catalogue, time.Now()); ok || !recent.finished {
+	if _, ok := recent.next(ctx, r.catalogue, time.Now()); ok || recent.notBefore.IsZero() {
 		t.Fatal("original stored after the start examined again")
 	}
 	if n := sweep(); n != 3 {

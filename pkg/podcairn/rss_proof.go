@@ -219,7 +219,7 @@ func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
+	if errors.Is(e, errMediaHeld) {
 		return false, nil
 	}
 	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e

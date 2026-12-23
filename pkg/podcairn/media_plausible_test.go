@@ -47,7 +47,7 @@ func TestPlausibleMediaRetention(t *testing.T) {
 			dst, e := os.Create(filepath.Join(t.TempDir(), "stage"))
 			catMust(t, e)
 			defer dst.Close()
-			j := catalogueJob{allowProtected: true, fullyReceived: true, meta: PodcastMeta{metadataClassified: true, descriptiveMetadata: true}}
+			j := catalogueJob{allowProtected: true, transfer: transferFramed, meta: PodcastMeta{metadataClassified: true, descriptiveMetadata: true}}
 			q, e := qualifyCatalogueMedia(t.Context(), dst, src, int64(len(tc.raw)), mediaMPEG, j, nil)
 			if !tc.keep {
 				if !errors.Is(e, errMediaHeld) || q.format != "" {
@@ -64,11 +64,11 @@ func TestPlausibleMediaRetention(t *testing.T) {
 			if !bytes.Equal(got, tc.raw) {
 				t.Fatal("original bytes changed")
 			}
-			j.fullyReceived = false
+			j.transfer = transferUnproven
 			if _, e = qualifyCatalogueMedia(t.Context(), dst, src, int64(len(tc.raw)), mediaMPEG, j, nil); !errors.Is(e, errMediaHeld) {
 				t.Fatal("possibly broken-off download kept", e)
 			}
-			j.fullyReceived, j.allowProtected = true, false
+			j.transfer, j.allowProtected = transferFramed, false
 			if _, e = qualifyCatalogueMedia(t.Context(), dst, src, int64(len(tc.raw)), mediaMPEG, j, nil); !errors.Is(e, errMediaHeld) {
 				t.Fatal("kept although only a deliverable file was asked for", e)
 			}

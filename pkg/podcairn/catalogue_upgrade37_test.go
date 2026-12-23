@@ -150,6 +150,86 @@ func TestUpgradeReleased36Refused(t *testing.T) {
 	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
 }
 
+// The process can end anywhere during the upgrade. The same version then
+// finishes it, also when changed pages have already reached the file. Undoing
+// them leaves other bytes in unused pages than the copy of the catalogue has.
+func TestUpgradeReleased36Interrupted(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, _, media := currentStartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	asReleased36(t, r)
+	before := rows36(t, r)
+	catMust(t, verifyUpgradeBackup(ctx, r, 37))
+	path := filepath.Join(cfg.ConfigDir, catalogueName)
+	old, e := os.ReadFile(path)
+	catMust(t, e)
+	conn, e := r.catalogue.db.Conn(ctx)
+	catMust(t, e)
+	for _, q := range []string{"PRAGMA cache_size=1", "PRAGMA cache_spill=1", "BEGIN IMMEDIATE", catalogueAdditions37, "CREATE TABLE spill(b BLOB)", "INSERT INTO spill VALUES(randomblob(4194304))"} {
+		_, e = conn.ExecContext(ctx, q)
+		catMust(t, e)
+	}
+	torn, e := os.ReadFile(path)
+	catMust(t, e)
+	journal, e := os.ReadFile(path + "-journal")
+	catMust(t, e)
+	_, e = conn.ExecContext(ctx, "ROLLBACK")
+	catMust(t, e)
+	catMust(t, conn.Close())
+	catMust(t, r.Close())
+	if bytes.Equal(torn[:min(len(torn), len(old))], old) || len(journal) < 512 {
+		t.Fatal("the interrupted change did not reach the file")
+	}
+	catMust(t, os.WriteFile(path, torn, 0600))
+	catMust(t, os.WriteFile(path+"-journal", journal, 0600))
+
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows36(t, r), before) {
+		t.Fatal("rows changed by the interrupted upgrade")
+	}
+	catMust(t, r.Close())
+	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", "catalogue-v36-to-v37", catalogueName), old)
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
+// The upgrade can be stored although the start ends with an error and without
+// its log line. Only the directory of the old catalogue's copy shows that the
+// upgrade may have begun, and the next start of the same version succeeds.
+func TestUpgradeReleased36StoredButUnconfirmed(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, _, media := currentStartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	asReleased36(t, r)
+	before := rows36(t, r)
+	checks := 0
+	e = commitCatalogueTransition(ctx, r, 37, nil, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, catalogueAdditions37)
+		return e
+	}, func(context.Context, catalogueQuery) error {
+		if checks++; checks > 1 {
+			return errors.New("unreadable after the commit")
+		}
+		return nil
+	})
+	if !errors.Is(e, errCatalogueUncertain) || checks != 2 {
+		t.Fatal(checks, e)
+	}
+	_ = r.Close()
+	if _, e = os.Stat(filepath.Join(cfg.ConfigDir, "backups", "catalogue-v36-to-v37")); e != nil {
+		t.Fatal(e)
+	}
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows36(t, r), before) {
+		t.Fatal("rows changed by the unconfirmed upgrade")
+	}
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
 // A held episode is not downloaded again at every restart: the recorded
 // revision of the checks shows that nothing new can be expected.
 func TestHeldAssessmentSurvivesRestart(t *testing.T) {
@@ -225,7 +305,7 @@ func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
 	next := func() bool {
 		p := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
 		v, ok := p.next(ctx, r.catalogue, time.Now())
-		return ok && tryProtectedPromotion(ctx, r, v)
+		return ok && tryProtectedPromotion(ctx, r, v) == promotionExamined
 	}
 	if next() {
 		t.Fatal("fresh result examined again")

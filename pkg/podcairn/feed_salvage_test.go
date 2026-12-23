@@ -35,7 +35,7 @@ func TestDamagedFeedEntryLeftOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// The last entry has no CDATA, which would end an open one.
-			feed, e := parseFeedScoped(salvageFeed(salvageItem(1), salvageItem(2), bad, `<item><title>Good 3</title><guid>good-3</guid>`+audio), nil, "https://example.invalid/feed")
+			feed, e := parseFeedScoped(salvageFeed(salvageItem(1), salvageItem(2), bad, `<item><title>Good 3</title><guid>good-3</guid></item>`), nil, "https://example.invalid/feed")
 			catMust(t, e)
 			var got []string
 			for _, item := range feed.Channel.Items {
@@ -102,6 +102,88 @@ func TestDamagedFeedStillRefused(t *testing.T) {
 	}
 }
 
+// What a damaged entry may have said about its episode is never guessed, and
+// another entry that shares its GUID or its audio waits with it.
+func TestDamagedEntryIdentityNeverGuessed(t *testing.T) {
+	const audio = `<enclosure url="https://example.invalid/x.mp3"/></item>`
+	enclosure := func(url string) string {
+		return `<item><title>A</title><guid>x</guid><enclosure url="` + url + `"/></item>`
+	}
+	for name, bad := range map[string][]string{
+		"control character in GUID":    {"<item><title>A</title><guid>x\x01</guid>" + audio},
+		"control character in CDATA":   {"<item><title>A</title><guid><![CDATA[x\x01]]></guid>" + audio},
+		"invalid character in GUID":    {"<item><title>A</title><guid>x&#11;</guid>" + audio},
+		"control character in address": {enclosure("https://example.invalid/x\x01.mp3")},
+		"unfinished reference":         {enclosure("https://example.invalid/x.mp3?a=1&amp")},
+		"unfinished number":            {enclosure("https://example.invalid/x.mp3?a=1&#38")},
+		"control character in date":    {"<item><title>A</title><guid>x</guid><pubDate>\x01</pubDate>" + audio},
+		"open quote before":            {`<item><title>A</title><guid isPermaLink="false>x</guid></item>`, "<item><title>A</title><guid>y\x01</guid>" + audio},
+		"same GUID":                    {`<item><title>A</title><title>B</title><guid>x</guid></item>`, `<item><title>A</title><guid> x </guid><enclosure url="https://example.invalid/y.mp3"/></item>`},
+		"same second GUID":             {`<item><title>A</title><guid>y</guid><guid><![CDATA[x]]></guid></item>`, `<item><title>A</title><guid>x</guid>` + audio},
+		"same audio":                   {"<item><title>A</title><guid>\x01</guid>" + audio, `<item><title>A</title><guid>x</guid>` + audio},
+		"same relative audio":          {`<item><title>A</title><title>B</title><enclosure url='/x.mp3'/></item>`, `<item><title>A</title><guid>x</guid>` + audio},
+		"sound entry with a long GUID": {`<item><title>A</title><guid>` + strings.Repeat("g", 33000) + `</guid>` + audio, `<item><title>A</title><guid>x</guid>` + audio},
+	} {
+		t.Run(name, func(t *testing.T) {
+			items := append(append([]string{salvageItem(1)}, bad...), salvageItem(2))
+			feed, e := parseFeedScoped(salvageFeed(items...), nil, "https://example.invalid/feed")
+			catMust(t, e)
+			if got := feed.Channel.Items; len(got) != 2 || got[0].GUID != "good-1" || got[1].GUID != "good-2" || !feed.partial || feed.omitted != len(bad) {
+				t.Fatal(len(got), feed.partial, feed.omitted)
+			}
+		})
+	}
+	if _, e := parseFeedScoped(salvageFeed(`<item><title>A</title><title>B</title><guid>good-1</guid></item>`, salvageItem(1)), nil, "https://example.invalid/feed"); e == nil {
+		t.Fatal("accepted the only entry although another one contradicts it")
+	}
+	head := strings.Replace(string(salvageFeed(salvageItem(1))), "</title>", "</title><link>https://example.invalid/\x01</link>", 1)
+	if _, e := ParseFeed([]byte(head)); e == nil {
+		t.Fatal("changed an address of the feed itself")
+	}
+}
+
+// Neither repairs nor omissions reach around the limits of a feed, and hostile
+// documents cost no more than a bounded number of bytes read.
+func TestDamagedFeedKeepsLimits(t *testing.T) {
+	bad := `<item><title>A</title><title>B</title></item>`
+	budget := defaultResourceBudgets()
+	budget.FeedItems = 2
+	for name, items := range map[string][]string{
+		"damaged entries count":        {bad, salvageItem(1), bad},
+		"damage before the last entry": {salvageItem(1), "<item><title>A & B</title></item>", salvageItem(2)},
+	} {
+		if _, e := parseFeedScopedWithBudgets(salvageFeed(items...), http.Header{}, "", budget); !errors.Is(e, errFeedCapacity) {
+			t.Error(name, e)
+		}
+	}
+	read := 0
+	items := strings.Repeat(bad, 100)
+	data := salvageFeed(items)
+	head := feedElementEnd(data, "<channel")
+	if _, _, ok := withoutDamagedEntries(data, head, 10*(head+len(bad)), func([]byte) bool { read++; return true }); ok || read != 10 {
+		t.Fatal(ok, read)
+	}
+	for name, hostile := range map[string]string{
+		"open comments":   strings.Repeat("<!--", 2<<20),
+		"open CDATA":      strings.Repeat("<![CDATA[", 1<<20),
+		"open enclosures": "<item>" + strings.Repeat("<enclosure ", 700000) + "</item>",
+		"open GUIDs":      "<item>" + strings.Repeat("<guid>", 1<<20) + "</item>",
+		"long head":       strings.Repeat(bad, 90000),
+	} {
+		start := time.Now()
+		data := string(salvageFeed(hostile, salvageItem(1)))
+		if name == "long head" {
+			data = strings.Replace(data, `xmlns:x="`, `xmlns:x="`+strings.Repeat("y", 4<<20), 1)
+		}
+		if _, e := ParseFeed([]byte(data)); name == "long head" && e == nil {
+			t.Error("examined every entry below a long head")
+		}
+		if d := time.Since(start); d > 20*time.Second {
+			t.Error(name, d)
+		}
+	}
+}
+
 // An episode's absence is dated once a complete feed no longer shows it, and
 // only if it was there before.
 func TestFeedAbsenceDated(t *testing.T) {
@@ -117,6 +199,9 @@ func TestFeedAbsenceDated(t *testing.T) {
 		{[]string{salvageItem(1), salvageItem(2)}, 1},
 		{[]string{salvageItem(1)}, 1}, // the third became undated below
 		{[]string{salvageItem(1), salvageItem(2), salvageItem(3)}, 0},
+		{[]string{salvageItem(1), salvageItem(2)}, 1},
+		// A partial read shows that one is back, but not that others left.
+		{[]string{salvageItem(1), salvageItem(3), `<item><title>A</title><title>B</title></item>`}, 0},
 	} {
 		feed, e := ParseFeed(salvageFeed(step.items...))
 		catMust(t, e)

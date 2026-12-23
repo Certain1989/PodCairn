@@ -156,6 +156,20 @@ func TestHeldRequalificationClockCorrection(t *testing.T) {
 	c = r.catalogue
 	due(now.Add(requalificationInterval-time.Millisecond), "")
 	due(now.Add(requalificationInterval), j.id)
+	// What the current checks refused waits a day, whatever the clock said.
+	assessed := func(at time.Time) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`INSERT OR REPLACE INTO media_assessments(episode_id,rules,assessed_at) VALUES(?,?,?)`, j.id, mediaRules, at.UnixMilli())
+			return e
+		}))
+	}
+	later := now.Add(48 * time.Hour)
+	assessed(later.Add(-time.Hour))
+	due(later, "")
+	due(later.Add(assessedRetryInterval), j.id)
+	assessed(later.Add(100 * 24 * time.Hour))
+	due(later.Add(assessedRetryInterval+requalificationInterval), j.id)
 	catMust(t, c.fullIntegrity(ctx))
 }
 

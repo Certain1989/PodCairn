@@ -121,7 +121,6 @@ type archiveScheduler struct {
 	artworkRecoveryCursor                            string
 	companionRecoveryCursor                          string
 	companionRepairCursor                            string
-	promotionCursor                                  string
 	mediaDue                                         bool
 	mediaResults                                     chan mediaWorkResult
 	mediaActive                                      string // coordinator-owned active acquisition podcast ID
@@ -372,7 +371,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.runVerify(ctx, job)
 		return
 	case "requalify":
-		ctx, cancel := context.WithTimeout(s.turnContext(), mediaCheckMaximum)
+		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
 		defer cancel()
 		if s.retryBlocked(job.podcastID, "feed", s.retryNow()) {
 			s.finish(job, "upstream retry deferred")
@@ -717,7 +716,18 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if s.mediaActive == "" && s.tryDispatchRSSHint(media, time.Now()) {
 			worked = true
 		}
-		if s.mediaActive == "" && !s.app.Roots.catalogue.recoveryRequired() && s.promotions.due(media != nil, time.Now()) {
+		verifies := s.mediaActive == "" && s.verifyInterval != 0 && !s.app.Roots.catalogue.recoveryRequired()
+		var due bool
+		if verifies {
+			var dueErr error
+			due, dueErr = scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
+			if dueErr != nil {
+				slog.Warn("scheduled verification status unavailable", "reason", failureReason(dueErr))
+			}
+			due = due && !time.Now().Before(s.verificationRetryAfter)
+		}
+		waiting := media != nil || due || verifies && s.catchUp.ready(time.Now())
+		if s.mediaActive == "" && !s.app.Roots.catalogue.recoveryRequired() && s.promotions.due(waiting, time.Now()) {
 			if v, ok := s.promotions.next(s.turnContext(), s.app.Roots.catalogue, time.Now()); ok {
 				s.dispatchMedia(media, mediaWork{promotion: &v})
 				worked = true
@@ -726,14 +736,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		// Arbitrate every available media-lane boundary, including cycles
 		// that also serviced poll or management work. Those cycles must not
 		// indefinitely postpone a due scheduled verification turn.
-		if s.mediaActive == "" && s.verifyInterval != 0 && !s.app.Roots.catalogue.recoveryRequired() {
-			due, dueErr := scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
-			if dueErr != nil {
-				slog.Warn("scheduled verification status unavailable", "reason", failureReason(dueErr))
-			}
-			if time.Now().Before(s.verificationRetryAfter) {
-				due = false
-			}
+		if verifies && s.mediaActive == "" {
 			if due && (media == nil || verificationPrefer) {
 				s.dispatchMedia(media, mediaWork{verification: true})
 				verificationPrefer = false

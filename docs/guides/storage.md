@@ -221,9 +221,18 @@ folder when the full decode passes:
 - up to four stray zero bytes between two MP3 frames, which some encoders leave
   where recordings are joined;
 - an MP3 file that ends in the middle of its last frame, when the transfer
-  proved that the file was received completely;
+  itself proved that the file was received completely;
+- a server that declares another type than the file has. Only the bytes decide;
 - chapters that start or end after the audio, as when an intro was cut after
   the chapters were made.
+
+A file is only delivered when something proves that it was received to its end.
+That is the transfer itself (a stated length, chunked encoding or HTTP/2), or a size
+that equals the one in the feed to the byte. Without either, an intact file is
+kept as a protected original with the reason `unproven-transfer`: a recording that
+breaks off between two frames looks complete. Files that were stored before
+schema 37 have no such record. They leave private storage after a full check, but
+not when their last frame is cut off.
 
 The file itself is never changed. The episode page lists what was noticed.
 
@@ -232,8 +241,7 @@ a damaged tag or an unusual header, is kept as a protected original when it is
 recognizably audio in a supported format and the transfer proved that it was
 received completely. Formats with an identifying header are recognized by it;
 MP3, MP2, MP1, raw AAC, LATM, AC-3 and E-AC-3 need three quarters of the file
-to be consecutive frames of one kind. The same applies when the server declared
-another type than the file has. Protected originals are not offered in private
+to be consecutive frames of one kind. Protected originals are not offered in private
 RSS and do not count towards a quota. A file that is not recognizably audio is
 held and not stored.
 
@@ -241,8 +249,11 @@ The catalogue records which revision of these checks examined an episode. After
 an update with changed checks, held episodes are downloaded again at the first
 feed check, and protected originals are examined again without a download and
 move to their podcast folder when they qualify. This happens once, not after
-every start. Apart from that, one held episode per podcast and feed check and
-one protected original per polling pass is tried again.
+every start. Apart from that, one held episode per podcast is tried again every 15
+minutes, each at most once a day after the checks refused its file. Protected
+originals without a result, for example because the decoder did not run, are
+examined again every six hours. This takes turns with downloads and with the
+verification of stored files.
 
 The decoder does not set its own limit on the number of processes, because
 Linux counts that limit per user ID across the whole host. Use the container's
@@ -327,8 +338,8 @@ file-backed companions as well as episodes, with the original identity/digest
 checks. Empty-only removal never discards protected material.
 
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
-responses with recognized aliases or generic MIME are inspected; contradictory
-media type or partial responses are refused. To retry a held never-published
+responses are inspected whatever type they declare; partial responses are
+refused. To retry a held never-published
 episode, choose **Try again** and confirm the single episode. The operation
 checks the local namespace and requires a fresh unconditionally accepted feed
 snapshot. A rotated GUID locator requires independently matching original title

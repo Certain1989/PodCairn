@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -72,6 +75,31 @@ func TestReadableErrorPages(t *testing.T) {
 	good.Header.Set("Accept", browser)
 	if w := request(h, good); w.Code != 200 || !strings.Contains(w.Body.String(), "Episodes") {
 		t.Fatal("ordinary page changed", w.Code)
+	}
+}
+
+// Only fixed texts reach the page, and each of them is still in use.
+func TestErrorSentenceFixedTexts(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404, 409, 413, 429, 500, 503} {
+		if v := errorSentence(status, "open /config/private.example: denied"); strings.Contains(v, "private") || !strings.HasSuffix(v, ".") {
+			t.Error(status, v)
+		}
+	}
+	files, e := filepath.Glob("*.go")
+	catMust(t, e)
+	var source strings.Builder
+	for _, f := range files {
+		if f == "error_pages.go" || strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, e := os.ReadFile(f)
+		catMust(t, e)
+		source.Write(b)
+	}
+	for _, text := range errorTexts {
+		if !strings.Contains(source.String(), strconv.Quote(text)) {
+			t.Error("unused text", text)
+		}
 	}
 }
 

@@ -304,6 +304,28 @@ func TestMediaReceipt(t *testing.T) {
 	if got != address || kind != "audio/mpeg" || modified != "Mon, 01 Jan 2024 00:00:01 GMT" || tag.Valid || size != int64(len(raw)) || private != 1 {
 		t.Fatal(got, kind, modified, tag, size, private)
 	}
+	// The page shows what was understood, and only for the file it describes.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE media_receipts SET content_type='Audio/MPEG; name="private.example"'`)
+		return e
+	}))
+	shown, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
+	catMust(t, e)
+	if shown.ServerType != "audio/mpeg" || shown.ServerDate.Unix() != 1704067201 || shown.Received.IsZero() {
+		t.Fatal(shown.ServerType, shown.ServerDate, shown.Received)
+	}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE media_receipts SET sha256='` + strings.Repeat("0", 64) + `'`)
+		return e
+	}))
+	shown, e = readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
+	catMust(t, e)
+	if shown.ServerType != "" || !shown.ServerDate.IsZero() || !shown.Received.IsZero() {
+		t.Fatal("receipt of another file shown")
+	}
+	if kind, modified := shownReceipt("audio/mpeg; x", "yesterday"); kind != "" || !modified.IsZero() {
+		t.Fatal(kind, modified)
+	}
 }
 
 type stoppingBody struct {

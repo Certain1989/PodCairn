@@ -15,14 +15,14 @@
 {{if .Findings}}<dt>Noticed in the publisher’s file</dt><dd><ul>{{range .Findings}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}
 <dt>Last verified</dt><dd>{{formatTime .Checked}}</dd>
 <dt>Audio</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}{{else}}Not archived{{end}}</dd>
-<dt>Original file</dt><dd>{{if eq .Phase "archived"}}{{originalFile .Integrity}}{{else}}Not archived{{end}}{{if .Protection}}, but not published ({{.Protection}}){{if eq .Protection "unqualified-media"}}. PodCairn could not confirm that this is a complete, playable audio file; the reason may stay unknown.{{end}}{{end}}</dd>
+<dt>Original file</dt><dd>{{if eq .Phase "archived"}}{{originalFile .Integrity}}{{else}}Not archived{{end}}{{if .Protection}}, but not published ({{.Protection}}){{if eq .Protection "unqualified-media"}}. PodCairn could not confirm that this is a complete, playable audio file; the reason may stay unknown.{{else if eq .Protection "unproven-transfer"}}. The audio is intact as far as it goes, but neither the server nor the feed said how long it is, so its end may be missing.{{end}}{{end}}</dd>
 <dt>Private RSS</dt><dd>{{.RSSState}}</dd>
 </dl>
 <details id="episode-evidence" class="evidence-details"><summary>Technical details</summary>
 <dl><dt>Episode ID</dt><dd class="technical break-value">{{.ID}}</dd>
 {{if not .Archived.IsZero}}<dt>Archived</dt><dd>{{formatTime .Archived}}</dd>
 {{end}}{{if .HeldCode}}<dt>Reason code</dt><dd class="technical break-value">{{.HeldCode}}</dd>
-{{end}}<dt>First seen</dt><dd>{{formatTime .FirstSeen}}</dd>{{if not .Received.IsZero}}<dt>Received</dt><dd>{{formatTime .Received}}</dd>{{if .ServerDate}}<dt>File date on the server</dt><dd>{{.ServerDate}}</dd>{{end}}{{if .ServerType}}<dt>Type stated by the server</dt><dd>{{.ServerType}}</dd>{{end}}{{end}}
+{{end}}<dt>First seen</dt><dd>{{formatTime .FirstSeen}}</dd>{{if not .Received.IsZero}}<dt>Received</dt><dd>{{formatTime .Received}}</dd>{{if not .ServerDate.IsZero}}<dt>File date on the server</dt><dd>{{formatTime .ServerDate}}</dd>{{end}}{{if .ServerType}}<dt>Type stated by the server</dt><dd>{{.ServerType}}</dd>{{end}}{{end}}
 {{if .Digest}}<dt>SHA-256 checksum</dt><dd class="technical break-value">{{.Digest}}</dd><dt>Checksum recorded by</dt><dd>{{.HashOrigin}}</dd>{{end}}
 </dl></details>
 <div class="archive-actions">

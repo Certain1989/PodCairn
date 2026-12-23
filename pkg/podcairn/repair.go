@@ -451,6 +451,11 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		if e != nil {
 			return report, e
 		}
+		if rawHash == target.hash && rawSize == target.size {
+			job.transfer = transferFramed // the archived bytes prove themselves
+		} else if job.transfer == transferUnproven {
+			return report, errMediaLength
+		}
 	}
 	name := id + ".mp3"
 	f, e := openRegularAt(r.staging, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)

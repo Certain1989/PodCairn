@@ -25,10 +25,11 @@ func undatedAbsences(ctx context.Context, tx *sql.Tx, podcast string) (map[strin
 	return found, rows.Err()
 }
 
-// recordAbsences runs once a complete feed is applied. An episode that was
-// already missing before stays without a date, because none is known.
-func recordAbsences(ctx context.Context, tx *sql.Tx, podcast string, before map[string]bool, now time.Time) error {
-	if _, e := tx.ExecContext(ctx, `DELETE FROM feed_absences WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=? AND availability='present')`, podcast); e != nil {
+// recordAbsences runs once a feed is applied. An episode that it shows is no
+// longer missing. Only a complete feed proves an absence, and an episode that
+// was already missing before stays without a date, because none is known.
+func recordAbsences(ctx context.Context, tx *sql.Tx, podcast string, before map[string]bool, complete bool, now time.Time) error {
+	if _, e := tx.ExecContext(ctx, `DELETE FROM feed_absences WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=? AND availability='present')`, podcast); e != nil || !complete {
 		return e
 	}
 	missing, e := undatedAbsences(ctx, tx, podcast)

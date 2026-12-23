@@ -179,7 +179,10 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	if !allowProtected || q.format == "" {
 		return qualifiedMedia{}, reason
 	}
-	q.protected = true
-	q.protectedReason = failureReason(reason)
+	if !q.protected {
+		// An earlier reason, such as a contradicted type, decides whether the
+		// file may ever leave private storage and must not get lost.
+		q.protected, q.protectedReason = true, failureReason(reason)
+	}
 	return q, nil
 }

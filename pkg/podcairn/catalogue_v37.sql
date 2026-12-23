@@ -24,6 +24,8 @@ CREATE TABLE media_findings (
 -- every media address it can hold personal tokens and is never published. A
 -- header the server did not send, or that is not usable text, is NULL. Audio
 -- stored before schema 37 has no row, and none is ever made up for it.
+-- completeness says what proves that nothing is missing: the framing of the
+-- transfer, only a size that equals the one in the feed, or nothing.
 CREATE TABLE media_receipts (
     episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
     sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -32,7 +34,8 @@ CREATE TABLE media_receipts (
     content_type TEXT CHECK(length(CAST(content_type AS BLOB)) BETWEEN 1 AND 1024),
     last_modified TEXT CHECK(length(CAST(last_modified AS BLOB)) BETWEEN 1 AND 1024),
     etag TEXT CHECK(length(CAST(etag AS BLOB)) BETWEEN 1 AND 1024),
-    announced_size INTEGER CHECK(announced_size BETWEEN 1 AND 1099511627776)
+    announced_size INTEGER CHECK(announced_size BETWEEN 1 AND 1099511627776),
+    completeness TEXT NOT NULL CHECK(completeness IN ('framed','feed-size','unproven'))
 ) STRICT;
 
 -- When a complete reading of the feed first no longer showed an episode. An

@@ -79,6 +79,10 @@ func fetchFeedPages(client HTTPClient, locator string, sent FeedValidators, limi
 	if e = appendFeedPages(client, budget, page.feed, locator, page.effective, page.size, limit, retain); e != nil {
 		return nil, "", FeedValidators{}, e
 	}
+	// An entry that one page leaves out may be repeated on another one.
+	if len(page.feed.left) > 0 && !page.feed.leaveOutUnusable(page.feed.left) {
+		return nil, "", FeedValidators{}, errAmbiguousIdentity
+	}
 	page.feed.releaseInput = release
 	release = nil
 	return page.feed, page.effective, page.validators, nil
@@ -366,6 +370,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if e != nil {
 		return e
 	}
+	held = slices.DeleteFunc(held, func(v string) bool { return v == episode })
 	if episode != "" || len(held) > 0 || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
@@ -804,9 +809,6 @@ func (s *archiveScheduler) recoverPollInventory() {
 	ctx, cancel = context.WithTimeout(s.turnContext(), verificationTimeout)
 	s.retryCompanionFileRepair(ctx)
 	cancel()
-	ctx, cancel = context.WithTimeout(s.turnContext(), verificationTimeout)
-	s.retryProtectedPromotion(ctx)
-	cancel()
 	if e := recoverStagingInventory(s.turnContext(), r); e != nil {
 		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 	} else {
@@ -1027,7 +1029,7 @@ type mediaWorkResult struct {
 	disposition              mediaTurnDisposition
 	clearReadiness, progress bool
 	caughtUp                 catchUpCursor
-	examined                 bool
+	examined                 promotionOutcome
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration

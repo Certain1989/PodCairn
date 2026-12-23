@@ -16,7 +16,6 @@ var (
 	errMediaLength   = fmt.Errorf("media response length mismatch: %w", errBodyRead)
 	errMediaEncoding = fmt.Errorf("media encoding unqualified: %w", errMediaHeld)
 	errMediaRange    = fmt.Errorf("media response has unexpected content range: %w", errMediaHeld)
-	errMediaType     = fmt.Errorf("media type unqualified: %w", errMediaHeld)
 )
 
 type mediaHTTPFailure struct {
@@ -105,8 +104,6 @@ func failureReason(err error) string {
 		return "unsupported-content-encoding"
 	case errors.Is(err, errMediaRange):
 		return "unexpected-content-range"
-	case errors.Is(err, errMediaType):
-		return "unsupported-content-type"
 	case errors.Is(err, errMediaUnrecognized):
 		return "unrecognized-audio-format"
 	case errors.Is(err, errMediaMetadata):
