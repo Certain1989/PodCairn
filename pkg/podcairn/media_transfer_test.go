@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // transferClient answers with raw and the given framing. An HTTP/1.0 server
@@ -75,7 +76,8 @@ func TestTransferProofNative(t *testing.T) {
 			if reason != tc.protected || proof != tc.proof {
 				t.Fatal(reason, proof)
 			}
-			if _, e = selectPromotion(ctx, r.catalogue, promotableSQL); !errors.Is(e, sql.ErrNoRows) {
+			sweep := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
+			if _, ok := sweep.next(ctx, r.catalogue, time.Now()); ok || sweep.failures != 0 {
 				t.Fatal("possibly incomplete original examined again and again", e)
 			}
 		})

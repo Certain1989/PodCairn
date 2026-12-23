@@ -181,8 +181,11 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 	if e != nil {
 		return nil, e
 	}
-	if !v0.protected || v0.held || v0.size <= 0 || v0.size > maxEpisodeBytes {
-		return nil, nil
+	if !v0.protected {
+		return nil, nil // it has been moved
+	}
+	if v0.held || v0.size <= 0 || v0.size > maxEpisodeBytes {
+		return nil, errAcquisitionHeld // since it was selected
 	}
 	v := protectedPromotion{episode: episode, podcast: podcast, folder: v0.folder, name: v0.name, format: v0.format, hash: v0.hash, size: v0.size}
 	private, public, e := promotionDirs(ctx, r, v)
@@ -454,18 +457,14 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 // examination can prove otherwise.
 const promotableSQL = `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND NOT EXISTS(SELECT 1 FROM media_receipts m WHERE m.episode_id=e.episode_id AND m.sha256=e.final_sha256 AND m.completeness='unproven') AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id)))`
 
+// receivingSQL selects the originals that only wait for a picture or transcript.
+var receivingSQL = strings.Replace(promotableSQL, "p.held_reason IS NULL", "p.held_reason='ancillary-fetch'", 1)
+
 // promotionTarget is a protected original that may be examined again. pending
 // marks a promotion that has begun and only needs finishing.
 type promotionTarget struct {
 	episode, podcast string
 	pending          bool
-}
-
-func selectPromotion(ctx context.Context, c *catalogue, query string, args ...any) (v promotionTarget, e error) {
-	e = c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, query, args...).Scan(&v.episode, &v.podcast, &v.pending)
-	})
-	return v, e
 }
 
 // promotionOutcome tells the sweep how to go on.
@@ -502,20 +501,26 @@ func tryProtectedPromotion(ctx context.Context, r *archiveRoots, v promotionTarg
 }
 
 // examineStoredOriginal looks at the audio of a finished download that was
-// kept privately. Most often it only lacks a repaired copy.
-func examineStoredOriginal(ctx context.Context, r *archiveRoots, episode string) {
-	v, e := selectPromotion(ctx, r.catalogue, promotableSQL+` AND pr.episode_id=?`, episode)
-	if errors.Is(e, sql.ErrNoRows) {
-		return
+// kept privately. Most often it only lacks a repaired copy. It reports whether
+// the sweep has to do it soon, because the podcast is in use.
+func examineStoredOriginal(ctx context.Context, r *archiveRoots, episode string) (later bool) {
+	var v promotionTarget
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(`+receivingSQL+` AND pr.episode_id=?)`, episode).Scan(&later); e != nil || later {
+			return e
+		}
+		return q.QueryRowContext(ctx, promotableSQL+` AND pr.episode_id=?`, episode).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	if later || errors.Is(e, sql.ErrNoRows) {
+		return later
 	}
 	if e != nil {
 		slog.Warn("protected promotion incomplete", "reason", failureReason(e))
-		return
+		return true
 	}
-	// The sweep repeats what does not succeed now.
 	ctx, cancel := context.WithTimeout(ctx, promotionLimit)
 	defer cancel()
-	tryProtectedPromotion(ctx, r, v)
+	return tryProtectedPromotion(ctx, r, v) != promotionExamined
 }
 
 // promotionSweep examines the originals that have no result under the current
@@ -556,22 +561,22 @@ func (p *promotionSweep) due(waiting bool, now time.Time) bool {
 	return true
 }
 
-func (p *promotionSweep) selectNext(ctx context.Context, c *catalogue, query, cursor string, now time.Time) (promotionTarget, error) {
-	return selectPromotion(ctx, c, query+` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`, cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli()))
-}
-
 // next selects the following original without using the media lane. After the
 // last one it plans the next sweep.
 func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
-	v, e := p.selectNext(ctx, c, promotableSQL, p.cursor, now)
-	if errors.Is(e, sql.ErrNoRows) {
+	const rest = ` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`
+	args := []any{p.cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli())}
+	var v promotionTarget
+	passedOver := false
+	e := c.read(ctx, func(q *sql.Conn) error {
 		// A podcast is passed over while one of its pictures or transcripts is
-		// received. That is over soon, so the sweep must not count as complete.
-		passed := strings.Replace(promotableSQL, "p.held_reason IS NULL", "p.held_reason='ancillary-fetch'", 1)
-		if _, busy := p.selectNext(ctx, c, passed, "", now); busy == nil {
-			p.failed = true
+		// received. That is over soon, so such a sweep must not count as complete.
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch') AND EXISTS(`+receivingSQL+rest+`)`, args...).Scan(&passedOver); e != nil {
+			return e
 		}
-	}
+		return q.QueryRowContext(ctx, promotableSQL+rest, args...).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	p.failed = p.failed || passedOver
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
 		wait, failures := promotionSweepInterval, 0
@@ -585,6 +590,18 @@ func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) 
 		p.notBefore = now.Add(promotionSweepRetry)
 	}
 	return v, e == nil
+}
+
+// soon plans a sweep for an original that could not be examined right after its
+// download. One that is under way does not include it, but is followed soon.
+func (p *promotionSweep) soon(now time.Time) {
+	if p.cursor != "" || !now.Before(p.notBefore) {
+		p.failed = true
+		return
+	}
+	if at := now.Add(promotionSweepRetry); at.Before(p.notBefore) {
+		p.notBefore, p.before = at, at.UnixMilli()
+	}
 }
 
 func (p *promotionSweep) apply(v promotionTarget, outcome promotionOutcome, now time.Time) {

@@ -96,6 +96,31 @@ func TestPromotionSweepNative(t *testing.T) {
 	if _, ok := busy.next(ctx, r.catalogue, now.Add(promotionSweepRetry)); !ok {
 		t.Fatal("originals not found afterwards")
 	}
+	// The same if it begins between the selection and the examination, and for
+	// an original that can't be examined right after its download.
+	v, ok := busy.next(ctx, r.catalogue, now.Add(promotionSweepRetry))
+	receiving("ancillary-fetch")
+	if !ok || tryProtectedPromotion(ctx, r, v) != promotionFailed || !examineStoredOriginal(ctx, r, v.episode) {
+		t.Fatal("examined while something else is received")
+	}
+	receiving(nil)
+	unlock := lockPodcast(v.podcast)
+	if !examineStoredOriginal(ctx, r, v.episode) {
+		t.Fatal("examined in a podcast in use")
+	}
+	unlock()
+	if examineStoredOriginal(ctx, r, v.episode) {
+		t.Fatal("not examined")
+	}
+	idle := promotionSweep{notBefore: now.Add(time.Hour), before: 1}
+	idle.soon(now)
+	if idle.due(false, now) || !idle.due(false, now.Add(promotionSweepRetry)) || idle.before != idle.notBefore.UnixMilli() {
+		t.Fatal("no sweep soon")
+	}
+	started := promotionSweep{cursor: "x"}
+	if started.soon(now); !started.failed {
+		t.Fatal("no sweep soon after the current one")
+	}
 	decoderExecutable = decoder
 	if n := sweep(); n != 3 {
 		t.Fatal("sweep incomplete", n)

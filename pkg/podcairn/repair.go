@@ -927,10 +927,21 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 }
 
 // finishReplacement lets a healthy replacement leave private storage, and with
-// it the repaired copy of the old file. What does not succeed now is repeated.
+// it the repaired copy of the old file. The podcast can be in use for a moment;
+// what does not succeed at all now is left to the next sweep.
 func finishReplacement(ctx context.Context, r *archiveRoots, episode, mode string) {
-	if mode == repairDefective {
-		examineStoredOriginal(ctx, r, episode)
+	if mode != repairDefective {
+		return
+	}
+	for range 5 {
+		if !examineStoredOriginal(ctx, r, episode) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 

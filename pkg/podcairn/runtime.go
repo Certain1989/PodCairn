@@ -1030,6 +1030,7 @@ type mediaWorkResult struct {
 	clearReadiness, progress bool
 	caughtUp                 catchUpCursor
 	examined                 promotionOutcome
+	unexamined               bool // the new original, for now
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -1193,7 +1194,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		s.clearRetryContext(ctx, id, "media")
 		s.setMediaState(id, "episode-archived")
 		slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
-		examineStoredOriginal(ctx, r, j.id)
+		v.unexamined = examineStoredOriginal(ctx, r, j.id)
 		v.progress = true
 		return
 	}
@@ -1286,6 +1287,9 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	p.blocked[id] = v.disposition == mediaDeferPodcast
 	p.progress = p.progress || v.progress
 	p.finished = v.disposition == mediaFinishPass
+	if v.unexamined {
+		s.promotions.soon(time.Now())
+	}
 	if v.afterOrdinal != 0 {
 		s.mediaAfter[id] = v.afterOrdinal
 	} else {

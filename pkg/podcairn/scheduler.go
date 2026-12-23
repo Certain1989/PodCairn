@@ -765,9 +765,15 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			state = "busy"
 		}
 		s.app.activity.markCoordinator(state, time.Now(), min(interval, continuationInterval)+30*time.Second, s.verifyInterval != 0)
+		// Nothing else wakes the coordinator for the next try of the sweep.
+		var sweep <-chan time.Time
+		if s.mediaActive == "" {
+			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.notBefore)))
+		}
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-sweep:
 		case tick := <-pollTicker.C:
 			s.app.activity.tick(tick.Add(s.pollEvery))
 			pollDue = true
