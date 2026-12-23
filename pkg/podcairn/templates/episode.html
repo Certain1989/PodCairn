@@ -16,7 +16,7 @@
 <dt>Last verified</dt><dd>{{formatTime .Checked}}</dd>
 <dt>Audio</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}{{else}}Not archived{{end}}</dd>
 <dt>Original file</dt><dd>{{if eq .Phase "archived"}}{{originalFile .Integrity}}{{else}}Not archived{{end}}{{if .Copy}}, kept privately as it was received ({{.Protection}}){{else if .Protection}}, but not published ({{.Protection}}){{if eq .Protection "unqualified-media"}}. PodCairn could not confirm that this is a complete, playable audio file; the reason may stay unknown.{{else if eq .Protection "unproven-transfer"}}. The audio is intact as far as it goes, but neither the server nor the feed said how long it is, so its end may be missing.{{end}}{{end}}</dd>
-{{with .Copy}}<dt>Version for apps</dt><dd>Repaired copy · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}. The audio is not converted; {{formatSize .LeftOut}} of the original are left out or replaced.</dd>
+{{with .Copy}}<dt>Version for apps</dt><dd>Repaired copy · {{formatSize .Size}}{{if .Length}} · {{.Length}}{{end}}. The audio is not converted; {{formatSize .LeftOut}} of the original are left out or replaced. {{if .Lost}}Because of the damage, up to about {{.Lost}} seconds of audio may be missing or silent.{{else}}No audio is known to be missing.{{end}}</dd>
 {{end}}<dt>Private RSS</dt><dd>{{.RSSState}}</dd>
 </dl>
 <details id="episode-evidence" class="evidence-details"><summary>Technical details</summary>
@@ -27,7 +27,7 @@
 {{if .Digest}}<dt>SHA-256 checksum</dt><dd class="technical break-value">{{.Digest}}</dd><dt>Checksum recorded by</dt><dd>{{.HashOrigin}}</dd>{{end}}
 </dl></details>
 <div class="archive-actions">
-{{if .CanVerify}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary">Verify file</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}/repair/{{.ID}}">Repair…</a>{{end}}
+{{if .CanVerify}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary">Verify file</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}/repair/{{.ID}}">Repair…</a>{{if .Protection}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/repair/{{.ID}}#healthy-version">Look for a healthy version…</a>{{end}}{{end}}
 {{if .CanRequalify}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/requalify/{{.ID}}">Try again…</a>{{end}}
 </div>
 </section>

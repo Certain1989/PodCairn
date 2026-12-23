@@ -179,6 +179,7 @@ TestCredentialCrossFieldAndSlugRedaction	8
 TestDamagedFeedKeepsLimits	126
 TestDamagedRepairExchangeRestarts	153
 TestDecoderAdmissionAndMissingExecutable	2
+TestDefectiveReplacementNative	110
 TestDeletionBatchRechecksPreparedEvidence	19
 TestDeletionBeyondHistoricalDirectoryLimit	2
 TestDeletionChangedFileHeld	11

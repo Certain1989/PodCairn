@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,43 @@ import (
 const repairPreviewLifetime = 15 * time.Minute
 
 var errRepairHeld = errors.New("repair evidence unavailable or held")
+
+// The publisher's current file cannot replace a damaged original.
+var (
+	errReplacementSame   = fmt.Errorf("the publisher offers the same file: %w", errMediaHeld)
+	errReplacementFormat = fmt.Errorf("the publisher offers another audio format: %w", errMediaHeld)
+)
+
+// explainReplacement turns such an answer into a finished report: the search
+// was done and changed nothing. Any other error remains one.
+func explainReplacement(c *catalogue, report *repairReport, e error) error {
+	if e == nil || report.Mode != repairDefective || c.recoveryRequired() {
+		return e
+	}
+	switch {
+	case errors.Is(e, errReplacementSame):
+		report.Status, report.Note = "same-file", "The publisher still offers exactly the same file."
+	case errors.Is(e, errReplacementFormat):
+		report.Status, report.Note = "other-format", "The publisher now offers this episode in another audio format. The file name of an archived episode stays, so this version can’t replace it."
+	case errors.Is(e, errMediaLength):
+		report.Status, report.Note = "incomplete-transfer", "The publisher’s server did not show that the file arrived completely, so it can’t replace the stored one. You can try again later."
+	case errors.Is(e, errMediaHeld):
+		report.Status, report.Note = "not-healthy", "The publisher’s current file did not pass every check either, so it can’t replace the stored one."
+	case errors.Is(e, errRepairUnsupported):
+		report.Note = "The media folder’s file system can’t exchange two files safely. That needs ext4 or XFS."
+	case report.Status == "upstream-unavailable":
+		report.Note = "The podcast’s current feed offers no audio that clearly belongs to this episode."
+	case report.Status == "missing" || report.Status == "mismatch":
+		report.Note = "The stored file is missing, or it is no longer the one that was archived. Repair that first."
+	case report.Status == "healthy":
+		report.Note = "The stored file passed every check, so it is not replaced."
+	default:
+		return e
+	}
+	report.Note += " Nothing was changed."
+	report.Token = ""
+	return nil
+}
 
 type repairReport struct {
 	Episode       string `json:"episode"`
@@ -36,6 +74,7 @@ type repairReport struct {
 	Mode          string `json:"mode,omitempty"`
 	Observed      string `json:"observed_sha256,omitempty"`
 	ObservedSize  *int64 `json:"observed_size,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 type repairIntent struct {
@@ -65,9 +104,17 @@ func validRepairAuthority(authority string) bool {
 	suffix, ok := strings.CutPrefix(authority, prefix)
 	return ok && len(suffix) == 64 && strings.Trim(suffix, "0123456789abcdef") == ""
 }
-func repairDamaged(mode string) bool { return mode == "damaged-exact" || mode == "damaged-replacement" }
+
+// repairDefective replaces an intact private original whose audio the publisher
+// already delivered damaged. Only a version that passes every check may do so.
+const repairDefective = "defective-replacement"
+
+// repairDamaged tells whether there is a file to exchange.
+func repairDamaged(mode string) bool {
+	return mode == "damaged-exact" || mode == "damaged-replacement" || mode == repairDefective
+}
 func repairReplacement(mode string) bool {
-	return mode == "missing-replacement" || mode == "damaged-replacement"
+	return mode == "missing-replacement" || mode == "damaged-replacement" || mode == repairDefective
 }
 func validRepairMode(mode string) bool {
 	return mode == "missing-exact" || mode == "damaged-exact" || repairReplacement(mode)
@@ -451,6 +498,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		if e != nil {
 			return report, e
 		}
+		if requestedMode == repairDefective && rawHash == target.hash {
+			return report, errReplacementSame
+		}
 		if rawHash == target.hash && rawSize == target.size {
 			job.transfer = transferFramed // the archived bytes prove themselves
 		} else if job.transfer == transferUnproven {
@@ -492,15 +542,21 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 			return report, errRepairHeld
 		}
 	} else {
-		job.allowProtected = target.protected
+		job.allowProtected = target.protected && requestedMode != repairDefective
+		if requestedMode == repairDefective {
+			job.reserved = "" // recognise any format, and compare it below
+		}
 		qualified, qualErr := qualifyCatalogueMedia(ctx, f, raw, rawSize, declared, job, fault)
 		e = qualErr
 		if e != nil {
 			return report, e
 		}
-		qualified, e = qualifyDecodedCandidate(ctx, r.staging, name, f, qualified, target.protected)
+		qualified, e = qualifyDecodedCandidate(ctx, r.staging, name, f, qualified, job.allowProtected)
 		if e != nil {
 			return report, e
+		}
+		if requestedMode == repairDefective && qualified.format != target.format {
+			return report, errReplacementFormat
 		}
 		if qualified.protected && !target.protected || qualified.format != target.format {
 			return report, errMediaHeld
@@ -541,7 +597,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 	// A non-identical candidate requires a distinct replacement confirmation.
 	// The preview never silently substitutes it under an exact approval.
 	var candidateMode string
-	if repairDamaged(requestedMode) {
+	if requestedMode == repairDefective {
+		candidateMode = repairDefective
+	} else if repairDamaged(requestedMode) {
 		candidateMode = "damaged-exact"
 		if !equal {
 			candidateMode = "damaged-replacement"
@@ -605,6 +663,15 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_mode=?,prepared_sha256=?,prepared_size=?,prepared_format=?,preview_expires_at=?,preview_token_sha256=?,raw_mount=NULL,raw_device=NULL,raw_inode=NULL,cancel_stage_sha256=NULL,cancel_stage_size=NULL,cancel_stage_mode=NULL,cancel_stage_stamp=NULL,cancel_raw_sha256=NULL,cancel_raw_size=NULL,cancel_raw_stamp=NULL WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND stage_inode=? AND held_reason IS NULL AND prepared_sha256 IS NULL AND ((repair_source_kind='backup' AND raw_inode IS NULL AND cancel_raw_sha256 IS NULL) OR (repair_source_kind='upstream' AND raw_inode IS NOT NULL AND cancel_raw_sha256=? AND cancel_raw_size=? AND cancel_stage_sha256=? AND cancel_stage_size=?))`, candidateMode, h, candidateSize, target.format, expires, fingerprint, id, st.id.inode, rawHash, rawSize, h, candidateSize)); e != nil {
 				return e
 			}
+			if !equal {
+				// Beside that of the archived file until the owner decides.
+				if e := forgetOtherReceipts(ctx, tx, episode); e != nil {
+					return e
+				}
+				if e := recordMediaReceipt(ctx, tx, episode, h, job.receipt); e != nil {
+					return e
+				}
+			}
 			if sourceKind == "upstream" {
 				return tripAcquisition(fault, "before-raw-clear-commit")
 			}
@@ -658,7 +725,16 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 	if e != nil {
 		return nil, old, status, e
 	}
-	if !repairDamaged(mode) && status != "missing" || repairDamaged(mode) && status != "mismatch" {
+	want := "missing"
+	if mode == repairDefective {
+		want = "verified"
+	} else if repairDamaged(mode) {
+		want = "mismatch"
+	}
+	if mode == repairDefective && !v.protected {
+		status = "healthy"
+	}
+	if status != want {
 		return nil, old, status, errRepairHeld
 	}
 	d, parent, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, intentIdentity{})
@@ -686,7 +762,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 			return fail("held", errRepairHeld)
 		}
 		h, e := digestIntentFile(ctx, f)
-		if e != nil || h == v.hash && f.size == v.size {
+		if e != nil || (h == v.hash && f.size == v.size) != (mode == repairDefective) {
 			return fail("held", errRepairHeld)
 		}
 		old = damagedEvidence{f.id, h, f.size}
@@ -850,6 +926,14 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	return finishExactRepair(ctx, r, id, qualify, fault)
 }
 
+// finishReplacement lets a healthy replacement leave private storage, and with
+// it the repaired copy of the old file. What does not succeed now is repeated.
+func finishReplacement(ctx context.Context, r *archiveRoots, episode, mode string) {
+	if mode == repairDefective {
+		examineStoredOriginal(ctx, r, episode)
+	}
+}
+
 func recoverRepair(ctx context.Context, r *archiveRoots, id string) error {
 	return recoverRepairWithQualification(ctx, r, id, qualifiedRepairExchange)
 }
@@ -969,12 +1053,15 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		}
 		defer unlock()
 		report, e := planRepair(ctx, r, podcast, req.Episode, root, mode, source, qualifiedRepairExchange)
+		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-preview":
-		return prepareRepairPreview(ctx, r, repairPreviewRequest{
+		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: podcast, episode: req.Episode, backupRoot: root,
 			mode: mode, sourceKind: source, authority: localRepairAuthority(),
 		}, podcastClient(ctx, r.catalogue, client, newPassBudget(anchorDir(r.media)), podcast), qualifiedRepairExchange, nil)
+		e = explainReplacement(r.catalogue, &report, e)
+		return report, e
 	case "repair-confirm":
 		if !req.Confirm {
 			return repairReport{}, errSettings
@@ -983,6 +1070,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		if e != nil {
 			return repairReport{}, e
 		}
+		finishReplacement(ctx, r, req.Episode, mode)
 		status := "restored"
 		if repairReplacement(mode) {
 			status = "replaced"

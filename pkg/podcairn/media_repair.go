@@ -15,6 +15,11 @@ import (
 // blank what is damaged, or not fit for delivery, around the audio data, and
 // every result has to pass the same checks as an intact original. Formats that
 // are not listed have no repair: their originals stay private.
+//
+// Those checks cannot tell what a copy lacks. Each repair therefore states how
+// much audio may be missing or silent, or refuses if it cannot tell: where the
+// file names more audio than it has, and where audio that a copy cannot contain
+// is recognizable.
 
 // mediaRepair collects possible copies, the one that keeps most first.
 type mediaRepair struct {
@@ -24,6 +29,20 @@ type mediaRepair struct {
 	job   catalogueJob
 	title string
 	found []*deliveryRecipe
+}
+
+// maxLostAudio bounds the audio in milliseconds that a copy may lack. Chapters
+// and transcripts keep the times that they have in the publisher's file, so
+// this is also how far they can be off. Players skip the same damage there.
+const maxLostAudio = 30_000
+
+// lostAudioLimit is the bound for a copy of the given playing time: a twentieth
+// of a short one, and less than usual if the time is not known.
+func lostAudioLimit(length int64) int64 {
+	if length <= 0 {
+		return maxLostAudio / 3
+	}
+	return min(maxLostAudio, length/20)
 }
 
 // maxLostTail bounds what may be cut off behind the last intact part of a
@@ -76,9 +95,30 @@ func (m *mediaRepair) read(at, n int64) ([]byte, error) {
 }
 
 func (m *mediaRepair) offer(r *deliveryRecipe) {
-	if r.size > 0 && !r.identical(m.size) {
+	if r.size > 0 && !r.identical(m.size) && r.lost <= maxLostAudio {
 		m.found = append(m.found, r)
 	}
+}
+
+// names reports whether one of the words, all of four bytes, occurs from at on.
+func (m *mediaRepair) names(at int64, words ...string) (bool, error) {
+	w := &frameWindow{src: m.src, size: m.size}
+	for steps := 0; m.size-at >= 4; steps++ {
+		if m.ctx.Err() != nil {
+			return false, m.ctx.Err()
+		}
+		b := w.peek(at, frameWindowBytes)
+		if w.err != nil {
+			return false, w.err
+		}
+		for _, word := range words {
+			if bytes.Contains(b, []byte(word)) {
+				return true, nil
+			}
+		}
+		at += int64(len(b)) - 3
+	}
+	return false, nil
 }
 
 func (m *mediaRepair) inspector() passthroughMetadata {
@@ -100,7 +140,15 @@ func (m *mediaRepair) frames() error {
 			start, intact = at, true
 		}
 	}
-	audio, format, e := repairFrames(m.ctx, m.src, start, m.size)
+	// A damaged tag can still state its size.
+	metadata := start
+	if tagged && !intact {
+		metadata = m.size
+		if n, ok := syncSafe(h[6:]); ok {
+			metadata = min(10+n, m.size)
+		}
+	}
+	audio, format, e := repairFrames(m.ctx, m.src, start, metadata, m.size)
 	if e != nil {
 		return e
 	}
@@ -226,6 +274,7 @@ func (m *mediaRepair) cleanTags(h []byte, end int64) []*deliveryRecipe {
 		hlen, idlen = 6, 3
 	}
 	var frames []cleanFrame
+	var literals int64
 	titled := false
 	for count := 0; len(data) > hlen && count < maxID3Frames; count++ {
 		id := string(data[:idlen])
@@ -237,6 +286,9 @@ func (m *mediaRepair) cleanTags(h []byte, end int64) []*deliveryRecipe {
 			break
 		}
 		if f, ok := m.cleanFrame(id, data[:int64(hlen)+size], at, version, flags&0x80 != 0, hlen); ok {
+			if literals += f.body.literals; f.body.over || literals > maxRecipeBytes {
+				return nil
+			}
 			titled = titled || id == "TIT2" || id == "TT2"
 			frames = append(frames, f)
 		}
@@ -500,23 +552,24 @@ func commentBody(size int64, title string) []byte {
 }
 
 type oggPage struct {
-	from, body, to int64
+	from, to int64
+	b        []byte // the whole page, with its checksum cleared
 }
 
 // ogg blanks the comments in place, so that no page moves, and ends a stream
 // that was cut off, or has foreign bytes at its end, at its last whole page.
 func (m *mediaRepair) ogg() error {
-	type rewrite struct {
-		page oggPage
-		b    []byte // the whole page
-	}
-	var changed []rewrite
-	var pages []rewrite // of the comment packet being read
-	var last oggPage    // where the stream can end
-	var ended bool
-	packets, stream := 0, uint32(0)
-	begun, cleanable := false, true
+	clean := &deliveryRecipe{} // up to the last rewritten page
+	cleaned := int64(0)
+	cleanable := true
+	var pages []oggPage // of the comment packet being read
 	var packet []byte
+	var last oggPage // where the stream can end; without its bytes
+	var ended bool
+	packets, stream, rate := 0, uint32(0), uint64(0)
+	granule := uint64(0) // of the latest page that has one
+	heard := uint64(0)   // of the page where the stream can end
+	begun := false
 	w := &frameWindow{src: m.src, size: m.size}
 	pos := int64(0)
 	for steps := 0; pos < m.size; steps++ {
@@ -547,12 +600,16 @@ func (m *mediaRepair) ogg() error {
 		}
 		if serial := binary.LittleEndian.Uint32(b[14:]); !begun || b[5]&2 != 0 {
 			begun, stream, packets, packet, pages = true, serial, 0, nil, nil
+			granule, rate = 0, 0
 		} else if serial != stream {
 			return errMediaHeld
 		}
-		page := oggPage{pos, pos + 27 + int64(len(laces)), pos + int64(total)}
+		page := oggPage{pos, pos + int64(total), b}
+		if v := binary.LittleEndian.Uint64(b[6:]); v != oggUnfinished {
+			granule = v
+		}
 		if packets < 2 {
-			pages = append(pages, rewrite{page, b})
+			pages = append(pages, page)
 			at := 27 + len(laces)
 			for _, v := range laces {
 				if packets < 2 {
@@ -562,38 +619,32 @@ func (m *mediaRepair) ogg() error {
 				if v == 255 {
 					continue
 				}
-				if packets == 1 {
-					clean := cleanOggComment(packet, m.title)
-					cleanable = cleanable && clean != nil
-					// Write the packet back over the pages it came from. It
-					// began on the first one of them.
-					for i := range pages {
-						q := pages[i].b
-						body := q[27+int(q[26]):]
-						for _, v := range q[27 : 27+int(q[26])] {
-							n := min(int(v), len(clean))
-							copy(body, clean[:n])
-							body, clean = body[v:], clean[n:]
-							if v < 255 {
-								break
-							}
+				switch packets {
+				case 0:
+					rate = oggRate(packet)
+					pages = pages[:0] // the comment begins on the next one
+				case 1:
+					text := cleanOggComment(packet, m.title)
+					cleanable = cleanable && text != nil && oggPacket(pages, text)
+					if cleanable {
+						for _, v := range pages {
+							binary.LittleEndian.PutUint32(v.b[22:], oggCRC(v.b))
+							clean.keep(cleaned, v.from)
+							clean.oggPage(v.b)
+							cleaned = v.to
 						}
 					}
-					cleanable = cleanable && len(clean) == 0
-					changed = append(changed, pages...)
+					pages = nil
 				}
 				packets++
 				packet = packet[:0]
-				if packets == 1 {
-					pages = pages[:0]
-				}
 			}
 			if len(packet) > maxTagBytes {
 				return errMediaHeld
 			}
 		}
 		if laces[len(laces)-1] < 255 {
-			last, ended = page, b[5]&4 != 0
+			last, heard, ended = oggPage{from: page.from, to: page.to}, granule, b[5]&4 != 0
 		}
 		pos = page.to
 	}
@@ -603,40 +654,126 @@ func (m *mediaRepair) ogg() error {
 	if last.to == 0 || m.size-last.to > maxLostTail(m.size) {
 		return errMediaHeld
 	}
-	build := func(changed []rewrite) error {
+	lost, e := m.oggLoss(pos, stream, max(heard, granule), rate)
+	if e != nil {
+		return e
+	}
+	if pos > last.to { // whole pages before a packet without an end
+		if granule > heard {
+			if rate == 0 || (granule-heard)/rate > maxLostAudio/1000 {
+				return errMediaHeld
+			}
+			lost += int64((granule-heard)*1000/rate) + 1
+		}
+		lost += oggPacketTime
+	}
+	build := func(head *deliveryRecipe, at int64) error {
+		end := last.to
+		if !ended {
+			end = last.from
+		}
+		if at > end {
+			return errMediaHeld
+		}
+		r := &deliveryRecipe{lost: lost}
+		r.append(head)
+		r.keep(at, end)
 		if !ended {
 			b, e := m.read(last.from, last.to-last.from)
 			if e != nil {
 				return e
 			}
-			for _, v := range changed {
-				if v.page == last {
-					return errMediaHeld
-				}
-			}
 			b[5] |= 4
-			changed = append(changed[:len(changed):len(changed)], rewrite{last, b})
+			clear(b[22:26])
+			binary.LittleEndian.PutUint32(b[22:], oggCRC(b))
+			r.literal(b)
 		}
-		r := &deliveryRecipe{}
-		at := int64(0)
-		for _, v := range changed {
-			clear(v.b[22:26])
-			binary.LittleEndian.PutUint32(v.b[22:], oggCRC(v.b))
-			r.keep(at, v.page.from)
-			r.oggPage(v.b)
-			at = v.page.to
-		}
-		r.keep(at, last.to)
 		m.offer(r)
 		return nil
 	}
-	if e := build(nil); e != nil {
+	if e := build(&deliveryRecipe{}, 0); e != nil || !cleanable {
 		return e
 	}
-	if !cleanable {
-		return nil
+	return build(clean, cleaned)
+}
+
+const (
+	oggUnfinished = 1<<64 - 1 // the granule of a page on which no packet ends
+	oggPacketTime = 2_000     // milliseconds, more than usual packets have
+)
+
+// oggLoss says how much audio is behind the last whole page, which ends at pos.
+// The header of a page that was cut off tells it. Any other page there would
+// silently be lost with its audio.
+func (m *mediaRepair) oggLoss(pos int64, stream uint32, granule, rate uint64) (int64, error) {
+	if pos == m.size {
+		return 0, nil
 	}
-	return build(changed)
+	b, e := m.read(pos, min(m.size-pos, 27+255))
+	if e != nil {
+		return 0, e
+	}
+	at := pos
+	lost := int64(0)
+	if n := min(len(b), 4); n > 0 && string(b[:n]) == "OggS"[:n] {
+		if len(b) < 18 || b[5]&2 != 0 || binary.LittleEndian.Uint32(b[14:]) != stream {
+			return 0, errMediaHeld
+		}
+		if len(b) >= 27 {
+			total := 27 + int(b[26])
+			for _, v := range b[27:min(len(b), total)] {
+				total += int(v)
+			}
+			if int64(total) <= m.size-pos {
+				return 0, errMediaHeld // complete, but damaged
+			}
+		}
+		if end := binary.LittleEndian.Uint64(b[6:]); end == oggUnfinished {
+			lost = oggPacketTime
+		} else if rate == 0 || end < granule || (end-granule)/rate > maxLostAudio/1000 {
+			return 0, errMediaHeld
+		} else {
+			lost = int64((end-granule)*1000/rate) + 1
+		}
+		at += 4
+	}
+	more, e := m.names(at, "OggS")
+	if e != nil || more {
+		return 0, cmp.Or(e, errMediaHeld)
+	}
+	return lost, nil
+}
+
+// oggRate reads the units of a granule per second from the first packet.
+func oggRate(packet []byte) uint64 {
+	switch {
+	case bytes.HasPrefix(packet, []byte("OpusHead")):
+		return 48000
+	case bytes.HasPrefix(packet, []byte("\x01vorbis")) && len(packet) >= 16:
+		return uint64(binary.LittleEndian.Uint32(packet[12:]))
+	case bytes.HasPrefix(packet, []byte("Speex   ")) && len(packet) >= 40:
+		return uint64(binary.LittleEndian.Uint32(packet[36:]))
+	case bytes.HasPrefix(packet, []byte("\x7fFLAC")) && len(packet) >= 13+38:
+		return uint64(packet[27])<<12 | uint64(packet[28])<<4 | uint64(packet[29])>>4
+	}
+	return 0
+}
+
+// oggPacket writes a packet back over the pages that it came from. It began on
+// the first one of them.
+func oggPacket(pages []oggPage, packet []byte) bool {
+	for _, page := range pages {
+		body := page.b[27+int(page.b[26]):]
+		for _, v := range page.b[27 : 27+int(page.b[26])] {
+			n := min(int(v), len(packet))
+			copy(body, packet[:n])
+			body, packet = body[v:], packet[n:]
+			if v < 255 {
+				break
+			}
+		}
+	}
+	return len(packet) == 0
 }
 
 // oggPage adds a rewritten page. The blanks of a large picture are not written
@@ -702,9 +839,17 @@ func (m *mediaRepair) chunks(order binary.ByteOrder, audio string) ([]riffChunk,
 				return out, nil // foreign bytes at the end
 			}
 		}
-		if id == audio && (n == 0 || n > m.size-pos-8) {
-			// Programs that write while they record can't know the size.
-			n = m.size - pos - 8
+		if id == audio {
+			for _, c := range out {
+				if c.id == audio {
+					return nil, errMediaHeld // a copy has room for one
+				}
+			}
+			if unknownAudioSize(n) {
+				n = m.size - pos - 8
+			} else if n > m.size-pos-8 {
+				return nil, errMediaHeld // the file lacks audio that it names
+			}
 		}
 		if n > m.size-pos-8 {
 			return out, nil
@@ -713,6 +858,13 @@ func (m *mediaRepair) chunks(order binary.ByteOrder, audio string) ([]riffChunk,
 		pos += 8 + n + n%2
 	}
 	return out, nil
+}
+
+// unknownAudioSize recognizes the sizes that programs write while they record
+// and don't know the real one: none at all, or the largest possible, sometimes
+// less the header.
+func unknownAudioSize(n int64) bool {
+	return n == 0 || n >= 0xffffff00 || n >= 0x7ffff000 && n <= 0x7fffffff
 }
 
 func (r *deliveryRecipe) chunk(order binary.ByteOrder, c riffChunk) {
@@ -725,7 +877,7 @@ func (r *deliveryRecipe) chunk(order binary.ByteOrder, c riffChunk) {
 }
 
 // container puts the chunks behind a new file header.
-func (m *mediaRepair) container(order binary.ByteOrder, head, typ string, chunks []riffChunk) {
+func (m *mediaRepair) container(order binary.ByteOrder, head, typ string, chunks []riffChunk, lost int64) {
 	body := &deliveryRecipe{}
 	for _, c := range chunks {
 		body.chunk(order, c)
@@ -735,7 +887,7 @@ func (m *mediaRepair) container(order binary.ByteOrder, head, typ string, chunks
 	}
 	h := append([]byte(head), 0, 0, 0, 0)
 	order.PutUint32(h[4:], uint32(body.size+4))
-	r := &deliveryRecipe{}
+	r := &deliveryRecipe{lost: lost}
 	r.literal(append(h, typ...))
 	r.append(body)
 	m.offer(r)
@@ -774,6 +926,20 @@ func (m *mediaRepair) wav() error {
 	if w.kind != 0x55 {
 		need[1].to -= (need[1].to - need[1].from) % int64(w.block)
 	}
+	samples, e := w.checkAudio(m.ctx, m.src, need[1].from, need[1].to-need[1].from)
+	if e != nil {
+		return e
+	}
+	if samples == 0 {
+		return errMediaHeld
+	}
+	// Bytes behind the last chunk belong to nothing that the file names. They
+	// can be audio if the stated size is too small.
+	lost := int64(0)
+	if rest := m.size - chunks[len(chunks)-1].to - 1; rest > 0 {
+		perByte := float64(samples) / float64(need[1].to-need[1].from) / float64(w.rate)
+		lost = int64(float64(rest)*perByte*1000) + 1
+	}
 	var info []riffChunk
 	for _, c := range pickChunks(chunks, "LIST") {
 		if b, e := m.read(c.from, c.to-c.from); e == nil && len(b) >= 4 {
@@ -783,8 +949,19 @@ func (m *mediaRepair) wav() error {
 		}
 	}
 	fact := pickChunks(chunks, "fact")
-	m.container(binary.LittleEndian, "RIFF", "WAVE", append(append(need[:1:1], fact...), append(info, need[1])...))
-	m.container(binary.LittleEndian, "RIFF", "WAVE", append(need[:1:1], append(info, need[1])...))
+	if len(fact) == 1 {
+		if b, e := m.read(fact[0].from, min(4, fact[0].to-fact[0].from)); e != nil {
+			return e
+		} else if len(b) == 4 {
+			// The file's own count of samples is only left out if it does not
+			// name more than there are.
+			if n := int64(binary.LittleEndian.Uint32(b)); !unknownAudioSize(n) && uint64(n) > samples {
+				return errMediaHeld
+			}
+		}
+	}
+	m.container(binary.LittleEndian, "RIFF", "WAVE", append(append(need[:1:1], fact...), append(info, need[1])...), lost)
+	m.container(binary.LittleEndian, "RIFF", "WAVE", append(need[:1:1], append(info, need[1])...), lost)
 	return nil
 }
 
@@ -798,7 +975,8 @@ func (m *mediaRepair) aiff() error {
 		return e
 	}
 	need := pickChunks(chunks, "FVER", "COMM", "SSND")
-	m.container(binary.BigEndian, "FORM", string(h), need)
+	// The number of samples in COMM is checked against the size of SSND.
+	m.container(binary.BigEndian, "FORM", string(h), need, 0)
 	return nil
 }
 
@@ -865,6 +1043,9 @@ func (m *mediaRepair) mp4() error {
 	if m.size-end > maxLostTail(m.size) {
 		return errMediaHeld
 	}
+	if audio, e := m.names(end, "mdat", "moof", "moov"); e != nil || audio {
+		return cmp.Or(e, errMediaHeld)
+	}
 	free := func(b mp4Place) filePatch {
 		h, _ := m.read(b.from, b.data-b.from)
 		if len(h) >= 8 {
@@ -895,6 +1076,9 @@ func (m *mediaRepair) mp4() error {
 						chapters = append(chapters, free(b))
 						continue
 					}
+					if len(unknown)+len(chapters) > maxRecipeParts/2 {
+						return errMediaInspectionLimit
+					}
 					for _, b := range parts {
 						switch b.kind {
 						case "tkhd", "edts", "mdia":
@@ -919,6 +1103,9 @@ func (m *mediaRepair) mp4() error {
 		var all []filePatch
 		for _, s := range sets {
 			all = append(all, s...)
+		}
+		if len(all) > maxRecipeParts/2 {
+			return
 		}
 		sortPatches(all)
 		m.patched(all, end)
@@ -974,7 +1161,9 @@ func (m *mediaRepair) matroska() error {
 			if n >= 128 {
 				head = binary.BigEndian.AppendUint64([]byte{0xec}, 1<<56|uint64(n-9))
 			}
-			patches = append(patches, filePatch{pos, c.end, head})
+			if patches = append(patches, filePatch{pos, c.end, head}); len(patches) > maxRecipeParts/2 {
+				return errMediaInspectionLimit
+			}
 		}
 		pos = c.end
 	}

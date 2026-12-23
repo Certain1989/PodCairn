@@ -79,7 +79,7 @@ func beginRSSItem(enc *xml.Encoder, item rssFile, base string) error {
 	}
 	return rssEncodeValue(enc, "enclosure", rssEnclosure{base + "/media/" + item.id, item.deliveredSize(), item.mime})
 }
-func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a companionRSSRef, p companionProof, meta *PodcastMeta, extra *rssSupplements) error {
+func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a companionRSSRef, p companionProof, meta *PodcastMeta, extra *rssSupplements, warning string) error {
 	link := base + "/asset/" + a.id
 	switch a.kind {
 	case "notes":
@@ -92,7 +92,7 @@ func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a co
 		case "metadata":
 			return encodePublisherMetadata(enc, p.excerpt, false, extra)
 		}
-		return rssEncodeValue(enc, tag, presentNoteImages(p.excerpt, base, a.id, extra.linkedImages()))
+		return rssEncodeValue(enc, tag, withNotesWarning(warning, presentNoteImages(p.excerpt, base, a.id, extra.linkedImages())))
 	case "chapters":
 		return rssEncodeValue(enc, "podcast:chapters", rssAssetRef{URL: link, MIME: p.mime})
 	case "artwork":
@@ -136,6 +136,11 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 		return beginRSSItem(enc, files[i], base)
 	}
 	end := func() error {
+		if warning := files[i].copy.notesWarning(); warning != "" && !state.notes["description"] && !state.notes["legacy"] && !state.notes["summary"] && !state.notes["encoded"] {
+			if e := rssEncodeValue(enc, "description", warning); e != nil {
+				return e
+			}
+		}
 		if e := extra[files[i].id].encode(enc); e != nil {
 			return e
 		}
@@ -144,7 +149,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 			// supplied a separate chapter document. Only one JSON reference is
 			// needed; provide the generated local compatibility view if necessary.
 			if !state.chapters {
-				if e := encodeRSSCompanion(ctx, enc, base, state.inlineRef, state.inlineProof, meta, nil); e != nil {
+				if e := encodeRSSCompanion(ctx, enc, base, state.inlineRef, state.inlineProof, meta, nil, ""); e != nil {
 					return e
 				}
 			}
@@ -187,7 +192,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 					state.inlineProof = p
 					return nil
 				}
-				return encodeRSSCompanion(ctx, enc, base, a, p, meta, extra[row.episode])
+				return encodeRSSCompanion(ctx, enc, base, a, p, meta, extra[row.episode], files[i].copy.notesWarning())
 			}); e != nil {
 				return e
 			}

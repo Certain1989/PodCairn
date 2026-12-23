@@ -13,6 +13,10 @@ type deliveryRecipe struct {
 	parts  []recipePart
 	starts []int64 // position of each part in the copy
 	size   int64
+
+	literals int64 // bytes in all literal parts
+	over     bool  // the bounds were exceeded, and nothing more is collected
+	lost     int64 // milliseconds of audio that may be missing or are silent
 }
 
 type recipePart struct {
@@ -29,14 +33,21 @@ const (
 	recipeFill    = 2
 
 	// A file that needs more than this is too damaged to be repaired. The
-	// bounds also keep the assembling of a copy cheap.
+	// bounds hold while a recipe is collected, whatever the file makes of it,
+	// and keep the assembling of a copy cheap.
 	maxRecipeParts = 1 << 16
 	maxRecipeBytes = 1 << 20
 )
 
 func (r *deliveryRecipe) add(p recipePart) {
-	if p.length <= 0 {
+	if p.length <= 0 || r.over {
 		return
+	}
+	if p.kind == recipeLiteral {
+		if r.literals += p.length; r.literals > maxRecipeBytes {
+			r.exceed()
+			return
+		}
 	}
 	if n := len(r.parts); n > 0 {
 		last := &r.parts[n-1]
@@ -52,15 +63,25 @@ func (r *deliveryRecipe) add(p recipePart) {
 			return
 		}
 	}
+	if len(r.parts) == maxRecipeParts {
+		r.exceed()
+		return
+	}
 	r.parts, r.starts = append(r.parts, p), append(r.starts, r.size)
 	r.size += p.length
 }
+
+func (r *deliveryRecipe) exceed() { *r = deliveryRecipe{over: true} }
 
 func (r *deliveryRecipe) keep(from, to int64) {
 	r.add(recipePart{kind: recipeKeep, offset: from, length: to - from})
 }
 
 func (r *deliveryRecipe) literal(b []byte) {
+	if len(b) > maxRecipeBytes {
+		r.exceed()
+		return
+	}
 	r.add(recipePart{kind: recipeLiteral, length: int64(len(b)), data: append([]byte(nil), b...)})
 }
 
@@ -69,9 +90,15 @@ func (r *deliveryRecipe) fill(b byte, n int64) {
 }
 
 func (r *deliveryRecipe) append(o *deliveryRecipe) {
+	if o.over {
+		r.exceed()
+		return
+	}
 	for _, p := range o.parts {
+		p.data = p.data[:len(p.data):len(p.data)] // o keeps its own
 		r.add(p)
 	}
+	r.lost += o.lost
 }
 
 // identical reports whether the copy would be the original itself.
@@ -90,11 +117,14 @@ func (r *deliveryRecipe) kept() (n int64) {
 }
 
 func (r *deliveryRecipe) encode() ([]byte, error) {
-	if len(r.parts) == 0 || len(r.parts) > maxRecipeParts || r.size > maxEpisodeBytes {
+	if len(r.parts) == 0 || r.size > maxEpisodeBytes {
 		return nil, errMediaInspectionLimit
 	}
 	var b []byte
 	for _, p := range r.parts {
+		if int64(len(b))+int64(len(p.data)) > maxRecipeBytes {
+			return nil, errMediaInspectionLimit
+		}
 		b = append(b, p.kind)
 		if p.kind == recipeKeep {
 			b = binary.AppendUvarint(b, uint64(p.offset))

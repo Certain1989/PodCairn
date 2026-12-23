@@ -288,6 +288,9 @@ func finishRepairCancellation(ctx context.Context, r *archiveRoots, v repairInte
 	}
 	return retryRepairCatalogue(ctx, func(ctx context.Context) error {
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := forgetOtherReceipts(ctx, tx, v.episode); e != nil {
+				return e
+			}
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_cancel_cleanup' AND held_reason IS NULL AND approved_sha256 IS NULL`, v.id))
 		})
 	})

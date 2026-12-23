@@ -6,9 +6,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -29,6 +32,7 @@ type deliveryCopy struct {
 	scan     string
 	length   int64 // playing time in milliseconds
 	leftOut  int64 // bytes of the original that are not in the copy
+	lost     int64 // milliseconds of audio that may be missing or are silent
 }
 
 type copyOutcome string
@@ -79,16 +83,21 @@ func makeDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) error {
 }
 
 func recordDeliveryCopy(ctx context.Context, tx *sql.Tx, episode string, v *deliveryCopy) error {
+	// The original may have been replaced, or may be on its way to another
+	// place, meanwhile. What is recorded about the current one then stays.
+	var current bool
+	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN protected_originals pr ON pr.episode_id=e.episode_id WHERE e.episode_id=? AND e.phase='archived' AND e.final_sha256=? AND NOT EXISTS(SELECT 1 FROM protected_promotions pp WHERE pp.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id))`, episode, v.original).Scan(&current); e != nil || !current {
+		return e
+	}
 	if e := forgetDeliveryCopy(ctx, tx, episode); e != nil {
 		return e
 	}
-	// The original may have been repaired, moved or deleted meanwhile.
 	var ready any
 	if v.outcome == copyReady {
 		ready = 1
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO delivery_copies(episode_id,original,rules,made_at,outcome,size,sha256,scan,duration,left_out,recipe) SELECT e.episode_id,e.final_sha256,?,?,?,?*?,nullif(?,''),nullif(?,''),nullif(?,0),?*?,? FROM episodes e JOIN protected_originals pr ON pr.episode_id=e.episode_id WHERE e.episode_id=? AND e.phase='archived' AND e.final_sha256=?`,
-		mediaRules, time.Now().UnixMilli(), string(v.outcome), v.size, ready, v.hash, v.scan, v.length, v.leftOut, ready, v.encoded, episode, v.original)
+	_, e := tx.ExecContext(ctx, `INSERT INTO delivery_copies(episode_id,original,rules,made_at,outcome,size,sha256,scan,duration,left_out,lost,recipe) VALUES(?,?,?,?,?,?*?,nullif(?,''),nullif(?,''),nullif(?,0),?*?,?*?,?)`,
+		episode, v.original, mediaRules, time.Now().UnixMilli(), string(v.outcome), v.size, ready, v.hash, v.scan, v.length, v.leftOut, ready, v.lost, ready, v.encoded)
 	return e
 }
 
@@ -101,7 +110,7 @@ func forgetDeliveryCopy(ctx context.Context, tx *sql.Tx, episode string) error {
 func storedDeliveryCopy(ctx context.Context, q catalogueQuery, episode, original string, size int64) (*deliveryCopy, error) {
 	v := &deliveryCopy{outcome: copyReady, original: original}
 	var encoded []byte
-	e := q.QueryRowContext(ctx, `SELECT size,sha256,coalesce(scan,''),recipe FROM delivery_copies WHERE episode_id=? AND original=? AND outcome='ready'`, episode, original).Scan(&v.size, &v.hash, &v.scan, &encoded)
+	e := q.QueryRowContext(ctx, `SELECT size,sha256,coalesce(scan,''),lost,recipe FROM delivery_copies WHERE episode_id=? AND original=? AND outcome='ready'`, episode, original).Scan(&v.size, &v.hash, &v.scan, &v.lost, &encoded)
 	if e != nil {
 		return nil, e
 	}
@@ -109,6 +118,33 @@ func storedDeliveryCopy(ctx context.Context, q catalogueQuery, episode, original
 		return nil, errCatalogue
 	}
 	return v, nil
+}
+
+// lostSeconds is the possibly missing audio for people to read, rounded up.
+func lostSeconds(milliseconds int64) string {
+	return fmt.Sprintf("%.1f", math.Ceil(float64(milliseconds)/100)/10)
+}
+
+// notesWarning tells listeners that audio may be missing. It only exists in the
+// generated feed, never in the stored notes, and so goes with the damaged file.
+func (v *deliveryCopy) notesWarning() string {
+	if v == nil || v.lost <= 0 {
+		return ""
+	}
+	return "Note from PodCairn: the publisher’s file is damaged. Up to about " + lostSeconds(v.lost) + " seconds of audio may be missing or silent in this episode."
+}
+
+// withNotesWarning puts the warning in front of the notes, in their own form.
+func withNotesWarning(warning, notes string) string {
+	switch {
+	case warning == "":
+		return notes
+	case notes == "":
+		return warning
+	case strings.Contains(notes, "<"):
+		return "<p>" + warning + "</p>\n" + notes
+	}
+	return warning + "\n\n" + notes
 }
 
 // copyFile is what the proof of a delivered copy needs to know about it.
@@ -173,10 +209,14 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 			allowed, e = currentArchiveProof(context.WithValue(work, audioScanKey{}, scan), &file, item)
 			return e
 		})
+		if errors.Is(e, errMediaTime) {
+			v.outcome = copyUndecoded // no result about this one
+			continue
+		}
 		if e != nil && !errors.Is(e, errMediaHeld) {
 			return nil, e
 		}
-		if !allowed || scan.found(findingCutFrame) {
+		if !allowed || scan.found(findingCutFrame) || recipe.lost > lostAudioLimit(scan.length) {
 			continue
 		}
 		result, hash, e := decodeRecipeCopy(check, r, &file)
@@ -187,7 +227,7 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 		case decoderQualified:
 			v.outcome, v.recipe, v.encoded = copyReady, recipe, encoded
 			v.size, v.hash, v.scan, v.length = recipe.size, hash, scan.recorded, scan.length
-			v.leftOut = w.file.size - recipe.kept()
+			v.leftOut, v.lost = w.file.size-recipe.kept(), recipe.lost
 		case decoderIndeterminate, decoderBudget:
 			v.outcome = copyUndecoded
 		default:
@@ -201,7 +241,7 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 	}
 	reason := []any{"podcast", publicID(w.target.podcast), "result", string(v.outcome)}
 	if v.outcome == copyReady {
-		slog.Info("repaired copy of a damaged original prepared for private RSS", append(reason, "left_out_bytes", v.leftOut)...)
+		slog.Info("repaired copy of a damaged original prepared for private RSS", append(reason, "left_out_bytes", v.leftOut, "possibly_missing_ms", v.lost)...)
 	} else {
 		slog.Warn("damaged original has no repaired copy", reason...)
 	}

@@ -21,13 +21,24 @@ func asReleased36(t *testing.T, r *archiveRoots) {
 	want, e := expectedSchemaDigest(ctx, 36)
 	catMust(t, e)
 	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`DROP TABLE delivery_copies; DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; PRAGMA user_version=36`); e != nil {
+		if _, e := tx.Exec(`DROP TABLE delivery_copies; DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; DROP TABLE repair_alternate_sources; DROP TABLE intents; PRAGMA user_version=36`); e != nil {
 			return e
 		}
 		for _, name := range []string{"immutable_deletion_file", "immutable_deletion_intent"} {
 			start := strings.Index(catalogueBaseline, "CREATE TRIGGER "+name+" ")
 			sql := catalogueBaseline[start:]
 			if _, e := tx.Exec(sql[:strings.Index(sql, "END;")+4]); e != nil {
+				return e
+			}
+		}
+		for _, name := range []string{`CREATE TABLE "intents" (`, "CREATE TABLE repair_alternate_sources (", "CREATE INDEX repair_preview_expiry ", "CREATE INDEX intents_restore_review "} {
+			start := strings.Index(catalogueBaseline, name)
+			sql := catalogueBaseline[start:]
+			end := ";\n"
+			if strings.HasPrefix(name, "CREATE TABLE") {
+				end = "\n) STRICT;"
+			}
+			if _, e := tx.Exec(sql[:strings.Index(sql, end)+len(end)]); e != nil {
 				return e
 			}
 		}
@@ -81,7 +92,7 @@ func TestUpgradeReleased36(t *testing.T) {
 	writeAssessment := func(r *archiveRoots) {
 		t.Helper()
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			_, e := tx.Exec(`INSERT INTO media_assessments(episode_id,rules,assessed_at) SELECT episode_id,1,1 FROM episodes; INSERT INTO media_findings SELECT episode_id,'cut-last-frame' FROM media_assessments`)
+			_, e := tx.Exec(`INSERT INTO media_assessments(episode_id,rules,first_at,assessed_at) SELECT episode_id,1,1,1 FROM episodes; INSERT INTO media_findings SELECT episode_id,'cut-last-frame' FROM media_assessments`)
 			return e
 		}))
 	}
@@ -106,6 +117,41 @@ func TestUpgradeReleased36(t *testing.T) {
 		catMust(t, r.Close())
 		assertUpgradeBytes(t, filepath.Join(target.MediaDir, fixture.Audio), audio)
 	}
+}
+
+// The table of unfinished work is made anew. Neither its rows nor the only ones
+// that refer to them may go with the old table.
+func TestUpgradeReleased36KeepsUnfinishedWork(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, _, _ := missingRepairFixture(t)
+	defer r.Close()
+	asReleased36(t, r)
+	hash := func(s string) string { return strings.Repeat(s, 64) }
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name,expected_old_sha256,expected_old_size,expected_old_origin,reserved_bytes,repair_mode,repair_source_kind,repair_source_ref,repair_authority,target_dir_mount,target_dir_device,target_dir_inode,old_mount,old_device,old_inode,damaged_sha256,damaged_size,held_reason)
+			SELECT ?,episode_id,'repair','repair_preview',0,0,'synthetic.mp3',exact_name,?,5,'acquired_final',10,'damaged-exact','upstream',?,'local:1','1','2','3','1','2','4',?,4,'synthetic-hold' FROM path_claims WHERE reason='owned' AND episode_id IS NOT NULL`, strings.Repeat("a", 32), hash("b"), hash("c"), hash("d")); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`INSERT INTO repair_alternate_sources VALUES(?,'https://media.invalid/other',7)`, strings.Repeat("a", 32))
+		return e
+	}))
+	// Another table that refers to it would need the same care.
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var children string
+		if e := q.QueryRowContext(ctx, `SELECT group_concat(m.name) FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f WHERE m.type='table' AND f."table"='intents'`).Scan(&children); e != nil || children != "repair_alternate_sources" {
+			t.Fatal(children, e)
+		}
+		return nil
+	}))
+	before := rows36(t, r)
+	catMust(t, upgradeCatalogue37(ctx, r))
+	if !bytes.Equal(rows36(t, r), before) {
+		t.Fatal("rows changed by the upgrade")
+	}
+	catalogueCount(t, r.catalogue, "intents", 1)
+	catalogueCount(t, r.catalogue, "repair_alternate_sources", 1)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM intents`); return e }))
+	catalogueCount(t, r.catalogue, "repair_alternate_sources", 0)
 }
 
 // The first write of an upgraded archive happens in the process that upgraded

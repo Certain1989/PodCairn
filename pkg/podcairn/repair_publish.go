@@ -112,6 +112,9 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 			if e := forgetDeliveryCopy(ctx, tx, v.episode); e != nil {
 				return e
 			}
+			if e := forgetOtherReceipts(ctx, tx, v.episode); e != nil {
+				return e
+			}
 		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
@@ -228,6 +231,9 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 			return hold("repair-cleanup-uncertain")
 		}
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := forgetOtherReceipts(ctx, tx, v.episode); e != nil {
+				return e
+			}
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_abandon_cleanup' AND held_reason IS NULL`, id))
 		})
 	}

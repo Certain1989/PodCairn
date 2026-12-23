@@ -250,8 +250,11 @@ The catalogue records which revision of these checks examined an episode. After
 an update with changed checks, held episodes are downloaded again at the first
 feed check, and protected originals are examined again without a download and
 move to their podcast folder when they qualify. This happens once, not after
-every start. Apart from that, one held episode per podcast is tried again every 15
-minutes, each at most once a day after the checks refused its file. Protected
+every start. What the current checks have decided about the audio itself is not asked
+again before they change. If they found no audio in the answer, or did not finish, the
+episode is tried again after a day, and then after ever longer intervals of up to 30
+days, because servers also send an error page in place of the audio. At most one held
+episode per podcast is tried every 15 minutes. Protected
 originals without a result, for example because the decoder did not run, are
 examined again every six hours. This takes turns with downloads and with the
 verification of stored files.
@@ -266,9 +269,9 @@ without another one. The original stays in `podcairn-private`, unchanged.
 |---|---|
 | MP3, MP2, MP1, raw AAC (ADTS) | Foreign bytes and incomplete frames between the sound ones are left out. An MP3 frame that needs data from a lost one becomes silent. Unusable parts of the ID3 tag, or the parts with a private value, are left out; if nothing usable remains, the tag holds only the archive's title |
 | FLAC | Damaged comments, pictures and other information blocks are left out |
-| Ogg (Vorbis, Opus, FLAC, Speex) | Damaged comments are replaced by the title (not for Speex), and an incomplete or foreign end is left out |
+| Ogg (Vorbis, Opus, FLAC, Speex) | Damaged comments are replaced by the title (not for Speex), and foreign bytes or a page that was cut off at the end are left out |
 | MP4, M4A, M4B | Unknown parts are blanked out; if that is not enough, also the descriptive information, then the chapters |
-| WAV, AIFF | Everything but the audio and its format is left out, except sound WAV information, and wrong sizes are corrected |
+| WAV, AIFF | Everything but the audio and its format is left out, except sound WAV information, and a size that the recording program left open is filled in |
 | Matroska, WebM | Tags, chapters and attachments are blanked out |
 
 Nothing is encoded again, so the audio that is kept is exactly the publisher's.
@@ -277,8 +280,12 @@ private values and complete decoding. There is no copy when
 
 - the decoder does not get through the audio, or audio data inside a format with
   checksums is wrong. Such an original stays held back;
-- more than a quarter of an MP3 or ADTS file would be left out, or a gap contains audio of
-  another kind, for example with another sample rate;
+- more than 30 seconds of audio could be missing or silent in total. For a recording
+  shorter than 10 minutes the limit is 5 percent of its length, and where the format does not
+  tell the length, 10 seconds;
+- audio that the copy can't contain is recognizable in what would be left out, for
+  example frames with another sample rate or a later sound page of an Ogg file;
+- the file itself names more audio than it has, such as a WAV file that ends early;
 - it is not proven that the end of the file was received;
 - the repair needs more than 65,536 parts or a description larger than 1 MiB;
 - the format is not in the table. AC-3, WMA, WavPack, TTA, AU, CAF and AMR are
@@ -291,12 +298,46 @@ decoded once in an unnamed private file. It is not written to the podcast
 folder, where media servers read; the episode page says that the original is kept
 privately and shows the size of the version for apps.
 
+The episode page also says how many seconds of audio may be missing or silent in the
+copy. This is an estimate on the safe side: bytes between MP3 frames count as audio
+unless they belong to a tag. Chapters and transcripts keep the publisher's times,
+because apps skip the same damage when they play the original.
+
+If audio may be missing or silent in the copy, the notes that apps get begin with a
+short warning that says how much. The warning is only written into the generated
+feed. The stored notes stay as the publisher wrote them, and the warning is gone as soon as
+the episode has a healthy file.
+
 A file that the decoder did not get through is tried again once a day and after a
 restart, because the reason can also be the host.
 
 The decoder does not set its own limit on the number of processes, because
 Linux counts that limit per user ID across the whole host. Use the container's
 `pids_limit` to bound PodCairn and the decoder together.
+
+### Replacing a damaged original with a healthy version
+
+Publishers sometimes correct a file later. The page of an episode whose original is
+kept privately therefore offers **Look for a healthy version**. PodCairn then downloads the
+file that the current feed names for this episode, privately and beside the stored one, and
+puts it through every check. If it passes, the page shows both checksums and sizes,
+and **Replace the file** makes the exchange. The approval is valid for 15 minutes.
+
+- The episode stays the same entry in private RSS and keeps its file name. The new file
+  moves to the podcast folder; the repaired copy and its warning go.
+- The damaged file is removed only after the new one is stored and verified. An
+  interruption at any point leaves one of the two complete files in place, and the next
+  start finishes the exchange. The old checksum stays in the repair history.
+- Nothing changes when the publisher still offers the same file, when the new one
+  does not pass every check or did not provably arrive completely, or when it has another
+  audio format, because the file name would no longer fit. The page says which it is.
+- PodCairn never looks or replaces on its own. A healthy original can't be
+  replaced this way; for that, a changed recording can be kept as an additional version.
+
+Like every repair of an existing file this needs ext4 or XFS. An episode that is held, so
+that no file is stored, has **Try again** instead.
+
+### Other material
 
 Video, encryption and external media
 references remain outside the supported archive profile. FFprobe and the full

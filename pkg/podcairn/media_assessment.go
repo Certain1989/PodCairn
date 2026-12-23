@@ -73,10 +73,15 @@ func recordAssessment(ctx context.Context, tx *sql.Tx, episode string) error {
 	if s == nil || !s.assessed {
 		return nil
 	}
+	now := time.Now().UnixMilli()
+	first := now
+	if e := tx.QueryRowContext(ctx, `SELECT min(first_at,?) FROM media_assessments WHERE episode_id=? AND rules=?`, now, episode, mediaRules).Scan(&first); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
 	if e := forgetAssessment(ctx, tx, episode); e != nil || s.undecided {
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, `INSERT INTO media_assessments(episode_id,rules,assessed_at) VALUES(?,?,?)`, episode, mediaRules, time.Now().UnixMilli()); e != nil {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO media_assessments(episode_id,rules,first_at,assessed_at) VALUES(?,?,?,?)`, episode, mediaRules, first, now); e != nil {
 		return e
 	}
 	for _, finding := range s.findings {

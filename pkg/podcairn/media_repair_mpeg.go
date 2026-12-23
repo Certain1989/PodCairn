@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"io"
@@ -94,7 +95,8 @@ func (w *frameWindow) chain(pos int64, limit int) (int, frameKind) {
 // other data any more once the kind of the stream is known.
 const minFrameChain = 3
 
-// audioStart finds the first frame of a run that is certainly audio.
+// audioStart finds the first frame of a run that is certainly audio. A shorter
+// run before it can't be told from it, but may be audio as well.
 func (w *frameWindow) audioStart(ctx context.Context, pos int64) (int64, frameKind, error) {
 	for steps := 0; pos < w.size; pos++ {
 		if steps++; steps%4096 == 0 && ctx.Err() != nil {
@@ -102,6 +104,8 @@ func (w *frameWindow) audioStart(ctx context.Context, pos int64) (int64, frameKi
 		}
 		if count, kind := w.chain(pos, minPlausibleFrames); count == minPlausibleFrames {
 			return pos, kind, nil
+		} else if count >= minFrameChain {
+			return 0, frameKind{}, errMediaFrames
 		}
 		if w.err != nil {
 			return 0, frameKind{}, w.err
@@ -110,18 +114,87 @@ func (w *frameWindow) audioStart(ctx context.Context, pos int64) (int64, frameKi
 	return 0, frameKind{}, errMediaFrames
 }
 
+// frameTime returns the samples of the frame with this header, and their rate.
+func (k frameKind) frameTime(h []byte) (samples, rate int64) {
+	if k.format == "aac" {
+		return 1024, [16]int64{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}[h[2]>>2&15]
+	}
+	samples, rate = 1152, [3]int64{44100, 48000, 32000}[h[2]>>2&3]
+	if version := h[1] >> 3 & 3; version != 3 {
+		rate /= 2
+		if version == 0 {
+			rate /= 2
+		}
+		if k.format == "mp3" {
+			samples = 576
+		}
+	}
+	if k.format == "mp1" {
+		samples = 384
+	}
+	return samples, rate
+}
+
+// strayTag returns the length of a tag that starts at pos, or 0. Such tags
+// remain inside a file when others are joined to it.
+func (w *frameWindow) strayTag(pos int64) int64 {
+	b := w.peek(pos, 32)
+	n := int64(0)
+	switch {
+	case len(b) >= 10 && string(b[:3]) == "ID3" && b[3] < 5:
+		if v, ok := syncSafe(b[6:10]); ok {
+			n = 10 + v
+			if b[5]&0x10 != 0 {
+				n += 10
+			}
+		}
+	case len(b) == 32 && string(b[:8]) == "APETAGEX":
+		n = int64(binary.LittleEndian.Uint32(b[12:]))
+		if b[23]&0x20 != 0 { // this is its header, which the size leaves out
+			n += 32
+		} else {
+			n = 32
+		}
+	case len(b) >= 11 && string(b[:11]) == "LYRICSBEGIN":
+		n = 8 << 10
+	case len(b) >= 4 && string(b[:4]) == "TAG+" && pos == w.size-128-227:
+		n = 227
+	case len(b) >= 3 && string(b[:3]) == "TAG" && pos == w.size-128:
+		n = 128
+	}
+	return min(n, w.size-pos)
+}
+
 // repairFrames keeps every complete frame of an MPEG or ADTS stream and leaves
 // out what lies between them: foreign bytes, frames that lost a part, tags in
-// the middle and a last frame that is cut off. A longer run of another
-// kind of frame is audio that a copy without re-encoding cannot contain, so
-// such a file is refused instead of losing it silently.
-func repairFrames(ctx context.Context, src io.ReaderAt, start, size int64) (*deliveryRecipe, string, error) {
+// the middle and a last frame that is cut off. A run of another kind of frame
+// is audio that a copy without re-encoding cannot contain, so such a file is
+// refused instead of losing it silently.
+//
+// Bytes that are left out count as audio of the usual density, unless they
+// belong to a tag. The bytes up to metadata belong to the leading one.
+func repairFrames(ctx context.Context, src io.ReaderAt, start, metadata, size int64) (*deliveryRecipe, string, error) {
 	w := &frameWindow{src: src, size: size}
 	first, kind, e := w.audioStart(ctx, start)
 	if e != nil {
 		return nil, "", e
 	}
 	r := &deliveryRecipe{}
+	samples, rate := kind.frameTime(w.peek(first, 7))
+	if w.err != nil || rate == 0 {
+		return nil, "", cmp.Or(w.err, errMediaFrames)
+	}
+	// Everything before pos is either kept or left out.
+	frames, kept, silent, leftOut := int64(0), int64(0), int64(0), max(0, first-max(start, metadata))
+	gaps, gapEnd, tagEnd := min(leftOut, 1), first, int64(0)
+	skip := func(from, to int64) {
+		if from = max(from, tagEnd); from < to {
+			if leftOut += to - from; from != gapEnd {
+				gaps++
+			}
+			gapEnd = to
+		}
+	}
 	reservoir := mp3Reservoir{known: true}
 	gap := func() { reservoir = mp3Reservoir{} }
 	if first != start {
@@ -133,7 +206,7 @@ func repairFrames(ctx context.Context, src io.ReaderAt, start, size int64) (*del
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
-			if len(r.parts) > maxRecipeParts {
+			if r.over {
 				return nil, "", errMediaInspectionLimit
 			}
 		}
@@ -143,9 +216,13 @@ func repairFrames(ctx context.Context, src io.ReaderAt, start, size int64) (*del
 				return nil, "", w.err
 			}
 			if k != kind || count < minFrameChain {
-				if count == minPlausibleFrames && k != kind {
+				if count >= minFrameChain {
 					return nil, "", errMediaFrames
 				}
+				if n := w.strayTag(pos); n > 0 {
+					tagEnd = max(tagEnd, pos+n)
+				}
+				skip(pos, pos+1)
 				pos++
 				continue
 			}
@@ -175,6 +252,7 @@ func repairFrames(ctx context.Context, src io.ReaderAt, start, size int64) (*del
 				return nil, "", w.err
 			}
 			if linked = false; end != pos+n {
+				skip(pos, end)
 				pos = end
 				continue
 			}
@@ -182,17 +260,27 @@ func repairFrames(ctx context.Context, src io.ReaderAt, start, size int64) (*del
 		}
 		if kind.format == "mp3" && !reservoir.known {
 			head := w.peek(pos, 38)
-			if silent := reservoir.advance(head, n); silent != nil {
-				r.literal(silent)
-				pos += int64(len(silent))
+			if b := reservoir.advance(head, n); b != nil {
+				r.literal(b)
+				pos += int64(len(b))
+				silent++
 			}
 		}
+		frames++
+		kept += n
 		r.keep(pos, next)
 		pos = next
 	}
-	if r.kept() < (size-start)/4*3 {
+	if r.over {
+		return nil, "", errMediaInspectionLimit
+	}
+	if frames == 0 || leftOut > kept/3 {
 		return nil, "", errMediaFrames
 	}
+	if leftOut > 0 {
+		silent += leftOut*frames/kept + gaps + 1
+	}
+	r.lost = (silent*samples*1000 + rate - 1) / rate
 	return r, kind.format, nil
 }
 

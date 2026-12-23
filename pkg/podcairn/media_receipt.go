@@ -86,6 +86,13 @@ func recordMediaReceipt(ctx context.Context, tx *sql.Tx, episode, hash string, v
 	return e
 }
 
+// forgetOtherReceipts leaves only the receipt of the archived file. A second one
+// exists while the owner decides about a replacement.
+func forgetOtherReceipts(ctx context.Context, tx *sql.Tx, episode string) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM media_receipts WHERE episode_id=?1 AND sha256 IS NOT (SELECT final_sha256 FROM episodes WHERE episode_id=?1)`, episode)
+	return e
+}
+
 // shownReceipt reduces what the server said to a media type and a date. The
 // complete values are the publisher's text and stay in the catalogue.
 func shownReceipt(contentType, lastModified string) (kind string, modified time.Time) {

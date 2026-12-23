@@ -188,8 +188,9 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	return nil
 }
 
-// Schema 37 only adds empty tables and lets two triggers accept a new mount.
-// Every existing row must stay the same.
+// Schema 37 adds empty tables, lets two triggers accept a new mount, and
+// makes the table of unfinished work anew for one more kind of repair. Every
+// existing row must stay the same.
 func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
 	want, e := expectedSchemaDigest(ctx, 37)
 	if e != nil {
@@ -220,7 +221,8 @@ func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
 //
 // Foreign keys stay on. A change that rebuilds a referenced table must not
 // drop it here: even with deferred foreign keys, DROP TABLE deletes the rows
-// that reference it through ON DELETE CASCADE. Adding columns or tables is safe.
+// that reference it through ON DELETE CASCADE. Set those aside and drop their
+// table first, as schema 37 does. Adding columns or tables is safe.
 func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
 	c := r.catalogue
 	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {

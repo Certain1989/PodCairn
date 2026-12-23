@@ -49,21 +49,24 @@ type episodeInspection struct {
 // original.
 type deliveryCopyView struct {
 	Size, LeftOut int64
-	Length        string
+	Length, Lost  string
 }
 
 // readDeliveryCopy returns the copy, or why there is none.
 func readDeliveryCopy(ctx context.Context, q catalogueQuery, episode, digest, protection string) (*deliveryCopyView, string, error) {
 	var outcome copyOutcome
 	var v deliveryCopyView
-	var length int64
-	e := q.QueryRowContext(ctx, `SELECT outcome,coalesce(size,0),coalesce(left_out,0),coalesce(duration,0) FROM delivery_copies WHERE episode_id=? AND original=?`, episode, digest).Scan(&outcome, &v.Size, &v.LeftOut, &length)
+	var length, lost int64
+	e := q.QueryRowContext(ctx, `SELECT outcome,coalesce(size,0),coalesce(left_out,0),coalesce(duration,0),coalesce(lost,0) FROM delivery_copies WHERE episode_id=? AND original=?`, episode, digest).Scan(&outcome, &v.Size, &v.LeftOut, &length, &lost)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return nil, "", e
 	}
 	switch {
 	case outcome == copyReady:
 		v.Length = playingTime(length)
+		if lost > 0 {
+			v.Lost = lostSeconds(lost)
+		}
 		return &v, "", nil
 	case outcome == copyUnrepairable:
 		return nil, "Not offered: the original did not pass every check, and it could not be repaired", nil

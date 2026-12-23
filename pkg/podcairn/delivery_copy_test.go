@@ -54,6 +54,7 @@ type damagedAudio struct {
 	name, mime string
 	raw        func(*testing.T) []byte
 	want       copyOutcome // empty for a file that is delivered as it is
+	lost       bool        // the copy has to say that audio may be missing
 	reference  bool        // the audio is the one of the undamaged source
 	source     func(*testing.T) []byte
 }
@@ -71,6 +72,11 @@ func damagedFixtures() []damagedAudio {
 		mp3Case("mp3 lost bytes", func(t *testing.T, b []byte) []byte {
 			at := mp3Frames(t, b)[100]
 			return splice(b, at+20, at+300)
+		}).losing(),
+		mp3Case("mp3 joined with a large tag", func(t *testing.T, b []byte) []byte {
+			picture := append([]byte("\x00image/png\x00\x03\x00"), bytes.Repeat([]byte("pixel"), 1<<13)...)
+			tag := append(id3FrameHeader(3, "APIC", int64(len(picture))), picture...)
+			return bytes.Join([][]byte{b, id3Header(3, int64(len(tag))), tag, b[mp3Frames(t, b)[0]:]}, nil)
 		}),
 		mp3Case("mp3 joined files", func(t *testing.T, b []byte) []byte { return append(append([]byte{}, b...), b...) }),
 		mp3Case("mp3 trailing bytes", func(t *testing.T, b []byte) []byte { return append(b, strings.Repeat("trailing", 40)...) }),
@@ -105,9 +111,9 @@ func damagedFixtures() []damagedAudio {
 			return patchOggPage(b, riff(b, "title=")-1, 0xff)
 		}, source: func(t *testing.T) []byte { return madeAudio(t, "a.opus", "-c:a", "libopus") }},
 		{name: "vorbis cut off", mime: "audio/ogg", want: copyReady, raw: func(t *testing.T) []byte {
-			b := madeAudio(t, "a.ogg", "-c:a", "libvorbis")
+			b := madeAudio(t, "a.ogg", "-c:a", "libvorbis", "-af", "aloop=loop=7:size=352800")
 			return b[:len(b)-50]
-		}},
+		}, lost: true},
 		{name: "vorbis trailing bytes", mime: "audio/ogg", want: copyReady, reference: true, raw: func(t *testing.T) []byte {
 			return append(madeAudio(t, "a.ogg", "-c:a", "libvorbis"), "trailing bytes"...)
 		}, source: func(t *testing.T) []byte { return madeAudio(t, "a.ogg", "-c:a", "libvorbis") }},
@@ -142,6 +148,39 @@ func damagedFixtures() []damagedAudio {
 			other := madeAudio(t, "b.mp3", "-c:a", "libmp3lame", "-ar", "48000", "-write_xing", "0", "-t", "2")
 			return append(b, other[mp3Frames(t, other)[0]:]...)
 		}),
+		mp3CaseRefused("mp3 few frames of another kind", func(t *testing.T, b []byte) []byte {
+			other := madeAudio(t, "b.mp3", "-c:a", "libmp3lame", "-ar", "48000", "-write_xing", "0", "-t", "2")
+			from, at := mp3Frames(t, other), mp3Frames(t, b)[100]
+			return splice(b, at, at, other[from[4]:from[8]]...)
+		}),
+		mp3CaseRefused("mp3 long gap", func(t *testing.T, b []byte) []byte {
+			b = bytes.Join([][]byte{b, b, b, b, b}, nil)
+			at := mp3Frames(t, b[:len(b)/5])[100]
+			return splice(b, at, at, bytes.Repeat([]byte("foreign!"), 25000)...)
+		}),
+		{name: "vorbis damaged page", mime: "audio/ogg", want: copyUnrepairable, raw: func(t *testing.T) []byte {
+			// The last page is sound, but the copy would end before it.
+			b := bytes.Repeat(madeAudio(t, "a.ogg", "-c:a", "libvorbis"), 4)
+			last := bytes.LastIndex(b, []byte("OggS"))
+			b[last-10] ^= 0xff
+			return b
+		}},
+		{name: "wav shorter than it says", mime: "audio/wav", want: copyUnrepairable, raw: func(t *testing.T) []byte {
+			b := madeAudio(t, "a.wav")
+			return b[:len(b)-4]
+		}},
+		{name: "wav with more samples in fact", mime: "audio/wav", want: copyUnrepairable, raw: func(t *testing.T) []byte {
+			b := madeAudio(t, "a.wav")
+			at := riff(b, "data")
+			b = splice(b, at, at, []byte("fact\x04\x00\x00\x00\x00\x00\x00\x01")...)
+			binary.LittleEndian.PutUint32(b[4:], uint32(len(b)-8))
+			return b
+		}},
+		{name: "wav with two parts", mime: "audio/wav", want: copyUnrepairable, raw: func(t *testing.T) []byte {
+			b := append(madeAudio(t, "a.wav"), "data\x04\x00\x00\x00\x01\x02\x03\x04"...)
+			binary.LittleEndian.PutUint32(b[4:], uint32(len(b)-8))
+			return b
+		}},
 		{name: "flac damaged audio", mime: "audio/flac", want: copyUnrepairable, raw: func(t *testing.T) []byte {
 			b := madeAudio(t, "a.flac")
 			b[len(b)/2] ^= 0xff
@@ -149,6 +188,8 @@ func damagedFixtures() []damagedAudio {
 		}},
 	}
 }
+
+func (v damagedAudio) losing() damagedAudio { v.lost = true; return v }
 
 func mp3CaseRefused(name string, damage func(*testing.T, []byte) []byte) damagedAudio {
 	return damagedAudio{name: name, mime: "audio/mpeg", raw: func(t *testing.T) []byte { return damage(t, madeMP3(t)) }, want: copyUnrepairable}
@@ -280,6 +321,12 @@ func TestDeliveryCopiesNative(t *testing.T) {
 			catMust(t, e)
 			if view.Copy == nil || view.Copy.Size != int64(len(body)) || !strings.Contains(view.RSSState, "repaired copy") {
 				t.Fatal("episode page", view.Copy, view.RSSState)
+			}
+			if tc.lost && view.Copy.Lost == "" || tc.reference && view.Copy.Lost != "" {
+				t.Fatal("missing audio", view.Copy.Lost)
+			}
+			if notes := doc.Channel.Items[0].Description; (view.Copy.Lost != "") != strings.Contains(notes, "about "+view.Copy.Lost+" seconds") || view.Copy.Lost == "" && notes != "" {
+				t.Fatal("warning in the notes", view.Copy.Lost, notes)
 			}
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 				var problem bool
@@ -455,12 +502,31 @@ func TestDeliveryRecipeBounds(t *testing.T) {
 			t.Fatal("accepted", bad)
 		}
 	}
-	many := &deliveryRecipe{}
+	// The bounds hold while a recipe is collected.
+	many, long := &deliveryRecipe{}, &deliveryRecipe{}
 	for i := int64(0); i <= maxRecipeParts; i++ {
 		many.keep(i*2, i*2+1)
+		long.literal(make([]byte, 100))
 	}
-	if _, e = many.encode(); !errors.Is(e, errMediaInspectionLimit) {
-		t.Fatal("unbounded recipe", e)
+	for _, r := range []*deliveryRecipe{many, long} {
+		all := &deliveryRecipe{}
+		all.keep(0, 5)
+		all.append(r)
+		if _, e = r.encode(); !errors.Is(e, errMediaInspectionLimit) || !r.over || len(r.parts) != 0 || !all.over || all.size != 0 {
+			t.Fatal("unbounded recipe", e)
+		}
+	}
+	// Two recipes that begin with the same bytes don't share them.
+	tag := &deliveryRecipe{}
+	tag.literal([]byte("tag"))
+	tag.parts[0].data = append(make([]byte, 0, 64), "tag"...)
+	one, two := &deliveryRecipe{}, &deliveryRecipe{}
+	one.append(tag)
+	two.append(tag)
+	one.literal([]byte("1"))
+	two.literal([]byte("2"))
+	if string(one.parts[0].data) != "tag1" || string(two.parts[0].data) != "tag2" {
+		t.Fatal("shared bytes")
 	}
 	// The original became shorter.
 	if _, e = io.ReadAll(io.NewSectionReader(assembledMedia{bytes.NewReader(original[:500]), r}, 0, r.size)); !errors.Is(e, io.ErrUnexpectedEOF) {
@@ -547,13 +613,28 @@ func TestDeliveryCopyLifecycleNative(t *testing.T) {
 	}); !errors.Is(e, errCatalogue) {
 		t.Fatal("unknown outcome accepted", e)
 	}
-	// A result about other bytes is not recorded.
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return recordDeliveryCopy(ctx, tx, j.id, &deliveryCopy{outcome: copyUndecoded, original: catalogueDigest(nil)})
-	}))
-	if copyOutcomeOf(t, r, j.id) != "" || sweepOnce(t, r) != 1 {
-		t.Fatal("result of other bytes")
+	// A late result, about other bytes or while the original is being moved,
+	// changes nothing.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return forgetDeliveryCopy(ctx, tx, j.id) }))
+	if sweepOnce(t, r) != 1 || copyOutcomeOf(t, r, j.id) != copyReady {
+		t.Fatal("no new copy")
 	}
+	late := func(original string) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return recordDeliveryCopy(ctx, tx, j.id, &deliveryCopy{outcome: copyUnrepairable, original: original})
+		}))
+		if w := read(r); w.hash != v.hash {
+			t.Fatal("late result recorded")
+		}
+	}
+	late(catalogueDigest(nil))
+	moving := func(statement string) {
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(statement); return e }))
+	}
+	moving(`INSERT INTO protected_promotions(episode_id,private_mount,private_device,private_inode,public_mount,public_device,public_inode,file_mount,file_device,file_inode,size,sha256) SELECT episode_id,1,1,1,1,1,2,1,1,3,final_size,final_sha256 FROM episodes WHERE final_sha256 IS NOT NULL`)
+	late(catalogueDigest(raw))
+	moving(`DELETE FROM protected_promotions`)
 
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, r.Close())
@@ -588,6 +669,16 @@ func TestDeliveryCopyLifecycleNative(t *testing.T) {
 	}
 	restrict("unrelated-value")
 	g.feed(t, testPodcastID, cred, 1)
+	// The value becomes known after the copy was proven, before it is sent.
+	g.delivery.beforeBody = func() { restrict("another-value") }
+	if code, _, _ := g.exchange(t, "GET", path, cred, nil, nil); code != 503 {
+		t.Fatal("sent with an older proof", code)
+	}
+	g.delivery.beforeBody = func() { r.catalogue.commits.Add(1) }
+	if code, _, _ := g.exchange(t, "GET", path, cred, nil, nil); code != 200 {
+		t.Fatal("refused without a change", code)
+	}
+	g.delivery.beforeBody = nil
 	restrict("48151623")
 	g.feed(t, testPodcastID, cred, 0)
 	if code, _, _ := g.exchange(t, "GET", path, cred, nil, nil); code != 404 {
@@ -644,5 +735,102 @@ func TestDeliveryCopyNeedsWholeEndNative(t *testing.T) {
 		if sweepOnce(t, r) != 0 {
 			t.Fatal("examined again")
 		}
+	}
+}
+
+func TestLostAudioLimit(t *testing.T) {
+	for length, want := range map[int64]int64{0: 10_000, 60_000: 3_000, 600_000: 30_000, 8 * 3600_000: 30_000} {
+		if got := lostAudioLimit(length); got != want {
+			t.Error(length, got)
+		}
+	}
+}
+
+// How much audio a copy may lack is stated, and tags are not taken for audio.
+func TestRepairStatesMissingAudio(t *testing.T) {
+	const frame = 27 // milliseconds, rounded up
+	audio := syntheticMPEG(1000)
+	at := 100 * 417
+	picture := append(id3Header(3, 400<<10), make([]byte, 400<<10)...)
+	ape := append([]byte("APETAGEX\xd0\x07\x00\x00\x20\x03\x00\x00\x01\x00\x00\x00\x00\x00\x00\xa0"), make([]byte, 8+800)...)
+	for name, c := range map[string]struct {
+		raw      []byte
+		min, max int64
+	}{
+		"sound":          {audio, 0, 0},
+		"tag between":    {splice(audio, at, at, picture...), 0, 0},
+		"tag at the end": {append(append([]byte{}, audio...), ape...), 0, 0},
+		"foreign bytes":  {splice(audio, at, at, bytes.Repeat([]byte("x"), 4170)...), 10 * frame, 13 * frame},
+		"cut frame":      {audio[:len(audio)-10], 1, 3 * frame},
+		"many gaps":      {bytes.Repeat(append(append([]byte{}, audio[:41700]...), "gap"...), 20), 19 * frame, 30 * frame},
+	} {
+		r, _, e := repairFrames(t.Context(), bytes.NewReader(c.raw), 0, 0, int64(len(c.raw)))
+		if e != nil {
+			t.Error(name, e)
+			continue
+		}
+		if r.lost < c.min || r.lost > c.max {
+			t.Error(name, r.lost, c.min, c.max)
+		}
+	}
+	// More than the limit is not offered.
+	raw := splice(syntheticMPEG(5000), at, at, bytes.Repeat([]byte("x"), 500<<10)...)
+	recipes, e := repairMedia(t.Context(), bytes.NewReader(raw), int64(len(raw)), "Title", catalogueJob{meta: classifiedMeta()})
+	if e != nil || len(recipes) != 0 {
+		t.Fatal("offered with a long gap", e, len(recipes))
+	}
+}
+
+// A hostile file can ask for many small changes. They are not collected beyond
+// the bounds of a recipe.
+func TestRepairKeepsMemoryBounds(t *testing.T) {
+	var page []byte
+	for i := range 2 {
+		packet := []byte("OpusHead\x01\x02\x00\x00\x80\xbb\x00\x00\x00\x00\x00")
+		if i == 1 {
+			packet = append([]byte("OpusTags"), bytes.Repeat([]byte("ab"), 100)...)
+		}
+		b := append([]byte("OggS\x00\x02"), make([]byte, 20)...)
+		b[5] = byte(2 - 2*i)
+		b = append(append(b, 1, byte(len(packet))), packet...)
+		binary.LittleEndian.PutUint32(b[22:], oggCRC(b))
+		page = append(page, b...)
+	}
+	raw := bytes.Repeat(page, 20000)
+	recipes, e := repairMedia(t.Context(), bytes.NewReader(raw), int64(len(raw)), "Title", catalogueJob{meta: classifiedMeta()})
+	for _, r := range recipes {
+		if r.literals > maxRecipeBytes || len(r.parts) > maxRecipeParts {
+			t.Fatal("bounds", r.literals, len(r.parts))
+		}
+	}
+	if len(recipes) != 1 { // the end is marked, the comments are not rewritten
+		t.Fatal("recipes", len(recipes), e)
+	}
+
+	matroska := append([]byte{0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01}, 0, 0, 0, 0, 0, 0, 0)
+	void := bytes.Repeat([]byte{0xbf, 0x80}, maxRecipeParts)
+	binary.BigEndian.PutUint32(matroska[13:], uint32(len(void)))
+	raw = append(matroska, void...)
+	if recipes, e := repairMedia(t.Context(), bytes.NewReader(raw), int64(len(raw)), "Title", catalogueJob{meta: classifiedMeta()}); !errors.Is(e, errMediaInspectionLimit) || len(recipes) != 0 {
+		t.Fatal("unbounded changes", e, len(recipes))
+	}
+}
+
+// A check of the copy that runs out of time says nothing about the file.
+func TestDeliveryCopyOutOfTimeNative(t *testing.T) {
+	limit := mediaCheckLimit
+	defer func() { mediaCheckLimit = limit }()
+	r, _, media := syntheticArchive(t)
+	raw := append(madeMP3(t), "trailing bytes"...)
+	mediaCheckLimit = func(size int64) time.Duration {
+		if size != int64(len(raw)) {
+			return time.Nanosecond
+		}
+		return limit(size)
+	}
+	j := ingestDamaged(t, r, media, "audio/mpeg", raw)
+	sweepOnce(t, r)
+	if got := copyOutcomeOf(t, r, j.id); got != copyUndecoded {
+		t.Fatal(got)
 	}
 }

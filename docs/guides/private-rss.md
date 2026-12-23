@@ -116,7 +116,8 @@ remain. Insufficient time, storage or incomplete inventory evidence fails the
 entire feed rather than silently truncating it. Missing, unowned, held,
 prepared, aliased, mismatched or unverified entries are omitted. A damaged original is
 delivered as its [repaired copy](storage.md#repaired-copies-for-podcast-apps), if there is one; the
-feed then states the size of the copy. Both feed
+feed then states the size of the copy, and a warning in front of the notes says how much audio
+may be missing. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
 the feed with 503 rather than silently omitting history.

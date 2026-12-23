@@ -168,6 +168,12 @@ provenance. An upstream preview whose final bytes differ returns
 `missing-replacement` or `damaged-replacement` instead. These modes require
 separate explicit approval; they establish a new verified baseline while
 retaining the previous and candidate digests and provenance in repair history.
+
+`repair_mode: "defective-replacement"` with `repair_source: "upstream"` is for a file that
+is intact but that the publisher had already delivered damaged, so that it is kept as a
+protected original. The candidate must pass every check without a protection of its own; see
+[Replacing a damaged original](storage.md#replacing-a-damaged-original-with-a-healthy-version).
+
 Qualified originals are retained byte for byte. The same decoded audio does not
 establish that an upstream candidate is byte-identical to the archived original;
 any different final bytes require separate replacement approval. PodCairn does
@@ -302,7 +308,8 @@ work clears elapsed corresponding records without shortening newer upstream
 holds. The native scheduler reads these rows by subscription instead of
 loading the entire retry registry into memory. Ordinary scheduler refresh can
 requalify one eligible never-published held episode per subscription every 15 minutes,
-each at most once a day after the current checks refused its file.
+if the current checks have not decided about its audio yet. An answer without
+recognizable audio is asked for again after a day and then less and less often.
 User pause, filtering, retirement and explicit archive actions remain separate
 from operational recovery. Restore copies with changed physical identities,
 unknown files and genuinely contradictory evidence still need investigation.
