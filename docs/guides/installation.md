@@ -546,14 +546,16 @@ For scheduled backups, add a distinct pre-created private `/backup` bind mount
 An archive of 2.0.0-beta.3 is upgraded at the first start of a newer version.
 Podcasts may stay paused during the update.
 
-1. Stop the container and wait until it has ended: `docker compose stop podcairn`.
-2. Copy the complete config directory while the container is stopped, for example
+1. Pause active podcasts and wait until no download is running. This matters for
+   2.0.0-beta.3, which can't continue an interrupted download in a new container.
+2. Stop the container and wait until it has ended: `docker compose stop podcairn`.
+3. Copy the complete config directory while the container is stopped, for example
    `sudo cp -a config config-before-update`.
-3. Select the new image in the Compose file, then run
+4. Select the new image in the Compose file, then run
    `docker compose pull podcairn` and `docker compose up -d podcairn`.
-4. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
+5. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
    old and the new schema.
-5. Resume paused podcasts. Episodes that were held are only downloaded again once
+6. Resume paused podcasts. Episodes that were held are only downloaded again once
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
