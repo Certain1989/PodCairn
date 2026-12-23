@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -183,7 +183,8 @@ for the worker; publication retains exclusive per-archive locking. Pause,
 Unsubscribe, settings changes, feed requests and distribution changes do not
 wait for the download to finish: the worker lends them the podcast. Pause is
 stored at once and takes effect after the current episode; **Stop now** drops
-the current download and its partial file. Shutdown cancels and joins the worker
+the current download and its partial file. Resume checks the feed at once
+instead of at the next interval. Shutdown cancels and joins the worker
 before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
@@ -195,7 +196,7 @@ Some feeds declare the same episode in several audio formats. The public
 feed preview lists the formats such items offer and preselects the
 recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
 the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 36) and can be changed in the podcast's
+choice is stored per podcast and can be changed in the podcast's
 settings, which list only the formats the accepted feed declares and keep a
 saved choice visible if the feed drops it. With a single format there is
 nothing to choose. For each item with a GUID, the first declaration of the chosen

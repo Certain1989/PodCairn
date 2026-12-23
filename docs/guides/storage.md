@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -213,7 +213,42 @@ decoder deadlines or CPU-limit signals retain the inspection-limit reason;
 other signals indicate interrupted execution without asserting a cause.
 Decoder unavailability has its own log outcome. None of these outcomes
 authorize ordinary delivery, and local requalification can retry the preserved
-original. Video, encryption and external media
+original.
+
+These departures from a clean file do not keep an episode out of its podcast
+folder when the full decode passes:
+
+- up to four stray zero bytes between two MP3 frames, which some encoders leave
+  where recordings are joined;
+- an MP3 file that ends in the middle of its last frame, when the transfer
+  proved that the file was received completely;
+- chapters that start or end after the audio, as when an intro was cut after
+  the chapters were made.
+
+The file itself is never changed. The episode page lists what was noticed.
+
+A file whose exact structure is refused, for example because of foreign bytes,
+a damaged tag or an unusual header, is kept as a protected original when it is
+recognizably audio in a supported format and the transfer proved that it was
+received completely. Formats with an identifying header are recognized by it;
+MP3, MP2, MP1, raw AAC, LATM, AC-3 and E-AC-3 need three quarters of the file
+to be consecutive frames of one kind. The same applies when the server declared
+another type than the file has. Protected originals are not offered in private
+RSS and do not count towards a quota. A file that is not recognizably audio is
+held and not stored.
+
+The catalogue records which revision of these checks examined an episode. After
+an update with changed checks, held episodes are downloaded again at the first
+feed check, and protected originals are examined again without a download and
+move to their podcast folder when they qualify. This happens once, not after
+every start. Apart from that, one held episode per podcast and feed check and
+one protected original per polling pass is tried again.
+
+The decoder does not set its own limit on the number of processes, because
+Linux counts that limit per user ID across the whole host. Use the container's
+`pids_limit` to bound PodCairn and the decoder together.
+
+Video, encryption and external media
 references remain outside the supported archive profile. FFprobe and the full
 independent FFmpeg test installation are not runtime dependencies.
 

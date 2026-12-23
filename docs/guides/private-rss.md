@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Optional private archive RSS](#optional-private-archive-rss)
 
@@ -62,7 +62,7 @@ is downloading or being verified. While a download is opening its request to
 the publisher the change waits up to five seconds; if that is not enough, the
 page says so and nothing was changed.
 
-Canonical schema 36 retains verifier-only grants and private labels in both
+The canonical schema retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit review, individually or for
 several podcasts at once in [Bulk actions](../operator-guide.md#bulk-actions-and-local-labels). Re-enabling

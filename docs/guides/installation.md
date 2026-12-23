@@ -2,9 +2,9 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
+[Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
 ## Before the first start
 
@@ -386,6 +386,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    pids_limit: 512
     volumes:
       - type: bind
         source: ./config
@@ -501,6 +502,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    pids_limit: 512
     volumes:
       - type: bind
         source: ./config
@@ -538,3 +540,30 @@ the writer. Specify either an exact proxy IP or hostname, not both. See the
 [OIDC deployment example](authentication.md) for identity-provider authentication.
 For scheduled backups, add a distinct pre-created private `/backup` bind mount
 (0700, owned by the service) and enable the schedule in Settings → Backups.
+
+## Updating
+
+An archive of 2.0.0-beta.3 is upgraded at the first start of a newer version.
+Podcasts may stay paused during the update.
+
+1. Stop the container and wait until it has ended: `docker compose stop podcairn`.
+2. Copy the complete config directory while the container is stopped, for example
+   `sudo cp -a config config-before-update`.
+3. Select the new image in the Compose file, then run
+   `docker compose pull podcairn` and `docker compose up -d podcairn`.
+4. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
+   old and the new schema.
+5. Resume paused podcasts. Episodes that were held are only downloaded again once
+   their podcast is active.
+
+Before it changes anything, PodCairn writes a verified copy of the old catalogue to
+`config/backups/catalogue-v36-to-v37`. If that or the upgrade fails, the catalogue
+stays as it was and the start ends with an error.
+
+**Going back.** If the new version did not start and the log has no line
+`catalogue upgraded`, select the old image again and start it. After the upgrade
+the old version refuses the archive. The copy of the config directory only fits as
+long as the new version has not worked on the archive: it moves recordings and
+stores new ones, and an older catalogue does not know about that. So do not restore
+the copy over an archive that has been running; keep both directories and correct the
+problem forward. Never start two versions on the same archive.

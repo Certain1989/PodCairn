@@ -154,8 +154,10 @@ A pre-release uses `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` in VERSION,
 the tag (`vX.Y.Z-beta.N`), the notes file and the image tag. The release
 workflow stages it as a GitHub pre-release that is never marked latest, and
 container publication requires the public source release to be a pre-release
-exactly when the version is one. Before the final X.Y.Z, pre-release archives
-carry no upgrade guarantee; say so in their notes. The application
+exactly when the version is one. From
+2.0.0-beta.3 on, a schema change needs a new schema version and an upgrade tested
+with an archive of the released predecessor; describe the update and the way
+back in the notes. The application
 reports the embedded version via `--version` and the browser footer. OCI
 metadata records both the version and exact source revision. The catalogue
 schema version is independent.

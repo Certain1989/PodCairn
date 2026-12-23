@@ -37,8 +37,9 @@ initialization precedes normal operation; existing archives are never reset.
 
 - `archive_roots.go`, `archive_config.go`, `permissions.go`: separate roots,
   bound ownership, exclusive locks and checked deployment settings.
-- `catalogue.go`, `catalogue_v36.sql`, `catalogue_upgrade.go`: one canonical
-  SQLite catalogue, checked transactions and future forward transitions.
+- `catalogue.go`, `catalogue_v36.sql`, `catalogue_v37.sql`, `catalogue_upgrade.go`:
+  one canonical SQLite catalogue, checked transactions and forward transitions.
+  Released schema files are frozen; a change adds a new version.
 - `feed_catalogue.go`, `runtime.go`, `scheduler.go`, `acquisition.go`, `ingest.go`:
   accepted observations, durable acquisition and no-replace publication.
 - `outbound.go`, `trusted_network.go`, `budget.go`, `media_qualification.go`:
