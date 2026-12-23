@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"log/slog"
@@ -37,11 +38,25 @@ func nextPageLink(el publisherElement) string {
 	return href
 }
 
+// ownStop tells a failure that comes from this program, not from the page: the
+// refresh was cancelled or ran out of its own time or transfer budget. A page
+// that is slow, blocked or broken is the publisher's and gives nil.
+func ownStop(client HTTPClient, e error) error {
+	if c, ok := client.(*checkedClient); ok && c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	if errors.Is(e, context.Canceled) || errors.Is(e, errBudget) {
+		return e
+	}
+	return nil
+}
+
 // appendFeedPages follows the publisher's next links and adds the older items
 // to first. The channel, its validators and its relocation evidence stay those
 // of the first page. A further page that cannot be read ends the snapshot as
 // partial: what was read is accepted, the episodes it does not show are not
-// taken for withdrawn, and the next refresh reads all pages again.
+// taken for withdrawn, and the next refresh reads all pages again. When this
+// program itself stopped the refresh, nothing is accepted.
 func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, requested, effective string, size, limit int, retain func(*feedReferenceEvidence) error) error {
 	first.pages = 1
 	visited := map[string]bool{requested: true, effective: true}
@@ -85,6 +100,11 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			}
 		}
 		page, e := fetchFeedPage(client, budget, next, FeedValidators{}, retain)
+		if e != nil {
+			if stopped := ownStop(client, e); stopped != nil {
+				return stopped
+			}
+		}
 		if errors.Is(e, errFeedCapacity) {
 			return e
 		}

@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -190,4 +191,43 @@ func TestOlderFeedPagesAreReadDaily(t *testing.T) {
 	s.status["/feed?page=2"] = http.StatusNotFound
 	refresh(all)
 	refresh(all)
+}
+
+func TestOlderFeedPageStoppedByUs(t *testing.T) {
+	s := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 4, 3), "/feed?page=2": pagedFeed("", 2, 1)}}
+	for _, tc := range []struct {
+		name    string
+		failure error
+		stopped bool
+	}{
+		{"cancelled", context.Canceled, true},
+		{"own budget", errBudget, true},
+		{"blocked address", errOutboundPolicy, false},
+		{"slow page", context.DeadlineExceeded, false},
+		{"connection", errOutboundFetch, false},
+	} {
+		client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			if req.URL.RawQuery != "" {
+				return nil, tc.failure
+			}
+			return s.client()(req)
+		})
+		feed, _, _, e := fetchFeedPages(client, "https://paged.example/feed", FeedValidators{}, maxFeedPages, nil)
+		if tc.stopped {
+			if !errors.Is(e, tc.failure) || feed != nil {
+				t.Errorf("%s: accepted, %v", tc.name, e)
+			}
+		} else if e != nil || !feed.partial || len(feed.Channel.Items) != 2 {
+			t.Errorf("%s: %v", tc.name, e)
+		}
+	}
+	// The refresh's own deadline is not the time limit of one page.
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if e := ownStop(&checkedClient{ctx: ctx}, errBodyRead); !errors.Is(e, context.DeadlineExceeded) {
+		t.Error("own deadline: ", e)
+	}
+	if e := ownStop(&checkedClient{ctx: t.Context()}, context.DeadlineExceeded); e != nil {
+		t.Error("deadline of one page: ", e)
+	}
 }
