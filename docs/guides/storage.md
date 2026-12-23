@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -44,6 +44,21 @@ when the name or stem is already occupied, including by an unrelated file.
 The full episode ID and exact assigned filename remain in the private
 catalogue; a reserved or archived filename never changes automatically.
 
+Podcast folders and episode files keep the letters, combining marks and digits
+of every script in lower case and composed Unicode form (NFC): *Große Straße*
+becomes `große-straße`. Apostrophes are dropped and all other characters become a
+single hyphen, so *AC/DC* becomes `ac-dc`. Control, invisible and
+bidirectional characters, path separators and dots are never part of the title
+in a name. The title part is limited to 80 bytes for folders and 100 bytes for
+episodes and is never cut inside a character; letters outside ASCII take two to four
+bytes each. Names that differ only in letter case, or only as `ß` and `ss`, count as
+the same name, and names Windows reserves for devices are not used as folders.
+
+The preview of a public feed shows the folder name and lets you change it, by
+the same rules. The folder is permanent once the podcast is added. A name that
+is already taken is refused; without a preview, and for OPML imports, the name
+comes from the title and gets the next free number.
+
 Public and premium subscriptions use descriptive podcast and episode titles by
 default, even when ordinary title slugs or episode numbers also appear in RSS
 or signed media URLs. URLs themselves stay private. Metadata redaction checks
@@ -52,7 +67,7 @@ credential path markers, including historical values; non-URL GUIDs are
 protected except ordinary numeric identifiers. This is a best-effort filter,
 not a guarantee against arbitrary unmarked path secrets or publisher text
 that reproduces them. Ordinary numeric non-credential query values do not
-suppress titles. Select **Conservative metadata redaction** on RSS Add for
+suppress titles. Select **Careful names** when you add a podcast for
 sensitive feeds requiring all URL path components to be treated as private;
 this can produce generic names. Unknown or unqualifiable protected contexts
 also fall back. Existing paths are not renamed. The choice persists when
@@ -130,8 +145,8 @@ URL or a private identifier, in plain, case-folded or UTF-16 form. The
 episode's own GUID is not private for its file, also inside longer text such
 as a title that embeds it; a private value reaching beyond the GUID still
 counts. A publisher that places a subscriber token inside item GUIDs
-therefore discloses it in those episodes' own tags; choose Conservative
-redaction for such a feed. The catalogue records a role
+therefore discloses it in those episodes' own tags; choose **Careful
+names** for such a feed. The catalogue records a role
 for every retained feed address: ordinary links the publisher showed in its
 notes or link fields (for example a show-note page with a tracking query) may
 appear in tags, while fetchable addresses (feed, media, artwork, companions,
@@ -149,11 +164,11 @@ may be the access key. Links carrying user
 information, credential parameters or active schemes, and linked (not embedded)
 ID3 pictures, stay refused. The same applies to unknown bounded tag items in
 every supported tag system (ID3, Vorbis comments, MP4 items and keys, Matroska
-and WebM elements, ASF attributes and APEv2 items). **Conservative metadata
-redaction** subscriptions keep the strict structural allow-list. Unknown data
+and WebM elements, ASF attributes and APEv2 items). **Careful
+names** subscriptions keep the strict structural allow-list. Unknown data
 inside the audio stream structure itself (for example AC-3 auxiliary data,
 WavPack block metadata or unknown Wave64 chunks) is not publisher tag material
-and stays private. On Conservative-redaction subscriptions, bounded opaque
+and stays private. On subscriptions with **Careful names**, bounded opaque
 metadata, including other picture representations, is retained without being
 qualified for delivery; notes beyond the qualified size bound are retained
 privately on every subscription. Where audio
@@ -247,10 +262,9 @@ links, complete qualified description, summary and encoded-content notes in
 their respective RSS fields (including inert formatting and qualified ordinary
 hyperlinks), qualified JSON transcripts, bounded HTML-to-text transcripts,
 bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and
-bounded JPEG derivatives of JPEG, PNG or GIF artwork (first image for GIF;
-complete original retained after frame/container validation). Structurally
-inspected still WebP originals, including large file-backed images, are retained
-privately; no WebP derivative or raw serving is provided. Recognized RSS, iTunes
+bounded JPEG derivatives of JPEG, PNG, GIF or still WebP artwork (first image for
+GIF; complete original retained after frame/container validation; transparent
+parts become white). Raw originals are never served. Recognized RSS, iTunes
 and Podcasting 2.0 metadata and qualified Podlove inline chapters can be
 presented; unknown extensions remain private. Optional unavailable material is
 omitted, without inventing fields or adding operational diagnostics to the feed.
@@ -263,7 +277,7 @@ alternatives remain unresolved rather than selecting a different edition
 arbitrarily; successful alternatives have private repair provenance.
 Large plain-text transcripts can be streamed through qualified authenticated
 asset links, including byte ranges, after a bounded content and digest check.
-Large qualified JPEG/PNG/GIF artwork can receive a bounded metadata-free JPEG
+Large qualified JPEG/PNG/GIF/WebP artwork can receive a bounded metadata-free JPEG
 derivative; the complete original is preserved.
 Large non-UTF-8 transcripts, structured transcripts and chapter JSON remain private when consumer
 transformation cannot be qualified; their original bytes and explicitly declared
@@ -280,7 +294,7 @@ checks. Empty-only removal never discards protected material.
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
 responses with recognized aliases or generic MIME are inspected; contradictory
 media type or partial responses are refused. To retry a held never-published
-episode, open its Requalify page and confirm the single episode. The operation
+episode, choose **Try again** and confirm the single episode. The operation
 checks the local namespace and requires a fresh unconditionally accepted feed
 snapshot. A rotated GUID locator requires independently matching original title
 and publication time, no contradictory length, and consistent same-generation

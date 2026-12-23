@@ -4,24 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"golang.org/x/text/unicode/norm"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 const (
-	maxSlugLen               = 80
 	maxMetaJSON              = 128 << 10
 	maxJSONCollectionEntries = 100000
 	maxFilterCount           = 32
 	maxFilterBytes           = 1024
 )
-
-var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata and request-scoped privacy evidence.
 type PodcastMeta struct {
@@ -33,9 +28,14 @@ type PodcastMeta struct {
 	Paused                    bool   `json:"paused"`
 	Retired                   bool   `json:"-"`
 	Deleting                  bool   `json:"-"`
+	ExtraAudio                bool   `json:"-"` // operator opt-in to other versions of an episode
+	OtherVersions             bool   `json:"-"` // the feed names, or named, such versions
 	PlainHTTP                 bool   `json:"-"` // operator opt-in to the cleartext retry
 	AudioFormat               string `json:"-"` // preferred edition among several enclosures
 	OfferedAudioFormats       string `json:"-"` // formats the accepted feed offers a choice of
+	FeedLogin                 bool   `json:"-"` // a user name and password are stored for the feed's server
+	FeedPages                 int    `json:"-"` // documents that make up the accepted feed
+	PollMinutes               int    `json:"-"` // own check interval; 0 follows the general setting
 	Generation                uint64 `json:"generation,omitzero"`
 	SourceGeneration          uint64 `json:"source_generation,omitzero"`
 	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`
@@ -44,6 +44,9 @@ type PodcastMeta struct {
 	// fetching reports a request whose redirects are not recorded yet;
 	// managementView keeps labels readable for the operator meanwhile.
 	fetching, managementView bool
+
+	newLogin     *feedLogin // requested replacement, applied when loginChanged
+	loginChanged bool
 
 	// LastChangedAt describes the last accepted feed change, not poll liveness.
 	LastChangedAt time.Time `json:"last_changed_at,omitzero"`
@@ -284,36 +287,6 @@ func excludedByAcquisitionFilters(patterns []*regexp.Regexp, cutoff *time.Time, 
 
 func beforeAcquisitionCutoff(cutoff *time.Time, published time.Time) bool {
 	return cutoff != nil && !published.IsZero() && published.Before(*cutoff)
-}
-
-// sanitizeName normalizes a string into a filesystem-safe kebab-case form.
-// Used by both Slugify (for directory names) and SanitizeFilename (for episode files).
-func sanitizeName(s string, fallback string, maxLen int) string {
-	s = norm.NFD.String(s)
-	var b strings.Builder
-	for _, r := range s {
-		if r <= unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '-' || r == '_') {
-			b.WriteRune(unicode.ToLower(r))
-		}
-	}
-	s = strings.TrimSpace(b.String())
-	s = strings.ReplaceAll(s, " ", "-")
-	s = multiHyphenRe.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-
-	if s == "" {
-		s = fallback
-	}
-	if len(s) > maxLen {
-		s = s[:maxLen]
-		s = strings.TrimRight(s, "-")
-	}
-	return s
-}
-
-// Slugify converts a title into a filesystem-safe kebab-case directory name.
-func Slugify(title string) string {
-	return sanitizeName(title, "podcast", maxSlugLen)
 }
 
 // IDs are independent of private expressions and are preserved across removals

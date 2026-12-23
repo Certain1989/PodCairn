@@ -17,7 +17,7 @@ func TestRSSPublisherNoteRolesAndFormatting(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mpeg"), nil }), j))
-	catalogueCount(t, r.catalogue, "companion_assets", 3)
+	catalogueCount(t, r.catalogue, "companion_assets", 4) // three notes and the picture still to fetch
 	var id string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var body string

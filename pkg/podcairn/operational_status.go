@@ -192,12 +192,12 @@ const operationalRecordedSQL = `SELECT
  EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_paused WHERE paused=1 AND retired=0),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_pending WHERE phase IN ('pending','acquiring','prepared')),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_fault WHERE phase='held' OR error_code IS NOT NULL OR verification_status IN ('missing','mismatch','unreadable','unstable','ambiguous','unsupported','unbaselined','observed_baseline')),
- EXISTS(SELECT 1 FROM companion_assets INDEXED BY companion_operational_unretained WHERE state!='retained'),
+ EXISTS(SELECT 1 FROM companion_assets INDEXED BY companion_operational_unretained WHERE state!='retained' AND kind!='note-image'),
  (EXISTS(SELECT 1 FROM companion_verifications INDEXED BY companion_operational_fault WHERE status!='verified') OR EXISTS(SELECT 1 FROM companion_file_observations INDEXED BY companion_file_operational_fault WHERE status!='verified')),
  EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL)),
  (EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at<?1) OR EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at>?2)),
  (EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_restricted WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1) OR EXISTS(SELECT 1 FROM media_context_restrictions) OR EXISTS(SELECT 1 FROM identity_overflow) OR EXISTS(SELECT 1 FROM feed_capacity_limits) OR EXISTS(SELECT 1 FROM companion_limits) OR EXISTS(SELECT 1 FROM companion_overflow)),
- (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
+ (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM companion_removals) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
  EXISTS(SELECT 1 FROM staging_holds),
  (SELECT min(at) FROM (
  SELECT (SELECT checked_at FROM episodes INDEXED BY episode_observation_age WHERE phase='archived' AND checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1) AS at

@@ -138,7 +138,7 @@ func TestFeedExpandedStructure(t *testing.T) {
 		`<rss><channel flag="one" flag="two"/></rss>`,
 		`<rss xmlns:a="urn:same" xmlns:b="urn:same"><channel><a:note></b:note></channel></rss>`,
 		`<rss><channel/></rss><rss/>`,
-		`<rss><channel><title>&nbsp;</title></channel></rss>`,
+		`<rss><channel><title>&undeclared;</title></channel></rss>`,
 	} {
 		if f, e := ParseFeed([]byte(raw)); f != nil || !errors.Is(e, errXMLBounds) {
 			t.Fatalf("invalid structure admitted: %q: %v", raw, e)

@@ -178,6 +178,7 @@ type storageArchive struct {
 }
 type storageView struct {
 	CSRF, Sort, Next, First string
+	Continued               bool
 	Observed                time.Time
 	Total                   storageAmounts
 	Archives                int
@@ -211,7 +212,7 @@ func storageLess(a, b storageArchive, order string) bool {
 	return x > y || x == y && a.ID < b.ID
 }
 func readStorageOverview(ctx context.Context, r *archiveRoots, order string, after string, afterBytes int64) (storageView, error) {
-	v := storageView{Sort: order, First: storageURL(order, 0, ""), Observed: time.Now().UTC()}
+	v := storageView{Sort: order, Continued: after != "", First: storageURL(order, 0, ""), Observed: time.Now().UTC()}
 	s, releaseCapture := beginManagementCapture(r.catalogue)
 	defer releaseCapture()
 	cursor := ""

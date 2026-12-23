@@ -149,6 +149,10 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 // before the catalogue is exposed to normal runtime users. Each registered
 // transition supplies its preservation proof and exact destination validator.
 // A future schema is not admitted simply because this mechanism can test it.
+//
+// Foreign keys stay on. A change that rebuilds a referenced table must not
+// drop it here: even with deferred foreign keys, DROP TABLE deletes the rows
+// that reference it through ON DELETE CASCADE. Adding columns or tables is safe.
 func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
 	c := r.catalogue
 	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {

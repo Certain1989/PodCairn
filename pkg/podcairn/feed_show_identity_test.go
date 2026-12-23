@@ -98,7 +98,7 @@ func TestShowIdentityStoredAndHinted(t *testing.T) {
 	for source, hinted := range map[string]bool{"https://mirror.example/same": true, "https://mirror.example/other": false, "https://mirror.example/undeclared": false} {
 		w := request(h, postRequest("/add/rss-preview", s, url.Values{"url": {source}}))
 		body := w.Body.String()
-		if w.Code != 200 || strings.Contains(body, "same show identifier") != hinted || hinted && !strings.Contains(body, `href="/podcasts/`+publicID(id)+`"`) {
+		if w.Code != 200 || strings.Contains(body, "it is the same show as") != hinted || hinted && !strings.Contains(body, `href="/podcasts/`+publicID(id)+`"`) {
 			t.Fatalf("%s: status %d hint %v", source, w.Code, hinted)
 		}
 		if strings.Contains(body, syntheticShowGUID) || strings.Contains(body, otherShowGUID) {
@@ -128,9 +128,9 @@ func TestShowIdentityReconciliationIndicator(t *testing.T) {
 		return syntheticResponse(req, []byte(prospective), "application/rss+xml"), nil
 	})
 	for _, tc := range []struct{ decl, want string }{
-		{`<podcast:guid>` + syntheticShowGUID + `</podcast:guid>`, "Both feeds declare the same show identifier"},
-		{`<podcast:guid>` + otherShowGUID + `</podcast:guid>`, "The feeds declare different show identifiers"},
-		{``, "declares no usable show identifier"},
+		{`<podcast:guid>` + syntheticShowGUID + `</podcast:guid>`, "Both feeds state the same show ID"},
+		{`<podcast:guid>` + otherShowGUID + `</podcast:guid>`, "The feeds state different show IDs"},
+		{``, "states no usable show ID"},
 	} {
 		prospective = showGUIDFeed(tc.decl)
 		w := request(h, postRequest(base+"/source", session, currentPauseForm(t, app.Roots.catalogue, id, url.Values{"url": {"https://example.invalid/new-feed"}, "mode": {"rotate"}, "confirm": {"yes"}})))

@@ -164,6 +164,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 	if e != nil {
 		return e
 	}
+	noteAudioLength(ctx, total, uint64(stream.rate))
 	return p.validateChapters(total, uint64(stream.rate))
 }
 

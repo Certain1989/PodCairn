@@ -192,7 +192,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 	kind, typ, size := evidence.kind, evidence.representation, evidence.size
 	mt, _, e := mime.ParseMediaType(typ)
 	v.typ, v.representation = mt, typ
-	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
+	if kind != "artwork" && kind != "chapter-art" && kind != noteImageKind && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
 		return v, errMediaHeld
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
@@ -249,7 +249,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	var data []byte
 	mime := "text/plain; charset=utf-8"
 	var e error
-	if v.kind == "artwork" || v.kind == "chapter-art" {
+	if v.kind == "artwork" || v.kind == "chapter-art" || v.kind == noteImageKind {
 		data, e = largeArtwork(ctx, v.f, true)
 		mime = "image/jpeg"
 	} else if v.f.size <= maxCompanionBytes {

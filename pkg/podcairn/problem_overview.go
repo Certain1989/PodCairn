@@ -14,26 +14,28 @@ const problemPageSize = 20
 type problemCategory struct{ Key, Label, Unit, Integrity string }
 
 var problemCategories = []problemCategory{
-	{"degraded", "Degraded archives", "archives", ""},
+	{"degraded", "Podcasts with a problem", "podcasts", ""},
 	{"missing", "Missing audio", "episodes", "Missing"},
 	{"damaged", "Damaged audio", "episodes", "Damaged"},
-	{"cover", "Owned cover integrity", "archives", ""},
+	{"cover", "Cover image", "podcasts", ""},
 	{"unreadable", "Unreadable audio", "episodes", "Unreadable"},
-	{"ambiguous", "Ambiguous or unstable audio", "episodes", "Ambiguous"},
-	{"held", "Held episodes", "episodes", "Held"},
-	{"stale", "Stale verification", "episodes", "Stale"},
-	{"unchecked", "Unchecked verification", "episodes", "Unchecked"},
-	{"protected", "Protected originals", "episodes", ""},
-	{"incomplete", "Incomplete companion evidence", "observations", ""},
-	{"companion-damaged", "Damaged, missing or unreadable companions", "assets", ""},
-	{"companion-stale", "Stale companion verification", "assets", ""},
-	{"companion-unchecked", "Unchecked companion verification", "assets", ""},
-	{"conflict", "Identity conflicts or unresolved observations", "observations", ""},
-	{"unknown", "Unknown or ambiguous paths", "observations", ""},
-	{"recovery", "Repair / cleanup / held intents", "observations", ""},
-	{"refresh", "Refresh failure or source retry", "archives", ""},
-	{"upstream", "Other upstream retry", "archives", ""},
-	{"actionable", "Actionable notification incidents", "incidents", ""},
+	{"ambiguous", "Unclear audio files", "episodes", "Ambiguous"},
+	{"held", "Episodes held back", "episodes", "Held"},
+	{"changed", "Changed by the publisher", "episodes", ""},
+	{"credentials", "RSS logins to approve", "logins", ""},
+	{"stale", "Verification due", "episodes", "Stale"},
+	{"unchecked", "Not verified yet", "episodes", "Unchecked"},
+	{"protected", "Kept but not published", "episodes", ""},
+	{"incomplete", "Missing extras", "extras", ""},
+	{"companion-damaged", "Damaged extras", "extras", ""},
+	{"companion-stale", "Extras due for verification", "extras", ""},
+	{"companion-unchecked", "Extras not verified yet", "extras", ""},
+	{"conflict", "Unclear episode identity", "records", ""},
+	{"unknown", "Files PodCairn doesn’t know", "files", ""},
+	{"recovery", "Unfinished repairs", "records", ""},
+	{"refresh", "Feed can’t be reached", "podcasts", ""},
+	{"upstream", "Other downloads being retried", "podcasts", ""},
+	{"actionable", "Lasting problems", "problems", ""},
 }
 
 type problemCounter struct {
@@ -48,8 +50,13 @@ type problemArchive struct {
 	Issues                                []problemCounter
 	NotificationIncidents                 []notificationIncidentView
 	Failed, FeedRetry, OtherRetry, Polled bool
+	FeedProblem                           string
 	LastPoll, RetryUntil                  time.Time
 	State, NextAction, NextActionKind     string
+	Sentences                             []problemSentence
+	NeedsOwner                            bool
+	BrokenID, BrokenTitle                 string // the one episode with a file problem, if exactly one
+	id                                    string
 }
 type problemOverview struct {
 	CSRF, Issue, Next, First, Label           string
@@ -58,10 +65,13 @@ type problemOverview struct {
 	Total, Matching, Affected, UnknownStaging int
 	RootIncomplete, StagingIncomplete         bool
 	Counters                                  []problemCounter
-	Rows                                      []problemArchive
+	Owner, Waiting                            []problemArchive // the two groups of this page
 	NotificationIncidents                     []notificationIncidentView
 	NotificationUnavailable                   bool
 	RestoreReview                             restoreReviewProjection
+	LabelLinks                                []labelLink
+	OwnerCount                                int // podcasts that wait for the owner, on all pages
+	continued                                 bool
 }
 
 func (p problemArchive) count(key string) int {
@@ -87,6 +97,10 @@ func (p problemArchive) count(key string) int {
 		return a.Ambiguous
 	case "held":
 		return a.Held
+	case "changed":
+		return a.ChangedAudio
+	case "credentials":
+		return a.Choices - a.ChangedAudio
 	case "stale":
 		return a.Stale
 	case "unchecked":
@@ -135,18 +149,24 @@ func problemLink(issue, after string, labels ...string) string {
 	return "/problems?" + q.Encode()
 }
 
+// readProblemOverview reads each podcast consistently, but not all of them at
+// one moment. The archive keeps working while the page is read, and starting
+// over after every change would never finish a large one.
 func readProblemOverview(ctx context.Context, app *App, issue, after string, labels ...string) (problemOverview, error) {
 	label := ""
 	if len(labels) > 0 {
 		label = labels[0]
 	}
 	v := problemOverview{Issue: issue, Observed: time.Now().UTC(), First: problemLink(issue, "", label), Label: label}
+	v.continued = after != ""
 	validIssue := issue == ""
+	waiting, afterID, validAfter := parseProblemAfter(after)
+	pager := problemPager{waiting: waiting, after: afterID}
 	for _, k := range problemCategories {
 		validIssue = validIssue || issue == k.Key
 		v.Counters = append(v.Counters, problemCounter{problemCategory: k, Link: problemLink(k.Key, "", label), Selected: issue == k.Key})
 	}
-	if !validLabelFilter(label) || !validIssue || after != "" && !validRootBinding(after) {
+	if !validLabelFilter(label) || !validIssue || !validAfter {
 		return v, errSettings
 	}
 	c := app.Roots.catalogue
@@ -155,24 +175,25 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	if reviewErr != nil {
 		return v, reviewErr
 	}
-	s, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
+	s := managementCapture{c: c}
 	var e error
 	v.Labels, e = labelOptions(ctx, &s, label)
 	if e != nil {
 		return v, e
 	}
-	if e := s.read(ctx, func(q *sql.Conn) error {
+	v.LabelLinks = labelLinks(v.Labels, func(id string) string { return problemLink(issue, "", id) })
+	queued := context.WithValue(ctx, catalogueQueuedContext{}, true)
+	if e := c.read(queued, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds`).Scan(&v.UnknownStaging)
 	}); e != nil {
 		return v, e
 	}
 	v.RootIncomplete = app.Roots.rootInventoryIncomplete.Load()
 	v.StagingIncomplete = app.Roots.stagingInventoryIncomplete.Load()
-	var cursor, last string
+	var cursor string
 	for {
 		var ids []string
-		if e := s.read(ctx, func(q *sql.Conn) error {
+		if e := c.read(queued, func(q *sql.Conn) error {
 			var e error
 			ids, e = labelIDPage(ctx, q, cursor, label, subscriptionPageSize)
 			return e
@@ -181,24 +202,16 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		}
 		for _, id := range ids {
 			cursor = id
-			v.Total++
-			p, e := readProblemArchive(ctx, app, &s, id, v.Observed)
+			p, e := readStableProblemArchive(ctx, app, id, v.Observed, false)
+			if errors.Is(e, sql.ErrNoRows) {
+				continue // deleted meanwhile
+			}
 			if e != nil {
 				return problemOverview{}, e
 			}
+			v.Total++
 			for i, k := range problemCategories {
-				n := p.count(k.Key)
-				v.Counters[i].Count += n
-				if n == 0 {
-					continue
-				}
-				link := "/podcasts/" + p.Meta.Slug
-				if problemDetailQuery(k.Key) != "" {
-					link = problemDetailLink(p.Meta.Slug, k.Key, 0)
-				} else if k.Integrity != "" {
-					link = explorerFilters{Archive: p.Meta.Slug, Integrity: k.Integrity, Sort: "date"}.link()
-				}
-				p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
+				v.Counters[i].Count += p.count(k.Key)
 			}
 			if len(p.Issues) == 0 {
 				continue
@@ -208,38 +221,90 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 				continue
 			}
 			v.Matching++
-			if id <= after {
-				continue
+			p.describe()
+			if p.NeedsOwner {
+				v.OwnerCount++
 			}
-			if len(v.Rows) < problemPageSize {
-				v.Rows = append(v.Rows, p)
-				last = id
-			} else if v.Next == "" {
-				v.Next = problemLink(issue, last, label)
-			}
+			pager.add(p)
 		}
 		if len(ids) < subscriptionPageSize {
 			break
 		}
 	}
-	if e := s.check(ctx); e != nil {
-		return problemOverview{}, e
+	var next string
+	if v.Owner, v.Waiting, next = pager.page(); next != "" {
+		v.Next = problemLink(issue, next, label)
 	}
-	return v, nil
+	// Checking which names may be shown reads all private values of a podcast,
+	// so only the podcasts on this page are read with their names.
+	for _, rows := range []*[]problemArchive{&v.Owner, &v.Waiting} {
+		named := (*rows)[:0]
+		for _, row := range *rows {
+			p, e := readStableProblemArchive(ctx, app, row.id, v.Observed, true)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && len(p.Issues) == 0 {
+				continue // deleted or settled meanwhile
+			}
+			if e != nil {
+				return problemOverview{}, e
+			}
+			p.describe()
+			named = append(named, p)
+		}
+		*rows = named
+	}
+	return v, ctx.Err()
 }
 
-func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time) (problemArchive, error) {
+// readStableProblemArchive reads one podcast again when the catalogue changed
+// between its parts. If it keeps changing, the podcast is read in one piece,
+// with general names. sql.ErrNoRows means that the podcast is gone.
+func readStableProblemArchive(ctx context.Context, app *App, id string, now time.Time, names bool) (p problemArchive, e error) {
+	c := app.Roots.catalogue
+	for attempt := range managementCaptureAttempts + 1 {
+		s, release := beginManagementCapture(c)
+		p, e = readProblemArchive(ctx, app, &s, id, now, names && attempt < managementCaptureAttempts)
+		release()
+		if !errors.Is(e, errManagementChanged) {
+			break
+		}
+	}
+	if errors.Is(e, sql.ErrNoRows) {
+		exists := true
+		if e := c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, id).Scan(&exists)
+		}); e != nil {
+			return p, e
+		}
+		if exists {
+			return p, errCatalogue
+		}
+	}
+	return p, e
+}
+
+// readProblemArchive reads the recorded state of one podcast. Without names,
+// its title and that of an episode stay the general ones.
+func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time, names bool) (problemArchive, error) {
 	var p problemArchive
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	m, e := s.metadata(ctx, id)
-	if e != nil {
-		return p, e
+	var m PodcastMeta
+	var e error
+	if names {
+		if m, e = s.metadata(ctx, id); e != nil {
+			return p, e
+		}
 	}
-	p.Meta = publicMeta(m)
-	p.State = subscriptionState(m)
 	e = s.read(ctx, func(q *sql.Conn) error {
 		var e error
+		if !names {
+			if m, e = managementMeta(ctx, q, id); e == nil {
+				_, e = catalogueMetadataPolicy(ctx, q, id, &m)
+			}
+			if e != nil {
+				return e
+			}
+		}
 		p.Integrity, e = readArchiveStatus(ctx, q, id, now, m.Invalid || (m.MetadataHistoryUnknown && !m.MetadataContextRestricted))
 		if e != nil {
 			return e
@@ -251,14 +316,35 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		if retry > 0 {
 			p.RetryUntil = time.UnixMilli(retry).UTC()
 		}
+		if p.Integrity.Missing+p.Integrity.Damaged+p.Integrity.Unreadable == 1 {
+			if p.BrokenID, p.BrokenTitle, e = readBrokenEpisode(ctx, q, &m, id); e != nil {
+				return e
+			}
+		}
 		p.NotificationIncidents, _, e = readNotificationViews(ctx, q, id, false)
 		return e
 	})
 	if e != nil {
 		return p, e
 	}
+	p.Meta, p.id = publicMeta(m), id
+	p.State = subscriptionState(m)
 	p.LastPoll, p.Polled, p.Failed = app.Heartbeat.observation(id)
+	p.FeedProblem = app.Heartbeat.FeedProblem(id)
 	p.NextActionKind, p.NextAction = problemActionProjection(p.Integrity, m.Deleting, m.Paused, m.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
+	for _, k := range problemCategories {
+		n := p.count(k.Key)
+		if n == 0 {
+			continue
+		}
+		link := "/podcasts/" + p.Meta.Slug
+		if problemDetailQuery(k.Key) != "" {
+			link = problemDetailLink(p.Meta.Slug, k.Key, 0)
+		} else if k.Integrity != "" {
+			link = explorerFilters{Archive: p.Meta.Slug, Integrity: k.Integrity, Sort: "date"}.link()
+		}
+		p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
+	}
 	return p, nil
 }
 
@@ -315,17 +401,9 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var v problemOverview
-	for attempt := 0; attempt < managementCaptureAttempts; attempt++ {
-		v, e = readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
-		if !errors.Is(e, errManagementChanged) {
-			break
-		}
-	}
+	v, e := readProblemOverview(r.Context(), app, q.Get("issue"), q.Get("after"), q.Get("label"))
 	if e != nil {
 		switch {
-		case errors.Is(e, errManagementChanged):
-			app.changedPage(w, r, "The catalogue changed while problems were read; retry")
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid problem filter", 400)
 		default:

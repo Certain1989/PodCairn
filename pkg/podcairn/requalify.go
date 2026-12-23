@@ -391,29 +391,29 @@ type requalView struct {
 func requalReason(code string) string {
 	switch code {
 	case "media-or-name-unqualified":
-		return "The earlier download or destination name could not be safely confirmed."
+		return "PodCairn could not confirm that the earlier download or its file name is safe."
 	case "unrecognized-audio-format":
-		return "The earlier audio representation was not recognized; its validity could not be established."
+		return "PodCairn did not recognise the audio format of the earlier download, so it could not check it."
 	case "unqualified-media-metadata":
-		return "A publisher metadata field was not qualified."
+		return "A detail stored in the publisher’s file could not be accepted."
 	case "unqualified-embedded-artwork":
-		return "Embedded artwork could not be qualified."
+		return "The picture inside the file could not be accepted."
 	case "unqualified-media-codec":
-		return "The codec configuration could not be qualified."
+		return "PodCairn could not confirm how the audio in the file is encoded."
 	case "unqualified-media-disclosure":
-		return "Metadata disclosure could not be qualified."
+		return "PodCairn could not confirm that the file’s details contain nothing private."
 	case "media-inspection-limit":
-		return "The earlier response exceeded bounded media inspection limits."
+		return "The earlier download was too large or too complex to check within the limits."
 	case "unqualified-media":
-		return "Media qualification could not be established; structure, metadata or decoder execution may be unresolved."
+		return "PodCairn could not confirm that this is a complete, playable audio file. The structure, the details or the test decoding may be the reason."
 	case "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range":
-		return "The earlier download returned an unsupported or incomplete media response."
+		return "The publisher’s server sent something that is not complete audio."
 	case "name-occupied", "physical-name-alias":
-		return "The destination name previously conflicted with another file."
+		return "Another file already had the name this episode needs."
 	case "stale-generation":
-		return "The subscription changed before the download could finish."
+		return "The subscription changed before the download finished."
 	default:
-		return "The earlier acquisition could not be safely completed."
+		return "The earlier download could not be completed safely."
 	}
 }
 

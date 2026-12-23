@@ -31,7 +31,10 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			input := filepath.Join(dir, tc.file)
-			notes := strings.Repeat("Ordinary synthetic long publisher notes. ", 2000)
+			notes := strings.Repeat("Ordinary synthetic long publisher notes. ", maxMediaTextBytes/40)
+			// More text than one command argument can hold.
+			described := filepath.Join(dir, "notes.txt")
+			catMust(t, os.WriteFile(described, []byte(";FFMETADATA1\ndescription="+notes+"\n"), 0600))
 			if tc.file == "picture.flac" {
 				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "flac", input)
 				art := filepath.Join(dir, "art.gif")
@@ -43,9 +46,9 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 			} else if tc.file == "opaque.wma" {
 				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "wmav2", "-metadata", "synthetic-opaque=Ordinary publisher value", input)
 			} else if tc.file == "long.flac" {
-				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "flac", "-metadata", "description="+notes, input)
+				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-i", described, "-map_metadata", "1", "-c:a", "flac", input)
 			} else {
-				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "aac", "-metadata", "description="+notes, input)
+				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-i", described, "-map_metadata", "1", "-c:a", "aac", input)
 			}
 			raw, e := os.ReadFile(input)
 			catMust(t, e)

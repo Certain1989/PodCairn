@@ -71,7 +71,7 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		case verificationClassCover:
 			_, _, e = verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
 		case verificationClassCompanion:
-			_, _, e = verifyCompanion(ctx, r, podcast, id, maxLargeCompanionBytes)
+			_, _, e = verifyCompanion(ctx, r, podcast, id, maxRetainedCompanionBytes)
 		}
 		return at, e
 	}

@@ -73,6 +73,8 @@ func failureReason(err error) string {
 	switch {
 	case errors.Is(err, errIdentityCapacity):
 		return "identity-evidence-capacity"
+	case errors.Is(err, errFolderChoice):
+		return "folder-name-unavailable"
 	case errors.Is(err, errUpstreamDeferred):
 		return "upstream-retry-deferred"
 	case errors.Is(err, errCatalogueUncertain):
@@ -95,6 +97,8 @@ func failureReason(err error) string {
 		return "object-capacity-limit"
 	case errors.Is(err, errFeedCapacity):
 		return "feed-capacity-limit"
+	case errors.Is(err, errXMLBounds):
+		return "unreadable-document"
 	case errors.Is(err, errBodyLimit):
 		return "size-limit"
 	case errors.Is(err, errMediaEncoding):

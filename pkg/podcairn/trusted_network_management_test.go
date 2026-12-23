@@ -39,7 +39,7 @@ func TestTrustedNetworkManagementForms(t *testing.T) {
 	}
 	get = protectedRequest("GET", path, nil)
 	w := request(h, get)
-	if w.Code != 200 || len(w.Result().Cookies()) != 1 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "No private destinations are trusted.") || !strings.Contains(w.Body.String(), original.revision()) || strings.Contains(w.Body.String(), "synthetic-secret") {
+	if w.Code != 200 || len(w.Result().Cookies()) != 1 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "No private address is allowed.") || !strings.Contains(w.Body.String(), original.revision()) || strings.Contains(w.Body.String(), "synthetic-secret") {
 		t.Fatal("initial protected network document or session invalid")
 	}
 	add := func() url.Values {
@@ -112,7 +112,7 @@ func TestTrustedNetworkManagementForms(t *testing.T) {
 	get = protectedRequest("GET", path, nil)
 	get.AddCookie(s.cookie)
 	w = request(h, get)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Enabled, awaiting review") || !strings.Contains(w.Body.String(), "Confirm restored network trust") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Enabled, awaiting review") || !strings.Contains(w.Body.String(), "Approve restored rules") {
 		t.Fatal("review state not accurately presented")
 	}
 	review := url.Values{"action": {"review"}, "revision": {p.revision()}, "confirm": {"yes"}}

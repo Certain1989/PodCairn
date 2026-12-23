@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"log/slog"
@@ -20,6 +21,17 @@ import (
 // This fits within the existing per-pass transfer and verification budgets.
 const maxLargeCompanionBytes int64 = 256 << 20
 const largeCompanionTimeout = 10 * time.Minute
+
+// Trailers and other versions of an episode are recordings, so a companion
+// file that is already owned can be as large as one.
+const maxRetainedCompanionBytes = maxEpisodeBytes
+
+func companionFileCeiling(kind string) int64 {
+	if kind == audioKind {
+		return maxRetainedCompanionBytes
+	}
+	return maxLargeCompanionBytes
+}
 
 func companionFilename(id string) string { return "companion-" + id + ".asset" }
 
@@ -78,7 +90,7 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 	case "chapters":
 		_, _, e := companionFileChapterReferences(ctx, f)
 		return e
-	case "artwork", "chapter-art":
+	case "artwork", "chapter-art", noteImageKind:
 		_, e := largeArtwork(ctx, f, false)
 		return e
 	default:
@@ -89,20 +101,30 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
-	if !coverDecode.TryLock() {
+	if render {
+		// A podcast app asks for the pictures of one note at the same time.
+		if e := waitCoverDecode(ctx); e != nil {
+			return nil, e
+		}
+	} else if !coverDecode.TryLock() {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
-	var header [12]byte
-	if f.size >= int64(len(header)) {
-		if _, e := f.file.ReadAt(header[:], 0); e != nil {
+	if !render {
+		if isWebP(f.file, f.size) {
+			e := inspectWebPStillReader(ctx, f.file, f.size)
+			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.file, f.size) {
+				return nil, nil
+			}
 			return nil, e
 		}
-		if string(header[:4]) == "RIFF" && string(header[8:]) == "WEBP" {
-			if render {
-				return nil, errCover
-			}
-			return nil, inspectWebPStillReader(ctx, f.file, f.size)
+		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
+			// Too large to decode here, but a complete original.
+			return nil, completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+		}
+		if e != nil && retainableImage(ctx, f.file, f.size) {
+			return nil, ctx.Err()
 		}
 	}
 	im, e := decodeCoverReader(ctx, f.file, f.size)
@@ -114,7 +136,7 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 	}
 	var buf bytes.Buffer
 	w := &limitWriter{w: &buf, remaining: maxCoverBytes}
-	if jpeg.Encode(w, im, &jpeg.Options{Quality: 85}) != nil {
+	if jpeg.Encode(w, coverDerivative(im), &jpeg.Options{Quality: 85}) != nil {
 		return nil, errCover
 	}
 	return buf.Bytes(), ctx.Err()
@@ -127,7 +149,7 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 }
 
 func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) error {
-	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != wavPackCorrectionKind {
+	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != noteImageKind && a.kind != "chapters" && a.kind != audioKind && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
 	target, e := protectedDirectory(ctx, r, a.podcast, true)
@@ -200,13 +222,20 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		return e
 	}
 	h := sha256.New()
+	// Only private staging is written until the file is published. A long
+	// recording must not keep the feed or the pages of the podcast waiting.
+	reclaim := func() {}
+	if a.kind == audioKind {
+		reclaim = lendPodcast(a.podcast)
+		defer func() { reclaim() }()
+	}
 	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, limit+1), make([]byte, 64<<10))
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())
 	}
-	if n > limit && limit < maxLargeCompanionBytes {
+	if supported := companionFileCeiling(a.kind); n > limit && (limit < supported || a.kind == audioKind) {
 		stage.Close()
-		return errObjectCapacity
+		return incomingCapacityError(limit, supported)
 	}
 	if we != nil || n <= 0 || n > limit || length >= 0 && n != length {
 		stage.Close()
@@ -222,10 +251,17 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		return errAcquisitionHeld
 	}
 	defer f.close()
-	if e = qualifyCompanionFileOriginal(ctx, f, a.kind, a.representationMIME()); e != nil {
+	var audio companionAudio
+	if a.kind == audioKind {
+		audio, e = qualifyCompanionAudio(ctx, r, a.podcast, a.locator, stageName, f)
+	} else {
+		e = qualifyCompanionFileOriginal(ctx, f, a.kind, a.representationMIME())
+	}
+	if e != nil {
 		return e
 	}
-	if actual, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes); e != nil || actual != hash {
+	reclaim()
+	if actual, e := digestIntentFileBounded(ctx, f, companionFileCeiling(a.kind)); e != nil || actual != hash {
 		return errAcquisitionHeld
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
@@ -265,11 +301,18 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		if !now.current(feedScope{requested: p.locator, source: p.source, generation: p.generation}) || now.hash != p.hash {
 			return errAcquisitionHeld
 		}
-		if e = retainPrivateLocators(ctx, tx, a.podcast, map[string]bool{effective: true}); e != nil {
-			return e
+		if effective != a.locator || privateCompanionLocator(a.kind, a.locator) {
+			if e = retainPrivateLocators(ctx, tx, a.podcast, map[string]bool{effective: true}); e != nil {
+				return e
+			}
 		}
 		if effective != a.locator {
 			validators = FeedValidators{}
+		}
+		if a.kind == audioKind {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_intent_audio(podcast_id,format,scan,duration) VALUES(?,?,nullif(?,''),nullif(?,0))`, a.podcast, audio.format, audio.scan, audio.length); e != nil {
+				return e
+			}
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_intents SET asset_id=?,sha256=?,size=?,etag=?,last_modified=?,phase='prepared' WHERE podcast_id=? AND phase='receiving' AND stage_inode=?`, id, hash, n, validators.ETag, validators.LastModified, a.podcast, identity.inode))
 	})
@@ -286,7 +329,7 @@ func exactCompanionFile(ctx context.Context, f *intentFile, size int64, hash str
 	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size {
 		return false
 	}
-	h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
+	h, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 	return e == nil && h == hash
 }
 
@@ -317,7 +360,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer stage.close()
 	cancel := func() error {
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxLargeCompanionBytes+1 {
+			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxRetainedCompanionBytes+1 {
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
@@ -439,6 +482,11 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, v.asset, v.size); e != nil {
 				return e
 			}
+			if kind == audioKind {
+				if e := recordCompanionAudio(ctx, tx, podcast, v.asset, published); e != nil {
+					return e
+				}
+			}
 			if v.representation != "" {
 				if _, e := tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes(asset_id,mime) VALUES(?,?)`, v.asset, v.representation); e != nil {
 					return e
@@ -455,7 +503,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.
-		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshInterval)), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
+		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshDelay(kind))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
 		if e != nil {
 			return e
 		}
@@ -560,6 +608,12 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM companion_file_intents WHERE restored=0 ORDER BY podcast_id<=?,podcast_id LIMIT 1`, s.companionRecoveryCursor).Scan(&id)
 	})
+	if errors.Is(e, sql.ErrNoRows) {
+		if e = recoverRecordingRemovals(ctx, r); e != nil && ctx.Err() == nil {
+			slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
+		}
+		return
+	}
 	if e != nil {
 		return
 	}
@@ -608,12 +662,12 @@ func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v com
 			status = "missing"
 		} else if e == nil {
 			defer f.close()
-			if f.links == 1 && privateRegular(f.file) && f.size >= 0 && f.size <= maxLargeCompanionBytes {
+			if f.links == 1 && privateRegular(f.file) && f.size >= 0 && f.size <= maxRetainedCompanionBytes {
 				if f.size > remaining {
 					return "", 0, errVerificationDeferred
 				}
 				consumed = f.size
-				observed, e = digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
+				observed, e = digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 				if e == nil {
 					status = "mismatch"
 					if f.size == v.size && observed == v.hash {
@@ -656,7 +710,7 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 }
 
 func verifyCompanionInventoryQuery(ctx context.Context, q catalogueQuery, inv treeInventory, p archivePermissions) error {
-	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,x.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' LEFT JOIN companion_removals x ON x.asset_id=a.asset_id ORDER BY a.asset_id`)
 	if e != nil {
 		return e
 	}

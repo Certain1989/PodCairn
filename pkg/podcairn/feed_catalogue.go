@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"path"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -14,8 +16,10 @@ import (
 // source/auth generation. Until scoped conditional transport is enabled,
 // production callers always fetch unconditionally and reject 304 responses.
 const feedRepresentation = "rss-v1"
-const maxPrivateObservation = 128 << 10
-const maxAcceptedItem = 4 << 20
+const maxPrivateObservation = 8 << 20
+
+// One item may be as large as the feed that carries it.
+const maxAcceptedItem = maxAcceptedFeedBytes
 
 const maxObservationsPerPodcast = 200000
 
@@ -388,6 +392,52 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 	}
 	return independent
 }
+
+// sameDeclaredEpisode accepts ordinary publisher corrections. Within one
+// source an episode's own GUID still names that episode when its title, its
+// date or the file its address points to is unchanged; signatures, advisory
+// lengths and the other details may all have changed. The first observed
+// values stay recorded. When all three differ, the publisher may have reused
+// the GUID for another recording, so the episode is held instead. An archived
+// episode must not silently absorb a new recording either: an equal date needs
+// the title or the file to agree, and without an equal date its title, file and
+// declared length have to be unchanged. Without a
+// GUID the address is the identity, and an unchanged date confirms it. Repair and
+// requalification keep the stricter corroborateCatalogue.
+func sameDeclaredEpisode(m matchedEpisode, ep EpisodeEntry, source int64) bool {
+	if m.confirmed || !m.source.Valid || m.source.Int64 != source || ep.EnclosureURL == "" {
+		return false
+	}
+	date := m.firstPublished.Time()
+	sameDate := !date.IsZero() && date.Equal(ep.PubDate)
+	if m.kind == "guidless" {
+		return sameDate && m.firstLocator == ep.EnclosureURL
+	}
+	if m.kind != "guid" || ep.IdentityKind != "guid" {
+		return false
+	}
+	sameTitle := m.firstTitle != "" && m.firstTitle == ep.Title
+	sameFile := sameAudioFile(m.currentLocator, ep.EnclosureURL)
+	if m.phase != "archived" {
+		return sameDate || sameTitle || sameFile
+	}
+	if sameDate {
+		return sameTitle || sameFile
+	}
+	return sameTitle && sameFile && (m.length <= 0 || ep.EnclosureLength <= 0 || m.length == ep.EnclosureLength)
+}
+
+func sameAudioFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// A script address names the file in its query, so only a path that is
+	// itself an audio file identifies it without the query.
+	hostA, fileA := audioAddress(a)
+	hostB, fileB := audioAddress(b)
+	return audioFormatExtensions[strings.ToLower(path.Ext(fileA))] != "" && hostA == hostB && fileA == fileB
+}
+
 func stableAdvisoryIdentity(m matchedEpisode, ep EpisodeEntry, source int64) bool {
 	date := m.firstPublished.Time()
 	return !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && ep.EnclosureURL != "" && m.source.Valid && m.source.Int64 == source
@@ -513,6 +563,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	hint := feedRelocationHint(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
+	if feed.partial {
+		etag, lm = "", "" // read the feed again in full next time
+	}
 	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
@@ -603,8 +656,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		skipped := func(ep EpisodeEntry) bool {
 			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
-			return e
+		// Episodes that an incomplete read does not show may still be in the feed.
+		if !feed.partial {
+			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
+				return e
+			}
 		}
 		var latest publicationDate
 		if e = tx.QueryRowContext(ctx, `SELECT first_published,first_published_subms FROM episodes WHERE podcast_id=? AND ordinal IS NOT NULL AND first_published IS NOT NULL ORDER BY first_published DESC,first_published_subms DESC LIMIT 1`, podcast).Scan(&latest.ms, &latest.subms); e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -668,7 +724,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 			if len(found) == 1 {
 				m := found[0]
-				if ep.EnclosureURL == "" || !corroborateCatalogue(m, ep, p.source) {
+				replaced, e := observeAudioChange(ctx, writes, podcast, m, ep, time.Now())
+				if e != nil {
+					return e
+				}
+				if ep.EnclosureURL == "" || !replaced && !sameDeclaredEpisode(m, ep, p.source) && !corroborateCatalogue(m, ep, p.source) {
 					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain", budget); e != nil {
 						return e
 					}
@@ -693,7 +753,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				// the locator map is shared across the accepted snapshot.
 				episodeCompanions := companionBatch{
 					locators:           companions.locators,
-					corroborated:       independentlyCorroborated(m, ep, p.source),
+					corroborated:       replaced || independentlyCorroborated(m, ep, p.source),
 					preserveHistorical: confirmation != nil && (newMappings[key] && m.confirmed || confirmation.original != scope.requested),
 				}
 				if m.phase == "archived" {
@@ -710,9 +770,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				// unchanged locator alone is not sufficient after a conflict.
 
 				independent := independentlyCorroborated(m, ep, p.source)
-				if independent {
-					if e = recordLocatorRevalidation(ctx, writes, m, ep, p.source, p.generation+1); e != nil {
-						return e
+				if independent || replaced {
+					if independent {
+						if e = recordLocatorRevalidation(ctx, writes, m, ep, p.source, p.generation+1); e != nil {
+							return e
+						}
 					}
 					if e = clearMatchedObservation(ctx, writes, podcast, m, ep, p.source, skipped(ep)); e != nil {
 						return e
@@ -938,12 +1000,12 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,show_guid=?,audio_formats_offered=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,show_guid=?,audio_formats_offered=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,feed_pages=?,complete=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
 			next, p.source, next, hash,
 			scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm),
 			feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description,
 			image, image, image, image, dbText(feed.Channel.show.guid()), offeredAudioFormatList(feed),
-			unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(),
+			unknown, p.next, len(feed.Channel.Items), max(1, feed.pages), feed.Channel.complete(), time.Now().UnixMilli(),
 			podcast, p.source, p.generation))
 	})
 }
@@ -1023,6 +1085,12 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 	}
 	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
 		return e
+	}
+	if feedOrigin(p.locator) != feedOrigin(locator) {
+		// A login belongs to the server it was entered for.
+		if e = storeFeedLogin(ctx, tx, podcast, nil); e != nil {
+			return e
+		}
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
 		return e

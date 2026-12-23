@@ -119,7 +119,7 @@ func checkConstrainedRetention(t *testing.T, original string, raw []byte, name, 
 	// Inspect the actual authenticated management reason, not just the log.
 	manager := rssTestCredential{user: "test", secret: "synthetic-password-long"}
 	code, _, body := g.exchange(t, "GET", manage+"/episode/"+j.id, manager, nil, nil)
-	if code != 200 || !bytes.Contains(body, []byte(wantReason)) || bytes.Contains(body, []byte("unqualified-media-codec")) || wantReason == "unqualified-media" && !bytes.Contains(body, []byte("Qualification could not be established")) {
+	if code != 200 || !bytes.Contains(body, []byte(wantReason)) || bytes.Contains(body, []byte("unqualified-media-codec")) || wantReason == "unqualified-media" && !bytes.Contains(body, []byte("could not confirm that this is a complete, playable audio file")) {
 		t.Fatal("incorrect management qualification reason", code)
 	}
 	catMust(t, r.Close())

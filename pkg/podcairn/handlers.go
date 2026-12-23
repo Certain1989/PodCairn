@@ -57,6 +57,7 @@ type EpisodeView struct {
 	ProtectedReason string `json:",omitempty"`
 	HoldReason      string `json:",omitempty"`
 	RepairState     string `json:",omitempty"`
+	Downloading     bool   `json:"-"`
 }
 
 // liveView is the time of a status page and how often its status sections may
@@ -79,9 +80,16 @@ type PodcastDetailView struct {
 	RelocationMessage                                  string
 	RelocationTarget                                   bool
 	CompanionDeferred                                  int
+	ChangedAudio                                       []changedAudioView
+	ChangedAudioTotal                                  int
+	ChangedAudioUntil                                  int64 // newest confirmation shown
+	Quiet                                              *quietView
+	Labels                                             []adminLabel
 	CSRF                                               string
 	Meta                                               PodcastMeta
-	VerifyOff                                          bool
+	VerifyOff, Failed, Polled                          bool
+	FeedProblem                                        string // why the feed itself could not be read
+	LastPoll                                           time.Time
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
 	Next, Previous                                     string
@@ -101,6 +109,10 @@ type HomeData struct {
 	Next, FirstPage string
 	NextURL         string
 	Labels          []labelOption
+	LabelLinks      []labelLink
+	Totals          string // for the whole archive, when it fits one page
+	NeedsOwner      int
+	waiting         []string // what needs the owner, in words
 	Label           string
 }
 type JobData struct {
@@ -150,6 +162,10 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return "", false
 }
 
+// expensivePageTime bounds a page that reads much of the catalogue. A small
+// server with a very large archive needs more than the ordinary response time.
+const expensivePageTime = 30 * time.Second
+
 // At most one expensive page/index/export operation, independent of the
 // authentication slots, lightweight controls and image admission.
 func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
@@ -159,7 +175,12 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer app.pageBusy.Store(false)
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		// The page is sent after it is complete, so the time to send it follows.
+		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(expensivePageTime + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			app.unavailablePage(w, r, "archive unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), expensivePageTime)
 		defer cancel()
 		next(w, r.WithContext(ctx))
 	}
@@ -213,7 +234,7 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, SourceGeneration: m.SourceGeneration, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...),
-		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats}
+		PlainHTTP: m.PlainHTTP, AudioFormat: m.AudioFormat, OfferedAudioFormats: m.OfferedAudioFormats, PollMinutes: m.PollMinutes, ExtraAudio: m.ExtraAudio, OtherVersions: m.OtherVersions, FeedLogin: m.FeedLogin, FeedPages: m.FeedPages}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +277,10 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 		return
 	}
 	data := app.directoryAddData(r)
-	data.Success = "Jobs accepted; results are not yet known."
+	data.Success = "PodCairn is working on it. The result is not known yet."
+	if len(jobs) == 1 && jobs[0].folder != "" {
+		data.Success += " The podcast's folder is named " + jobs[0].folder + "."
+	}
 	data.Jobs = ids
 	app.renderStatus(w, r, http.StatusAccepted, "add.html", data)
 }
@@ -278,7 +302,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid subscription option", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat, login: opts.login}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {
@@ -670,7 +694,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Text: jobWords(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
@@ -749,8 +773,14 @@ func (app *App) render(w http.ResponseWriter, r *http.Request, name string, data
 	app.renderStatus(w, r, http.StatusOK, name, data)
 }
 func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	needsOwner := 0
+	if home, ok := data.(HomeData); ok {
+		needsOwner = home.NeedsOwner
+	} else if status < 300 {
+		needsOwner = app.needsOwner(r.Context())
+	}
 	var buf bytes.Buffer
-	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{documentTheme(r), data}); err != nil {
+	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{Theme: documentTheme(r), Data: data, NeedsOwner: needsOwner}); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
 	}
@@ -780,6 +810,7 @@ type managementReply struct {
 	Kind        string   `json:"kind,omitempty"`
 	Back        string   `json:"back,omitempty"`
 	State       string   `json:"state,omitempty"`
+	Text        string   `json:"text,omitempty"` // State in plain words
 	Summary     string   `json:"summary,omitempty"`
 	Cancellable bool     `json:"cancellable,omitempty"`
 }

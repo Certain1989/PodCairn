@@ -247,7 +247,7 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 		req.AddCookie(session.cookie)
 		w := request(h, req)
 		body := w.Body.String()
-		if w.Code != 200 || !strings.Contains(body, "Example Publisher") || !strings.Contains(body, "paused") || !strings.Contains(body, "retry not before") || !strings.Contains(body, ids[0]) || strings.Contains(body, ids[1]) != (session.token == one.token) || strings.Contains(body, "synthetic-secret") {
+		if w.Code != 200 || !strings.Contains(body, "Example Publisher") || !strings.Contains(body, "paused") || !strings.Contains(body, "next try not before") || !strings.Contains(body, ids[0]) || strings.Contains(body, ids[1]) != (session.token == one.token) || strings.Contains(body, "synthetic-secret") {
 			t.Fatal(w.Code, body)
 		}
 	}
@@ -329,10 +329,10 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	res := request(h, protectedRequest("GET", "/storage?sort=companions", nil))
-	if res.Code != 200 || !strings.Contains(res.Body.String(), "Same device and observation") || !strings.Contains(res.Body.String(), "not measured here") || strings.Contains(res.Body.String(), "example.invalid") {
+	if res.Code != 200 || !strings.Contains(res.Body.String(), "On the same disk as") || !strings.Contains(res.Body.String(), "not measured here") || strings.Contains(res.Body.String(), "example.invalid") {
 		t.Fatal(res.Code, res.Body.String())
 	}
-	if body := res.Body.String(); !strings.Contains(body, `<a href="/storage" aria-current="page">Archive</a>`) || !strings.Contains(body, `<h1>Archive</h1>`) || !strings.Contains(body, `<title>Archive — PodCairn</title>`) {
+	if body := res.Body.String(); !strings.Contains(body, `<a href="/storage" aria-current="page">Storage</a>`) || !strings.Contains(body, `<h1>Storage</h1>`) || !strings.Contains(body, `<title>Storage — PodCairn</title>`) {
 		t.Fatal("archive overview must be clearly distinguished from storage settings")
 	}
 	for _, path := range []string{"/storage?sort=raw", "/storage?sort=audio&sort=total", "/storage?after=" + testPodcastID, "/storage?bytes=5"} {

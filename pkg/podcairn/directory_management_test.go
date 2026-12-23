@@ -34,7 +34,7 @@ func TestDirectoryManagementConfirmation(t *testing.T) {
 	})
 	form := func() url.Values { return url.Values{"query": {"Field Notes"}, "country": {"DE"}, "provider": {"all"}} }
 	w := request(h, protectedRequest("GET", "/add", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Search public directories") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Search for a podcast") {
 		t.Fatal("missing enabled search form")
 	}
 	r := postRequest("/add/search", s, form())
@@ -54,7 +54,7 @@ func TestDirectoryManagementConfirmation(t *testing.T) {
 		t.Fatalf("search status %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Directory label") || strings.Contains(body, "<script>unsafe") || strings.Contains(body, "publisher.example/rss") || strings.Contains(body, "synthetic-secret") || !strings.Contains(body, "Original public RSS unavailable") {
+	if !strings.Contains(body, "Directory label") || strings.Contains(body, "<script>unsafe") || strings.Contains(body, "publisher.example/rss") || strings.Contains(body, "synthetic-secret") || !strings.Contains(body, "No public feed found") {
 		t.Fatal("unsafe or incomplete search presentation")
 	}
 	token := managementHidden(t, body, "choice")
@@ -102,7 +102,7 @@ func TestDirectoryManagementConfirmation(t *testing.T) {
 		t.Fatal("exact existing source not marked")
 	}
 	app.directory = nil
-	if w = request(h, protectedRequest("GET", "/add", nil)); w.Code != 200 || strings.Contains(w.Body.String(), "Search public directories") || !strings.Contains(w.Body.String(), "Add by RSS URL") || !strings.Contains(w.Body.String(), "Import OPML") {
+	if w = request(h, protectedRequest("GET", "/add", nil)); w.Code != 200 || strings.Contains(w.Body.String(), "Search for a podcast") || !strings.Contains(w.Body.String(), "Add by feed address") || !strings.Contains(w.Body.String(), "Import from another app") {
 		t.Fatal("disabled directory affected manual add")
 	}
 }

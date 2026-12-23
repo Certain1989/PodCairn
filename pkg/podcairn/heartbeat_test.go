@@ -71,7 +71,7 @@ func TestPollHeartbeatNilIsSafe(t *testing.T) {
 func TestPollHeartbeatLifecycle(t *testing.T) {
 	h := NewPollHeartbeat()
 	const id = "synthetic"
-	h.Fail(id)
+	h.Fail(id, "")
 	if _, ok, failed := h.observation(id); ok || !failed {
 		t.Fatal("wrong failure observation")
 	}
@@ -80,7 +80,7 @@ func TestPollHeartbeatLifecycle(t *testing.T) {
 	if at, ok, failed := h.observation(id); !ok || failed || !at.Equal(now) {
 		t.Fatal("successful poll did not replace failure")
 	}
-	h.Fail(id)
+	h.Fail(id, "")
 	h.Forget(id)
 	if _, ok, failed := h.observation(id); ok || failed {
 		t.Fatal("forget did not remove both observations")

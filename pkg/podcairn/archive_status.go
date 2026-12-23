@@ -14,8 +14,10 @@ type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
 	Downloading                                                                                                                           int // recordings being acquired right now
+	NoteImagesMissing                                                                                                                     int // show-note pictures the publisher no longer delivers
 	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
+	Choices, ChangedAudio                                                                                                                 int // replaced audio and restored credentials to decide on
 	Bytes                                                                                                                                 int64
 	LastVerification, OldestKnownObservation                                                                                              time.Time
 	Health, CoverStatus                                                                                                                   string
@@ -44,7 +46,12 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	var a archiveStatus
 	cutoff := catalogueDeadline(now.Add(-verificationFreshness))
 	until := now.UnixMilli()
-	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket()+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
+	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
+	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0),max(checked_at),min(CASE WHEN owned AND checked_at<=? THEN checked_at END),
+ coalesce(sum(work='repair_preview'),0),coalesce(sum(work IN ('repair_approved','repair_exchanged')),0),coalesce(sum(work IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(held),0),coalesce(sum(downloading),0)
+ FROM (SELECT `+integrityBucket()+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes,e.checked_at AS checked_at,i.phase AS work,
+ i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+` AS held,
+ i.kind='acquire' AND (i.held_reason IS NULL OR i.held_reason IN `+mediaProtectionStatesSQL+`) AS downloading`+integrityFrom+`) GROUP BY bucket`, until, cutoff, until, id)
 	if e != nil {
 		return a, e
 	}
@@ -53,9 +60,22 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		var bucket string
 		var n, owned, eligible int
 		var size int64
-		if e = rows.Scan(&bucket, &n, &owned, &eligible, &size); e != nil {
+		var checked, oldest sql.NullInt64
+		var preview, repairs, cleanups, held, downloading int
+		if e = rows.Scan(&bucket, &n, &owned, &eligible, &size, &checked, &oldest, &preview, &repairs, &cleanups, &held, &downloading); e != nil {
 			return a, e
 		}
+		if checked.Valid && (!last.Valid || checked.Int64 > last.Int64) {
+			last = checked
+		}
+		if oldest.Valid && (!audioOldest.Valid || oldest.Int64 < audioOldest.Int64) {
+			audioOldest = oldest
+		}
+		a.Preview += preview
+		a.RepairPending += repairs
+		a.CleanupPending += cleanups
+		a.IntentHeld += held
+		a.Downloading += downloading
 		a.Total += n
 		a.Eligible += eligible
 		a.SelectionSkipped += n - eligible
@@ -92,12 +112,10 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e = rows.Close(); e != nil {
 		return a, e
 	}
-	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
-	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),min(CASE WHEN e.phase='archived' AND e.checked_at<=? THEN e.checked_at END),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+`),0),coalesce(sum(i.kind='acquire' AND (i.held_reason IS NULL OR i.held_reason IN `+mediaProtectionStatesSQL+`)),0)`+integrityFrom, until, id).Scan(&last, &audioOldest, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld, &a.Downloading)
-	if e != nil {
+	a.LastVerification = catalogueTime(last)
+	if e = conn.QueryRowContext(ctx, `SELECT count(*),(SELECT count(*) FROM audio_changes INDEXED BY audio_change_open WHERE podcast_id=?1 AND state='open') FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?1`, id).Scan(&a.Choices, &a.ChangedAudio); e != nil {
 		return a, e
 	}
-	a.LastVerification = catalogueTime(last)
 	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts)
 	if e != nil {
 		return a, e
@@ -108,12 +126,19 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	a.Conflicts += compact
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state='pending' AND failures=0),0),coalesce(sum(state!='retained' AND NOT (state='pending' AND failures=0)),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionPending, &a.CompanionIncomplete); e != nil {
+	// Every asset is read once, with its file and its latest observation. Each
+	// retained asset has at most one observation: the catalogue checks exclude
+	// inline verifications for file assets, and file observations require a file
+	// row. All joined tables have an asset_id primary key.
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(kept),0),coalesce(sum(waiting),0),coalesce(sum(NOT kept AND NOT waiting AND NOT missing),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?3),coalesce(sum(missing AND failures>0),0),coalesce(sum(file),0),
+ coalesce(sum(kept AND status!='verified'),0),coalesce(sum(kept AND status IS NULL),0),coalesce(sum(kept AND status='verified' AND (checked_at<?1 OR checked_at>?2)),0),coalesce(sum(kept AND status='verified' AND checked_at>=?1 AND checked_at<=?2),0),min(CASE WHEN kept AND checked_at<=?2 THEN checked_at END)
+ FROM (SELECT a.state='retained' AS kept,a.state='pending' AND a.failures=0 AND NOT `+missingNoteImageSQL("a")+` AS waiting,`+missingNoteImageSQL("a")+` AS missing,a.failures,c.asset_id IS NOT NULL AS file,coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_files c ON c.asset_id=a.asset_id LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=?3)`, cutoff, until, id).Scan(&a.CompanionRetained, &a.CompanionPending, &a.CompanionIncomplete, &a.NoteImagesMissing, &a.CompanionFiles, &a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified, &companionOldest); e != nil {
 		return a, e
 	}
+	a.CompanionIncomplete += a.CompanionDamaged
 
 	var failed int
-	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=? AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.source_generation=p.source_generation AND d.generation=p.generation`, id).Scan(&failed); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=? AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.kind!='note-image' AND d.source_generation=p.source_generation AND d.generation=p.generation`, id).Scan(&failed); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += failed
@@ -132,7 +157,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionIncomplete += unmatched
 
 	var pending, restoredFiles int
-	if e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=?1),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=0),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=1)`, id).Scan(&a.CompanionFiles, &pending, &restoredFiles); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=0),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1 AND restored=1)`, id).Scan(&pending, &restoredFiles); e != nil {
 		return a, e
 	}
 	// A file being received is ordinary progress; only one restored from a
@@ -147,15 +172,6 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	}
 	a.CompanionIncomplete += repairs
 	a.IntentHeld += repairs
-
-	// Each retained asset has at most one observation: the catalogue checks
-	// exclude inline verifications for file assets, and file observations
-	// require a file row. Both observation tables have an asset_id primary
-	// key. Join by that key instead of materializing the archive-wide union.
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(status!='verified'),0),coalesce(sum(status IS NULL),0),coalesce(sum(status='verified' AND (checked_at<? OR checked_at>?)),0),coalesce(sum(status='verified' AND checked_at>=? AND checked_at<=?),0),min(CASE WHEN checked_at<=? THEN checked_at END) FROM (SELECT coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained')`, cutoff, until, cutoff, until, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified, &companionOldest); e != nil {
-		return a, e
-	}
-	a.CompanionIncomplete += a.CompanionDamaged
 
 	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
 		return a, e

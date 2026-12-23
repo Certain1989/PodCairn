@@ -105,6 +105,7 @@ func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *P
 	if e != nil {
 		return e
 	}
+	noteAudioLength(ctx, duration, 1000)
 	if e = validateChapterGraph(chapters, ids, duration); e != nil {
 		return e
 	}
@@ -313,7 +314,7 @@ func (p *originalID3) note(s string) error {
 	}
 	if p.metadata.ownerRule() {
 		// The owner rule has already judged this text and its links.
-		if len(s) > maxMediaNoteBytes || !utf8.ValidString(s) {
+		if len(s) > maxMediaTextBytes || !utf8.ValidString(s) {
 			return errMediaMetadata
 		}
 		return errMediaPrivacy

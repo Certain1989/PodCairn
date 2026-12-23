@@ -18,7 +18,7 @@ var errSnapshotUnfinished = fmt.Errorf("unfinished file work in catalogue snapsh
 
 // Physical changes in progress. They cannot be reconstructed from a database
 // alone, even if the remaining names happen to match the snapshot.
-var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "staging_holds"}
+var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"}
 
 func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
 	for _, table := range snapshotUnfinishedTables {
@@ -489,6 +489,9 @@ func snapshotMediaUnchanged(ctx context.Context, r *archiveRoots, inv treeInvent
 func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventory) error {
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=NULL WHERE final_stamp IS NOT NULL`); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `UPDATE companion_audio SET stamp=NULL WHERE stamp IS NOT NULL`); e != nil {
 			return e
 		}
 		after := ""

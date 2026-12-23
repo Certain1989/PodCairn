@@ -49,9 +49,9 @@ func problemDetailQuery(issue string) string {
  SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'Companion acquisition recovery pending' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 UNION ALL
  SELECT r.txn_id,coalesce(a.episode_id,''),r.asset_id,a.kind,'Companion repair recovery pending' FROM companion_file_repairs r JOIN companion_assets a ON a.asset_id=r.asset_id WHERE r.podcast_id=?1`
 	case "incomplete":
-		return asset + `'Not retained: '||a.state AS reason FROM companion_assets a WHERE a.podcast_id=?1 AND a.state!='retained' UNION ALL
+		return asset + `'Not retained: '||a.state AS reason FROM companion_assets a WHERE a.podcast_id=?1 AND a.state!='retained' AND NOT ` + missingNoteImageSQL("a") + ` UNION ALL
  SELECT podcast_id,'','','declaration','Archive-wide incomplete declaration evidence' FROM companion_limits WHERE podcast_id=?1 UNION ALL
- SELECT d.declaration_id,coalesce(d.episode_id,''),d.current_id,d.kind,'Current declaration retry pending' FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=?1 AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.source_generation=p.source_generation AND d.generation=p.generation UNION ALL
+ SELECT d.declaration_id,coalesce(d.episode_id,''),d.current_id,d.kind,'Current declaration retry pending' FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=?1 AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.kind!='note-image' AND d.source_generation=p.source_generation AND d.generation=p.generation UNION ALL
  SELECT fingerprint,episode_id,'','declaration','Omitted declaration observation' FROM companion_overflow WHERE podcast_id=?1 UNION ALL
  SELECT d.declaration_id,coalesce(d.episode_id,''),d.current_id,d.kind,'Correction material not proven paired'` + unmatchedWavPackFrom + ` UNION ALL
  SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'Companion acquisition recovery pending' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 UNION ALL
@@ -99,7 +99,7 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 
 	capture, releaseCapture := beginManagementCapture(c)
 	defer releaseCapture()
-	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed)
+	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed, true)
 	if e != nil {
 		return v, e
 	}

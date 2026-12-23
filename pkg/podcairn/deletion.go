@@ -332,7 +332,7 @@ func deletionPlanEligibility(ctx context.Context, q catalogueQuery, c *catalogue
 	}
 	eligible = eligible && !pending && count == p.expectedCompanions
 
-	if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+	if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM companion_removals WHERE podcast_id=?1)`, id).Scan(&pending); e != nil {
 		return e
 	}
 	eligible = eligible && !pending

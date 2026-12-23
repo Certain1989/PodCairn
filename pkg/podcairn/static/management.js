@@ -2,6 +2,50 @@
  * admission, confirmations and integrity decisions remain on the server. */
 (() => {
   'use strict';
+  // The server writes every time in UTC. Show it in the reader's zone, and
+  // keep the UTC form as the tooltip. The page is English in every locale.
+  const clock = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit'});
+  const day = new Intl.DateTimeFormat('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+  function timeText(at) {
+    const now = new Date(), minutes = Math.round((now - at) / 60000), size = Math.abs(minutes);
+    if (size < 1) return 'just now';
+    if (size < 60) {
+      const text = size === 1 ? '1 minute' : `${size} minutes`;
+      return minutes > 0 ? `${text} ago` : `in ${text}`;
+    }
+    const dayOf = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+    const name = {'-1': 'yesterday', 0: 'today', 1: 'tomorrow'}[dayOf(at) - dayOf(now)] || day.format(at);
+    return `${name} at ${clock.format(at)}`;
+  }
+  function localTimes() {
+    for (const node of document.querySelectorAll('time[datetime*="T"]')) {
+      const at = new Date(node.dateTime);
+      if (Number.isNaN(at.getTime())) continue;
+      if (!node.title) node.title = node.textContent;
+      const text = timeText(at);
+      if (node.textContent !== text) node.textContent = text;
+    }
+  }
+  localTimes();
+  setInterval(() => { if (!document.hidden) localTimes(); }, 60000);
+  // Menus are native disclosures. They also close like other menus do.
+  const closeMenus = except => {
+    for (const menu of document.querySelectorAll('.menu[open]')) if (menu !== except) menu.open = false;
+  };
+  document.addEventListener('click', event => closeMenus(event.target.closest?.('.menu')));
+  document.addEventListener('keydown', event => {
+    const menu = event.key === 'Escape' && document.querySelector('.menu[open]');
+    if (!menu) return;
+    if (menu.contains(document.activeElement)) menu.querySelector('summary').focus();
+    menu.open = false;
+  });
+  // A link to a folded section opens it.
+  const openTarget = () => {
+    const target = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+    if (target instanceof HTMLDetailsElement && !target.open) { target.open = true; target.scrollIntoView(); }
+  };
+  addEventListener('hashchange', openTarget);
+  openTarget();
   const feedback = document.getElementById('management-feedback');
   if (!feedback || !window.fetch || !window.AbortController) return;
   const maxJobs = 200, maxWatchMs = 30 * 60 * 1000;
@@ -85,7 +129,8 @@
     for (const d of next.querySelectorAll('details[id]')) d.open = open.has(d.id);
     // Restore focus to a stable id or the same action/episode control.
     const focus = old.contains(document.activeElement) ? document.activeElement : null;
-    const focusID = focus?.id, form = focus?.closest('form');
+    const focusID = focus?.id, menuID = focus?.tagName === 'SUMMARY' && focus.parentElement.id;
+    const form = focus?.closest('form');
     const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
     const name = focus?.getAttribute('name'), value = focus?.getAttribute('value'), href = focus?.getAttribute('href');
     const replacement = document.importNode(next, true);
@@ -96,7 +141,8 @@
       if (same >= 0) image.replaceWith(pictures.splice(same, 1)[0]);
     }
     old.replaceWith(replacement);
-    let target = focusID ? document.getElementById(focusID) : null;
+    localTimes();
+    let target = focusID ? document.getElementById(focusID) : menuID ? document.getElementById(menuID)?.querySelector('summary') : null;
     if (!target && action) {
       const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
       target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
@@ -124,9 +170,9 @@
         if (!next) continue;
         replaceRegion(old, next);
       }
-      if (draftRetained && !feedback.textContent.includes('Unsaved fields were kept.')) finishNote(notice(''), 'Unsaved fields were kept. Their section may not reflect newer archive data; reload after saving or discarding the draft.', true);
+      if (draftRetained && !feedback.textContent.includes('Unsaved fields were kept.')) finishNote(notice(''), 'Unsaved fields were kept. The rest of their section may be out of date; reload after you save or discard them.', true);
     } catch {
-      finishNote(notice(''), 'Action status is recorded; the archive view could not refresh. Reload to see current data.', true);
+      finishNote(notice(''), 'This page could not refresh. Reload it to see the current state.', true);
     }
   }
   function schedule() {
@@ -134,11 +180,11 @@
   }
   function showJob(id, kind, label) {
     if (jobs.has(id)) return;
-    const note = notice(`${label}: queued — result not yet known`);
+    const note = notice(`${label}: Waiting to start`);
     const path = `/jobs/${id}`;
     if (jobs.size >= maxJobs) {
       note.actions.append(link('Job details', path));
-      finishNote(note, `${label}: queued; monitor through job details`, true, true);
+      finishNote(note, `${label}: Waiting to start. Follow it in the job details.`, true, true);
       return;
     }
     note.actions.append(link('Details', path));
@@ -164,17 +210,17 @@
   async function pollJob(item) {
     // A whole podcast can take hours to verify.
     if (Date.now() - item.started > (item.kind === 'verify' ? 24 : 1) * maxWatchMs) {
-      stopMonitoring(item, `${item.label}: automatic monitoring ended; check job details or archive state.`, true);
+      stopMonitoring(item, `${item.label}: no longer followed here. See the job details.`, true);
       return;
     }
     let result;
     try { result = await send(item.path, {headers: json}); }
     catch (error) {
       if (++item.failures <= 3) {
-        item.note.text.textContent = `${item.label}: status temporarily unavailable; checking again`;
+        item.note.text.textContent = `${item.label}: no answer yet; checking again`;
         return;
       }
-      stopMonitoring(item, `${item.label}: status unavailable (${error.message}). Check archive state; do not assume completion.`, true);
+      stopMonitoring(item, `${item.label}: no answer (${error.message}). Look at the podcast before you try again; it may or may not have finished.`, true);
       requestRefresh(); return;
     }
     item.failures = 0;
@@ -182,19 +228,18 @@
     const changed = result.state !== item.state;
     item.state = result.state;
     if (active(result.state)) {
-      item.note.text.textContent = `${item.label}: ${result.state}${typeof result.summary === 'string' && result.summary ? ` — ${result.summary}` : ''}`;
+      item.note.text.textContent = `${item.label}: ${result.text || result.state}${typeof result.summary === 'string' && result.summary ? ` — ${result.summary}` : ''}`;
       if (result.cancellable && !item.cancel) {
         item.cancel = button('Cancel', () => cancelJob(item)); item.note.actions.append(item.cancel);
       }
       if (changed && item.kind === 'delete') requestRefresh();
       return;
     }
-    let message = `${item.label}: ${result.state}`;
-    if (item.kind === 'refresh' && result.state === 'complete') message = `${item.label}: feed refreshed; media acquisition is separate.`;
-    if (item.kind === 'verify' && result.state === 'complete') message = `${item.label}: verification pass finished. See recorded integrity results.`;
-    if (item.kind === 'verify' && typeof result.summary === 'string' && result.summary) message += ` ${result.summary}`;
+    let message = `${item.label}: ${result.text || result.state}`;
+    if (item.kind === 'refresh' && result.state === 'complete') message = `${item.label}: the feed was read. New episodes are downloaded one after another.`;
+    if (item.kind === 'verify' && typeof result.summary === 'string' && result.summary) message += `. ${result.summary}`;
     if (item.kind === 'add' && result.state === 'complete' && /^\/podcasts\/p-[a-f0-9]{32}$/.test(result.back || '')) {
-      item.note.actions.append(link('Open subscription', result.back));
+      item.note.actions.append(link('Open podcast', result.back));
     }
     // Do not auto-dismiss even successful verification: a completed pass
     // can record missing or damaged media, rather than a healthy archive.
@@ -227,14 +272,16 @@
     // A submitter with its own page target (such as a preview) navigates normally.
     if (event.submitter?.hasAttribute('formaction')) return;
     event.preventDefault();
-    if (submitting) { finishNote(notice(''), 'Another management request is being submitted.', true); return; }
+    if (submitting) { finishNote(notice(''), 'Another change is still being saved. Try again in a moment.', true); return; }
     const submitter = event.submitter;
     const data = new FormData(form, submitter || undefined);
     const url = new URL(form.action);
     if (url.origin !== location.origin || url.search || url.hash) return;
     const path = url.pathname;
-    const subject = form.closest('article')?.querySelector('h3')?.textContent?.trim() || form.closest('tr')?.firstElementChild?.textContent?.trim();
-    const label = [submitter?.textContent?.trim() || 'Management action', subject].filter(Boolean).join(' — ');
+    const subject = form.closest('article')?.querySelector('h2, h3')?.textContent?.trim() || form.closest('tr')?.firstElementChild?.textContent?.trim();
+    const label = [submitter?.textContent?.trim() || 'Change', subject].filter(Boolean).join(' — ');
+    const menu = form.closest('.menu');
+    if (menu) { menu.querySelector('summary').focus(); menu.open = false; }
     const note = notice(`${label}: submitting…`);
     submitting = true; revision++;
     const enabled = [...form.elements].filter(e => !e.disabled);
@@ -252,7 +299,7 @@
         const unique = [...new Set(reply.jobs)];
         unique.forEach((id, i) => showJob(id, reply.kind, unique.length > 1 ? `${label} (${i+1}/${unique.length})` : label));
         if (path.endsWith('/source')) requestRefresh();
-      } else throw Error('Unexpected action result; check archive state before retrying');
+      } else throw Error('unexpected answer; look at the current state before you try again');
     } catch (error) {
       finishNote(note, `${label}: not confirmed — ${error.message}`, true);
       // A lost response can follow a committed action. Do not resubmit or
@@ -269,15 +316,15 @@
     const result = document.querySelector('[data-repair-result]');
     if (!result || !['queued','running'].includes(result.dataset.state)) return;
     if (Date.now() > repairDeadline) {
-      finishNote(notice(''), 'Automatic repair monitoring ended. Use Refresh job status to continue.', true); return;
+      finishNote(notice(''), 'This repair is no longer followed here. Use Refresh to continue.', true); return;
     }
     if (!document.hidden) {
       try {
         const fresh = await send(pageView, {headers: html}, true);
         const next = fresh.querySelector('[data-repair-result]');
         if (!next) throw Error('Repair report unavailable');
-        if (next.dataset.state !== result.dataset.state) result.replaceWith(document.importNode(next, true));
-      } catch { finishNote(notice(''), 'Repair status unavailable. Use Refresh job status to continue.', true); return; }
+        if (next.dataset.state !== result.dataset.state) { result.replaceWith(document.importNode(next, true)); localTimes(); }
+      } catch { finishNote(notice(''), 'The repair status could not be read. Use Refresh to continue.', true); return; }
     }
     setTimeout(repairTick, 3000);
   }
@@ -289,7 +336,7 @@
     const status = document.getElementById('activity-poll-status');
     if (!region || !status) return;
     if (Date.now() > activityDeadline) {
-      status.textContent = 'Automatic monitoring ended; reload to continue.'; return;
+      status.textContent = 'No longer updating. Reload to continue.'; return;
     }
     if (!document.hidden && !region.contains(document.activeElement)) {
       try {
@@ -298,10 +345,11 @@
         if (!next) throw Error('Activity observation unavailable');
         if (!region.contains(document.activeElement)) {
           region.replaceWith(document.importNode(next, true));
-          status.textContent = 'Live scheduler observation refreshed; catalogue counts require reload.';
+          localTimes();
+          status.textContent = 'Running work updates by itself. Reload for the numbers per podcast.';
         }
       } catch {
-        status.textContent = 'Live observation unavailable; displaying the previous observation.';
+        status.textContent = 'No answer; showing the last known state.';
       }
     }
     setTimeout(activityTick, 5000);
@@ -318,6 +366,7 @@
   const comparable = region => {
     const copy = region.cloneNode(true);
     for (const node of copy.querySelectorAll('[data-observed]')) node.textContent = '';
+    for (const node of copy.querySelectorAll('time')) { node.textContent = ''; node.removeAttribute('title'); }
     for (const d of copy.querySelectorAll('details')) d.removeAttribute('open');
     return copy.innerHTML;
   };
@@ -345,7 +394,7 @@
           if (comparable(next) === comparable(old)) {
             old.dataset.live = next.dataset.live || '0';
             const was = old.querySelector('[data-observed]'), is = next.querySelector('[data-observed]');
-            if (was && is) was.textContent = is.textContent;
+            if (was && is) { was.replaceChildren(...document.importNode(is, true).childNodes); localTimes(); }
           } else replaceRegion(old, next);
         }
       } catch {
@@ -370,11 +419,6 @@
     if (paused) { liveStatus(''); scheduleLive(); }
   }, {passive: true});
   scheduleLive();
-
-  if (location.hash === '#delete-confirmation') {
-    const details = document.getElementById('delete-confirmation');
-    if (details) details.open = true;
-  }
 })();
 
 /* Copy only after an explicit user action. The displayed value remains

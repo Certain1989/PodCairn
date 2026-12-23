@@ -19,11 +19,14 @@ import (
 type feedPreviewView struct {
 	Title, Author, Description string
 	TitleMissing, Strict       bool
+	MorePages                  bool
 	Episodes, Dated            int
 	Newest, Oldest             time.Time
 	Recent                     []feedPreviewEpisode
 	Artwork                    bool
 	Token, Source              string
+	// The permanent folder name, which can be changed before confirming.
+	Folder string
 	// Existing subscriptions whose accepted feed declares the same
 	// podcast:guid. A hint only; it never blocks the subscription.
 	SameShow []feedPreviewMatch
@@ -152,7 +155,9 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	if opts.plainHTTP {
 		client = allowPlainHTTP(client)
 	}
-	feed, effective, _, e := fetchCatalogueSnapshot(client, locator)
+	// Older pages of a paged feed are read after subscribing; the preview has
+	// only a few seconds.
+	feed, effective, _, e := fetchFeedPages(client, locator, FeedValidators{}, 1, nil)
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
@@ -167,13 +172,19 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	// The preview contains only independently qualified publisher metadata.
-	meta := PodcastMeta{FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strict}
+	meta := PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strict}
 	privacy := collectFeedPrivacy(feed, locator, effective)
 	if privacy.refusal != nil {
 		app.managementRefusal(w, r, "original RSS feed exceeds supported capacity", 422, "/add")
 		return
 	}
 	classifyFeedPrivacy(&meta, privacy)
+	// The name is permanent, so the suggestion is one that is free now.
+	folder, e := availableFolder(ctx, app.Roots, publicFolderName(&meta))
+	if e != nil {
+		app.unavailablePage(w, r, "archive unavailable")
+		return
+	}
 	data := app.directoryAddData(r)
 	token, e := app.choices.putChoice(data.CSRF, locator, true, opts, app.directory.providerSecrets()...)
 	if e != nil {
@@ -181,6 +192,8 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
+	data.Preview.Folder = folder
+	data.Preview.MorePages = feed.morePages
 	data.Preview.AudioFormats = offeredAudioFormats(feed)
 	for i := range data.Preview.AudioFormats {
 		f := &data.Preview.AudioFormats[i]
@@ -207,7 +220,7 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "invalid HTTPS feed locator", 400, "/add")
 		return
 	}
-	if !validPublicLocator(u) || directoryPrivateLocator(u) || directoryContainsSecret(u, app.directory.providerSecrets()...) {
+	if opts.login != nil || !validPublicLocator(u) || directoryPrivateLocator(u) || directoryContainsSecret(u, app.directory.providerSecrets()...) {
 		app.managementRefusal(w, r, "Preview is available only for public feed URLs. A private subscription URL can be added directly without a preview", 422, "/add")
 		return
 	}

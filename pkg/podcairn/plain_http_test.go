@@ -234,7 +234,7 @@ func TestPlainHTTPSubscriptionChoice(t *testing.T) {
 		r.AddCookie(s.cookie)
 		return r
 	}())
-	if page.Code != 200 || !strings.Contains(page.Body.String(), "Allow unencrypted HTTP fallback") {
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "Unencrypted connection<span>Never</span>") {
 		t.Fatal("settings do not offer the opt-in")
 	}
 	if w = request(h, postRequest(settings, s, currentPauseForm(t, app.Roots.catalogue, existing, url.Values{"plain_http": {"yes"}}))); w.Code < 400 || plainHTTPOf(t, app.Roots.catalogue, existing) {

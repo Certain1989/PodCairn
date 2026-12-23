@@ -1,39 +1,40 @@
 {{define "title"}}Repair episode — PodCairn{{end}}
 {{define "content"}}
 <div class="management-page repair-page">
-<h1>Controlled repair</h1>
-<p><a href="/podcasts/{{.Podcast}}#episodes">Back to episodes</a></p>
-<p>Episode: <code>{{.Episode}}</code>. Repair is never automatic. A plan reads the archive; a preview prepares private staging only.</p>
+<h1>Repair episode</h1>
+<p><a href="/podcasts/{{.Podcast}}#episodes">← Back to episodes</a></p>
+<p>PodCairn never repairs on its own. It first looks at the file, then prepares a replacement separately, and changes the archive only after you approve.</p>
+<p class="quiet">Episode ID: <code>{{.Episode}}</code></p>
 {{if not .Job}}
 <form class="card management-panel" method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/plan">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <fieldset class="repair-choices">
-<legend>Observed problem</legend>
-<label><input type="radio" name="mode" value="missing-exact" checked required><span>Missing owned file (default)</span></label>
-<label><input type="radio" name="mode" value="damaged-exact" required><span>Damaged owned file (requires qualified atomic exchange)</span></label>
+<legend>What is wrong?</legend>
+<label><input type="radio" name="mode" value="missing-exact" checked required><span>The file is missing</span></label>
+<label><input type="radio" name="mode" value="damaged-exact" required><span>The file is damaged</span></label>
 </fieldset>
 <fieldset class="repair-choices">
-<legend>Candidate source</legend>
-<label><input type="radio" name="source" value="backup" checked required><span>Operator-provisioned native backup</span></label>
-<label><input type="radio" name="source" value="upstream" required><span>Current corroborated upstream enclosure</span></label>
+<legend>Where should the good file come from?</legend>
+<label><input type="radio" name="source" value="backup" checked required><span>From my full backup</span></label>
+<label><input type="radio" name="source" value="upstream" required><span>From the publisher, if it still offers the episode</span></label>
 </fieldset>
-<button type="submit">Examine repair plan</button>
+<button type="submit">Continue</button>
 </form>
 {{else}}
 <div class="card management-panel" data-repair-result data-state="{{.State}}">
-<p role="status"><strong>{{.State}}</strong>{{if .Report.Status}} · {{.Report.Status}}{{end}} · <a href="/jobs/{{.Job}}">Refresh job status</a></p>
-{{if .Report.Path}}<dl><dt>Owned archive path</dt><dd class="repair-digest">{{.Report.Path}}</dd><dt>Recorded final digest / size</dt><dd class="repair-digest">{{.Report.Expected}} · {{formatSize .Report.Size}}</dd>{{if .Report.Observed}}<dt>Observed damaged digest</dt><dd class="repair-digest">{{.Report.Observed}} · {{.Report.ObservedSize}} bytes</dd>{{end}}{{if .Report.Candidate}}<dt>Candidate final digest / size</dt><dd class="repair-digest">{{.Report.Candidate}} · {{formatSize .Report.CandidateSize}}</dd>{{end}}<dt>Source / mode</dt><dd>{{.Report.Source}} · {{.Report.Mode}}</dd>{{if .Report.Expires}}<dt>Approval expires (UTC)</dt><dd>{{.Report.Expires}}</dd>{{end}}</dl>{{else if .Report.Expected}}<p>Exact path unavailable for display; this browser cannot confirm the candidate.</p>{{end}}
-{{if eq .State "failed"}}<p role="alert">Repair job did not complete. Inspect archive and held or cleanup-pending status before retrying. Failure does not establish that publication never started.</p>{{end}}
-{{if .CanPreview}}<p>A source identified by the plan may no longer be available. An upstream fetch may produce different qualified bytes; replacement requires separate approval.</p>
-<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/preview"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit">Prepare candidate preview</button></form>{{end}}
+<p role="status"><strong>{{words .State}}</strong>{{if .Report.Status}} · {{.Report.Status}}{{end}} · <a href="/jobs/{{.Job}}">Refresh</a></p>
+{{if .Report.Path}}<dl><dt>File in the archive</dt><dd class="repair-digest">{{.Report.Path}}</dd><dt>Expected checksum and size</dt><dd class="repair-digest">{{.Report.Expected}} · {{formatSize .Report.Size}}</dd>{{if .Report.Observed}}<dt>Checksum of the damaged file</dt><dd class="repair-digest">{{.Report.Observed}} · {{.Report.ObservedSize}} bytes</dd>{{end}}{{if .Report.Candidate}}<dt>Checksum and size of the replacement</dt><dd class="repair-digest">{{.Report.Candidate}} · {{formatSize .Report.CandidateSize}}</dd>{{end}}<dt>Source and kind</dt><dd>{{.Report.Source}} · {{.Report.Mode}}</dd>{{if .Report.Expires}}<dt>Approve before (UTC)</dt><dd>{{.Report.Expires}}</dd>{{end}}</dl>{{else if .Report.Expected}}<p>The exact file name can’t be shown here, so the repair can’t be approved in this browser.</p>{{end}}
+{{if eq .State "failed"}}<p role="alert">The repair did not finish. It may still have started to change the archive, so look at the podcast and at Problems before you try again.</p>{{end}}
+{{if .CanPreview}}<p>The source may be gone by now. The publisher’s file can also differ from the one you had; you will see that and decide.</p>
+<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/preview"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit">Prepare the replacement</button></form>{{end}}
 {{if .CanConfirm}}
 <section class="confirmation-panel confirmation-block" aria-label="Repair approval">
-{{if .Replacement}}<p role="alert"><strong>Not an exact restoration.</strong> This candidate differs from the recorded final bytes. Approving it establishes a new replacement baseline; the previous digest and provenance remain in history. Any damaged original is removed from private staging only after verified durable success.</p>{{else}}<p>The candidate matches the recorded final digest and size. A damaged original is retained privately until verified durable success, then cleaned up.</p>{{end}}
-<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/confirm"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><input type="hidden" name="mode" value="{{.Report.Mode}}"><label><input type="checkbox" name="confirm" value="yes" required><span>{{if .Replacement}}I explicitly approve this non-identical candidate as a replacement.{{else}}I approve this exact restoration.{{end}}</span></label><button type="submit">{{if .Replacement}}Confirm replacement{{else}}Confirm exact restoration{{end}}</button></form>
+{{if .Replacement}}<p role="alert"><strong>Not an exact restoration.</strong> This file differs from the one that was archived. If you approve it, it becomes the archived file from now on; the old checksum and origin stay in the history. A damaged original is removed only after the new file is safely stored and verified.</p>{{else}}<p>This is exactly the file that was archived: checksum and size match. A damaged original is kept until the new file is safely stored and verified, then removed.</p>{{end}}
+<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/confirm"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><input type="hidden" name="mode" value="{{.Report.Mode}}"><label><input type="checkbox" name="confirm" value="yes" required><span>{{if .Replacement}}I approve this different file as the replacement.{{else}}I approve putting this file back.{{end}}</span></label><button type="submit">{{if .Replacement}}Replace the file{{else}}Put the file back{{end}}</button></form>
 </section>
 {{end}}
-{{if .CanCancel}}<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit" data-variant="secondary">Cancel unapproved preview</button></form>{{end}}
-{{if .CanStop}}<form method="POST" action="/jobs/{{.Job}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Stop preparation</button></form><p>Interrupted preparation may leave private evidence held for reconciliation.</p>{{end}}
+{{if .CanCancel}}<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit" data-variant="secondary">Cancel</button></form>{{end}}
+{{if .CanStop}}<form method="POST" action="/jobs/{{.Job}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Stop</button></form><p>If you stop now, unfinished files may stay in PodCairn’s private folder until it has checked them.</p>{{end}}
 </div>
 {{end}}
 </div>

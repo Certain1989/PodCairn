@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
@@ -33,6 +34,7 @@ type archiveRoots struct {
 	id                                                  string
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
+	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 }
 
 func (r *archiveRoots) Close() error {
@@ -313,8 +315,14 @@ func acquireAdmittedRoots(ctx context.Context, cfg Config, requireMount, readOnl
 		return fail(errCatalogue)
 	}
 	version, ve := catalogueHeaderVersion(f)
-	valid := ve == nil && supportedCatalogueVersion(version) && privateRegular(f) && catalogueHeaderOK(f)
-	if f.Close() != nil || !valid || !catalogueJournalSafe(r.config) {
+	if ve == nil && privateRegular(f) && catalogueHeaderOK(f) {
+		ve = catalogueVersionError(version)
+	} else {
+		ve = errCatalogue
+	}
+	if e := f.Close(); ve != nil {
+		return fail(ve)
+	} else if e != nil || !catalogueJournalSafe(r.config) {
 		return fail(errCatalogue)
 	}
 	err = r.resolveAdmittedSettings(ctx, cfg, readOnly || refuseJournal, func(resolved Config, record settingsRecord) error {

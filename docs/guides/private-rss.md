@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Optional private archive RSS](#optional-private-archive-rss)
 
@@ -11,7 +11,7 @@
 ![Private RSS settings (synthetic browser capture).](../screenshots/private-rss.png)
 
 This feature is disabled globally and for every podcast on initialization and
-copied restore. Open **Settings → Distribution** to enable distribution
+copied restore. Open **Settings → Private RSS** to enable distribution
 globally. Open each archive’s **Private RSS** settings to enable that archive
 and create its credentials.
 Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
@@ -62,9 +62,10 @@ is downloading or being verified. While a download is opening its request to
 the publisher the change waits up to five seconds; if that is not enough, the
 page says so and nothing was changed.
 
-Canonical schema 35 retains verifier-only grants and private labels in both
+Canonical schema 36 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
-and every restored grant requires explicit individual review. Re-enabling
+and every restored grant requires explicit review, individually or for
+several podcasts at once in [Bulk actions](../operator-guide.md#bulk-actions-and-local-labels). Re-enabling
 distribution alone does not reactivate restored credentials. A backup may
 predate a later revocation or rotation: revoke or rotate any grant whose
 current trust is uncertain; explicitly reactivate only a known trusted grant.
@@ -72,7 +73,7 @@ No backup can establish changes that happened after it was taken. Earlier
 provisional schemas and bundles are not admitted by this baseline. A future
 supported in-place forward transition must preserve the current archive's
 identities, grants and distribution state; that is distinct from copied restore.
-Use **Settings → Distribution** to export local archive OPML. It contains
+Use **Settings → Private RSS** to export local archive OPML. It contains
 local feed addresses without consumer grant secrets; authenticate the client
 separately. This export is distinct from sensitive upstream-subscription OPML.
 
@@ -177,6 +178,15 @@ tight loop.
 External archive writers are
 unsupported. Filesystem-change observations supplement digest verification;
 they do not replace fresh verification or make external modifications safe.
+
+### Images in show notes
+
+Images in the notes are delivered from `/archive/…/asset/…` with the same
+credential as the feed. Each one is decoded and encoded again as a JPEG of at
+most 3000 pixels per side, so no metadata, script or foreign data of the
+original reaches a client. The publisher's image addresses never appear in the
+notes. An image that is not archived, cannot be decoded or belongs to withheld
+notes is left out, together with its place.
 
 ### Optional integrity hints
 

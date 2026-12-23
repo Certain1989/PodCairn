@@ -195,14 +195,14 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 			case "candidate":
 				row.LocalID = v.episode
 				if v.evidence == "exact-locator" {
-					row.Evidence = "Exact locator and consistent metadata"
+					row.Evidence = "Same audio address and matching details"
 				} else {
-					row.Evidence = "Consistent metadata in a broader migration"
+					row.Evidence = "Matching details, as for the other episodes"
 				}
 			case "bulk-history":
-				row.Evidence = "Unresolved historical item"
+				row.Evidence = "Left open earlier"
 			default:
-				row.Evidence = "Competing or insufficient evidence"
+				row.Evidence = "More than one fits, or too few details"
 			}
 			preview.rows = append(preview.rows, row)
 		}

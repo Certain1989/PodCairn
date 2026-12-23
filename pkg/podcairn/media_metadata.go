@@ -39,7 +39,7 @@ func (p *passthroughMetadata) budget(n int) error {
 }
 func (p *passthroughMetadata) text(s string) bool {
 	if p.meta.retentionOnly {
-		return utf8.ValidString(s) && len(s) <= maxMediaNoteBytes
+		return utf8.ValidString(s)
 	}
 	if s == "" {
 		return true
@@ -203,7 +203,7 @@ func (p *passthroughMetadata) flacPicture(data []byte) error {
 	return p.picture(string(mime), img, int(w), int(h))
 }
 func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error {
-	if len(data) == 0 || int64(len(data)) > maxCoverBytes || p.pictures >= maxID3Pictures {
+	if len(data) == 0 || len(data) > maxTagBytes || p.pictures >= maxID3Pictures && !p.meta.retentionOnly {
 		return errMediaPicture
 	}
 	if mime == "-->" && !p.meta.retentionOnly {
@@ -211,8 +211,9 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	}
 	before := p.pictures
 	e := p.strictPicture(mime, data, w, h)
-	if (errors.Is(e, errMediaPicture) || errors.Is(e, errMediaPrivacy)) && p.ctx.Err() == nil && p.ownerRule() {
-		// Publisher artwork, its metadata and even an undecodable picture
+	if (errors.Is(e, errMediaPicture) || errors.Is(e, errMediaPrivacy) || errors.Is(e, errMediaInspectionLimit)) && p.ctx.Err() == nil && p.ownerRule() {
+		// Publisher artwork, its metadata and even an undecodable or very
+		// large picture
 		// are the publisher's own disclosure. It is delivered unless it
 		// carries a private value of this subscription.
 		if p.knownPrivate(data) {
@@ -244,6 +245,9 @@ func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) 
 			return errMediaPrivacy
 		}
 	default:
+		return errMediaPicture
+	}
+	if int64(len(data)) > maxCoverBytes {
 		return errMediaPicture
 	}
 	if !coverDecode.TryLock() {

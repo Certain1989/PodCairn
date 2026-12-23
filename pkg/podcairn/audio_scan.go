@@ -17,7 +17,22 @@ const audioScanRevision = 1
 
 type audioScanKey struct{}
 
-type audioScan struct{ known, recorded string }
+type audioScan struct {
+	known, recorded string
+	length          int64 // milliseconds, 0 when the format's inspection does not measure it
+}
+
+// noteAudioLength records the playing time an inspector established from the
+// bytes: units at rate per second, rounded to the nearest millisecond.
+func noteAudioLength(ctx context.Context, units, rate uint64) {
+	s, _ := ctx.Value(audioScanKey{}).(*audioScan)
+	if s == nil || rate == 0 || units/rate > maxAudioSeconds {
+		return
+	}
+	s.length = int64(units/rate*1000 + (units%rate*1000+rate/2)/rate)
+}
+
+const maxAudioSeconds = 10 * 365 * 24 * 3600
 
 // withAudioScan offers an earlier result to the inspectors, or collects a new
 // one when there is none.
@@ -60,4 +75,13 @@ func scanAudioOnce(ctx context.Context, start, end int64, offsets map[uint32]boo
 	}
 	s.recorded = formatAudioScan(start, end, duration)
 	return duration, nil
+}
+
+// playingTime formats milliseconds as h:mm:ss, empty when unknown.
+func playingTime(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	seconds := (ms + 500) / 1000
+	return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
 }

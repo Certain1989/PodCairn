@@ -1,194 +1,194 @@
 {{define "episode-pagination"}}<div class="archive-actions episode-pagination" role="navigation" aria-label="Episode pages">
-  {{if .OlderPage}}{{if .Previous}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Previous}}#episodes">Newer episodes</a>{{else}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Newer episodes</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Latest</a>{{end}}
+  {{if .OlderPage}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Newest episodes</a>{{if .Previous}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Previous}}#episodes">Newer episodes</a>{{end}}{{end}}
   {{if .Next}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Next}}#episodes">Older episodes</a>{{end}}
-  <span>Showing {{len .Episodes}} of {{.TotalEpisodes}} episodes</span>
+  <span class="quiet">{{if not (or .OlderPage .Next)}}All {{counted .TotalEpisodes "episode" "episodes"}}{{else if .OlderPage}}{{len .Episodes}} of {{.TotalEpisodes}}{{else}}Newest {{len .Episodes}} of {{.TotalEpisodes}}{{end}}</span>
 </div>{{end}}
 
 {{define "title"}}{{.Meta.Title}} — PodCairn{{end}}
 
-{{define "content"}}
-<p class="page-links"><a href="/">← All podcasts</a> · <a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a></p>
-<section data-view-region="overview" data-live="{{.LiveSeconds}}" class="archive-overview">
-<div class="podcast-heading">
-  <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="120" height="120">
-  <div class="archive-heading-text">
-    <h1>{{.Meta.Title}}</h1>
-    <p class="archive-heading-status">
-      {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
-      {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}} · {{end}}
-      {{if .Meta.Retired}}<span class="badge warning">Unsubscribed</span>{{else if and .Meta.Paused .Integrity .Integrity.Downloading}}<span class="badge warning">Pausing after this episode</span>{{else if .Meta.Paused}}<span class="badge warning">Paused</span>{{else}}<span class="badge success">Active</span>{{end}}
-    </p>
-    {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
-    {{if .Meta.Description}}<p class="form-hint">{{truncate .Meta.Description 300}}</p>{{end}}
+{{define "content"}}{{$path := print "/podcasts/" .Meta.Slug}}{{$status := .Status}}
+<p class="page-links"><a href="/">← All podcasts</a></p>
+<section data-view-region="overview" data-live="{{.LiveSeconds}}" class="podcast-top">
+<div>
+  <div class="podcast-heading">
+    <img src="{{$path}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="160" height="160">
+    <div class="archive-heading-text">
+      <h1>{{.Meta.Title}}</h1>
+      <p class="quiet">{{if .Meta.Author}}{{.Meta.Author}} · {{end}}{{range $i, $label := .Labels}}{{if $i}}, {{end}}{{$label.Name}}{{end}}{{if .Labels}} · {{end}}<a href="{{$path}}/labels">{{if .Labels}}Edit labels{{else}}Add labels{{end}}</a></p>
+      {{if .Meta.Description}}<p class="form-hint">{{truncate .Meta.Description 300}}</p>{{end}}
+    </div>
   </div>
+  {{if not .Meta.Deleting}}<div class="archive-actions overview-actions">
+    <a class="action-link primary" href="{{$path}}/distribution">Private RSS</a>
+    {{if not .Meta.Retired}}<form data-inline method="POST" action="{{$path}}/refresh"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Look for new episodes</button></form>{{end}}
+    {{if .Integrity}}<form data-inline method="POST" action="{{$path}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Verify files</button></form>{{end}}
+    {{if not .Meta.Retired}}<form data-inline method="POST" action="{{$path}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}">{{template "change-guard" .}}<button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>{{end}}
+    {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="{{$path}}/stop">{{template "change-guard" .}}<button type="submit" data-variant="secondary" aria-describedby="stop-note">Stop now</button></form>{{end}}
+  </div>
+  {{if and .Integrity .Integrity.Downloading}}<p class="form-hint" id="stop-note">{{if .Meta.Paused}}The current episode is still downloading and will be kept; nothing more is downloaded after it.{{else}}Pause waits for the current episode.{{end}} Stop now pauses and drops it; it’s downloaded again after you resume.</p>{{end}}{{end}}
+  {{with .Quiet}}<p class="observation-note">No new episode since {{formatDate .Last}}. New episodes usually came about every {{if eq .Usual 1}}day{{else}}{{.Usual}} days{{end}}. The feed still loads normally, so nothing is wrong with this archive; the podcast may be taking a break, have ended or have moved.</p>{{end}}
+  {{if .Meta.MetadataContextRestricted}}<p class="observation-note">Some older details of this podcast can’t be confirmed. Downloads may continue with general names, and your private RSS leaves out files that could not be checked.</p>{{end}}
 </div>
-
-{{if .Integrity}}{{template "integrity" .Integrity}}{{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify podcast. <a href="/settings">Change it in the settings</a>.</p>{{end}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
-{{template "observed" .Observed}}
-{{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
-{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
-{{if not .Meta.Deleting}}
-<div class="archive-actions overview-actions">
-  <a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>
-  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit" data-variant="secondary">Refresh feed</button>
-  </form>
-  {{end}}{{if .Integrity}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
-  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button>
-  </form>{{end}}
-  {{if and .Integrity .Integrity.Downloading}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/stop"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary" title="Pauses and drops the download in progress">Stop now</button></form>{{end}}
-</div>
-{{if and .Integrity .Integrity.Downloading}}<p class="form-hint">{{if .Meta.Paused}}The current episode is still downloading and will be kept; nothing more is downloaded after it.{{else}}Pause takes effect after the current episode.{{end}} Stop now pauses and drops the current download; the episode is fetched again after Resume.</p>{{end}}
-{{end}}
+<aside class="card status-card" id="status" aria-label="Status">
+  {{template "status" $status}}
+  {{if $status.Next}}<p><a href="{{$status.Link}}">{{$status.Next}}</a></p>{{end}}
+  {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
+  {{with .Integrity}}{{template "archived" .}}{{end}}
+  {{range .Episodes}}{{if .Downloading}}<p class="now">Now: {{.Title}}</p>{{end}}{{end}}
+  <dl>{{with .Integrity}}
+    <dt>Files verified</dt><dd>{{.Verified}} of {{.Owned}}</dd>
+    <dt>Last verified</dt><dd>{{formatTime .LastVerification}}</dd>{{end}}
+    {{if not .Meta.Retired}}<dt>Last looked for episodes</dt><dd>{{if .Polled}}{{formatTime .LastPoll}}{{else}}not since PodCairn started{{end}}{{if .Failed}}<br>the last try failed{{with .FeedProblem}}. {{.}}{{end}}{{end}}</dd>{{end}}
+    {{with .Integrity}}{{if or .CompanionRetained .CompanionIncomplete .CompanionPending .NoteImagesMissing}}<dt>Extras</dt><dd>{{.CompanionRetained}} kept{{if .CompanionPending}}, {{.CompanionPending}} to fetch{{end}}{{if .CompanionIncomplete}}, {{.CompanionIncomplete}} incomplete{{end}}{{if .NoteImagesMissing}}<br>{{.NoteImagesMissing}} {{if eq .NoteImagesMissing 1}}picture{{else}}pictures{{end}} in the show notes could not be fetched{{end}}</dd>{{end}}
+    {{if .Skipped}}<dt>Skipped by your filters</dt><dd>{{.Skipped}}</dd>{{end}}{{end}}
+    {{if .Acquisition}}<dt>Last download</dt><dd role="status">{{.Acquisition}}</dd>{{end}}
+  </dl>
+  {{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify files. <a href="/settings">Change it in the settings</a>.</p>{{end}}
+  {{with .Integrity}}<details class="fold" id="status-details"><summary>All details</summary>{{template "integrity" .}}<p class="observation-note">Catalogue version {{$.CatalogueVersion}}.</p></details>{{end}}
+  {{template "observed" .Observed}}
+</aside>
 </section>
-<section data-view-region="subscription">
-{{if and .Integrity (not .Meta.Deleting)}}
-<section id="subscription" class="subscription-panel" aria-labelledby="subscription-heading">
-  <h2 id="subscription-heading">Subscription</h2>
-  <p>Catalogue version {{.CatalogueVersion}}.</p>
-  {{if .Meta.Retired}}<p>Acquisition stopped. Existing media and metadata remain intact.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
-  {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata. A download in progress finishes first.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
-  <details class="danger-zone" id="delete-confirmation"><summary>Delete podcast and archived media</summary>
-    {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">
-      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><input type="hidden" name="companion-files" value="{{.Integrity.CompanionFiles}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
-      <p class="destructive-notice"><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), verified owned artwork, and all retained companion originals ({{.Integrity.CompanionFiles}} file-backed). Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
-      <div class="source-change-field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" type="text" required autocomplete="off" pattern="DELETE"></div>
-      <div class="source-change-actions"><button type="submit" data-variant="danger">Permanently delete podcast and media</button></div>
-    </form>{{else}}<p role="status">{{.DeletionBlock}}</p>{{end}}
-    {{if and .Meta.Retired (not .DownloadedEpisodes)}}<form class="confirmation-form" data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/remove-empty"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove an empty subscription without deleting files. Refuses if files, claims or transactions exist.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Confirm empty subscription removal</label><button type="submit" data-variant="danger">Remove empty subscription</button></form>{{end}}
-  </details>
+{{if and .Integrity .Integrity.Choices (not .Meta.Deleting)}}<section class="card management-panel attention-panel" id="choices">
+{{if .ChangedAudioTotal}}<h2>New audio from the publisher ({{.ChangedAudioTotal}})</h2>
+<p>The feed names another audio file for these episodes. Your archived originals stay as they are, and nothing was downloaded. Open an episode to see what else changed.</p>
+<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<ul class="choice-list">{{range .ChangedAudio}}<li><label><input type="checkbox" name="episode" value="{{.Choice}}"> <span>{{.Title}}</span></label> <a href="{{$path}}/episode/{{.ID}}#other-audio">What changed</a> · {{formatDate .Seen}}</li>{{end}}</ul>
+<div class="archive-actions"><button type="submit" name="action" value="keep" data-variant="secondary">Keep the new versions too</button><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals</button></div>
+<p class="form-hint">Both buttons apply to the episodes you selected. Each new version is a complete additional download.</p></form>
+<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="{{.ChangedAudioUntil}}"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
+{{if gt .ChangedAudioTotal (len .ChangedAudio)}}<p>Showing the newest {{len .ChangedAudio}}.</p>{{end}}{{end}}
+{{if gt .Integrity.Choices .Integrity.ChangedAudio}}<h2>RSS logins from a restored backup</h2><p>They don’t work until you approve them. <a href="{{$path}}/distribution">Review the logins</a></p>{{end}}
 </section>{{end}}
+
+<section data-view-region="episodes" data-live="{{.LiveSeconds}}">
+<div class="section-head"><h2 id="episodes">Episodes</h2><span><a href="/explorer?archive={{.Meta.Slug}}">Search and filter</a>{{if not .Meta.Deleting}} · <a href="#settings">Settings</a>{{end}}</span></div>
+{{if .Episodes}}
+<table class="episodes">
+  <thead><tr><th>Title</th><th>Published</th><th>Status</th><th>Size</th></tr></thead>
+  <tbody>
+  {{range .Episodes}}<tr>
+    <td>{{if .InspectionID}}<a href="{{$path}}/episode/{{.InspectionID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
+    <td>{{formatDate .PubDate}}</td>
+    <td>{{template "status" .Status}}{{if .RepairState}}<small>{{.RepairState}}</small>{{end}}{{if .HoldReason}}<small>{{.HoldReason}}</small>{{end}}{{if .ProtectedReason}}<small>Kept, but not in your private RSS</small>{{end}}
+    {{- if not $.Meta.Deleting}}{{if .RequalifyID}} <a class="row-action" href="{{$path}}/requalify/{{.RequalifyID}}">Try again…</a>{{else if and .ID (eq .Status.Kind "bad")}} <a class="row-action" href="{{$path}}/repair/{{.ID}}">Repair…</a>{{end}}{{end}}</td>
+    <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+{{template "episode-pagination" .}}
+{{else}}<p class="empty-state">No episodes yet. They appear after PodCairn has read the feed.</p>{{end}}
 </section>
-<section data-view-region="source">
+
 {{if not .Meta.Deleting}}
-<details class="settings-disclosure" id="settings">
-  <summary>Change private feed locator</summary>
-  {{if .RelocationMessage}}<p>{{.RelocationMessage}} No source is adopted automatically.</p>{{end}}
-  {{if .RelocationTarget}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><button type="submit" name="selection" value="suggested">Preview indicated feed locator</button></form>{{end}}
-  <p>Rotation previews a validated feed and requires separate confirmation. Existing recordings remain retained. A new subscription pauses this archive and creates a distinct folder.</p>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><button type="submit" data-variant="secondary">Preview publisher identity changes at current source</button></form>
-  {{if .CompanionDeferred}}<p>{{.CompanionDeferred}} changed companion declarations await qualification. Independently qualified historical resources remain retained; their bytes do not prove the new locators.</p>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation-resources"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><label><input type="checkbox" name="confirm" value="yes" required> Qualify these changed companion declarations using normal acquisition limits</label><button type="submit" data-variant="secondary">Queue resource qualification</button></form>{{end}}
-  <form class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
-    <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <div class="source-change-field">
-      <label for="source-url">New private feed locator</label>
-      <input id="source-url" type="url" name="url" required>
-    </div>
-    <div class="source-change-field">
-      <label for="source-mode">Source change mode</label>
-      <select id="source-mode" name="mode">
-        <option value="rotate">Rotate existing source</option>
-        <option value="new">New subscription</option>
-      </select>
-    </div>
-    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Authorize preview or distinct subscription</span></label>
+<div class="section-head"><h2 id="settings">Settings</h2></div>
+<div class="settings-list">
+<section data-view-region="source">
+<details id="feed-address"><summary>Feed address<span>{{if .RelocationTarget}}The publisher names a new one{{else if .Meta.FeedLogin}}With login{{else}}From the publisher{{end}}</span></summary><div>
+  {{if .RelocationMessage}}<p>{{.RelocationMessage}} PodCairn never changes the address on its own.</p>{{end}}
+  {{if .RelocationTarget}}<form method="POST" action="{{$path}}/reconciliation">{{template "change-guard" .}}<button type="submit" name="selection" value="suggested">Preview the suggested address</button></form>{{end}}
+  <p>Enter a new address if the podcast has moved. You see a preview first, and your archived episodes stay either way.</p>
+  <form class="source-change-form" method="POST" action="{{$path}}/source">{{template "change-guard" .}}
+    <div class="source-change-field"><label for="source-url">New feed address</label><input id="source-url" type="url" name="url" required></div>
+    <div class="source-change-field"><label for="source-mode">What to do with it</label>
+      <select id="source-mode" name="mode"><option value="rotate">Use it for this podcast</option><option value="new">Subscribe separately, and pause this podcast</option></select></div>
+    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Read this address now. Subscribing separately creates a second folder right away.</span></label>
     <div class="source-change-actions"><button type="submit">Continue</button></div>
   </form>
-</details>
-<details class="settings-disclosure" id="plain-http"{{if .Meta.PlainHTTP}} open{{end}}>
-  <summary>Unencrypted HTTP fallback{{if .Meta.PlainHTTP}} (allowed){{end}}</summary>
-  <p>Addresses this feed declares as <code>http://</code> are always requested over HTTPS first. Allowing the fallback retries such an address over unencrypted HTTP only when its HTTPS connection fails. Anyone on the network path can then read the address and replace the response; the downloaded file is still checked before it is published. Addresses with credential-named query parameters are never sent unencrypted, and redirects must lead to HTTPS.</p>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/plain-http"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
-    {{if .Meta.PlainHTTP}}<input type="hidden" name="plain_http" value="no"><button type="submit" data-variant="secondary">Use HTTPS only</button>
-    {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted HTTP fallback</button>{{end}}
+  <h3>Episodes that were not recognised</h3>
+  <p>If the publisher changed how episodes are identified, you can compare the feed with your archive. This, too, is a preview.</p>
+  <form method="POST" action="{{$path}}/reconciliation" id="compare-feed">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Compare feed and archive</button></form>
+  {{if .CompanionDeferred}}<p>{{counted .CompanionDeferred "extra has" "extras have"}} a new address and {{if eq .CompanionDeferred 1}}waits{{else}}wait{{end}} for your permission to download. The versions you already have stay; they don’t show that the new addresses hold the same files.</p>
+  <form class="confirmation-form" method="POST" action="{{$path}}/reconciliation-resources">{{template "change-guard" .}}<label><input type="checkbox" name="confirm" value="yes" required> Download the changed extras within the usual limits</label><button type="submit" data-variant="secondary">Download extras</button></form>{{end}}
+</div></details>
+<details id="feed-login"><summary>Feed login<span>{{if .Meta.FeedLogin}}Stored{{else}}Not set{{end}}</span></summary><div>
+  <p>For feeds that ask for a user name and password. PodCairn sends them only over HTTPS and only to the feed’s own server, which includes episodes stored there. Moving the podcast to another server removes them. They are stored in the catalogue and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
+  <form class="stacked-form" method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="save">
+    <label for="feed-login-username">User name</label>
+    <input id="feed-login-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="feed-login-password">Password</label>
+    <input type="password" id="feed-login-password" name="feed_password" maxlength="1024" autocomplete="new-password">
+    <button type="submit" data-variant="secondary">{{if .Meta.FeedLogin}}Replace login{{else}}Save login{{end}}</button>
   </form>
-</details>
-<details class="settings-disclosure" id="audio-format"{{if .Meta.AudioFormat}} open{{end}}>
-  <summary>Audio format ({{.Meta.AudioFormatLabel}})</summary>
-  {{with .Meta.AudioFormatChoices}}<p>This feed declares the same episode in several audio formats. PodCairn archives one edition per episode: the format chosen here when the episode offers it, otherwise the publisher's first enclosure. The feed's file names and declared types tell the formats apart before a download; the downloaded file itself is always checked and shown with its real format. The choice applies to episodes that are not archived yet, from the next feed refresh; archived episodes keep their file.</p>
-  <form method="POST" action="/podcasts/{{$.Meta.Slug}}/audio-format"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{$.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{$.Meta.SourceGeneration}}">
+  {{if .Meta.FeedLogin}}<form method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="remove"><button type="submit" data-variant="secondary">Remove login</button></form>{{end}}
+</div></details>
+<details id="poll-interval"><summary>Look for new episodes<span>{{.Meta.PollLabel}}</span></summary><div>
+  <p>Very frequent checks can make a publisher’s server slow down or refuse requests. After a restart, every feed is checked once.</p>
+  <form class="stacked-form" method="POST" action="{{$path}}/poll-interval">{{template "change-guard" .}}
+    <label for="poll-interval-choice">Check this feed</label>
+    <select id="poll-interval-choice" name="poll_minutes">{{range .Meta.PollOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <button type="submit" data-variant="secondary">Save</button>
+  </form>
+  {{if gt .Meta.FeedPages 1}}<p>The publisher splits this feed into {{.Meta.FeedPages}} pages; all of them are read.</p>{{end}}
+</div></details>
+<details id="audio-format"><summary>Audio format<span>{{.Meta.AudioFormatLabel}}</span></summary><div>
+  {{with .Meta.AudioFormatChoices}}<p>This podcast offers each episode in several formats. PodCairn archives one per episode: the format you choose when the episode offers it, otherwise the publisher’s first file. A change applies to episodes that aren’t archived yet.</p>
+  <form class="stacked-form" method="POST" action="{{$path}}/audio-format">{{template "change-guard" $}}
     <label for="audio-format-choice">Preferred format</label>
     <select id="audio-format-choice" name="audio_format">
-      <option value=""{{if not $.Meta.AudioFormat}} selected{{end}}>Publisher's first enclosure</option>
+      <option value=""{{if not $.Meta.AudioFormat}} selected{{end}}>The publisher’s first file</option>
       {{range .}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
     </select>
-    <button type="submit" data-variant="secondary">Save audio format</button>
+    <button type="submit" data-variant="secondary">Save</button>
   </form>
+  <p class="form-hint">Before a download, only the feed’s file names and stated types tell the formats apart. The downloaded file is always checked and shown with its real format.</p>
   {{else}}<p>This feed offers one audio format per episode, so there is nothing to choose. If it offers several later, the choice appears here.</p>{{end}}
-</details>
-{{end}}
+</div></details>
+{{if or .Meta.OtherVersions .Meta.ExtraAudio}}<details id="other-versions"><summary>Other languages and cuts<span>{{if .Meta.ExtraAudio}}Archived too{{else}}Not archived{{end}}</span></summary><div>
+  <p>The feed also names other versions of its episodes, such as other languages, cuts or sound qualities. PodCairn can archive them next to each episode’s own recording and offer them in your private RSS. Each one is a complete extra file, so this can multiply the storage this podcast needs. Video is never downloaded.</p>
+  <form method="POST" action="{{$path}}/other-versions">{{template "change-guard" .}}
+    {{if .Meta.ExtraAudio}}<input type="hidden" name="other_versions" value="no"><button type="submit" data-variant="secondary">Stop archiving other versions</button><p class="form-hint">Versions that are already archived stay.</p>
+    {{else}}<input type="hidden" name="other_versions" value="yes"><button type="submit" data-variant="secondary">Archive other versions too</button>{{end}}
+  </form>
+</div></details>{{end}}
+<details id="plain-http"><summary>Unencrypted connection<span>{{if .Meta.PlainHTTP}}Allowed when HTTPS fails{{else}}Never{{end}}</span></summary><div>
+  <p>PodCairn always tries HTTPS first. If you allow it, addresses the feed declares as <code>http://</code> are fetched without encryption when HTTPS fails. Anyone on the network path can then read the address and replace the response; the downloaded file is still checked before it is published. Addresses that carry a password or key by name are never sent unencrypted, and redirects must lead to HTTPS.</p>
+  <form class="confirmation-form" method="POST" action="{{$path}}/plain-http">{{template "change-guard" .}}
+    {{if .Meta.PlainHTTP}}<input type="hidden" name="plain_http" value="no"><button type="submit" data-variant="secondary">Use HTTPS only</button>
+    {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted fallback</button>{{end}}
+  </form>
+</div></details>
 </section>
 <section data-view-region="filters">
-{{if not .Meta.Deleting}}
-<details class="mb-4 settings-disclosure" id="filters">
-  <summary>Filters</summary>
-  {{if .Integrity}}<p><a href="/podcasts/{{.Meta.Slug}}/filters">Preview proposed acquisition filters</a></p>{{end}}
-
-  <h4>Download after</h4>
-  <p class="text-lighter">Exclude episodes with a known publication date before this date (inclusive cutoff). Undated episodes are not excluded by date alone.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+<details id="filters"><summary>Filters<span>{{if .Meta.DownloadAfter}}From {{formatDate .FilterDate}}{{if .Meta.SkipPatterns}}, {{end}}{{end}}{{if .Meta.SkipPatterns}}{{counted (len .Meta.SkipPatterns) "pattern" "patterns"}}{{else if not .Meta.DownloadAfter}}None{{end}}</span></summary><div>
+  <p>Episodes that match a filter are listed but not downloaded. Episodes that are already archived always stay.{{if .Integrity}} <a href="{{$path}}/filters">Preview a change first</a>.{{end}}</p>
+  <h3>Skip older episodes</h3>
+  <form data-inline method="POST" action="{{$path}}/download-after">{{template "change-guard" .}}
     <fieldset class="group">
-      <input type="date" name="date" aria-label="Download episodes published after" value="{{formatDateValue .Meta.DownloadAfter}}">
-      <button type="submit">Set</button>
-      {{if .Meta.DownloadAfter}}
-      <button type="submit" name="clear" value="1" data-variant="secondary">Clear</button>
-      {{end}}
+      <input type="date" name="date" aria-label="Download episodes published on or after" value="{{formatDateValue .Meta.DownloadAfter}}">
+      <button type="submit">Save</button>
+      {{if .Meta.DownloadAfter}}<button type="submit" name="clear" value="1" data-variant="secondary">Clear</button>{{end}}
     </fieldset>
   </form>
-
-  <h4 class="mt-4">Skip patterns ({{len .Meta.SkipPatterns}})</h4>
-  <p class="text-lighter">Episodes matching any pattern (regex, checked against title and description) are recorded but not downloaded.</p>
-  {{if .Meta.SkipPatterns}}
-  <ul>
-    {{range $i, $id := .Meta.RuleIDs}}
-    <li class="hstack gap-2 items-center mb-2">
-      <code>Private pattern {{$i}}</code>
-      <form data-inline method="POST" action="/podcasts/{{$.Meta.Slug}}/skip/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="rule" value="{{$id}}">
-        <button type="submit" data-variant="danger" class="small">Remove</button>
-      </form>
-    </li>
-    {{end}}
-  </ul>
-  {{end}}
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/skip"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <fieldset class="group">
-      <input type="text" name="pattern" aria-label="Skip pattern regular expression" placeholder="(?i)best\s+of" required>
-      <button type="submit">Add</button>
-    </fieldset>
+  <p class="form-hint">Episodes published before this day are skipped. Episodes without a date are not.</p>
+  <h3>Skip by words</h3>
+  {{if .Meta.SkipPatterns}}<ul>{{range $i, $id := .Meta.RuleIDs}}
+    <li class="hstack gap-2 items-center mb-2"><code>Private pattern {{$i}}</code>
+      <form data-inline method="POST" action="{{$path}}/skip/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="rule" value="{{$id}}"><button type="submit" data-variant="danger" class="small" aria-label="Remove private pattern {{$i}}">Remove</button></form></li>{{end}}
+  </ul>{{end}}
+  <form data-inline method="POST" action="{{$path}}/skip"><input type="hidden" name="csrf" value="{{.CSRF}}">
+    <fieldset class="group"><input type="text" name="pattern" aria-label="Skip pattern regular expression" placeholder="(?i)best\s+of" required><button type="submit">Add</button></fieldset>
   </form>
-</details>
-
-{{end}}
+  <p class="form-hint">A regular expression, compared with title and description.</p>
+</div></details>
 </section>
-<section data-view-region="episodes" data-live="{{.LiveSeconds}}">
-<h2 id="episodes">Episodes</h2><p>Select Repair to examine an owned path before preparing a candidate.</p>
-
-{{if .Episodes}}
-{{template "episode-pagination" .}}
-<div class="table episode-table" role="region" aria-label="Episode list" tabindex="0">
-  <table>
-    <thead>
-      <tr>
-        <th>Title</th>
-        <th>Published</th>
-        <th>Status</th>
-        <th>Size</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .Episodes}}
-      <tr>
-        <td>{{if .InspectionID}}<a href="/podcasts/{{$.Meta.Slug}}/episode/{{.InspectionID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
-        <td>{{formatDate .PubDate}}</td>
-        <td>
-          {{.State}}{{if .ProtectedReason}} · Protected original (not distributed; initial qualification: {{.ProtectedReason}}){{end}}{{if .RepairState}} · {{.RepairState}}{{end}}{{if .HoldReason}} · {{.HoldReason}}{{end}}{{if and .RequalifyID (not $.Meta.Deleting)}}<p><a href="/podcasts/{{$.Meta.Slug}}/requalify/{{.RequalifyID}}">Recheck…</a></p>{{end}}
-          {{if and .ID (not $.Meta.Deleting)}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
-          <div class="archive-actions"><form data-inline method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a class="action-link" href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a></div>{{end}}
-        </td>
-        <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
-      </tr>
-      {{end}}
-    </tbody>
-  </table>
+{{if .Integrity}}<section data-view-region="subscription">
+{{if .Meta.Retired}}<details id="subscription" open><summary>Unsubscribed<span>Files stay</span></summary><div>
+  <p>PodCairn no longer looks for new episodes. Everything that is archived stays.</p>
+  <form data-inline method="POST" action="{{$path}}/resubscribe">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Subscribe again</button></form>
+{{else}}<details id="subscription"><summary>Unsubscribe<span>Files stay</span></summary><div>
+  <p>Stops looking for new episodes and keeps everything that is archived. A download in progress finishes first.</p>
+  <form data-inline method="POST" action="{{$path}}/unsubscribe">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Unsubscribe, keep files</button></form>
+{{end}}</div></details>
+<details class="danger" id="delete-confirmation"><summary>Delete podcast and files</summary><div>
+  {{if .CanDelete}}<form data-inline method="POST" action="{{$path}}/delete" class="source-change-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><input type="hidden" name="companion-files" value="{{.Integrity.CompanionFiles}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
+    <p class="destructive-notice"><strong>This can’t be undone.</strong> It stops downloads and removes the subscription, {{counted .DownloadedEpisodes "archived episode" "archived episodes"}} ({{formatSize .Integrity.Bytes}} of audio), the cover and all extras ({{counted .Integrity.CompanionFiles "file" "files"}}). Files that PodCairn doesn’t recognise, that changed or that it can’t verify stop the deletion. Without a backup, nothing can be recovered. The empty podcast folder is removed as well, and its name can then be used again.</p>
+    <div class="source-change-field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" type="text" required autocomplete="off" pattern="DELETE"></div>
+    <div class="source-change-actions"><button type="submit" data-variant="danger">Permanently delete podcast and files</button></div>
+  </form>{{else}}<p role="status">{{.DeletionBlock}}</p>{{end}}
+  {{if and .Meta.Retired (not .DownloadedEpisodes)}}<form class="confirmation-form" data-inline method="POST" action="{{$path}}/remove-empty"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove this empty subscription without deleting files. PodCairn refuses if there are files or unfinished work.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Remove the empty subscription</label><button type="submit" data-variant="danger">Remove subscription</button></form>{{end}}
+</div></details>
+</section>{{end}}
 </div>
-{{template "episode-pagination" .}}
-{{else}}
-<p>No episodes yet. Try refreshing the feed.</p>
 {{end}}
-</section>
 {{end}}

@@ -66,7 +66,7 @@ func readCompanionRepairTarget(ctx context.Context, q catalogueQuery, podcast, a
 	// Keep file-backed originals out of this operation, and refuse a deletion
 	// or a held archive. Never follow a locator or interpret the original.
 	e := q.QueryRowContext(ctx, `SELECT a.sha256,a.body,p.generation,p.source_generation FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND p.held_reason IS NULL AND a.storage_kind='inline' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=a.podcast_id)`, asset, podcast).Scan(&t.hash, &t.body, &t.generation, &t.sourceGeneration)
-	if e != nil || !validCompanionID(t.hash) || int64(len(t.body)) > maxCompanionBytes {
+	if e != nil || !validCompanionID(t.hash) || int64(len(t.body)) > maxInlineCompanionBytes {
 		return t, errRepairHeld
 	}
 	return t, nil
@@ -124,7 +124,7 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 
 		return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND state='retained'`+filter, asset, podcast).Scan(&body, &hash)
 	})
-	if e != nil || int64(len(body)) > maxCompanionBytes || hash != baseline || catalogueDigest(body) != baseline || c.checkFile() != nil {
+	if e != nil || int64(len(body)) > maxInlineCompanionBytes || hash != baseline || catalogueDigest(body) != baseline || c.checkFile() != nil {
 		return nil, "", errRepairHeld
 	}
 	// Confirm that the file stayed the exact verified object through the SQL
@@ -271,7 +271,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 				expires: expires, observedSize: oldSize, candidateSize: int64(len(candidate)),
 				generation: generation, sourceGeneration: sourceGeneration,
 			}
-			if !repairExpiryValid(sql.NullInt64{Int64: expires, Valid: true}, now) || subtle.ConstantTimeCompare([]byte(token), []byte(proof.tokenDigest(req.Token))) != 1 || int64(len(candidate)) > maxCompanionBytes || catalogueDigest(candidate) != expected {
+			if !repairExpiryValid(sql.NullInt64{Int64: expires, Valid: true}, now) || subtle.ConstantTimeCompare([]byte(token), []byte(proof.tokenDigest(req.Token))) != 1 || int64(len(candidate)) > maxInlineCompanionBytes || catalogueDigest(candidate) != expected {
 				return errRepairHeld
 			}
 			t, e := readCompanionRepairTarget(ctx, tx, podcast, asset)

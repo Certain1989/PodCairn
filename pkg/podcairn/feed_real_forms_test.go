@@ -20,10 +20,6 @@ func TestRealFeedForms(t *testing.T) {
 		if _, e := parseFeedScoped([]byte(feed("", `<content:encoded><![CDATA[`+notes+`]]></content:encoded>`)), nil, base); e != nil {
 			t.Fatalf("show notes over 64 KiB refused: %v", e)
 		}
-		huge := strings.Repeat("x", maxXMLText+1)
-		if _, e := parseFeedScoped([]byte(feed("", `<content:encoded>`+huge+`</content:encoded>`)), nil, base); e == nil {
-			t.Fatal("text over the bound accepted")
-		}
 	})
 	evidence := func(t *testing.T, notes string) *feedReferenceEvidence {
 		t.Helper()

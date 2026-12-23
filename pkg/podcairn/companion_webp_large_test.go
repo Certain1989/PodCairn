@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/binary"
+	"image"
 	"math/rand"
 	"net/http"
 	"os"
@@ -62,12 +63,13 @@ func TestLargeWebPCompanionNative(t *testing.T) {
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
 	code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
-	if code != 200 || bytes.Contains(body, []byte("/asset/"+id+`"`)) {
-		t.Fatal("private art advertised", code)
+	if code != 200 || !bytes.Contains(body, []byte("/asset/"+id+`"`)) {
+		t.Fatal("artwork not advertised", code)
 	}
-	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
-	if code != 404 {
-		t.Fatal("raw WebP exposed", code)
+	code, header, shown := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
+	im, kind, e := image.Decode(bytes.NewReader(shown))
+	if code != 200 || header.Get("Content-Type") != "image/jpeg" || e != nil || kind != "jpeg" || im.Bounds().Dx() != 2048 {
+		t.Fatal("no clean copy of the WebP artwork", code, kind, e)
 	}
 	// Framing and declared extents are checked without allocating the body.
 	for _, b := range [][]byte{original[:len(original)-1], append([]byte(nil), original...)} {

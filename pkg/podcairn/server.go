@@ -117,6 +117,10 @@ func failureCategory(cause error) string {
 		category = "archive writer lock unavailable"
 	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
 		category = "durable state uncertain; recovery required"
+	case errors.Is(cause, errCatalogueNewer):
+		category = "this database was created by a newer PodCairn version; start that version or a later one, nothing was changed"
+	case errors.Is(cause, errCatalogueOlder):
+		category = "this database was created by an earlier version whose format is no longer supported; nothing was changed"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
 		category = "archive or catalogue unavailable or invalid"
 	case errors.Is(cause, errLocalSettings):
@@ -344,7 +348,12 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/stop", app.handleStop)
 	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/plain-http", app.handlePlainHTTP)
+	mux.HandleFunc("POST /podcasts/{slug}/feed-login", app.handleFeedLogin)
+	mux.HandleFunc("POST /podcasts/{slug}/poll-interval", app.handlePollInterval)
+	mux.HandleFunc("POST /podcasts/{slug}/other-versions", app.handleExtraAudio)
 	mux.HandleFunc("POST /podcasts/{slug}/audio-format", app.handleAudioFormat)
+	mux.HandleFunc("POST /podcasts/{slug}/audio-changes", app.handleAudioChanges)
+	mux.HandleFunc("POST /podcasts/{slug}/recordings/remove", app.handleRemoveRecording)
 	mux.HandleFunc("POST /podcasts/{slug}/unsubscribe", app.handleUnsubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/resubscribe", app.handleResubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/remove-empty", app.handleRemoveEmpty)

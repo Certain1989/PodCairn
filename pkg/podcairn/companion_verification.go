@@ -46,7 +46,7 @@ func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, 
 	if size > remaining {
 		return "", 0, errVerificationDeferred
 	}
-	if size < 0 || size > maxCompanionBytes || int64(len(body)) != size {
+	if size < 0 || size > maxInlineCompanionBytes || int64(len(body)) != size {
 		return "", 0, errCatalogue
 	}
 	observed := catalogueDigest(body)

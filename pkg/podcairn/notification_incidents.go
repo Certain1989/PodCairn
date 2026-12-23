@@ -14,6 +14,7 @@ type notificationObservation struct {
 	severity                    int
 	count                       int64
 	storageConfig, storageMedia int64
+	evidence                    int64 // notices only: newest evidence, in milliseconds
 }
 
 func notificationImpaired(severity int, count int64) notificationObservation {
@@ -25,16 +26,16 @@ var notificationUnknown = notificationObservation{state: "uncertain"}
 var notificationSuppressed = notificationObservation{state: "suppressed"}
 
 type notificationIncident struct {
-	scope, rule, occurrence, state, revision, pending string
-	first, count, storageConfig, storageMedia         int64
-	severity, delivered, attempts                     int
-	due, eventAt                                      sql.NullInt64
+	scope, rule, occurrence, state, revision, pending   string
+	first, count, storageConfig, storageMedia, evidence int64
+	severity, delivered, attempts                       int
+	due, eventAt                                        sql.NullInt64
 }
 
-const notificationIncidentColumns = `scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need`
+const notificationIncidentColumns = `scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need,evidence_at`
 
 func scanNotificationIncident(row interface{ Scan(...any) error }) (v notificationIncident, e error) {
-	e = row.Scan(&v.scope, &v.rule, &v.occurrence, &v.first, &v.state, &v.severity, &v.count, &v.revision, &v.delivered, &v.pending, &v.due, &v.eventAt, &v.attempts, &v.storageConfig, &v.storageMedia)
+	e = row.Scan(&v.scope, &v.rule, &v.occurrence, &v.first, &v.state, &v.severity, &v.count, &v.revision, &v.delivered, &v.pending, &v.due, &v.eventAt, &v.attempts, &v.storageConfig, &v.storageMedia, &v.evidence)
 	return
 }
 func (v *notificationIncident) queue(transition string, now time.Time) {
@@ -54,7 +55,7 @@ func deleteNotificationIncident(ctx context.Context, tx *sql.Tx, scope, rule str
 	return e
 }
 func writeNotificationIncident(ctx context.Context, tx *sql.Tx, v notificationIncident) error {
-	_, e := tx.ExecContext(ctx, `INSERT INTO notification_incidents(scope,podcast_id,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need) VALUES(?,nullif(?,''),?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,rule) DO UPDATE SET occurrence=excluded.occurrence,first_at=excluded.first_at,state=excluded.state,severity=excluded.severity,affected_count=excluded.affected_count,delivery_revision=excluded.delivery_revision,delivered_severity=excluded.delivered_severity,pending=excluded.pending,due_at=excluded.due_at,event_at=excluded.event_at,attempts=excluded.attempts,storage_config_need=excluded.storage_config_need,storage_media_need=excluded.storage_media_need`, v.scope, v.scope, v.rule, v.occurrence, v.first, v.state, v.severity, v.count, v.revision, v.delivered, v.pending, v.due, v.eventAt, v.attempts, v.storageConfig, v.storageMedia)
+	_, e := tx.ExecContext(ctx, `INSERT INTO notification_incidents(scope,podcast_id,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need,evidence_at) VALUES(?,nullif(?,''),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,rule) DO UPDATE SET occurrence=excluded.occurrence,first_at=excluded.first_at,state=excluded.state,severity=excluded.severity,affected_count=excluded.affected_count,delivery_revision=excluded.delivery_revision,delivered_severity=excluded.delivered_severity,pending=excluded.pending,due_at=excluded.due_at,event_at=excluded.event_at,attempts=excluded.attempts,storage_config_need=excluded.storage_config_need,storage_media_need=excluded.storage_media_need,evidence_at=excluded.evidence_at`, v.scope, v.scope, v.rule, v.occurrence, v.first, v.state, v.severity, v.count, v.revision, v.delivered, v.pending, v.due, v.eventAt, v.attempts, v.storageConfig, v.storageMedia, v.evidence)
 	return e
 }
 
@@ -120,6 +121,18 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 			}
 			v = notificationIncident{scope: scope, rule: rule, occurrence: occurrence, first: now.UnixMilli()}
 		}
+		if o.evidence > v.evidence {
+			// Something new since the last notice, even if older choices
+			// still wait. An undelivered one simply covers it as well.
+			if v.delivered > 0 {
+				occurrence, e := randomName("")
+				if e != nil {
+					return false, e
+				}
+				v.occurrence, v.first, v.delivered = occurrence, now.UnixMilli(), 0
+			}
+			v.evidence = o.evidence
+		}
 		v.state = "active"
 		v.severity = max(v.severity, o.severity)
 		v.count = min(max(o.count, 1), 1000000000)
@@ -150,6 +163,8 @@ func (v notificationIncident) event() notificationEvent {
 	severity := "warning"
 	if v.severity == 2 {
 		severity = "critical"
+	} else if noticeRule(v.rule) {
+		severity = "info"
 	}
 	count := v.count
 	if v.pending == "recovery" {

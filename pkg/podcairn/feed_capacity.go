@@ -65,7 +65,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			if len(found) == 0 {
 				continue
 			}
-			if len(found) != 1 || len(variants) != 1 || competing[found[0].id] > 1 || !corroborateCatalogue(found[0], ep, p.source) {
+			if len(found) != 1 || len(variants) != 1 || competing[found[0].id] > 1 || !sameDeclaredEpisode(found[0], ep, p.source) && !corroborateCatalogue(found[0], ep, p.source) {
 				// A rejected feed cannot allocate new identities, but evidence
 				// against an already allocated identity must still prevent use.
 				for _, m := range found {

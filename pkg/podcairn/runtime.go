@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -55,6 +54,11 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 }
 
 func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
+	return fetchFeedPages(client, locator, sent, maxFeedPages, retain)
+}
+
+// fetchFeedPages reads a feed and up to limit pages of it in one input slot.
+func fetchFeedPages(client HTTPClient, locator string, sent FeedValidators, limit int, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
 	budget, release, e := feedRequestBudget(client)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
@@ -64,9 +68,35 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 			release()
 		}
 	}()
+	page, e := fetchFeedPage(client, budget, locator, sent, retain)
+	if e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	if page.feed == nil {
+		return nil, page.effective, page.validators, nil
+	}
+	page.feed.redirectRefs = page.redirects
+	if e = appendFeedPages(client, budget, page.feed, locator, page.effective, page.size, limit, retain); e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	page.feed.releaseInput = release
+	release = nil
+	return page.feed, page.effective, page.validators, nil
+}
+
+// feedPage is one response. A nil feed is a confirmed 304.
+type feedPage struct {
+	feed       *RSSFeed
+	redirects  *feedReferenceEvidence
+	effective  string
+	validators FeedValidators
+	size       int
+}
+
+func fetchFeedPage(client HTTPClient, budget resourceBudgets, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (feedPage, error) {
 	req, e := http.NewRequest(http.MethodGet, locator, nil)
 	if e != nil {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	var resp *http.Response
 	redirects := &feedReferenceEvidence{}
@@ -83,46 +113,43 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 		resp, e = client.Do(req)
 	}
 	if e != nil {
-		return nil, "", FeedValidators{}, safeFetchFailure(e)
+		return feedPage{}, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
 	effective := locator
 	if resp.Request != nil && resp.Request.URL != nil {
 		effective = resp.Request.URL.String()
 	} else if _, ok := client.(*checkedClient); ok {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	if !validNewLocator(effective) {
-		return nil, "", FeedValidators{}, errOutboundPolicy
+		return feedPage{}, errOutboundPolicy
 	}
 	validators := FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}
 	if resp.StatusCode == http.StatusNotModified {
 		if sent.ETag == "" && sent.LastModified == "" || effective != locator || resp.Request == nil || resp.Request.Header.Get("If-None-Match") != sent.ETag || resp.Request.Header.Get("If-Modified-Since") != sent.LastModified || resp.Body.Close() != nil {
-			return nil, "", FeedValidators{}, errOutboundFetch
+			return feedPage{}, errOutboundFetch
 		}
-		return nil, effective, validators, nil
+		return feedPage{effective: effective, validators: validators}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
+		return feedPage{}, upstreamHTTPFailure(resp)
 	}
 	raw, e := readFeedBody(resp, budget.FeedBytes)
 	if e != nil {
 		if errors.Is(e, errBodyLimit) {
 			e = errors.Join(errFeedCapacity, e)
 		}
-		return nil, "", FeedValidators{}, e
+		return feedPage{}, e
 	}
 	feed, e := parseFeedScopedWithBudgets(raw, resp.Header, effective, budget)
 	if e != nil {
 		if errors.Is(e, errBodyLimit) {
 			e = errors.Join(errFeedCapacity, e)
 		}
-		return nil, "", FeedValidators{}, e
+		return feedPage{}, e
 	}
-	feed.redirectRefs = redirects
-	feed.releaseInput = release
-	release = nil
-	return feed, effective, validators, nil
+	return feedPage{feed, redirects, effective, validators, len(raw)}, nil
 }
 
 // managementMeta reads a podcast for the operator's own pages. A request in
@@ -147,7 +174,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),extra_audio,EXISTS(SELECT 1 FROM supplement_roles s WHERE s.podcast_id=p.podcast_id AND s.role='alternate'),feed_pages,EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.ExtraAudio, &m.OtherVersions, &m.FeedPages, &m.FeedLogin)
 	if e != nil {
 		return m, e
 	}
@@ -276,7 +303,14 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 	return found, nil
 }
 
-func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
+func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) error {
+	if e := pollCatalogue(ctx, r, client, id, expected); e != nil {
+		return e
+	}
+	return confirmAudioChanges(ctx, r.catalogue, id, time.Now())
+}
+
+func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
 		return errAcquisitionHeld
@@ -326,7 +360,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if e != nil {
 		return e
 	}
-	if episode != "" {
+	if episode != "" || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
@@ -362,6 +396,9 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		}
 		return e
 	}
+	if feed.pages > 1 && !feed.partial {
+		r.olderPagesRead.Store(id, time.Now())
+	}
 	if episode != "" {
 		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
@@ -380,6 +417,8 @@ type subscriptionOptions struct {
 	strict      bool   // Conservative metadata redaction
 	plainHTTP   bool   // cleartext retry of declared http:// locators
 	audioFormat string // preferred format among several enclosures; "" keeps the first
+	login       *feedLogin
+	folder      string // confirmed folder name; "" chooses one from the title
 }
 
 // subscriptionForm reads the optional Add choices. Each is either absent or
@@ -403,7 +442,12 @@ func subscriptionForm(r *http.Request) (subscriptionOptions, int, bool) {
 		o.audioFormat = v[0]
 		fields++
 	}
-	return o, fields, true
+	login, n, ok := feedLoginForm(r)
+	if !ok {
+		return subscriptionOptions{}, 0, false
+	}
+	o.login = login
+	return o, fields + n, true
 }
 
 func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, strictMetadata bool) (string, error) {
@@ -418,6 +462,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if opts.plainHTTP {
 		client = allowPlainHTTP(client)
 	}
+	client = withFeedLogin(client, locator, opts.login)
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
 	defer feed.releaseCapacity()
 	if e == nil {
@@ -449,6 +494,9 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	privacy := collectFeedPrivacy(feed, locator, effective)
+	if opts.login != nil {
+		privacy.add(opts.login.evidence(), feedLocator|feedAddress)
+	}
 	if privacy.refusal != nil {
 		return "", privacy.refusal
 	}
@@ -456,39 +504,31 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if titleWithheld(meta) {
 		noteWithheldTitle(id)
 	}
-	base := publicFolderName(meta)
-	if !validPodcastFolder(base) {
-		base = "podcast"
-	}
-	name := ""
 	// Reserve all existing physical names (including unowned directories,
 	// files and symlinks) through the bounded inventory before allocation.
 	if e = inventoryRootClaims(ctx, r); e != nil {
 		return "", e
 	}
-	for i := 0; i < 32; i++ {
-		candidate := base
-		if i == 1 {
-			candidate = base + "-" + id[:16]
-		} else if i > 1 {
-			candidate = fmt.Sprintf("%s-%s-%d", base, id[:12], i)
+	name := opts.folder
+	if name == "" {
+		name, e = availableFolder(ctx, r, publicFolderName(meta))
+	} else {
+		// The feed may have changed since the preview, so the chosen name is
+		// checked again against its private values.
+		if folderName(name) != name || !validPodcastFolder(name) || !nameDisclosable(meta, name, name) {
+			return "", errFolderChoice
 		}
-		if len(candidate) > 100 {
-			candidate = candidate[:100]
+		var taken func(string) (bool, error)
+		var occupied bool
+		if taken, e = folderOccupancy(ctx, r); e == nil {
+			occupied, e = taken(name)
 		}
-		var exists bool
-		if e = r.catalogue.read(ctx, func(c *sql.Conn) error {
-			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM folder_claims WHERE claim_key=?)`, foldName(candidate)).Scan(&exists)
-		}); e != nil {
-			return "", e
-		}
-		if validPodcastFolder(candidate) && !exists && !pathExistsAt(r.media, candidate) {
-			name = candidate
-			break
+		if e == nil && occupied {
+			e = errFolderChoice
 		}
 	}
-	if !validPodcastFolder(name) {
-		return "", errOccupied
+	if e != nil {
+		return "", e
 	}
 	// Exclusive directory creation precedes the catalogue claim. A crash
 	// here leaves an unknown directory and the next inventory reserves it.
@@ -505,6 +545,11 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata,plain_http,audio_format) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata, opts.plainHTTP, dbText(opts.audioFormat)); e != nil {
 			return e
+		}
+		if opts.login != nil {
+			if e := storeFeedLogin(ctx, tx, id, opts.login); e != nil {
+				return e
+			}
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims(claim_key,exact_name,podcast_id,reason) VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
 			return e
@@ -651,6 +696,11 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 		} else if paused != old.Paused || retired != old.Retired {
 			return errStaleSettings
 		}
+		if m.loginChanged {
+			if e := storeFeedLogin(ctx, tx, id, m.newLogin); e != nil {
+				return e
+			}
+		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,plain_http=?,audio_format=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
 			m.Paused, m.Retired, !m.descriptiveMetadata, m.PlainHTTP, dbText(m.AudioFormat), cutoff,
 			id, old.Generation))
@@ -672,7 +722,7 @@ func (s *archiveScheduler) refreshArchive(id string, budget *passBudget, expecte
 		activity.finish(activityOutcome(e, "Feed refresh complete (not media acquisition)"))
 	}
 	if e != nil {
-		s.app.Heartbeat.Fail(id)
+		s.app.Heartbeat.Fail(id, failureReason(e))
 		if !errors.Is(e, errWriterBusy) {
 			s.recordRetry(id, "feed", e)
 		}
@@ -802,8 +852,12 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 		}
 		return p.walk.exhausted()
 	}
+	if !s.pollDue(id, &m, p.started) {
+		return p.walk.exhausted()
+	}
 	p.attempted++
 	if s.refreshArchive(id, p.budget, nil) {
+		s.polled[id] = polledFeed{p.started, m.Generation, m.SourceGeneration}
 		s.mediaReady[id] = true
 	}
 	return p.walk.exhausted() || p.attempted == p.budget.limits.effective().PollFeeds

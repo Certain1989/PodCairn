@@ -2,9 +2,40 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
+[Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
+
+## Before the first start
+
+Two choices are fixed when the archive is created. Changing one later takes a
+full backup and a [restore with remapping](backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile)
+into empty directories.
+
+**Which user owns the files.** The recommended choice is a user ID that nothing
+else on the host uses, for example `12345:12345`, set with an explicit `user:`
+line. No account with that number has to exist. Without the line the image runs as
+`65534:65534` (*nobody*), which other containers may use as well and could then
+reach the archive. Your own user, often `1000:1000`, also works and lets you
+open the files directly, but so can every program you run.
+
+**Who can read the files.** `MEDIA_PERMISSION_PROFILE` decides this:
+
+| Mode | Meaning |
+| --- | --- |
+| `private` (default, recommended) | Only PodCairn reads the files. Podcast apps and other programs get episodes through [private RSS](private-rss.md). |
+| `shared` | One additional group may read the published podcast folders, for example for a media server on the same host. See the [shared example](#shared-filesystem-consumer-example). |
+
+For the recommended setup, create both directories empty and give them to the
+chosen user before the first start:
+
+```bash
+mkdir config media
+sudo chown 12345:12345 config media
+sudo chmod 700 config media
+```
+
+The [Compose example](#docker-compose) below uses the same user.
 
 ## Running the archive writer
 
@@ -64,7 +95,7 @@ saved fallback and effective vector must be valid; removing an override reveals 
 saved preference or the built-in default if no preference was saved. Invalid or incompatible configuration refuses admission.
 
 Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
-and Distribution. General, Resources and Storage edits are pending until restart;
+and Private RSS. General, Resources and Storage edits are pending until restart;
 locked environment values cannot be edited or reset. Backup policy, notifications,
 network rules and distribution grants are catalogue policy, not local preferences.
 Byte-size preferences are shown in binary units with the exact byte count, for
@@ -223,7 +254,7 @@ budgets to the destination by default.
 | `FEED_MAX_ITEMS` | 100000 | 1–200000 |
 | `FEED_MAX_WORKERS` | 1 | 1–4 |
 | `ACQUISITION_MAX_EPISODE_MIB` | 2048 | 1–4096 MiB |
-| `ACQUISITION_MAX_ARTWORK_KIB` | 5120 | 64–5120 KiB |
+| `ACQUISITION_MAX_ARTWORK_KIB` | 65536 | 64–65536 KiB |
 | `ACQUISITION_MAX_COMPANION_MIB` | 256 | 1–256 MiB |
 | `ACQUISITION_PASS_MIB` | 4096 | 64–131072 MiB |
 | `ACQUISITION_PASS_ATTEMPTS` | 100 | 4–10000 |
@@ -297,7 +328,7 @@ network and storage pressure before increasing concurrency. Go heap limits are s
 targets, not process or container memory limits. Smaller input budgets refuse new
 oversized inputs in full, without invalidating previously qualified history; smaller
 caches may increase re-verification time. Use [ingestion diagnostics](ingestion.md)
-and **Archive** / **Activity** to decide whether to increase limits. There is no fixed lifetime
+and **Storage** / **Activity** to decide whether to increase limits. There is no fixed lifetime
 archive-size or accumulated episode-count ceiling.
 
 Fixed safety ceilings include XML field size, depth and namespace structure,
@@ -323,14 +354,15 @@ image="podcairn:local-$(git rev-parse HEAD)"
 The task refuses to overwrite an existing local image tag. It does not publish
 the native decoder build artifact or use a host FFmpeg executable. Use the supplied non-root UID,
 read-only root filesystem, dropped capabilities and no-new-privileges.
-For explicitly mounted empty directories owned by the service UID:
+For explicitly mounted empty directories owned by the
+[chosen user](#before-the-first-start):
 
 ```bash
-docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image" init-archive
-docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image"
@@ -339,8 +371,8 @@ docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
 ### Docker Compose
 
 For an explicitly approved fresh archive, the optional startup argument also
-works in Compose. Create both empty directories yourself, owned by the service
-UID/GID (65534 by default), with mode 0700 for config and media in the default private profile. Build the image above, then set `PODCAIRN_IMAGE="podcairn:local-$(git rev-parse HEAD)"` in the Compose command environment. The following headless
+works in Compose. Create both empty directories first, as described in
+[Before the first start](#before-the-first-start). Build the image above, then set `PODCAIRN_IMAGE="podcairn:local-$(git rev-parse HEAD)"` in the Compose command environment. The following headless
 example uses that verified local image. For a published
 image substitute its verified immutable registry digest.
 
@@ -348,6 +380,7 @@ image substitute its verified immutable registry digest.
 services:
   podcairn:
     image: ${PODCAIRN_IMAGE:?build and select the verified local image}
+    user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true
@@ -392,8 +425,8 @@ environment:
   MEDIA_READER_GID: "23456"
 ```
 
-Merge these keys into the existing environment block; do not create duplicate
-YAML mappings. For a separate unprivileged consumer with a different primary
+Replace the `user:` line, and merge the other keys into the existing environment
+block; do not create duplicate YAML mappings. For a separate unprivileged consumer with a different primary
 UID/GID, use the following fragment in its service definition (adapt the
 container target to the consumer's actual media path):
 
@@ -462,6 +495,7 @@ at the proxy with the configured identity header.
 services:
   podcairn:
     image: ${PODCAIRN_IMAGE:?build and select the verified local image}
+    user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true

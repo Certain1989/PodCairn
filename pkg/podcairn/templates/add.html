@@ -1,14 +1,14 @@
-{{define "title"}}Add Podcast — PodCairn{{end}}
+{{define "title"}}Add podcast — PodCairn{{end}}
 
 {{define "content"}}
-<h1>Add Podcast</h1>
+<h1>Add podcast</h1>
 
 {{if .Error}}
 <div role="alert" data-variant="error">
   <div>{{.Error}}</div>
 </div>
 {{end}}
-{{range .Jobs}}<p><a href="/jobs/{{.}}">View job status</a></p>{{if $.Cancellable}}<form method="POST" action="/jobs/{{.}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}{{end}}
+{{range .Jobs}}<p><a href="/jobs/{{.}}">See how it is going</a></p>{{if $.Cancellable}}<form method="POST" action="/jobs/{{.}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}{{end}}
 {{if .Success}}
 <div role="alert" data-variant="success">
   <div>{{.Success}}</div>
@@ -17,77 +17,88 @@
 
 {{with .Preview}}
 <section class="card management-panel feed-preview" id="feed-preview" aria-labelledby="feed-preview-heading">
-  <h2 id="feed-preview-heading">Original RSS preview</h2>
-  <p class="form-hint">Read from the publisher's original feed{{if eq .Source "directory"}} selected in the directory{{end}}. Nothing has been subscribed or archived yet.</p>
+  <h2 id="feed-preview-heading">Preview</h2>
+  <p class="form-hint">Read from the publisher’s own feed{{if eq .Source "directory"}} that the directory names{{end}}. Nothing is subscribed or archived yet.</p>
   <h3>{{.Title}}</h3>
-  {{if .TitleMissing}}<p>The feed supplies no title; a generic name will be used.</p>{{end}}
+  {{if .TitleMissing}}<p>The feed has no title, so a general name will be used.</p>{{end}}
   <dl class="feed-preview-facts">
-    <dt>Author</dt><dd>{{if .Author}}{{.Author}}{{else}}Not supplied{{end}}</dd>
-    <dt>Feed items</dt><dd>{{.Episodes}}{{if lt .Dated .Episodes}} ({{.Dated}} dated){{end}}</dd>
+    <dt>Author</dt><dd>{{if .Author}}{{.Author}}{{else}}Not stated{{end}}</dd>
+    <dt>Episodes</dt><dd>{{.Episodes}}{{if lt .Dated .Episodes}} ({{.Dated}} dated){{end}}{{if .MorePages}} on the first page; older pages are read after you subscribe{{end}}</dd>
     {{if .Dated}}<dt>Published</dt><dd>{{if eq (formatDate .Oldest) (formatDate .Newest)}}{{formatDate .Newest}}{{else}}{{formatDate .Oldest}} to {{formatDate .Newest}}{{end}}</dd>{{end}}
-    <dt>Artwork</dt><dd>{{if .Artwork}}Declared by the feed; retrieved and checked after subscription{{else}}None declared{{end}}</dd>
+    <dt>Artwork</dt><dd>{{if .Artwork}}Yes, downloaded and checked after you subscribe{{else}}None{{end}}</dd>
   </dl>
-  {{if .Description}}<p class="feed-preview-description">{{.Description}}</p>{{else if not .Strict}}<p>No description supplied.</p>{{end}}
-  {{if .Strict}}<p>Conservative metadata redaction is selected; descriptive text is not shown.</p>{{end}}
-  {{if .SameShow}}<p role="status">This feed declares the same show identifier as {{range $i, $m := .SameShow}}{{if $i}}, {{end}}<a href="{{$m.Link}}">{{$m.Folder}}</a>{{end}}. It may be the same podcast under another address; you can still subscribe.</p>{{end}}
-  {{if .Recent}}<h4>Most recent items</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{formatDate .Date}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
+  {{if .Description}}<p class="feed-preview-description">{{.Description}}</p>{{else if not .Strict}}<p>No description.</p>{{end}}
+  {{if .Strict}}<p>You chose careful names, so descriptive text is not shown.</p>{{end}}
+  {{if .SameShow}}<p role="status">This feed says it is the same show as {{range $i, $m := .SameShow}}{{if $i}}, {{end}}<a href="{{$m.Link}}">{{$m.Folder}}</a>{{end}}. It may be the same podcast under another address; you can still subscribe.</p>{{end}}
+  {{if .Recent}}<h4>Newest episodes</h4><ul class="feed-preview-recent">{{range .Recent}}<li><time datetime="{{.Date.Format "2006-01-02"}}">{{formatDate .Date}}</time> — {{.Title}}</li>{{end}}</ul>{{end}}
   <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes">
     {{if .AudioFormats}}<fieldset class="audio-format-choice"><legend>Audio format to archive</legend>
-      <p class="form-hint">Items in this feed offer the same episode in several formats. PodCairn archives one per episode; the recommended format is the best quality offered (lossless first, otherwise the format with the largest files). Items without it keep the publisher's first enclosure.</p>
-      {{range .AudioFormats}}<label><input type="radio" name="audio_format" value="{{.Value}}"{{if .Selected}} checked{{end}}> {{.Label}}{{if .Recommended}} — recommended{{end}} <span class="form-hint">({{.Items}} {{if eq .Items 1}}item{{else}}items{{end}})</span></label>{{end}}
-      <label><input type="radio" name="audio_format" value=""> Publisher's first enclosure</label>
+      <p class="form-hint">This podcast offers episodes in several formats. PodCairn archives one per episode; the recommended format is the best quality offered (lossless first, otherwise the format with the largest files). Episodes without it keep the publisher’s first file.</p>
+      {{range .AudioFormats}}<label><input type="radio" name="audio_format" value="{{.Value}}"{{if .Selected}} checked{{end}}> {{.Label}}{{if .Recommended}} — recommended{{end}} <span class="form-hint">({{counted .Items "episode" "episodes"}})</span></label>{{end}}
+      <label><input type="radio" name="audio_format" value=""> The publisher’s first file</label>
     </fieldset>{{end}}
-    <button type="submit">Confirm subscription</button> <a href="/add">Cancel</a></form>
+    <label for="folder">Folder name</label>
+    <input id="folder" name="folder" value="{{.Folder}}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="folder-hint">
+    <p class="form-hint" id="folder-hint">The podcast's files are stored in this folder. It cannot be changed later. Letters of every script and digits are kept in lower case; spaces and symbols become hyphens.</p>
+    <button type="submit">Subscribe</button> <a href="/add">Cancel</a></form>
 </section>
 {{end}}
 
 {{if .DirectoryProviders}}
 <section class="card management-panel" aria-labelledby="directory-heading">
-  <h2 id="directory-heading">Find a public podcast feed</h2>
-  <p>Search only for public show names. Your search terms and server IP address are sent to the selected external directories. No archive information is sent. <a href="https://performance-partners.apple.com/search-api" rel="noreferrer">Apple Podcasts API terms</a> · <a href="https://github.com/Podcastindex-org/terms-of-service" rel="noreferrer">Podcast Index terms</a>.</p>
+  <h2 id="directory-heading">Search for a podcast</h2>
+  <p>Your search terms and your server’s IP address are sent to the directories you select. Nothing about your archive is sent, so search only for public show names. <a href="https://performance-partners.apple.com/search-api" rel="noreferrer">Apple Podcasts API terms</a> · <a href="https://github.com/Podcastindex-org/terms-of-service" rel="noreferrer">Podcast Index terms</a>.</p>
   <form method="POST" action="/add/search" class="stacked-form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label for="directory-query">Show or publisher</label>
     <input id="directory-query" name="query" maxlength="200" autocomplete="off" required>
     <label for="directory-provider">Directory</label>
     <select id="directory-provider" name="provider"><option value="all">All enabled directories</option>{{range .DirectoryProviders}}<option>{{.}}</option>{{end}}</select>
-    <label for="directory-country">Apple storefront (two-letter country code)</label>
+    <label for="directory-country">Country for Apple Podcasts (two letters)</label>
     <input id="directory-country" name="country" value="US" minlength="2" maxlength="2" pattern="[A-Z]{2}" required>
-    <button type="submit">Search public directories</button>
+    <button type="submit">Search</button>
   </form>
   {{if .DirectorySearched}}
-    {{range .DirectoryUnavailable}}<p role="status">{{.}} unavailable or rate limited. Try again later.</p>{{end}}
-    {{if .DirectoryResults}}<h3 id="directory-results">Directory results</h3><ul class="directory-results">{{range .DirectoryResults}}<li>
-      <strong>{{.Title}}</strong>{{if .Author}} — {{.Author}}{{end}} <small>Provided by {{.Provider}}</small>
+    {{range .DirectoryUnavailable}}<p role="status">{{.}} did not answer or limits requests. Try again later.</p>{{end}}
+    {{if .DirectoryResults}}<h3 id="directory-results">Results</h3><ul class="directory-results">{{range .DirectoryResults}}<li>
+      <strong>{{.Title}}</strong>{{if .Author}} — {{.Author}}{{end}} <small>From {{.Provider}}</small>
       {{if .Existing}}<p>Already subscribed</p>{{else if .Token}}
-      <form method="POST" action="/add/preview"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><button type="submit" data-variant="secondary">Preview original RSS</button></form>
-      {{else}}<p>Original public RSS unavailable</p>{{end}}
-    </li>{{end}}</ul>{{else}}<p>No results available.</p>{{end}}
+      <form method="POST" action="/add/preview"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><button type="submit" data-variant="secondary">Preview</button></form>
+      {{else}}<p>No public feed found</p>{{end}}
+    </li>{{end}}</ul>{{else}}<p>Nothing found.</p>{{end}}
   {{end}}
 </section>
 {{end}}
 <div class="add-panels">
   <section class="card management-panel add-panel" aria-labelledby="rss-heading">
-    <h2 id="rss-heading">Add by RSS URL</h2>
+    <h2 id="rss-heading">Add by feed address</h2>
     <form data-inline method="POST" action="/podcasts">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <label for="url">Feed URL</label>
+      <label for="url">Feed address</label>
       <textarea class="feed-url" id="url" name="url" rows="4" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" maxlength="8192" placeholder="https://example.com/feed.xml" required></textarea>
-      <p class="form-hint">Paste the complete HTTPS RSS feed URL. Private subscription URLs are not displayed after submission.</p>
-      <label class="source-change-confirm"><input type="checkbox" name="strict_metadata" value="yes"><span>Conservative metadata redaction (optional)</span></label>
-      <p class="form-hint">By default, public and premium feeds use readable titles with targeted credential filtering. Enable this for sensitive subscriptions to also redact ordinary URL path matches; names may become generic.</p>
-      <label class="source-change-confirm"><input type="checkbox" name="plain_http" value="yes"><span>Allow unencrypted HTTP fallback (optional)</span></label>
-      <p class="form-hint">Only for feeds whose server has no working HTTPS. Declared <code>http://</code> addresses are still tried over HTTPS first and fall back to unencrypted HTTP only when that connection fails, so others on the network can read and alter those requests. Can be changed later in the podcast's settings.</p>
-      {{if .PreviewAvailable}}<p class="form-hint">Preview reads a public feed once to show its title, author, item count and dates before you confirm.</p>{{end}}
-      <button type="submit">Add Podcast</button>{{if .PreviewAvailable}}
-      <button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview public feed</button>{{end}}
+      <p class="form-hint">Paste the complete HTTPS address of the feed. Private addresses are not shown again.</p>
+      <label class="source-change-confirm"><input type="checkbox" name="strict_metadata" value="yes"><span>Careful names, for sensitive podcasts (optional)</span></label>
+      <p class="form-hint">PodCairn always keeps passwords and keys out of the names it shows. With this option it also leaves out names that merely match a part of the feed’s address, so some may become general.</p>
+      <label class="source-change-confirm"><input type="checkbox" name="plain_http" value="yes"><span>Allow an unencrypted connection when HTTPS fails (optional)</span></label>
+      <p class="form-hint">Only for feeds whose server has no working HTTPS. HTTPS is still tried first. Others on the network can read and change what is sent without encryption. You can change this later in the podcast’s settings.</p>
+      <details class="settings-disclosure"><summary>The feed needs a user name and password</summary>
+        <label for="feed-username">User name</label>
+        <input id="feed-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <label for="feed-password">Password</label>
+        <input type="password" id="feed-password" name="feed_password" maxlength="1024" autocomplete="new-password">
+        <p class="form-hint">Sent only over HTTPS and only to the feed's own server. They are not shown again and can be changed later in the podcast's settings. A feed with a login is added directly, without a preview.</p>
+      </details>
+      {{if .PreviewAvailable}}<p class="form-hint">The preview reads a public feed once and shows its title, author and episodes before you subscribe.</p>{{end}}
+      <button type="submit">Add podcast</button>{{if .PreviewAvailable}}
+      <button type="submit" formaction="/add/rss-preview" data-variant="secondary">Preview first</button>{{end}}
     </form>
   </section>
   <section class="card management-panel add-panel" aria-labelledby="opml-heading">
-    <h2 id="opml-heading">Import OPML</h2>
+    <h2 id="opml-heading">Import from another app</h2>
+    <p class="form-hint">Most podcast apps can export your subscriptions as an OPML file.</p>
     <form data-inline method="POST" action="/opml/import" enctype="multipart/form-data">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
-      <label for="opml">OPML File</label>
+      <label for="opml">OPML file</label>
       <input type="file" id="opml" name="opml" accept=".opml,.xml" required>
       <button type="submit">Import</button>
     </form>

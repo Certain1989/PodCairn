@@ -1,9 +1,12 @@
--- Canonical fresh catalogue schema (v35).
+-- Canonical fresh catalogue schema (v36).
 -- Constraints state structure, identity and integrity. Operator-adjustable
 -- acquisition policy (object size limits) is enforced by the application;
--- stored object sizes share one fixed structural ceiling of 1 TiB.
+-- stored object sizes share one fixed structural ceiling of 1 TiB. Lists that
+-- grow with the product (formats, kinds, roles, providers, rules and reason
+-- codes) are checked here only as bounded tokens. The application owns the
+-- accepted words and checks them in every transaction (see vocabulary.go).
 PRAGMA application_id=1346585393; -- 'PCC1'
-PRAGMA user_version=35;
+PRAGMA user_version=36;
 
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -45,7 +48,7 @@ CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),
     folder_name TEXT NOT NULL UNIQUE CHECK(length(CAST(folder_name AS BLOB)) BETWEEN 1 AND 255 AND substr(folder_name,1,1)!='.' AND lower(folder_name)!='podcairn-private' AND instr(folder_name,'/')=0 AND instr(folder_name,char(92))=0 AND instr(folder_name,char(0))=0),
     folder_claim_key TEXT NOT NULL UNIQUE CHECK(folder_claim_key!='podcairn-private'),
-    source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 8192),
+    source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 32768),
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
     retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR paused=1)),
     strict_metadata INTEGER NOT NULL DEFAULT 0 CHECK(strict_metadata IN (0,1)),
@@ -54,10 +57,15 @@ CREATE TABLE podcasts (
     plain_http INTEGER NOT NULL DEFAULT 0 CHECK(plain_http IN (0,1)),
     -- Operator choice among several standard enclosures of one item; NULL
     -- keeps the publisher's first declaration.
-    audio_format TEXT CHECK(audio_format IS NULL OR audio_format IN ('flac','wav','aiff','opus','m4a','ogg','mp3')),
+    audio_format TEXT CHECK(audio_format IS NULL OR (length(audio_format) BETWEEN 1 AND 64 AND audio_format NOT GLOB '*[^a-z0-9-]*')),
     -- Formats that items with several enclosures declared in the accepted
     -- feed, comma-separated; empty when there is nothing to choose.
     audio_formats_offered TEXT CHECK(length(audio_formats_offered)<=64 AND audio_formats_offered NOT GLOB '*[^a-z0-9,]*'),
+    -- Operator choice; NULL follows the general polling interval.
+    poll_minutes INTEGER CHECK(poll_minutes BETWEEN 1 AND 525600),
+    -- Operator opt-in: also archive the other audio versions (languages,
+    -- cuts) that an episode declares next to its own recording.
+    extra_audio INTEGER NOT NULL DEFAULT 0 CHECK(extra_audio IN (0,1)),
     download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
@@ -72,6 +80,9 @@ CREATE TABLE podcasts (
     last_modified TEXT CHECK(length(CAST(last_modified AS BLOB))<=8192),
     last_changed_at INTEGER CHECK(last_changed_at BETWEEN 0 AND 253402300799999),
     observed_item_count INTEGER NOT NULL DEFAULT 0 CHECK(observed_item_count>=0),
+    feed_pages INTEGER NOT NULL DEFAULT 1 CHECK(feed_pages>=1),
+    -- The publisher declared that no further episodes will follow.
+    complete INTEGER NOT NULL DEFAULT 0 CHECK(complete IN (0,1)),
     title TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     publisher TEXT NOT NULL DEFAULT '',
@@ -97,6 +108,14 @@ CREATE TABLE podcasts (
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
 ) STRICT;
 
+-- Operator-supplied login for the server of source_url; sent only there.
+CREATE TABLE feed_credentials (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    username TEXT NOT NULL CHECK(length(CAST(username AS BLOB))<=255 AND instr(username,':')=0 AND instr(CAST(username AS BLOB),x'00')=0 AND username NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||']*'),
+    password TEXT NOT NULL CHECK(length(CAST(password AS BLOB))<=1024 AND instr(CAST(password AS BLOB),x'00')=0 AND password NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||']*'),
+    CHECK(username!='' OR password!='')
+) STRICT;
+
 -- First accepted show metadata is provenance, independent of the current view.
 CREATE TABLE publisher_show_origin (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
@@ -112,7 +131,7 @@ CREATE TABLE publisher_relocation_hints (
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     status TEXT NOT NULL CHECK(status IN ('publisher','permanent','consistent','temporary','temporary-publisher','mixed','invalid','conflicting')),
-    target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 8192),
+    target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 32768),
     CHECK((target IS NOT NULL)=(status IN ('publisher','permanent','consistent','temporary-publisher')))
 ) STRICT;
 
@@ -154,7 +173,7 @@ CREATE TABLE path_aliases (
 -- query or fragment made it noteworthy. A value with both roles is a locator.
 CREATE TABLE private_locators (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     role TEXT NOT NULL CHECK(role IN ('feed','locator','link')),
     PRIMARY KEY(podcast_id,value)
 ) STRICT;
@@ -217,7 +236,7 @@ CREATE TABLE episodes (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     first_seen INTEGER NOT NULL CHECK(first_seen BETWEEN 0 AND 253402300799999),
     identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guid','guidless')),
-    guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 8192),
+    guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 32768),
     exact_locator TEXT,
     first_title TEXT NOT NULL,
     first_published INTEGER CHECK(first_published BETWEEN -62167219200000 AND 253402300799999),
@@ -252,6 +271,11 @@ CREATE TABLE episodes (
     -- Extent and length of the audio frames in the bytes named by final_sha256,
     -- from their complete inspection. It never replaces a tag or picture check.
     final_scan TEXT CHECK(final_scan IS NULL OR (phase='archived' AND length(final_scan) BETWEEN 1 AND 128 AND final_scan NOT GLOB '*[^0-9:]*')),
+    -- When the original audio was first archived; a repair does not change it.
+    archived_at INTEGER CHECK(archived_at IS NULL OR (phase='archived' AND archived_at BETWEEN 0 AND 253402300799999)),
+    -- Playing time in milliseconds measured from the bytes named by
+    -- final_sha256; NULL when the inspection of that format does not yield it.
+    final_duration INTEGER CHECK(final_duration IS NULL OR (phase='archived' AND final_duration BETWEEN 1 AND 315360000000)),
     CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
@@ -276,7 +300,8 @@ CREATE INDEX episode_locator ON episodes(podcast_id,exact_locator,identity_kind)
 CREATE TRIGGER immutable_episode BEFORE UPDATE ON episodes WHEN
     NEW.episode_id!=OLD.episode_id OR NEW.podcast_id!=OLD.podcast_id OR
     (OLD.ordinal IS NOT NULL AND NEW.ordinal IS NOT OLD.ordinal) OR
-    NEW.first_seen!=OLD.first_seen OR NEW.backfill!=OLD.backfill
+    NEW.first_seen!=OLD.first_seen OR NEW.backfill!=OLD.backfill OR
+    (OLD.archived_at IS NOT NULL AND NEW.archived_at IS NOT OLD.archived_at)
 BEGIN SELECT RAISE(ABORT,'immutable episode'); END;
 
 CREATE TRIGGER preserve_archived BEFORE UPDATE ON episodes WHEN OLD.phase='archived' AND NEW.phase!='archived'
@@ -305,11 +330,11 @@ CREATE TABLE publisher_identity_links (
     podcast_id TEXT NOT NULL,
     episode_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     snapshot_sha256 TEXT NOT NULL CHECK(length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'),
-    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
     evidence TEXT NOT NULL CHECK(evidence IN ('exact-locator','migration-metadata')),
     item_sha256 TEXT NOT NULL CHECK(length(item_sha256)=64 AND item_sha256 NOT GLOB '*[^0-9a-f]*'),
     advisory_length INTEGER CHECK(advisory_length>0),
@@ -344,7 +369,7 @@ BEGIN SELECT RAISE(ABORT,'immutable first publisher evidence'); END;
 CREATE TABLE publisher_deferrals (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
-    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 32768),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
     reason TEXT NOT NULL CHECK(reason IN ('candidate','ambiguous','bulk-history')),
@@ -355,7 +380,7 @@ CREATE TABLE publisher_deferral_witnesses (
     kind TEXT NOT NULL,
     value TEXT NOT NULL,
     digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
     title TEXT NOT NULL,
     published INTEGER CHECK(published BETWEEN -62167219200000 AND 253402300799999),
     published_subms INTEGER NOT NULL CHECK(published_subms BETWEEN 0 AND 999999 AND (published IS NOT NULL OR published_subms=0)),
@@ -428,7 +453,7 @@ CREATE TABLE observations (
     reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*'),
     identity_guid TEXT,
     identity_locator TEXT,
-    private_data BLOB NOT NULL CHECK(length(private_data)<=131072),
+    private_data BLOB NOT NULL CHECK(length(private_data)<=1099511627776),
     UNIQUE(podcast_id,source_generation,fingerprint),
     FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id)
 ) STRICT;
@@ -589,7 +614,7 @@ BEGIN SELECT RAISE(ABORT,'immutable deletion authorization'); END;
 
 CREATE TABLE media_context_restrictions (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
-    reason TEXT NOT NULL CHECK(reason IN ('interrupted-context','locator-capacity','locator-unqualified'))
+    reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*')
 ) STRICT;
 
 CREATE TABLE requalification_retry (
@@ -600,7 +625,7 @@ CREATE TABLE requalification_retry (
 
 CREATE TABLE upstream_retry (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- operation TEXT NOT NULL CHECK(operation IN ('feed','media','cover','server')),
+ operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64 AND operation NOT GLOB '*[^a-z0-9-]*'),
  failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 7),
  retry_at INTEGER NOT NULL CHECK(retry_at BETWEEN 0 AND 253402300799999),
  PRIMARY KEY(podcast_id,operation)
@@ -624,7 +649,7 @@ CREATE TABLE locator_revalidations (
  episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  generation INTEGER NOT NULL CHECK(generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768)
 ) STRICT;
 
 CREATE INDEX observation_episode_kind ON observations(podcast_id,episode_id,kind);
@@ -638,7 +663,7 @@ CREATE TABLE capacity_revalidations (
  podcast_id TEXT NOT NULL REFERENCES feed_capacity_limits(podcast_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  generation INTEGER NOT NULL CHECK(generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -663,7 +688,7 @@ CREATE TABLE artwork_intents (
 
 CREATE TABLE protected_originals (
  episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
- reason TEXT NOT NULL CHECK(reason IN ('unqualified-media','unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-codec','unqualified-media-disclosure','media-inspection-limit'))
+ reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9-]*')
 ) STRICT;
 
 CREATE TABLE protected_deletion_dirs (
@@ -678,7 +703,7 @@ CREATE TABLE companion_scans (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(po
 CREATE TABLE accepted_items (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     item_ordinal INTEGER NOT NULL CHECK(item_ordinal>=0 AND item_ordinal<200000),
-    raw_item BLOB NOT NULL CHECK(length(raw_item)<=4194304),
+    raw_item BLOB NOT NULL CHECK(length(raw_item)<=1099511627776),
     PRIMARY KEY(podcast_id,item_ordinal)
 ) STRICT;
 
@@ -724,7 +749,7 @@ CREATE TABLE companion_assets (
  recognition_key TEXT UNIQUE CHECK(recognition_key IS NULL OR (recognition_key<>asset_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*')),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
- kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','notes','chapter-art','wavpack-correction')),
+ kind TEXT NOT NULL CHECK(length(kind) BETWEEN 1 AND 64 AND kind NOT GLOB '*[^a-z0-9-]*'),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
@@ -751,7 +776,7 @@ CREATE TABLE companion_assets (
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  CHECK((failed_at IS NULL)=(failures=0)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:' AND ((kind='notes' AND mime IN ('text/plain','text/html','application/vnd.podcairn.publisher-metadata+json')) OR (kind='chapters' AND mime='application/vnd.podlove.simple-chapters+json' AND episode_id IS NOT NULL))) OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 1099511627776 AND substr(locator,1,7)='inline:') OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -768,12 +793,12 @@ CREATE TABLE companion_declarations (
  recognition_key TEXT NOT NULL UNIQUE CHECK(recognition_key<>declaration_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*'),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
- kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','chapter-art','wavpack-correction')),
+ kind TEXT NOT NULL CHECK(length(kind) BETWEEN 1 AND 64 AND kind NOT GLOB '*[^a-z0-9-]*'),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL,
  parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  hint TEXT NOT NULL DEFAULT '', current_id TEXT CHECK(current_id IS NULL OR current_id<>declaration_id),
- migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR (current_id IS NULL AND kind IN ('artwork','chapters','transcript','chapter-art')))),
+ migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR current_id IS NULL)),
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
  failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
@@ -857,11 +882,11 @@ CREATE TABLE companion_blob_repair_previews (
  generation INTEGER NOT NULL CHECK(generation>=0), source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
  observed_sha256 TEXT NOT NULL CHECK(length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_sha256!=expected_sha256),
- observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 10485760),
+ observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 1099511627776),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, token_sha256 TEXT NOT NULL CHECK(length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 0 AND 253402300799999),
- candidate BLOB NOT NULL CHECK(length(candidate)<=10485760),
+ candidate BLOB NOT NULL CHECK(length(candidate)<=1099511627776),
  FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -870,8 +895,8 @@ CREATE TABLE companion_blob_repair_history (
  asset_id TEXT NOT NULL REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
  observed_sha256 TEXT NOT NULL CHECK(length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_sha256!=expected_sha256),
- observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 10485760),
- restored_size INTEGER NOT NULL CHECK(restored_size BETWEEN 0 AND 10485760),
+ observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 1099511627776),
+ restored_size INTEGER NOT NULL CHECK(restored_size BETWEEN 0 AND 1099511627776),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, repaired_at INTEGER NOT NULL CHECK(repaired_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
@@ -949,13 +974,14 @@ CREATE VIEW companion_all_verifications AS SELECT asset_id,status,checked_at FRO
 
 CREATE TRIGGER preserve_companion_file BEFORE DELETE ON companion_files WHEN NOT EXISTS(
  SELECT 1 FROM companion_assets a JOIN deletion_intents d ON d.podcast_id=a.podcast_id JOIN deletion_files f ON f.podcast_id=d.podcast_id
- WHERE a.asset_id=OLD.asset_id AND d.phase='catalogue' AND d.held_reason IS NULL AND f.exact_name='companion-'||OLD.asset_id||'.asset' AND f.phase='removed')
+ WHERE a.asset_id=OLD.asset_id AND d.phase='catalogue' AND d.held_reason IS NULL AND f.exact_name='companion-'||OLD.asset_id||'.asset' AND f.phase='removed') AND NOT EXISTS(
+ SELECT 1 FROM companion_removals r WHERE r.asset_id=OLD.asset_id AND r.phase='removed')
 BEGIN SELECT RAISE(ABORT,'preserve companion original'); END;
 
 CREATE TABLE wavpack_correction_bindings (
  declaration_id TEXT NOT NULL REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
- base_locator TEXT NOT NULL CHECK(length(CAST(base_locator AS BLOB)) BETWEEN 1 AND 8192),
+ base_locator TEXT NOT NULL CHECK(length(CAST(base_locator AS BLOB)) BETWEEN 1 AND 32768),
  PRIMARY KEY(declaration_id,source_generation)
 ) STRICT;
 
@@ -963,7 +989,7 @@ CREATE TABLE wavpack_base_proofs (
  episode_id TEXT NOT NULL REFERENCES episodes(episode_id) ON DELETE CASCADE,
  sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
  envelope TEXT NOT NULL CHECK(length(envelope)=64 AND envelope NOT GLOB '*[^0-9a-f]*'),
  PRIMARY KEY(episode_id,sha256,source_generation,locator)
 ) STRICT;
@@ -991,30 +1017,94 @@ CREATE INDEX companion_clone_rebinding_podcast ON companion_clone_rebindings(pod
 
 CREATE TABLE companion_representation_mimes (
  asset_id TEXT PRIMARY KEY REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
- mime TEXT NOT NULL CHECK(length(mime) BETWEEN 1 AND 128 AND (
-  mime IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') OR (
-   instr(mime,'; charset=')>0 AND
-   substr(mime,1,instr(mime,'; charset=')-1) IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') AND
-   length(substr(mime,instr(mime,'; charset=')+10))>0 AND
-   substr(mime,instr(mime,'; charset=')+10) NOT GLOB '*[^a-z0-9._-]*'
-  )
- ))
+ mime TEXT NOT NULL CHECK(length(mime) BETWEEN 3 AND 128 AND instr(mime,'/')>1 AND mime NOT GLOB '*[^ -~]*' AND mime=lower(mime))
 ) STRICT;
 
 CREATE TABLE companion_intent_mimes (
  podcast_id TEXT PRIMARY KEY REFERENCES companion_file_intents(podcast_id) ON DELETE CASCADE,
- mime TEXT NOT NULL CHECK(length(mime) BETWEEN 1 AND 128 AND (
-  mime IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') OR (
-   instr(mime,'; charset=')>0 AND
-   substr(mime,1,instr(mime,'; charset=')-1) IN ('text/plain','text/vtt','text/srt','application/x-subrip','text/html','application/xhtml+xml','application/json','application/json+transcript') AND
-   length(substr(mime,instr(mime,'; charset=')+10))>0 AND
-   substr(mime,instr(mime,'; charset=')+10) NOT GLOB '*[^a-z0-9._-]*'
-  )
- ))
+ mime TEXT NOT NULL CHECK(length(mime) BETWEEN 3 AND 128 AND instr(mime,'/')>1 AND mime NOT GLOB '*[^ -~]*' AND mime=lower(mime))
 ) STRICT;
 
 CREATE INDEX companion_file_asset_ref ON companion_assets(file_asset_id);
 CREATE INDEX companion_role_order ON companion_assets(podcast_id,episode_id,kind,(CASE WHEN kind='chapters' AND storage_kind='inline' AND mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN kind='chapters' THEN 'external' WHEN kind='notes' AND substr(locator,1,25)='inline:notes:description:' THEN 'description' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN kind='notes' AND substr(locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END),state,generation DESC,(CASE WHEN mime='text/html' THEN 0 ELSE 1 END),asset_id) WHERE kind IN ('notes','chapters');
+
+-- What inspecting a retained companion recording established about its bytes.
+-- The columns mean the same as final_* of an episode.
+CREATE TABLE companion_audio (
+ asset_id TEXT PRIMARY KEY REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ format TEXT NOT NULL CHECK(length(format) BETWEEN 1 AND 64 AND format NOT GLOB '*[^a-z0-9-]*'),
+ archived_at INTEGER NOT NULL CHECK(archived_at BETWEEN 0 AND 253402300799999),
+ stamp TEXT CHECK(length(stamp) BETWEEN 1 AND 128 AND stamp NOT GLOB '*[^0-9.:]*'),
+ scan TEXT CHECK(length(scan) BETWEEN 1 AND 128 AND scan NOT GLOB '*[^0-9:]*'),
+ duration INTEGER CHECK(duration BETWEEN 1 AND 315360000000)
+) STRICT;
+
+CREATE TABLE companion_intent_audio (
+ podcast_id TEXT PRIMARY KEY REFERENCES companion_file_intents(podcast_id) ON DELETE CASCADE,
+ format TEXT NOT NULL CHECK(length(format) BETWEEN 1 AND 64 AND format NOT GLOB '*[^a-z0-9-]*'),
+ scan TEXT CHECK(length(scan) BETWEEN 1 AND 128 AND scan NOT GLOB '*[^0-9:]*'),
+ duration INTEGER CHECK(duration BETWEEN 1 AND 315360000000)
+) STRICT;
+
+CREATE TRIGGER preserve_companion_audio_time BEFORE UPDATE OF archived_at ON companion_audio WHEN NEW.archived_at IS NOT OLD.archived_at
+BEGIN SELECT RAISE(ABORT,'preserve companion archive time'); END;
+
+-- Where the publisher places further material: images besides the cover,
+-- photos of people, trailers, other versions of an episode. Rows follow the
+-- feed's order and are replaced with each accepted feed. An empty episode_key
+-- denotes the show. declaration_id is NULL while the material is only known,
+-- because the operator did not choose to archive it.
+CREATE TABLE supplement_roles (
+ podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+ episode_key TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 64 AND role NOT GLOB '*[^a-z0-9-]*'),
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 65535),
+ locator TEXT NOT NULL CHECK(length(locator) BETWEEN 1 AND 65536),
+ attributes TEXT NOT NULL CHECK(json_valid(attributes) AND length(attributes)<=65536),
+ declaration_id TEXT,
+ episode_id TEXT GENERATED ALWAYS AS (nullif(episode_key,'')) VIRTUAL,
+ PRIMARY KEY(podcast_id,episode_key,role,position),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX supplement_role_episode ON supplement_roles(podcast_id,episode_id);
+CREATE INDEX supplement_role_declaration ON supplement_roles(podcast_id,declaration_id);
+
+-- Removal of one further recording, requested by the operator. The row is the
+-- only authority for deleting that single file; 'removed' follows its synced
+-- absence. An episode's own recording cannot be named here.
+CREATE TABLE companion_removals (
+ asset_id TEXT PRIMARY KEY REFERENCES companion_files(asset_id) ON DELETE CASCADE,
+ podcast_id TEXT NOT NULL,
+ phase TEXT NOT NULL CHECK(phase IN ('unlinking','removed')),
+ requested_at INTEGER NOT NULL CHECK(requested_at BETWEEN 0 AND 253402300799999),
+ FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id)
+) STRICT;
+
+-- The publisher's current audio address of an archived episode, once it is no
+-- longer the archived one. One row per episode: nothing is downloaded or kept
+-- because of it. An address counts as a change when a later check, a day or
+-- more after it was first seen, still finds it.
+CREATE TABLE audio_changes (
+ episode_id TEXT PRIMARY KEY,
+ podcast_id TEXT NOT NULL,
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 32768),
+ state TEXT NOT NULL CHECK(state IN ('observed','open','kept','dismissed','settled')),
+ seen_at INTEGER NOT NULL CHECK(seen_at BETWEEN 0 AND 253402300799999),
+ first_at INTEGER CHECK(first_at BETWEEN 0 AND 253402300799999),
+ confirmed_at INTEGER CHECK(confirmed_at BETWEEN 0 AND 253402300799999),
+ changes INTEGER NOT NULL DEFAULT 0 CHECK(changes BETWEEN 0 AND 1000000000),
+ previous_length INTEGER CHECK(previous_length>0),
+ length INTEGER CHECK(length>0),
+ described INTEGER NOT NULL DEFAULT 0 CHECK(described IN (0,1)),
+ CHECK((first_at IS NULL)=(changes=0) AND (confirmed_at IS NULL)=(changes=0)),
+ CHECK(state NOT IN ('open','kept','dismissed') OR changes>0),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX audio_change_state ON audio_changes(podcast_id,state,seen_at);
+CREATE INDEX audio_change_open ON audio_changes(podcast_id,confirmed_at) WHERE state='open';
 
 CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE
@@ -1027,7 +1117,7 @@ CREATE TABLE companion_caption_declarations (
 CREATE TABLE artwork_roles (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_key TEXT NOT NULL,
- role TEXT NOT NULL CHECK(role IN ('rss','itunes','media') AND (role!='rss' OR episode_key='')),
+ role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 64 AND role NOT GLOB '*[^a-z0-9-]*'),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  role_key TEXT NOT NULL,
  declaration_id TEXT,
@@ -1105,8 +1195,8 @@ CREATE TABLE catalogue_backup_policy (
     next_due INTEGER CHECK(next_due BETWEEN 1 AND 253402300799999),
     last_attempt INTEGER CHECK(last_attempt BETWEEN 1 AND 253402300799999),
     last_success INTEGER CHECK(last_success BETWEEN 1 AND 253402300799999),
-    result TEXT NOT NULL CHECK(result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
-    scheduled_result TEXT NOT NULL DEFAULT 'never' CHECK(scheduled_result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
+    result TEXT NOT NULL CHECK(length(result) BETWEEN 1 AND 64 AND result NOT GLOB '*[^a-z0-9-]*'),
+    scheduled_result TEXT NOT NULL DEFAULT 'never' CHECK(length(scheduled_result) BETWEEN 1 AND 64 AND scheduled_result NOT GLOB '*[^a-z0-9-]*'),
     CHECK((enabled=1 AND retain_count>0 AND next_due IS NOT NULL) OR (enabled=0 AND next_due IS NULL)),
     CHECK((result='never')=(last_attempt IS NULL)),
     CHECK(last_success IS NULL OR last_attempt IS NOT NULL)
@@ -1118,21 +1208,26 @@ CREATE TABLE catalogue_backup_policy (
 CREATE TABLE notification_settings (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     revision TEXT NOT NULL CHECK(length(revision)=32 AND revision NOT GLOB '*[^0-9a-f]*'),
-    provider TEXT NOT NULL CHECK(provider IN ('gotify','ntfy','webhook')),
+    provider TEXT NOT NULL CHECK(length(provider) BETWEEN 1 AND 64 AND provider NOT GLOB '*[^a-z0-9-]*'),
     endpoint TEXT NOT NULL CHECK(length(CAST(endpoint AS BLOB)) BETWEEN 1 AND 2048 AND substr(endpoint,1,8)='https://' AND instr(endpoint,'?')=0 AND instr(endpoint,'#')=0 AND instr(endpoint,'%')=0),
     token TEXT NOT NULL CHECK(length(CAST(token AS BLOB))<=1024 AND token NOT GLOB '*[^!-~]*' AND instr(token,char(0))=0),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     recovery INTEGER NOT NULL CHECK(recovery IN (0,1)),
     include_title INTEGER NOT NULL CHECK(include_title IN (0,1)),
     review_required INTEGER NOT NULL CHECK(review_required IN (0,1)),
+    -- Waiting choices and quiet podcasts: not sent, sent as they arise, or
+    -- summarised once a day at a local time.
+    notices TEXT NOT NULL DEFAULT 'off' CHECK(notices IN ('off','each','daily')),
+    notices_minute INTEGER NOT NULL DEFAULT 480 CHECK(notices_minute BETWEEN 0 AND 1439),
+    notices_zone TEXT NOT NULL DEFAULT 'UTC' CHECK(length(notices_zone) BETWEEN 1 AND 128),
     last_success INTEGER CHECK(last_success BETWEEN 0 AND 253402300799999),
     last_failure INTEGER CHECK(last_failure BETWEEN 0 AND 253402300799999),
-    failure TEXT CHECK(failure IN ('invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
+    failure TEXT CHECK(length(failure) BETWEEN 1 AND 64 AND failure NOT GLOB '*[^a-z0-9-]*'),
     blocked_until INTEGER CHECK(blocked_until BETWEEN 0 AND 253402300799999),
     test_attempt INTEGER CHECK(test_attempt BETWEEN 0 AND 253402300799999),
     test_not_before INTEGER CHECK(test_not_before BETWEEN 0 AND 253402300799999),
-    test_result TEXT CHECK(test_result IN ('pending','accepted','interrupted','superseded','invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
-    CHECK(enabled=0 OR (review_required=0 AND (provider!='gotify' OR token!=''))),
+    test_result TEXT CHECK(length(test_result) BETWEEN 1 AND 64 AND test_result NOT GLOB '*[^a-z0-9-]*'),
+    CHECK(enabled=0 OR review_required=0),
     CHECK((last_failure IS NULL)=(failure IS NULL)),
     -- A corrected wall clock can put a scheduling deadline before an
     -- earlier observed failure time. Keep those responsibilities separate.
@@ -1146,7 +1241,7 @@ CREATE TABLE notification_settings (
 CREATE TABLE notification_incidents (
     scope TEXT NOT NULL,
     podcast_id TEXT REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
-    rule TEXT NOT NULL CHECK(rule IN ('feed','identity','media','cover','companion','repair','integrity','storage','scheduler','verification','snapshot')),
+    rule TEXT NOT NULL CHECK(length(rule) BETWEEN 1 AND 64 AND rule NOT GLOB '*[^a-z0-9-]*'),
     occurrence TEXT NOT NULL UNIQUE CHECK(length(occurrence)=32 AND occurrence NOT GLOB '*[^0-9a-f]*'),
     first_at INTEGER NOT NULL CHECK(first_at BETWEEN 0 AND 253402300799999),
     state TEXT NOT NULL CHECK(state IN ('active','uncertain','resolved')),
@@ -1160,10 +1255,11 @@ CREATE TABLE notification_incidents (
     attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 7),
     storage_config_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_config_need>=0),
     storage_media_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_media_need>=0),
+    -- What a notice already covers; later evidence is a new occasion.
+    evidence_at INTEGER NOT NULL DEFAULT 0 CHECK(evidence_at BETWEEN 0 AND 253402300799999),
     PRIMARY KEY(scope,rule),
     CHECK(rule='storage' OR (storage_config_need=0 AND storage_media_need=0)),
-    CHECK((podcast_id IS NULL AND scope='' AND rule IN ('storage','scheduler','verification','snapshot')) OR
-          (podcast_id IS NOT NULL AND scope=podcast_id AND rule IN ('feed','identity','media','cover','companion','repair','integrity'))),
+    CHECK(scope=coalesce(podcast_id,'')),
     CHECK((pending='')=(due_at IS NULL) AND (pending='')=(event_at IS NULL)),
     CHECK(pending!='' OR attempts=0),
     CHECK(delivery_revision!='' OR (pending='' AND delivered_severity=0)),

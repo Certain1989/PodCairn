@@ -32,7 +32,10 @@ func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 			return e
 		}
 	}
-	if e := encodePublisherMetadata(enc, doc.Channel.PublisherMetadata, true); e != nil {
+	if e := encodePublisherMetadata(enc, doc.Channel.PublisherMetadata, true, doc.Channel.supplements); e != nil {
+		return e
+	}
+	if e := doc.Channel.supplements.encode(enc); e != nil {
 		return e
 	}
 	if doc.Channel.Image != nil {
@@ -76,7 +79,7 @@ func beginRSSItem(enc *xml.Encoder, item rssFile, base string) error {
 	}
 	return rssEncodeValue(enc, "enclosure", rssEnclosure{base + "/media/" + item.id, item.size, item.mime})
 }
-func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a companionRSSRef, p companionProof, meta *PodcastMeta) error {
+func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a companionRSSRef, p companionProof, meta *PodcastMeta, extra *rssSupplements) error {
 	link := base + "/asset/" + a.id
 	switch a.kind {
 	case "notes":
@@ -87,9 +90,9 @@ func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a co
 		case "encoded":
 			tag = "content:encoded"
 		case "metadata":
-			return encodePublisherMetadata(enc, p.excerpt, false)
+			return encodePublisherMetadata(enc, p.excerpt, false, extra)
 		}
-		return rssEncodeValue(enc, tag, p.excerpt)
+		return rssEncodeValue(enc, tag, presentNoteImages(p.excerpt, base, a.id, extra.linkedImages()))
 	case "chapters":
 		return rssEncodeValue(enc, "podcast:chapters", rssAssetRef{URL: link, MIME: p.mime})
 	case "artwork":
@@ -120,6 +123,10 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 	for i := range files {
 		ids[i] = files[i].id
 	}
+	extra, e := d.supplements(ctx, podcast, base, ids, meta, contextKey)
+	if e != nil {
+		return e
+	}
 	i := 0
 	opened := false
 	var state companionRSSState
@@ -129,12 +136,15 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 		return beginRSSItem(enc, files[i], base)
 	}
 	end := func() error {
+		if e := extra[files[i].id].encode(enc); e != nil {
+			return e
+		}
 		if state.inlineChapters {
 			// Keep the genuine inline declaration even when the publisher also
 			// supplied a separate chapter document. Only one JSON reference is
 			// needed; provide the generated local compatibility view if necessary.
 			if !state.chapters {
-				if e := encodeRSSCompanion(ctx, enc, base, state.inlineRef, state.inlineProof, meta); e != nil {
+				if e := encodeRSSCompanion(ctx, enc, base, state.inlineRef, state.inlineProof, meta, nil); e != nil {
 					return e
 				}
 			}
@@ -150,7 +160,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 		opened = false
 		return enc.EncodeToken(rssElement("item").End())
 	}
-	e := visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, ids, func(page []companionRSSRow) error {
+	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, ids, func(page []companionRSSRow) error {
 		return d.visitInlineProofInputs(ctx, podcast, page, func(row companionRSSRow, input *companionAsset) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -177,7 +187,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 					state.inlineProof = p
 					return nil
 				}
-				return encodeRSSCompanion(ctx, enc, base, a, p, meta)
+				return encodeRSSCompanion(ctx, enc, base, a, p, meta, extra[row.episode])
 			}); e != nil {
 				return e
 			}

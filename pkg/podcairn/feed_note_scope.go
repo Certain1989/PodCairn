@@ -3,6 +3,7 @@ package podcairn
 import (
 	"encoding/xml"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -14,24 +15,27 @@ type publisherNoteBases struct {
 	Encoded     string `json:",omitempty"`
 }
 
+var noteReference = regexp.MustCompile(`(?i)\b(href|src)\s*=`)
+
 // Scope is needed only for a relative hyperlink in potentially presentable
 // markup. Plain text and absolute-only notes keep their ordinary identity.
 func noteNeedsBase(value string) bool {
-	if len(value) > maxMediaNoteBytes || !strings.Contains(value, "<") || !strings.Contains(strings.ToLower(value), "href") {
+	if int64(len(value)) > maxInlineCompanionBytes || !strings.Contains(value, "<") || !noteReference.MatchString(value) {
 		return false
 	}
 	d := xml.NewDecoder(strings.NewReader("<note>" + value + "</note>"))
 	d.Strict = false
 	d.AutoClose = xml.HTMLAutoClose
 	d.Entity = xml.HTMLEntity
-	for n := 0; n <= 65536; n++ {
+	for n := 0; n <= 1<<20; n++ {
 		tok, e := d.Token()
 		if e != nil {
 			return false
 		}
-		if el, ok := tok.(xml.StartElement); ok && el.Name.Space == "" && strings.EqualFold(el.Name.Local, "a") {
+		if el, ok := tok.(xml.StartElement); ok && el.Name.Space == "" {
+			attribute := map[string]string{"a": "href", "img": "src"}[strings.ToLower(el.Name.Local)]
 			for _, a := range el.Attr {
-				if a.Name.Space == "" && strings.EqualFold(a.Name.Local, "href") && a.Value != "" {
+				if attribute != "" && a.Name.Space == "" && strings.EqualFold(a.Name.Local, attribute) && a.Value != "" && !embeddedImage(strings.TrimSpace(a.Value)) {
 					if u, e := url.Parse(a.Value); e == nil && !u.IsAbs() {
 						return true
 					}

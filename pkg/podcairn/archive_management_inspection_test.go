@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -25,7 +26,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
-	app.Heartbeat.Fail(testPodcastID)
+	app.Heartbeat.Fail(testPodcastID, "network-or-upstream")
 	view := func(issue string) problemOverview {
 		t.Helper()
 		v, e := readProblemOverview(ctx, app, issue, "")
@@ -43,7 +44,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		return -1
 	}
 	v := view("missing")
-	if v.Affected != 1 || v.Matching != 1 || len(v.Rows) != 1 || count(v, "missing") != 1 || count(v, "refresh") != 1 {
+	if v.Affected != 1 || v.Matching != 1 || len(v.rows()) != 1 || count(v, "missing") != 1 || count(v, "refresh") != 1 {
 		t.Fatalf("incorrect current problems: %+v", v)
 	}
 	f, e := parseExplorer(url.Values{"integrity": {"Missing"}})
@@ -56,13 +57,13 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 	// The process-local failure is not durable, but retry evidence is.
 	app.Heartbeat = NewPollHeartbeat()
 	v = view("refresh")
-	if count(v, "refresh") != 1 || !v.Rows[0].FeedRetry || v.Rows[0].Polled {
+	if count(v, "refresh") != 1 || !v.rows()[0].FeedRetry || v.rows()[0].Polled {
 		t.Fatal("lost recorded retry after restart")
 	}
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	response := request(h, protectedRequest("GET", "/problems?issue=missing", nil))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "Missing audio") || !strings.Contains(response.Body.String(), "integrity=Missing") || strings.Contains(response.Body.String(), "synthetic-private-value") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "Missing audio") || !strings.Contains(response.Body.String(), "/repair/"+episode) || strings.Contains(response.Body.String(), "synthetic-private-value") {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	// Restore the exact original on the synthetic test filesystem and verify it.
@@ -128,7 +129,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 	if r.Code != 200 || !strings.Contains(r.Body.String(), "Music and history") || strings.Contains(r.Body.String(), "synthetic-secret") || strings.Contains(r.Body.String(), "unsafe-script") || strings.Contains(r.Body.String(), "damaged synthetic note") {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	for _, text := range []string{`id="episode-evidence"`, `Identity and checksum evidence`, `Local episode identity`, testEpisodeID, `id="associated-material"`, `Associated material summary`} {
+	for _, text := range []string{`id="episode-evidence"`, `Technical details`, `Episode ID`, testEpisodeID, `id="associated-material"`, `Extras by kind`} {
 		if !strings.Contains(r.Body.String(), text) {
 			t.Fatalf("inspection evidence missing %s", text)
 		}
@@ -263,5 +264,58 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 	catMust(t, e)
 	if resolved.Total != 0 {
 		t.Fatal("obsolete observation remains")
+	}
+}
+
+// The page must not call an original unchanged when the last check says
+// something else.
+func TestOriginalFileFollowsTheLastCheck(t *testing.T) {
+	for integrity, unchanged := range map[string]bool{"Verified": true, "Stale": true, "Unchecked": false, "Missing": false, "Damaged": false, "Unreadable": false, "Ambiguous": false, "Held": false, "": false} {
+		if got := originalFile(integrity); got == "" || strings.HasPrefix(got, "Unchanged") != unchanged {
+			t.Errorf("%s: %q", integrity, got)
+		}
+	}
+}
+
+// The page stays available while the archive works. A busy writer used to make
+// it start over until its time was up.
+func TestProblemOverviewWhileCatalogueChanges(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	const podcasts = 70
+	labelFixtureArchives(t, c, 2, podcasts)
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) SELECT podcast_id,'feed',1,42 FROM podcasts`)
+		return e
+	}))
+	app := &App{Roots: r, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	stop, written := make(chan struct{}), make(chan error, 1)
+	writes := 0
+	go func() {
+		for at := int64(1767312000000); ; at++ {
+			select {
+			case <-stop:
+				written <- nil
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			if e := c.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(ctx, `UPDATE podcasts SET last_changed_at=? WHERE podcast_id=?`, at, testPodcastID)
+				return e
+			}); e != nil && !errors.Is(e, errWriterBusy) {
+				written <- e
+				return
+			}
+			writes++
+		}
+	}()
+	v, e := readProblemOverview(ctx, app, "refresh", "")
+	close(stop)
+	catMust(t, <-written)
+	catMust(t, e)
+	if writes < 3 || v.Total != podcasts || v.Matching != podcasts || len(v.rows()) == 0 {
+		t.Fatalf("%d writes, %d of %d podcasts, %d rows", writes, v.Matching, v.Total, len(v.rows()))
 	}
 }

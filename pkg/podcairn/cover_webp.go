@@ -4,13 +4,75 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"image"
 	"io"
+
+	"golang.org/x/image/webp"
 )
 
-// Inspect still-image WebP framing for private original retention only.
-// This is not a VP8/VP8L decoder. The RIFF size, chunk extents, key-frame
-// header and canvas are checked; compressed pixels are never served from
-// this path. See https://developers.google.com/speed/webp/docs/riff_container.
+func isWebP(r io.ReaderAt, size int64) bool {
+	var h [12]byte
+	if size < int64(len(h)) {
+		return false
+	}
+	_, e := r.ReadAt(h[:], 0)
+	return e == nil && string(h[:4]) == "RIFF" && string(h[8:]) == "WEBP"
+}
+
+// decodeWebP decodes a complete still picture. The container is inspected
+// first, so the dimensions that bound the memory are the ones of the pixels.
+func decodeWebP(ctx context.Context, source io.ReaderAt, size int64) (image.Image, error) {
+	if e := inspectWebPStillReader(ctx, source, size); e != nil {
+		return nil, e
+	}
+	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(source, 0, size)} }
+	cfg, e := webp.DecodeConfig(reader())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if e != nil || !coverDimensions(cfg.Width, cfg.Height) {
+		return nil, errCover
+	}
+	im, e := webp.Decode(reader())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if e != nil || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
+		return nil, errCover
+	}
+	switch v := im.(type) {
+	case *image.YCbCr:
+		fullRangeVideo(v)
+	case *image.NYCbCrA:
+		fullRangeVideo(&v.YCbCr)
+	}
+	return im, nil
+}
+
+// fullRangeVideo stretches the limited video range of lossy WebP (luma 16 to
+// 235, chroma 16 to 240) to the full range the image package and JPEG use.
+// Without this, black and white would both come out grey.
+func fullRangeVideo(im *image.YCbCr) {
+	var luma, chroma [256]uint8
+	for i := range 256 {
+		luma[i] = uint8(min(max(((i-16)*255+109)/219, 0), 255))
+		chroma[i] = uint8(min(max((i*255-128*255+128*224+112)/224, 0), 255))
+	}
+	for i, v := range im.Y {
+		im.Y[i] = luma[v]
+	}
+	for i, v := range im.Cb {
+		im.Cb[i] = chroma[v]
+	}
+	for i, v := range im.Cr {
+		im.Cr[i] = chroma[v]
+	}
+}
+
+// Inspect still-image WebP framing before decoding, and for the retention of
+// originals that are too large to decode. The RIFF size, chunk extents,
+// key-frame header and canvas are checked.
+// See https://developers.google.com/speed/webp/docs/riff_container.
 func inspectWebPStill(b []byte) error {
 	return inspectWebPStillReader(context.Background(), bytes.NewReader(b), int64(len(b)))
 }
@@ -115,7 +177,7 @@ func inspectWebPStillReader(ctx context.Context, r io.ReaderAt, size int64) erro
 		}
 		pos += 8 + n + (n & 1)
 	}
-	if !image || width == 0 || height == 0 || width > 4096 || height > 4096 || uint64(width)*uint64(height) > 16_000_000 {
+	if !image || width == 0 || height == 0 {
 		return errCover
 	}
 	if extended && (canvasWidth != width || canvasHeight != height || (flags&0x10 != 0) != alpha || (flags&0x20 != 0) != seen["ICCP"] || (flags&0x08 != 0) != seen["EXIF"] || (flags&0x04 != 0) != seen["XMP "]) {

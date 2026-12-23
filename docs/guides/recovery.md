@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -40,7 +40,7 @@ review, and restored credentials are cleared. Do not copy secrets from an old
 deployment into a new one without validating their authority.
 
 Inspect unresolved acquisition, repair and deletion transactions through the
-supported reconciliation views. Preserve their private evidence and use the
+linked actions under **Problems**. Preserve their recorded state and use the
 scoped plan/preview/confirmation flow where available; do not remove files or
 edit catalogue rows to force progress. Review recorded verification results
 separately from distribution eligibility: a matching digest is evidence about
@@ -61,7 +61,7 @@ media, ownership or the original acquisition digest. A verified observation
 means the bytes matched the recorded SHA-256 and size at the time of a stable
 read; it does not establish upstream correctness or decodability. Missing,
 damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
-are distinct from ownership. Cards show recorded size, not a live disk scan.
+are distinct from ownership. Pages show the recorded size, not a live disk scan.
 Fresh means checked within the past seven days. Verification never repairs or
 registers a new baseline. Offline verification does not run inventory or
 interrupted publication recovery, and refuses to open a catalogue with a
@@ -100,7 +100,7 @@ isolated turn of up to 4 GiB with the same deadline and stable-read checks. A
 partially used pass defers an object that exceeds its remaining byte budget; its
 cursor is retained for a later pass.
 
-**Verify podcast** works through the whole podcast, oldest observations first,
+**Verify files** works through the whole podcast, oldest observations first,
 in bounded steps. The job page shows how far it is and can cancel it; finished
 checks are kept. The result covers every file observed since the job started,
 including files that an automatic check reached first. Downloads continue between the steps.

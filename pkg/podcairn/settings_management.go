@@ -19,38 +19,38 @@ import (
 type settingsLabel struct{ name, title, unit, group string }
 
 var settingsLabels = []settingsLabel{
-	{"POLL_INTERVAL", "Polling interval", "Duration (e.g. 1h)", "general"},
-	{"VERIFY_INTERVAL", "Verification interval", "Duration (1h to 8760h) or off", "general"},
-	{"VERIFY_BYTES", "Verification byte budget", "Size per scheduled pass", "general"},
-	{"VERIFY_OBJECTS", "Verification object budget", "Objects per scheduled pass", "general"},
-	{"VERIFY_DURATION", "Verification time budget", "Duration per scheduled pass", "general"},
-	{"VERIFY_RSS_HINTS", "RSS integrity hints", "true or false; requires verification and enabled notifications", "general"},
+	{"POLL_INTERVAL", "Look for new episodes every", "Duration (e.g. 1h)", "general"},
+	{"VERIFY_INTERVAL", "Check archived files every", "Duration (1h to 8760h) or off", "general"},
+	{"VERIFY_BYTES", "Data read in one check", "Size per scheduled check", "general"},
+	{"VERIFY_OBJECTS", "Files read in one check", "Files per scheduled check", "general"},
+	{"VERIFY_DURATION", "Longest time for one check", "Duration per scheduled check", "general"},
+	{"VERIFY_RSS_HINTS", "Mark damaged episodes in private RSS", "true or false; requires verification and enabled notifications", "general"},
 	{"LOG_FORMAT", "Log format", "text or json", "general"},
-	{"DIRECTORY_APPLE", "Apple Podcasts directory lookup", "true or false", "general"},
-	{"DISK_RESERVE_BYTES", "Minimum free space", "Size", "storage"},
-	{"DISK_RESERVE_PERCENT", "Free space reserve", "% of filesystem capacity", "storage"},
-	{"OPML_MAX_BYTES", "OPML input size", "Size", "resources"},
-	{"OPML_MAX_FEEDS", "OPML subscriptions", "Feeds", "resources"},
-	{"FEED_MAX_BYTES", "Publisher feed size", "Size", "resources"},
-	{"FEED_MAX_ITEMS", "Publisher feed items", "Items per input", "resources"},
-	{"FEED_MAX_WORKERS", "Publisher feed workers", "Concurrent inputs", "resources"},
-	{"ACQUISITION_MAX_EPISODE_MIB", "Incoming episode size", "Size (stored in MiB)", "resources"},
-	{"ACQUISITION_MAX_ARTWORK_KIB", "Incoming artwork size", "Size (stored in KiB)", "resources"},
-	{"ACQUISITION_MAX_COMPANION_MIB", "Incoming companion size", "Size (stored in MiB)", "resources"},
-	{"ACQUISITION_PASS_MIB", "Acquisition pass capacity", "Size (stored in MiB)", "resources"},
-	{"ACQUISITION_PASS_ATTEMPTS", "Acquisition attempts", "Attempts per pass", "resources"},
-	{"POLL_PASS_FEEDS", "Subscriptions per polling pass", "Feeds", "resources"},
-	{"MANAGEMENT_QUEUE_JOBS", "Management queue capacity", "Jobs", "resources"},
-	{"RSS_CACHE_ENTRIES", "RSS cache capacity", "Entries", "resources"},
-	{"RSS_PARTIAL_CACHE_ENTRIES", "Partial RSS cache capacity", "Entries", "resources"},
-	{"RSS_REQUESTS_PER_SECOND", "RSS request rate", "Requests per second", "resources"},
-	{"RSS_MAX_REQUESTS", "RSS admission capacity", "Concurrent requests", "resources"},
-	{"RSS_MAX_STREAMS", "RSS media streams", "Concurrent streams", "resources"},
-	{"RSS_MAX_LONG_ASSEMBLIES", "Long RSS assemblies", "Concurrent assemblies", "resources"},
-	{"RSS_PROOF_WORKERS", "RSS proof workers", "Workers", "resources"},
-	{"MANAGEMENT_MAX_REQUESTS", "Management admission capacity", "Concurrent requests", "resources"},
-	{"HTTP_MAX_CONNECTIONS", "HTTP connection capacity", "Connections", "resources"},
-	{"MANAGEMENT_HASH_WORKERS", "Management hash workers", "Workers", "resources"},
+	{"DIRECTORY_APPLE", "Search podcasts by name (Apple Podcasts)", "true or false", "general"},
+	{"DISK_RESERVE_BYTES", "Always keep free", "Size", "storage"},
+	{"DISK_RESERVE_PERCENT", "Always keep free, as a share", "% of the disk", "storage"},
+	{"OPML_MAX_BYTES", "Largest OPML file", "Size", "resources"},
+	{"OPML_MAX_FEEDS", "Most podcasts in one OPML file", "Podcasts", "resources"},
+	{"FEED_MAX_BYTES", "Largest publisher feed", "Size", "resources"},
+	{"FEED_MAX_ITEMS", "Most episodes in one feed", "Episodes per feed", "resources"},
+	{"FEED_MAX_WORKERS", "Feeds read at the same time", "Feeds", "resources"},
+	{"ACQUISITION_MAX_EPISODE_MIB", "Largest episode", "Size (stored in MiB)", "resources"},
+	{"ACQUISITION_MAX_ARTWORK_KIB", "Largest cover or picture", "Size (stored in KiB)", "resources"},
+	{"ACQUISITION_MAX_COMPANION_MIB", "Largest extra", "Size (stored in MiB)", "resources"},
+	{"ACQUISITION_PASS_MIB", "Data downloaded in one round", "Size (stored in MiB)", "resources"},
+	{"ACQUISITION_PASS_ATTEMPTS", "Downloads tried in one round", "Tries per round", "resources"},
+	{"POLL_PASS_FEEDS", "Podcasts looked at in one round", "Podcasts", "resources"},
+	{"MANAGEMENT_QUEUE_JOBS", "Actions that can wait", "Actions", "resources"},
+	{"RSS_CACHE_ENTRIES", "RSS feeds kept ready", "Entries", "resources"},
+	{"RSS_PARTIAL_CACHE_ENTRIES", "Unfinished RSS feeds kept ready", "Entries", "resources"},
+	{"RSS_REQUESTS_PER_SECOND", "RSS requests per second", "Requests per second", "resources"},
+	{"RSS_MAX_REQUESTS", "RSS requests at the same time", "Requests", "resources"},
+	{"RSS_MAX_STREAMS", "Episodes played at the same time", "Streams", "resources"},
+	{"RSS_MAX_LONG_ASSEMBLIES", "Large RSS feeds built at the same time", "Feeds", "resources"},
+	{"RSS_PROOF_WORKERS", "RSS file checks at the same time", "Checks", "resources"},
+	{"MANAGEMENT_MAX_REQUESTS", "Page requests at the same time", "Requests", "resources"},
+	{"HTTP_MAX_CONNECTIONS", "Connections at the same time", "Connections", "resources"},
+	{"MANAGEMENT_HASH_WORKERS", "Sign-in checks at the same time", "Checks", "resources"},
 }
 
 func resourcePreset(name string) (resourceBudgets, bool) {
@@ -59,7 +59,7 @@ func resourcePreset(name string) (resourceBudgets, bool) {
 	case "standard":
 	case "constrained":
 		b.FeedBytes, b.FeedItems, b.FeedWorkers = 10<<20, 10000, 1
-		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 512, 5120, 64
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 512, 16384, 64
 		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 1024, 100, 10, 100
 		b.OPMLBytes, b.OPMLFeeds = 2<<20, 100
 		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 8, 4, 1, 1
@@ -67,7 +67,7 @@ func resourcePreset(name string) (resourceBudgets, bool) {
 		b.ManagementRequests, b.ManagementHashWorkers, b.HTTPConnections = 4, 1, 32
 	case "performance":
 		b.FeedBytes, b.FeedItems, b.FeedWorkers = 64<<20, 100000, 2
-		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 2048, 5120, 256
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 2048, 65536, 256
 		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 8192, 200, 50, 400
 		b.OPMLBytes, b.OPMLFeeds = 4<<20, 400
 		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 64, 32, 4, 4
@@ -151,7 +151,7 @@ func settingsSection(path string) (string, string) {
 	case "/settings/resources":
 		return "resources", "Resources"
 	case "/settings/storage":
-		return "storage", "Storage reserves"
+		return "storage", "Free space"
 	}
 	return "", ""
 }

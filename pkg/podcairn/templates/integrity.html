@@ -1,17 +1,34 @@
 {{define "integrity"}}
-<div class="archive-integrity">
-  <p class="archive-health"><strong>{{.Health}}</strong> · {{.Owned}} owned{{if .Protected}} ({{.Protected}} protected; not distributed){{end}} / {{.Eligible}} eligible of {{.Total}} catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}{{if ne .SelectionSkipped .Skipped}} · {{.SelectionSkipped}} excluded by selection{{end}}{{if or .CompanionRetained .CompanionPending .CompanionIncomplete}} · {{.CompanionRetained}} companion materials retained{{if .CompanionFiles}} ({{.CompanionFiles}} file-backed){{end}}{{if .CompanionPending}}, {{.CompanionPending}} pending{{end}}{{if .CompanionIncomplete}}, {{.CompanionIncomplete}} incomplete{{end}}{{end}}</p>
-  {{if .CoverStatus}}<p>Owned cover: {{.CoverStatus}}</p>{{end}}
-  {{if .CompanionRetained}}<p>Companion integrity: Verified {{.CompanionVerified}} · Unchecked {{.CompanionUnchecked}} · Stale {{.CompanionStale}} · Damaged, missing or unreadable {{.CompanionDamaged}}</p>{{end}}
-  {{if .CompanionUnpaired}}<p>Unconfirmed WavPack correction associations: {{.CompanionUnpaired}} (retained privately)</p>{{end}}
-  <div class="archive-counts">
-    <span>Verified <strong>{{.Verified}}</strong></span><span>Pending <strong>{{.Pending}}</strong></span>
-    <span>Missing <strong>{{.Missing}}</strong></span><span>Damaged <strong>{{.Damaged}}</strong></span>
-  </div>
-  <p>Unchecked {{.Unchecked}} · Stale {{.Stale}}{{if .Unreadable}} · Unreadable {{.Unreadable}}{{end}}{{if .Ambiguous}} · Ambiguous/unstable {{.Ambiguous}}{{end}}{{if .Held}} · Held {{.Held}}{{end}}{{if .Skipped}} · Skipped {{.Skipped}}{{end}}</p>
-  {{if or .Conflicts .UnknownPaths .IntentHeld}}<p>Conflict observations {{.Conflicts}} · Unknown paths {{.UnknownPaths}} · Held intents {{.IntentHeld}}</p>{{end}}
-  {{if or .Preview .RepairPending .CleanupPending}}<p>Previews {{.Preview}} · Repair pending {{.RepairPending}} · Cleanup pending {{.CleanupPending}}</p>{{end}}
-  <p class="observation-note">Last audio verification: {{formatTime .LastVerification}} · Oldest known observation: {{formatObservationTime .OldestKnownObservation}} · Recorded size: {{formatSize .Bytes}}<br><small>Last recorded observations; fresh means verified within 7 days. Not a live inventory.</small></p>
-</div>
+<div class="archive-integrity"><dl>
+  <dt>Episodes known</dt><dd>{{.Total}}</dd>
+  <dt>To archive</dt><dd>{{.Eligible}}</dd>
+  <dt>Archived</dt><dd>{{.Owned}}{{if .Protected}} ({{.Protected}} not in your private RSS){{end}}</dd>
+  <dt>Verified</dt><dd>{{.Verified}}</dd>
+  <dt>Not verified yet</dt><dd>{{.Unchecked}}</dd>
+  <dt>Verification due</dt><dd>{{.Stale}}</dd>
+  <dt>Waiting to download</dt><dd>{{.Pending}}</dd>
+  <dt>Missing</dt><dd>{{.Missing}}</dd>
+  <dt>Damaged</dt><dd>{{.Damaged}}</dd>
+  {{if .Unreadable}}<dt>Unreadable</dt><dd>{{.Unreadable}}</dd>{{end}}
+  {{if .Ambiguous}}<dt>Unclear</dt><dd>{{.Ambiguous}}</dd>{{end}}
+  {{if .Held}}<dt>Held back</dt><dd>{{.Held}}</dd>{{end}}
+  {{if .SelectionSkipped}}<dt>Left out by filters</dt><dd>{{.SelectionSkipped}}</dd>{{end}}
+  {{if .CoverStatus}}<dt>Cover image</dt><dd>{{.CoverStatus}}</dd>{{end}}
+  {{if .CompanionRetained}}<dt>Extras kept</dt><dd>{{.CompanionRetained}}{{if .CompanionFiles}} ({{counted .CompanionFiles "file" "files"}}){{end}}</dd>
+  <dt>Extras verified</dt><dd>{{.CompanionVerified}}</dd>
+  <dt>Extras not verified yet</dt><dd>{{.CompanionUnchecked}}</dd>
+  <dt>Extras due for verification</dt><dd>{{.CompanionStale}}</dd>
+  <dt>Extras damaged or missing</dt><dd>{{.CompanionDamaged}}</dd>{{end}}
+  {{if .CompanionPending}}<dt>Extras to fetch</dt><dd>{{.CompanionPending}}</dd>{{end}}
+  {{if .CompanionIncomplete}}<dt>Extras incomplete</dt><dd>{{.CompanionIncomplete}}</dd>{{end}}
+  {{if .CompanionUnpaired}}<dt>WavPack correction files without a confirmed partner</dt><dd>{{.CompanionUnpaired}}, kept privately</dd>{{end}}
+  {{if .Conflicts}}<dt>Unclear episode identity</dt><dd>{{.Conflicts}}</dd>{{end}}
+  {{if .UnknownPaths}}<dt>Files PodCairn doesn’t know</dt><dd>{{.UnknownPaths}}</dd>{{end}}
+  {{if .IntentHeld}}<dt>Repairs held back</dt><dd>{{.IntentHeld}}</dd>{{end}}
+  {{if .Preview}}<dt>Repairs waiting for your approval</dt><dd>{{.Preview}}</dd>{{end}}
+  {{if .RepairPending}}<dt>Repairs unfinished</dt><dd>{{.RepairPending}}</dd>{{end}}
+  {{if .CleanupPending}}<dt>Clean-ups unfinished</dt><dd>{{.CleanupPending}}</dd>{{end}}
+  <dt>Oldest verification</dt><dd>{{formatObservationTime .OldestKnownObservation}}</dd>
+</dl>
+<p class="observation-note">Recorded the last time PodCairn looked, not a live scan of the disk. Verified means within the last 7 days.</p></div>
 {{end}}
-{{define "observed"}}<p class="observation-note">As of <span data-observed>{{formatObservationTime .}} UTC</span> · <a href="">Refresh</a> <span data-live-note></span></p>{{end}}

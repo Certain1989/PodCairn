@@ -28,6 +28,7 @@ func catalogueLogicalTables(version int) []string {
 		"trusted_network_rules",
 		"catalogue_backup_policy",
 		"podcasts",
+		"feed_credentials",
 		"publisher_show_origin",
 		"publisher_relocation_hints",
 		"acquisition_rules",
@@ -87,6 +88,11 @@ func catalogueLogicalTables(version int) []string {
 		"companion_representation_mimes",
 		"companion_intent_mimes",
 		"companion_clone_rebindings",
+		"companion_audio",
+		"companion_intent_audio",
+		"supplement_roles",
+		"companion_removals",
+		"audio_changes",
 		"companion_caption_declarations",
 		"artwork_roles",
 		"admin_labels",
@@ -177,7 +183,8 @@ func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logi
 	return cols, rows.Err()
 }
 
-const maxLogicalRecord = 16 << 20
+// One row in its JSON form, with the largest value in base64.
+const maxLogicalRecord = 3 * maxAcceptedFeedBytes / 2
 
 func exportLogical(ctx context.Context, c *catalogue, w io.Writer) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return exportLogicalQuery(ctx, conn, w) })

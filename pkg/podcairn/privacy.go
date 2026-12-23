@@ -457,16 +457,3 @@ func noteWithheldTitle(podcast string) {
 func episodeLabel(meta *PodcastMeta, ep *EpisodeEntry) string {
 	return publicText(meta, ep.Title, "Episode")
 }
-
-// Also check the eventual slug (normalization can turn a phrase into a known
-// private path/query component). Never use a private value as a folder name.
-func publicFilenameTitle(meta *PodcastMeta, ep *EpisodeEntry) string {
-	label := episodeLabel(meta, ep)
-	if publicText(meta, SanitizeFilename(label), "episode") != SanitizeFilename(label) {
-		return "Episode"
-	}
-	return label
-}
-func publicFolderName(meta *PodcastMeta) string {
-	return publicText(meta, Slugify(podcastLabel(meta)), "podcast")
-}

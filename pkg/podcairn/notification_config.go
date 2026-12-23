@@ -17,13 +17,14 @@ type notificationSettings struct {
 	Enabled, Recovery, IncludeTitle, ReviewRequired                    bool
 	LastSuccess, LastFailure, BlockedUntil, TestAttempt, TestNotBefore sql.NullInt64
 	Failure, TestResult                                                string
+	Notices                                                            noticeSchedule
 }
 
-const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,test_not_before,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`
+const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,test_not_before,coalesce(test_result,''),notices,notices_minute,notices_zone FROM notification_settings WHERE singleton=1`
 
 func readNotificationSettings(ctx context.Context, q catalogueQuery) (notificationSettings, error) {
-	s := notificationSettings{Recovery: true}
-	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestNotBefore, &s.TestResult)
+	s := notificationSettings{Recovery: true, Notices: noticeSchedule{noticesOff, 480, "UTC"}}
+	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestNotBefore, &s.TestResult, &s.Notices.Mode, &s.Notices.Minute, &s.Notices.Zone)
 	if errors.Is(e, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -31,7 +32,7 @@ func readNotificationSettings(ctx context.Context, q catalogueQuery) (notificati
 		return notificationSettings{}, e
 	}
 	normalized, e := normalizeNotificationConfiguration(s.Destination, s.Enabled)
-	if e != nil || normalized != s.Destination || !rssID(s.Revision) || s.Enabled && s.ReviewRequired {
+	if e != nil || normalized != s.Destination || !rssID(s.Revision) || !s.Notices.valid() || s.Enabled && s.ReviewRequired {
 		return notificationSettings{}, errNotificationConfig
 	}
 	return s, nil
@@ -44,6 +45,7 @@ func loadNotificationSettings(ctx context.Context, c *catalogue) (s notification
 type notificationSettingsChange struct {
 	Expected, Provider, Endpoint, Token, CredentialAction string
 	Enabled, Recovery, IncludeTitle, Review               bool
+	Notices                                               *noticeSchedule // nil keeps the saved choice
 }
 
 // Save a complete new revision only for a material settings change. A token
@@ -85,14 +87,21 @@ func saveNotificationSettings(ctx context.Context, c *catalogue, change notifica
 		if old.ReviewRequired && !change.Review {
 			return errNotificationConfig
 		}
-		if old.Revision != "" && old.Destination == d && old.Enabled == change.Enabled && old.Recovery == change.Recovery && old.IncludeTitle == change.IncludeTitle && !old.ReviewRequired {
+		notices := old.Notices
+		if change.Notices != nil {
+			notices = *change.Notices
+		}
+		if !notices.valid() {
+			return errNotificationConfig
+		}
+		if old.Revision != "" && old.Notices == notices && old.Destination == d && old.Enabled == change.Enabled && old.Recovery == change.Recovery && old.IncludeTitle == change.IncludeTitle && !old.ReviewRequired {
 			return nil
 		}
 		revision, e := randomName("")
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required) VALUES(1,?,?,?,?,?,?,?,0) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required,notices,notices_minute,notices_zone) VALUES(1,?,?,?,?,?,?,?,0,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,notices=excluded.notices,notices_minute=excluded.notices_minute,notices_zone=excluded.notices_zone,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle, notices.Mode, notices.Minute, notices.Zone); e != nil {
 			return e
 		}
 		return resetNotificationDelivery(ctx, tx)

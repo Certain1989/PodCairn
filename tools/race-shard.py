@@ -293,7 +293,7 @@ def batch_plan(tests):
 
 
 # These tests are deliberately exercised in separate actual qualification modes.
-DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
+DEEP = {"TestCatalogueQueryPlansAtScale", "TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestExplorerConcurrentRSSMaintenance",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit",

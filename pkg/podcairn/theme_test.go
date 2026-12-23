@@ -46,7 +46,7 @@ func TestManagementThemePreference(t *testing.T) {
 				t.Fatal("theme not persisted across navigation")
 			}
 		}
-		if !strings.Contains(get("/add", c), `href="/add" aria-current="page"`) {
+		if !strings.Contains(get("/add", c), `href="/" aria-current="page"`) {
 			t.Fatal("active navigation missing")
 		}
 	}

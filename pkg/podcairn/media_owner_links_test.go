@@ -72,7 +72,7 @@ func TestOwnerRuleRefusesCredentialLinks(t *testing.T) {
 		t.Fatalf("picture beyond the count bound: %v", e)
 	}
 	// An over-long note keeps its bound under the owner rule.
-	long := make([]byte, maxMediaNoteBytes+1)
+	long := make([]byte, maxMediaTextBytes+1)
 	for i := range long {
 		long[i] = 'a'
 	}

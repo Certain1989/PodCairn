@@ -210,6 +210,8 @@ try {
       label.startsWith('notification destination disabled') ? '#notification-destination-status' :
       label.startsWith('notification active incident') || label.startsWith('notification recovered incident') ? '#notification-current-incidents' :
       label.startsWith('notification operational acceptance') ? '#notification-operational-result' : null;
+    // A theme change fades the colours; wait for its end. Endless animations stay.
+    await waitFor(`document.getAnimations().every(a=>a.playState!=='running'||a.effect?.getComputedTiming().endTime===Infinity)`, 'capture settled');
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
@@ -243,7 +245,7 @@ try {
     await navigate('/settings','General settings');
     await evaluate(`document.querySelector('[name="change.POLL_INTERVAL"]').value='save';document.querySelector('[name="value.POLL_INTERVAL"]').value='3h';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
     await waitFor(`document.querySelector('#settings-pending')?.innerText.includes('Restart required')`,'OIDC settings save');
-    await navigate('/labels','Local labels');
+    await navigate('/labels','Labels');
     await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
     await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
     await settle();
@@ -275,7 +277,7 @@ try {
       const warning = document.getElementById(button.getAttribute('aria-describedby'));
       if (!warning || button.hasAttribute('data-tooltip') || button.hasAttribute('title')) return false;
       const box = warning.getBoundingClientRect();
-      return warning.textContent.includes('private subscription URLs') &&
+      return warning.textContent.includes('private feed addresses') &&
         getComputedStyle(warning).visibility === 'visible' && box.width > 0 && box.height > 0 &&
         box.left >= 0 && box.right <= innerWidth && warning.scrollWidth <= warning.clientWidth + 1;
     })()`), `${label}: sensitive export warning must remain visible and within the viewport`);
@@ -301,7 +303,7 @@ try {
     }
     const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
     const storage = '/storage?sort=audio';
-    await navigate(storage, 'Archive');
+    await navigate(storage, 'Storage');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), 'system');
     const dark = await background();
     await choose('light', storage);
@@ -310,7 +312,7 @@ try {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
     await choose('dark',storage);
     assert.equal(await background(),dark,'explicit dark must override light OS');
-    await navigate(storage,'Archive');
+    await navigate(storage,'Storage');
     assert.equal(await evaluate('document.documentElement.dataset.theme'),'dark','preference not persisted after navigation');
     await choose('system',storage);
     assert.equal(await background(),light,'system must follow light OS');
@@ -352,23 +354,23 @@ try {
     await evaluate(`${action('/resume')}.requestSubmit(); true`);
     await waitFor(`${exactScope} && !!${action('/pause')}`,'filtered inline resume');
     const problems='/problems?issue=missing&label='+provider;
-    await navigate(problems,'Current problems');
-    assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Review archive state before resuming' && document.body.innerText.includes('does not certify external mounts') && !!document.querySelector('a[href="/settings/network"]')`),'restored archive review checklist or safe links missing');
+    await navigate(problems,'Problems');
+    assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Check your restored archive before you resume' && document.body.innerText.includes('can’t check mounted folders outside it') && !!document.querySelector('a[href="/settings/network"]')`),'restored archive review checklist or safe links missing');
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     for (const scheme of ['light','dark']) {
       await choose(scheme,problems);
-      assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Review archive state before resuming' && document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/network"]')?.innerText.includes('Review restored trusted network rules') && !document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/notifications"]')`),'restore tasks are not scoped to applicable flags');
+      assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Check your restored archive before you resume' && document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/network"]')?.innerText.includes('Review restored trusted network rules') && !document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/notifications"]')`),'restore tasks are not scoped to applicable flags');
       for (const width of [1440,375]) { await viewport(width); await typography(`restore review ${scheme} ${width}`); }
     }
     await page('Emulation.setScriptExecutionDisabled',{value:false});
     // Re-load after the no-script render checks so the client-side form handlers
     // are active for the final scoped verification interaction.
-    await navigate(problems,'Current problems');
+    await navigate(problems,'Problems');
     await viewport(1440);
     assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
     await settle();
     await evaluate(`${action('/verify')}.requestSubmit(); true`);
-    await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('No affected archives in this view.')`,'resolved problem refreshed in scope');
+    await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('Nothing found here.')`,'resolved problem refreshed in scope');
     console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
   } else if (mode === 'network') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
@@ -384,7 +386,7 @@ try {
     }
     await settle();
     await evaluate(`(() => {const f=document.querySelector('input[name=action][value=review]').form;f.elements.confirm.checked=true;f.elements['acknowledge-broad'].checked=true;f.requestSubmit();return true;})()`);
-    await waitFor(`document.readyState==='complete' && document.querySelector('#network-review-status')?.textContent.includes('effective for subsequent') && !document.querySelector('input[name=action][value=review]')`,'restored network review');
+    await waitFor(`document.readyState==='complete' && document.querySelector('#network-review-status')?.textContent.includes('apply to every new request') && !document.querySelector('input[name=action][value=review]')`,'restored network review');
     await settle();
     await evaluate(`(() => {const f=document.querySelector('#network-add');f.elements.name.value='Synthetic host';f.elements.cidr.value='fd00::1';f.elements.hostname.value='media.example';f.elements.ports.value='8443,443';f.elements.enabled.checked=true;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
     await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===2 && document.querySelector('#network-add').elements.name.value===''`, 'network rule saved');
@@ -416,7 +418,7 @@ try {
       }
     };
     await page('Emulation.setScriptExecutionDisabled',{value:true});
-    await navigate('/settings/notifications','Administrator notifications');
+    await navigate('/settings/notifications','Notifications');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for (const width of [1440,375]) { await viewport(width); if (captureDir) await settle(); await typography(`notification settings ${scheme} ${width}`); }
@@ -429,8 +431,8 @@ try {
     await settle();
     await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
     await waitFor(`document.readyState==='complete' && document.body.innerText.includes('Last test:') && (document.body.innerText.includes('pending')||document.body.innerText.includes('accepted'))`,'explicit test admitted');
-    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— accepted')`))break;await navigate('/settings/notifications','Administrator notifications');}
-    assert(await evaluate(`document.body.innerText.includes('— accepted') && document.body.innerText.includes('Operational delivery disabled') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'independent test result missing or token exposed');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— accepted')`))break;await navigate('/settings/notifications','Notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— accepted') && document.body.innerText.includes('Notifications are off.') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'independent test result missing or token exposed');
     if (captureDir) await settle();
     await typography('notification test result');
     await captureStates('notification test result');
@@ -442,13 +444,13 @@ try {
     assert(responseStatuses.includes('Document:429'),'test rate refusal status');
     assert(await evaluate(`!document.querySelector('input[name=action][value=test]') && !!document.querySelector('a[href="/settings/notifications"]') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'refusal retained action authority or secret');
     await captureStates('Notification test rate refusal');
-    await navigate('/settings/notifications','Administrator notifications');
+    await navigate('/settings/notifications','Notifications');
     // The test clock is real; never bypass the persisted 30-second admission limit.
     await delay(31000);
     await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
     await waitFor(`document.readyState==='complete' && (document.body.innerText.includes('— pending')||document.body.innerText.includes('— authentication-rejected'))`,'second explicit test');
-    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— authentication-rejected')`))break;await navigate('/settings/notifications','Administrator notifications');}
-    assert(await evaluate(`document.body.innerText.includes('— authentication-rejected') && document.body.innerText.includes('Operational delivery disabled')`),'failed explicit test missing or enabled delivery');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— authentication-rejected')`))break;await navigate('/settings/notifications','Notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— authentication-rejected') && document.body.innerText.includes('Notifications are off.')`),'failed explicit test missing or enabled delivery');
     if (captureDir) await settle();
     await typography('notification test rejected');
     await captureStates('notification test rejected');
@@ -457,28 +459,28 @@ try {
       await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; ${change}; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
       await waitFor(`document.readyState==='complete' && (${condition})`,label);
     };
-    await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Operational delivery enabled')`,'explicit enable');
+    await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Notifications are on.')`,'explicit enable');
     if (captureDir) {
       const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never'`;
-      for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Administrator notifications');}
-      assert(await evaluate(`${accepted} && document.body.innerText.includes('Confirmed archive integrity problem')`),'active incident and real receiver acceptance missing');
+      for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Notifications');}
+      assert(await evaluate(`${accepted} && document.body.innerText.includes('Archived files are damaged or missing')`),'active incident and real receiver acceptance missing');
       await captureStates('notification active incident');
       await captureStates('notification operational acceptance');
-      await navigate('/problems?issue=cover','Current problems');
-      assert(await evaluate(`document.body.innerText.includes('Owned cover: missing') && document.body.innerText.includes('Confirmed archive integrity problem')`),'recorded cover problem missing');
+      await navigate('/problems?issue=cover','Problems');
+      assert(await evaluate(`document.body.innerText.includes('The cover image is damaged or missing.')`),'recorded cover problem missing');
       await evaluate(`document.querySelector('form[action$="/verify"]').requestSubmit(); true`);
       await waitFor(`location.pathname!='/problems' && document.readyState==='complete'`,'native cover verification');
-      await navigate('/settings/notifications','Administrator notifications');
-      for(let i=0;i<35;i++){if(await evaluate(`document.body.innerText.includes('No current actionable incidents recorded.')`))break;await navigate('/settings/notifications','Administrator notifications');}
-      assert(await evaluate(`${accepted} && document.body.innerText.includes('No current actionable incidents recorded.')`),'verified incident did not recover');
+      await navigate('/settings/notifications','Notifications');
+      for(let i=0;i<35;i++){if(await evaluate(`document.body.innerText.includes('Nothing recorded.')`))break;await navigate('/settings/notifications','Notifications');}
+      assert(await evaluate(`${accepted} && document.body.innerText.includes('Nothing recorded.')`),'verified incident did not recover');
       await captureStates('notification recovered incident');
     }
     await save(`f.elements.enabled.checked=false; f.elements.revision.value=${JSON.stringify(revision)}`,`document.body.innerText.includes('Settings changed or require review')`,'stale settings refusal');
     assert(responseStatuses.includes('Document:409'),'stale settings refusal status');
     await captureStates('Stale notification settings refusal');
-    await navigate('/settings/notifications','Administrator notifications');
-    assert(await evaluate(`document.body.innerText.includes('Operational delivery enabled')`),'stale save mutated settings');
-    await save('f.elements.enabled.checked=false; f.elements.credential.value="clear"; f.elements.provider.value="webhook"; f.elements.endpoint.value="https://notify.example.invalid/hook"',`document.body.innerText.includes('Operational delivery disabled') && document.body.innerText.includes('Credential action (none saved)')`,'disable and clear saved destination');
+    await navigate('/settings/notifications','Notifications');
+    assert(await evaluate(`document.body.innerText.includes('Notifications are on.')`),'stale save mutated settings');
+    await save('f.elements.enabled.checked=false; f.elements.credential.value="clear"; f.elements.provider.value="webhook"; f.elements.endpoint.value="https://notify.example.invalid/hook"',`document.body.innerText.includes('Notifications are off.') && document.body.innerText.includes('Token (none saved)')`,'disable and clear saved destination');
     if (captureDir) await settle();
     await typography('notification disabled and credential cleared');
     await captureStates('notification disabled and credential cleared');
@@ -488,7 +490,7 @@ try {
   } else if (mode === 'settings') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/settings','General settings');
-    assert(await evaluate(`!document.querySelector('[name="value.LOG_FORMAT"]') && document.body.innerText.includes('Environment (locked)')`),'locked preference editable');
+    assert(await evaluate(`!document.querySelector('[name="value.LOG_FORMAT"]') && document.body.innerText.includes('Set in the container’s environment')`),'locked preference editable');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for(const width of [1440,375]) {await viewport(width);await typography(`settings ${scheme} ${width}`);await capture(`General settings ${scheme} ${width}`);}
@@ -515,20 +517,20 @@ try {
       for(const width of [1440,375]) {await viewport(width);await typography(`resource settings ${scheme} ${width}`);await capture(`Resource preset ${scheme} ${width}`);}
     }
     await evaluate(`document.querySelector('input[name=action][value=preset]').form.requestSubmit();true`);
-    await waitFor(`document.body.innerText.includes('Next-start profile') && document.body.innerText.includes('performance') && location.search===''`,'atomic resource preset');
+    await waitFor(`document.body.innerText.includes('Profile after a restart') && document.body.innerText.includes('performance') && location.search===''`,'atomic resource preset');
     assert(await evaluate(`document.body.innerText.includes('64 MiB (67,108,864 bytes)')`),'locked byte setting not shown in readable units');
-    await navigate('/settings/storage','Storage reserves settings');
+    await navigate('/settings/storage','Free space settings');
     await typography('storage settings');
     await capture('Storage reserves');
     assert(await evaluate(`/^[0-9.]+ [KMGT]iB$/.test(document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value)`),'size input not readable');
     await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 GiB';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
-    await waitFor(`location.pathname==='/settings/storage' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Storage reserves settings' && document.body.innerText.includes('3 GiB (3,221,225,472 bytes)') && document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value==='3 GiB'`,'readable size save and reload');
+    await waitFor(`location.pathname==='/settings/storage' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Free space settings' && document.body.innerText.includes('3 GiB (3,221,225,472 bytes)') && document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value==='3 GiB'`,'readable size save and reload');
     await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 G';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
     await waitFor(`document.querySelector('h1')?.innerText==='Action not accepted' && document.body.innerText.includes('explicit unit')`,'ambiguous size refusal');
     console.log('Real browser: local settings, keyboard, locks, stale refusal, pending revision, preset preview and save, readable size entry, both themes and widths.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
-    await navigate('/settings/backups', 'Catalogue backups');
+    await navigate('/settings/backups', 'Backups');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for (const width of [1440,375]) { await viewport(width); await typography(`backup ${scheme} ${width}`); }
@@ -542,33 +544,33 @@ try {
     await waitFor(`document.readyState==='complete' && location.pathname==='/settings/backups' && document.querySelector('#backup-result')?.textContent.trim()!=='No backup attempted yet'`, 'native manual backup accepted');
     for(let i=0;i<8;i++) {
       if(await evaluate(written))break;
-      await navigate('/backup', 'Catalogue backups');
+      await navigate('/backup', 'Backups');
     }
     assert(await evaluate(written),'manual backup completion not observed');
     // Status follows a second backup without a reload; a half-typed setting,
     // an opened section and the focused field stay as they are.
     await page('Emulation.setScriptExecutionDisabled',{value:false});
-    await navigate('/settings/backups', 'Catalogue backups');
+    await navigate('/settings/backups', 'Backups');
     await settle();
-    const observed = await evaluate(`(() => {window.sameDocument=true; const zone=document.querySelector('#backup-zone'); zone.focus(); zone.value='Europe/Unfinis'; zone.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#move-archive').open=true; return document.querySelector('[data-view-region=backup-status] [data-observed]').textContent;})()`);
+    const observed = await evaluate(`(() => {window.sameDocument=true; const zone=document.querySelector('#backup-zone'); zone.focus(); zone.value='Europe/Unfinis'; zone.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#move-archive').open=true; return document.querySelector('[data-view-region=backup-status] [data-observed] time').dateTime;})()`);
     await evaluate(`fetch('/settings/backups',{method:'POST',body:new URLSearchParams({csrf:document.querySelector('input[name=csrf]').value,action:'now',confirm:'yes'})}).then(r => r.ok)`);
     await delay(1100);
     await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
-    await waitFor(`document.querySelector('[data-view-region=backup-status] [data-observed]').textContent!==${JSON.stringify(observed)}`, 'status refreshed in place');
+    await waitFor(`document.querySelector('[data-view-region=backup-status] [data-observed] time').dateTime!==${JSON.stringify(observed)}`, 'status refreshed in place');
     await waitFor(written, 'second backup observed without a reload');
     assert(await evaluate(`window.sameDocument===true && document.activeElement===document.querySelector('#backup-zone') && document.activeElement.value==='Europe/Unfinis' && document.querySelector('#move-archive').open`), 'live refresh disturbed the form');
     // A focused link holds its section too; leaving it lets the section follow.
-    await evaluate(`(() => {const region=document.querySelector('[data-view-region=backup-status]'); region.append('synthetic outdated status'); region.querySelector('[data-observed]+a').focus(); return true;})()`);
+    await evaluate(`(() => {const region=document.querySelector('[data-view-region=backup-status]'); region.append('synthetic outdated status'); region.querySelector('a[href=""]').focus(); return true;})()`);
     await delay(1100);
     await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
     await delay(1500);
-    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] [data-observed]+a') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
+    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] a[href=""]') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
     await evaluate(`document.activeElement.blur(); true`);
     await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section follows after the link is left');
     console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
   } else if (mode === 'directory') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
-    await navigate('/add', 'Add Podcast');
+    await navigate('/add', 'Add podcast');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for (const width of [1440,375]) { await viewport(width); await typography(`directory ${scheme} ${width}`); }
@@ -584,13 +586,13 @@ try {
     await typography('directory preview mobile');
     await settle();
     await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
-    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'explicit subscription confirmation');
+    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('PodCairn is working on it.')`, 'explicit subscription confirmation');
     // A directly entered public feed uses the same preview, also with the
     // inline management script active (the preview button navigates).
     await page('Emulation.setScriptExecutionDisabled',{value:false});
-    await navigate('/add', 'Add Podcast');
+    await navigate('/add', 'Add podcast');
     await evaluate(`document.querySelector('#url').value='https://publisher.example/direct'; document.querySelector('button[formaction="/add/rss-preview"]').click(); true`);
-    await waitFor(`location.pathname==='/add/rss-preview' && document.readyState==='complete' && document.querySelector('#feed-preview h3')?.textContent==='Direct fixture title' && document.body.innerText.includes('Fixture Narrator') && document.body.innerText.includes('2024-02-01 to 2024-03-01') && !!document.querySelector('form[action="/add/confirm"]')`, 'direct feed preview');
+    await waitFor(`location.pathname==='/add/rss-preview' && document.readyState==='complete' && document.querySelector('#feed-preview h3')?.textContent==='Direct fixture title' && document.body.innerText.includes('Fixture Narrator') && document.body.innerText.includes('1 Feb 2024 to 1 Mar 2024') && !!document.querySelector('form[action="/add/confirm"]')`, 'direct feed preview');
     assert(await evaluate(`!document.documentElement.outerHTML.includes('publisher.example/cover') && ![...document.images].some(i => !i.src.startsWith(location.origin))`),'preview embedded a remote resource');
     // Several formats: the best is recommended and preselected, the choice is
     // keyboard-reachable form state submitted with the confirmation.
@@ -598,12 +600,12 @@ try {
     for (const width of [1440,375]) { await viewport(width); await typography(`direct preview ${width}`); }
     await settle();
     await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
-    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'direct preview confirmation');
+    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('PodCairn is working on it.')`, 'direct preview confirmation');
     console.log('Real browser: directory results, independent feed preview, direct feed preview, confirmation, responsive forms and no-script operation passed.');
   } else if (mode === 'reconciliation') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     const title = 'Synthetic reconciliation';
-    const preview = `document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Publisher identity reconciliation'`;
+    const preview = `document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Compare feed and archive'`;
     const back = `document.readyState==='complete' && location.pathname===${JSON.stringify(detail)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(title)}`;
     const submit = async (selector, condition, label) => {
       await settle();
@@ -611,16 +613,16 @@ try {
       await waitFor(condition,label);
     };
     const openSettings = async () => {
-      await evaluate(`document.getElementById('settings').open=true; true`);
+      await evaluate(`document.getElementById('feed-address').open=true; true`);
     };
     const currentPreview = async () => {
       await openSettings();
-      await submit('#settings form[action$="/reconciliation"] button',preview,'current-source preview');
+      await submit('#feed-address form[action$="/reconciliation"] button',preview,'current-source preview');
     };
     const sourcePreview = async (path, condition, label) => {
       await openSettings();
       await evaluate(`document.querySelector('#source-url').value=${JSON.stringify('https://example.invalid/'+path)}; true`);
-      await submit('#settings .source-change-form button',condition,label);
+      await submit('#feed-address .source-change-form button',condition,label);
     };
     const action = value => `button[name=action][value="${value}"]`;
     const failure = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
@@ -702,7 +704,7 @@ try {
     const rows = n => `document.readyState==='complete' && document.querySelectorAll('.credential-row').length===${n}`;
     const action = value => `button[name=action][value="${value}"]`;
     await navigate('/settings/distribution', 'Private RSS settings');
-    await click(action('enable'), text('Disable global RSS'), 'global enable');
+    await click(action('enable'), text('Turn off for all…'), 'global enable');
     await navigate(dist, 'Example');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
@@ -712,10 +714,10 @@ try {
       }
     }
     await viewport(1440);
-    await click(action('enable'),text('Disable this archive'),'archive enable');
+    await click(action('enable'),text('Turn off for this podcast…'),'archive enable');
     const create = async () => {
       await evaluate(`document.querySelector('#client-label').value='Phone'; true`);
-      await click(action('create'),text('Save these credentials now'),'one-time credential');
+      await click(action('create'),text('Save this login now'),'one-time credential');
       assert(await evaluate(`document.querySelectorAll('.credential-result .copy-field code').length===2`),'one-time fields missing');
     };
     await create();
@@ -744,18 +746,18 @@ try {
     assert(!await evaluate(`!!document.querySelector('.credential-result')`),'secret redisplayed');
     await create(); await navigate(dist,'Example');
     assert(await evaluate(rows(2)),'two grants absent');
-    await click(action('prepare-rotate'),text('Confirm rotate'),'rotate confirmation');
+    await click(action('prepare-rotate'),text('Replace login?'),'rotate confirmation');
     await click('.confirmation-panel a',rows(2),'cancel confirmation');
-    await click(action('prepare-rotate'),text('Confirm rotate'),'rotate confirmation');
-    await click(action('rotate'),text('Save these credentials now'),'rotate credential');
+    await click(action('prepare-rotate'),text('Replace login?'),'rotate confirmation');
+    await click(action('rotate'),text('Save this login now'),'rotate credential');
     await navigate(dist,'Example');
     await navigate(deletionPath+'/distribution','Synthetic archive');
     assert(await evaluate(rows(0)),'other archive credential leaked');
     await navigate(dist,'Example');
-    await click(action('prepare-revoke'),text('Confirm revoke'),'revoke confirmation');
+    await click(action('prepare-revoke'),text('Revoke login?'),'revoke confirmation');
     await click(action('revoke'),rows(1),'revoke credential');
     await evaluate(`document.querySelector('#client-label').value='URL client';document.querySelector('#credential-type').value='url';true`);
-    await click(action('create'),text('Save this private URL now'),'one-time private URL');
+    await click(action('create'),text('Save this private address now'),'one-time private URL');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for (const width of [1440,390]) {await viewport(width);await typography(`private URL ${scheme} ${width}`);}
@@ -767,10 +769,10 @@ try {
     await navigate(dist,'Example');
     assert(await evaluate(rows(2)),'mixed grant types absent');
     assert(!await evaluate(`!!document.querySelector('.credential-result')`),'private URL redisplayed');
-    await click('.credential-row[data-kind="url"] '+action('prepare-rotate'),text('Confirm rotate'),'private URL rotation confirmation');
-    await click(action('rotate'),text('Save this private URL now'),'private URL rotation');
+    await click('.credential-row[data-kind="url"] '+action('prepare-rotate'),text('Replace login?'),'private URL rotation confirmation');
+    await click(action('rotate'),text('Save this private address now'),'private URL rotation');
     await navigate(dist,'Example');
-    await click('.credential-row[data-kind="url"] '+action('prepare-revoke'),text('Confirm revoke'),'private URL revocation confirmation');
+    await click('.credential-row[data-kind="url"] '+action('prepare-revoke'),text('Revoke login?'),'private URL revocation confirmation');
     await click(action('revoke'),rows(1),'private URL revoked');
     const unsupported=await page('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'clipboard',{value:undefined});`});
     await navigate(dist,'Example');
@@ -795,27 +797,27 @@ try {
       await page('Input.dispatchKeyEvent',{type:'keyUp',...key});
     };
     await keyboardSubmit('prepare-disable');
-    await waitFor(text('Confirm disable'),'no-JS keyboard confirmation');
+    await waitFor(text('Turn off private RSS of this podcast?'),'no-JS keyboard confirmation');
     await keyboardSubmit('disable');
-    await waitFor(text('Enable this archive'),'no-JS disable');
+    await waitFor(text('Turn on for this podcast'),'no-JS disable');
     await page('Emulation.setScriptExecutionDisabled',{value:false});
-    await navigate(detail+'/requalify/'+episode,'Recheck held episode');
+    await navigate(detail+'/requalify/'+episode,'Try this episode again');
     await viewport(390);await typography('requalification mobile');
     assert(await evaluate(`document.body.innerText.includes('Example') && document.body.innerText.includes('Episode 0') && document.querySelector('a[href$="#episodes"]')!==null`),'missing selected episode context');
     await evaluate(`document.querySelector('input[name=confirm]').checked=true; true`);
-    await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck accepted'),'episode recheck admission');
+    await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck started'),'episode recheck admission');
     console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
   } else {
   await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src$="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
   for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
   await viewport(1440);
   await navigate(detail, 'Example');
-  await evaluate(`document.querySelector('#settings').open=true; true`);
+  await evaluate(`document.querySelector('#feed-address').open=true; true`);
   for (const width of [1440,390]) {
     await viewport(width);
     await typography(`detail at ${width}`);
     const sourceLayout = await evaluate(`(() => {
-      const form = document.querySelector('#settings .source-change-form');
+      const form = document.querySelector('#feed-address .source-change-form');
       const bounds = selector => { const r = form.querySelector(selector).getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}; };
       return {url:bounds('#source-url'),mode:bounds('#source-mode'),confirmation:bounds('.source-change-confirm'),save:bounds('button[type=submit]'),row:bounds('.source-change-actions')};
     })()`);
@@ -825,7 +827,7 @@ try {
     if (width <= 480) assert(Math.abs(save.width - row.width) <= 1, 'mobile save must fill its action row');
   }
   await viewport(1440);
-  await navigate(detail+'/repair/'+episode, 'Controlled repair');
+  await navigate(detail+'/repair/'+episode, 'Repair episode');
   for (const scheme of ['dark','light']) {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
     for (const width of [1440,390]) {
@@ -842,8 +844,9 @@ try {
   await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
   await viewport(1440);
   await settle();
-  await evaluate(`document.querySelector('nav a[href="/add"]').click()`);
-  await waitFor(`location.pathname === '/add' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'Add Podcast'`, 'Add navigation');
+  await navigate('/', 'Podcasts');
+  await evaluate(`document.querySelector('.page-heading a[href="/add"]').click()`);
+  await waitFor(`location.pathname === '/add' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'Add podcast'`, 'Add navigation');
   const layout = () => evaluate(`(() => {const field=document.querySelector('#url');const main=document.querySelector('main');return {family:getComputedStyle(document.body).fontFamily,font:parseFloat(getComputedStyle(field).fontSize),ratio:field.getBoundingClientRect().width/main.getBoundingClientRect().width,overflow:document.documentElement.scrollWidth>innerWidth+1,height:field.getBoundingClientRect().height,tag:field.tagName}})()`);
   await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); true`);
   for (const width of [1440, 390]) {
@@ -857,15 +860,15 @@ try {
   await viewport(1440);
   await settle();
   await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
-  await waitFor(`location.pathname === '/podcasts' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'RSS form acceptance');
+  await waitFor(`location.pathname === '/podcasts' && document.readyState === 'complete' && document.body.innerText.includes('PodCairn is working on it.')`, 'RSS form acceptance');
   await typography('accepted RSS');
   assert(!await evaluate(`document.body.innerText.includes('x'.repeat(300))`), 'private locator echoed');
   const jobPath = await evaluate(`document.querySelector('a[href^="/jobs/"]').getAttribute('href')`);
   assert.match(jobPath, /^\/jobs\/[a-f0-9]{32}$/);
-  await navigate(jobPath, 'Job status');
+  await navigate(jobPath, 'Action status');
   for (const width of [1440,390]) { await viewport(width); await typography(`job at ${width}`); }
   await viewport(1440);
-  await navigate('/add', 'Add Podcast');
+  await navigate('/add', 'Add podcast');
   await page('DOM.enable');
   const {root} = await page('DOM.getDocument');
   const {nodeId} = await page('DOM.querySelector', {nodeId: root.nodeId, selector: '#opml'});
@@ -873,7 +876,7 @@ try {
   await page('DOM.setFileInputFiles', {nodeId, files: [opml]});
   await settle();
   await evaluate(`document.querySelector('form[action="/opml/import"]').removeAttribute('data-inline'); document.querySelector('form[action="/opml/import"]').requestSubmit(); true`);
-  await waitFor(`location.pathname === '/opml/import' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
+  await waitFor(`location.pathname === '/opml/import' && document.readyState === 'complete' && document.body.innerText.includes('PodCairn is working on it.')`, 'OPML import acceptance');
   await typography('accepted OPML');
   await settle();
   await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('form[action="/opml/export"] button').click(); true`);
@@ -889,7 +892,7 @@ try {
   // Real browser-generated invalid forms: the authenticated document is
   // loaded normally; only the specified protection is invalidated.
   async function rejectForm(label, prepare, message) {
-    await navigate('/add', 'Add Podcast');
+    await navigate('/add', 'Add podcast');
     await settle();
     await prepare();
     await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
@@ -918,35 +921,35 @@ try {
   await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Pause' && ${feedbackText('saved')}`, 'inline home resume');
   await waitFor(`[...document.images].every(img=>img.complete)`, 'home resume updated artwork settled');
   await navigate(detail, 'Example');
-  await evaluate(`document.querySelector('#filters').open=true; document.querySelector('#settings').open=true; document.querySelector('#source-url').value='https://draft.invalid/feed'; document.querySelector('#source-url').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('input[name=date]').value='2026-01-01'; true`);
+  await evaluate(`document.querySelector('#filters').open=true; document.querySelector('#feed-address').open=true; document.querySelector('#source-url').value='https://draft.invalid/feed'; document.querySelector('#source-url').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('input[name=date]').value='2026-01-01'; true`);
   // Submit a setting without losing the unsubmitted private source draft.
   await inline('/download-after');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('saved')}`, 'inline filter saved');
-  await waitFor(`document.querySelector('#filters').open && document.querySelector('#settings').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && ${feedbackText('Unsaved fields were kept')}`, 'expanded details and unsaved draft retained');
+  await waitFor(`document.querySelector('#filters').open && document.querySelector('#feed-address').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && ${feedbackText('Unsaved fields were kept')}`, 'expanded details and unsaved draft retained');
   await navigate('/', 'Podcasts');
   await navigate(detail, 'Example');
   await evaluate(`document.querySelector('#filters').open=true; document.querySelector('input[name=date]').value='2026-01-02'; true`);
   await inline('/download-after');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters').open && document.querySelector('input[name=date]').value==='2026-01-02' && ${feedbackText('saved')}`, 'filter updated in place');
   await inline('/verify');
-  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('queued')} && [...document.querySelectorAll('#management-feedback button')].some(b=>b.textContent==='Cancel')`, 'queued inline verification');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('Waiting to start')} && [...document.querySelectorAll('#management-feedback button')].some(b=>b.textContent==='Cancel')`, 'queued inline verification');
   await settle();
   await evaluate(`[...document.querySelectorAll('#management-feedback button')].find(b=>b.textContent==='Cancel').click(); true`);
-  await waitFor(feedbackText('cancelled'), 'inline verification cancelled');
+  await waitFor(feedbackText('Cancelled'), 'inline verification cancelled');
   await settle();
-  await evaluate(`document.querySelector('form[data-inline] input[name=episode]').form.requestSubmit(); true`);
-  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('missing')} && document.querySelector('.episode-table').innerText.includes('Missing')`, 'completed verification updates episode row');
+  await inline('/verify');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('missing')} && document.querySelector('.episodes').innerText.includes('File is missing')`, 'completed verification updates episode row');
   await inline('/unsubscribe');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('form[action$="/resubscribe"]')!==null`, 'in-place unsubscribe');
   await inline('/resubscribe');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('form[action$="/unsubscribe"]')!==null`, 'in-place resubscribe');
   assert(await evaluate(`document.querySelector('#delete-confirmation summary')?.textContent.includes('Delete podcast') && document.querySelector('form[action$="/delete"] input[name=mode]')?.value==='retire-delete'`), 'direct deletion choice missing');
   await navigate(deletionPath, 'Synthetic archive');
-  assert(await evaluate(`document.querySelectorAll('.episode-table tbody tr').length===1 && document.querySelector('.episode-table tbody tr').cells[1].textContent.trim()==='2026-01-01'`), 'refresh fixture must start with one episode');
+  assert(await evaluate(`document.querySelectorAll('.episodes tbody tr').length===1 && document.querySelector('.episodes tbody tr').cells[1].textContent.trim()==='1 Jan 2026'`), 'refresh fixture must start with one episode');
   await inline('/refresh');
   // An existing completion notice must not cover an open destructive warning.
   // Use the real refresh notice and confirmation at a narrow viewport.
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')} && document.querySelectorAll('.episode-table tbody tr').length===2`, 'refreshed deletion confirmation ready');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('the feed was read')} && document.querySelectorAll('.episodes tbody tr').length===2`, 'refreshed deletion confirmation ready');
   const deletionView = await evaluate(`({width:innerWidth,x:scrollX,y:scrollY})`);
   await viewport(375);
   assert(await evaluate(`(() => {const d=document.getElementById('delete-confirmation'),f=document.getElementById('management-feedback');if(!d||!f.children.length||getComputedStyle(f).position!=='sticky')return false;d.open=true;const s=d.querySelector('summary');s.scrollIntoView({block:'start'});const r=s.getBoundingClientRect();return getComputedStyle(f).position==='static'&&r.top>=-1&&r.bottom<=innerHeight+1&&s.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()`), 'destructive confirmation unobscured by completion notice');
@@ -954,19 +957,19 @@ try {
   await viewport(deletionView.width);
   await evaluate(`scrollTo(${deletionView.x},${deletionView.y}); true`);
   // Ordinary numeric path components must not suppress episode titles.
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')}`, 'refresh completes without navigation');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode 2' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with descriptive title');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('the feed was read')}`, 'refresh completes without navigation');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episodes tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode 2' && rows[0].cells[1].textContent.trim()==='2 Jan 2026' && rows[0].cells[2].textContent.trim()==='Waiting to download' && rows[1].cells[1].textContent.trim()==='1 Jan 2026'})()`, 'refreshed view contains new pending episode with descriptive title');
   await evaluate(`document.querySelector('#delete-confirmation').open=true; true`);
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
   await inline('/delete');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('status temporarily unavailable; checking again')}`, 'temporary deletion status failure retains live monitoring');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring');
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Deletion in progress')}`, 'deletion monitoring resumes after contention');
   await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
-  await navigate('/add', 'Add Podcast');
+  await navigate('/add', 'Add podcast');
   await evaluate(`document.querySelector('#url').value='https://inline.invalid/feed?token=synthetic-secret'; true`);
   await inline('/podcasts');
-  await waitFor(`location.pathname==='/add' && document.querySelector('#url').value==='' && ${feedbackText('queued')}`, 'inline subscription submission');
+  await waitFor(`location.pathname==='/add' && document.querySelector('#url').value==='' && ${feedbackText('Waiting to start')}`, 'inline subscription submission');
   assert(!await evaluate(`document.body.innerText.includes('synthetic-secret')`), 'private input reflected in feedback');
   await page('DOM.enable');
   const inlineRoot = (await page('DOM.getDocument')).root;
@@ -974,53 +977,53 @@ try {
   assert(inlineFile);
   await page('DOM.setFileInputFiles', {nodeId:inlineFile,files:[opml]});
   await inline('/opml/import');
-  await waitFor(`location.pathname==='/add' && document.querySelector('#opml').files.length===0 && ${feedbackText('queued')}`, 'inline OPML admission');
+  await waitFor(`location.pathname==='/add' && document.querySelector('#opml').files.length===0 && ${feedbackText('Waiting to start')}`, 'inline OPML admission');
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
-  await navigate('/explorer?phase=pending', 'Archive explorer');
+  await navigate('/explorer?phase=pending', 'Episodes');
   assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
-  await navigate('/explorer', 'Archive explorer');
+  await navigate('/explorer', 'Episodes');
   assert(await evaluate(`!document.getElementById('explorer-advanced').open`), 'unused advanced filters should remain compact');
   // The preview is a real server-rendered form, not a second acquisition path.
-  await navigate(detail + '/filters', 'Acquisition filter preview');
+  await navigate(detail + '/filters', 'Preview filters');
   await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
-  await waitFor(`document.body.innerText.includes('Combined filter effect') && document.body.innerText.includes('Apply proposed filters')`, 'native acquisition preview');
+  await waitFor(`document.body.innerText.includes('What would change') && document.body.innerText.includes('Use these filters')`, 'native acquisition preview');
   if (captureDir) { await viewport(1440); await capture('Acquisition filter preview 1440'); }
   assert(!await evaluate(`document.body.innerText.includes('synthetic-preview-pattern')`), 'private proposed pattern reflected');
   await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
   // Explorer and inspection use ordinary GET navigation and server-rendered results.
-  await navigate('/explorer', 'Archive explorer');
+  await navigate('/explorer', 'Episodes');
   await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
   if (captureDir) { await viewport(1440); await capture('Archive explorer results 1440'); }
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
-  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Extras')`, 'episode inspection');
   if (captureDir) await capture('Episode inspection and associated material 1440');
   await evaluate(`document.querySelector('[data-view-region="episode"]').dataset.beforeVerify='yes'; true`);
   await inline('/verify');
-  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && ${feedbackText('missing')} && document.querySelector('[data-view-region="episode"]')?.dataset.beforeVerify===undefined && document.querySelector('[data-view-region="episode"]').innerText.includes('Missing')`, 'completed verification refreshes episode evidence');
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && ${feedbackText('missing')} && document.querySelector('[data-view-region="episode"]')?.dataset.beforeVerify===undefined && document.querySelector('[data-view-region="episode"]').innerText.includes('File is missing')`, 'completed verification refreshes episode evidence');
   await viewport(375);
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow inspection overflows document');
-  await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to explorer results')).click(); true`);
+  await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to the list')).click(); true`);
   await waitFor(`location.pathname==='/explorer' && document.querySelector('input[name=q]').value==='Synthetic episode'`, 'restored explorer filters');
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
-  await navigate('/problems', 'Current problems');
-  assert(await evaluate(`document.querySelector('[aria-label="Current problem counts"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
+  await navigate('/problems', 'Problems');
+  assert(await evaluate(`document.querySelector('[aria-label="Filter by kind"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
   if (captureDir) { await viewport(1440); await capture('Current problems 1440'); await viewport(375); }
-  await navigate('/activity', 'Acquisition activity');
+  await navigate('/activity', 'Activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow activity layout');
-  await waitFor(`document.querySelector('#activity-poll-status').textContent.includes('refreshed')`, 'read-only activity observation poll');
+  await waitFor(`document.querySelector('#activity-poll-status').textContent.includes('updates by itself')`, 'read-only activity observation poll');
   for (const scheme of ['dark','light']) {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
     for (const width of [1440,375]) { await viewport(width); await typography(`activity ${scheme} ${width}`); }
   }
   await page('Emulation.setScriptExecutionDisabled',{value:true});
-  await navigate('/activity', 'Acquisition activity');
+  await navigate('/activity', 'Activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && !!document.querySelector('a[href="/activity"]')`), 'activity manual reload unavailable');
-  await navigate('/storage', 'Archive');
-  assert(await evaluate(`!!document.querySelector('[aria-label="Filesystem capacity"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
+  await navigate('/storage', 'Storage');
+  assert(await evaluate(`!!document.querySelector('[aria-label="Disk space"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
   await evaluate(`document.querySelector('#storage-sort').value='companions'; document.querySelector('form[action="/storage"]').requestSubmit(); true`);
   await waitFor(`location.search.includes('sort=companions') && document.querySelector('#storage-sort').value==='companions'`, 'native storage sorting');
   await page('Emulation.setScriptExecutionDisabled',{value:false});
@@ -1030,7 +1033,7 @@ try {
   }
   // Private grouping and confirmed bulk pause work without script assistance.
   await page('Emulation.setScriptExecutionDisabled',{value:true});
-  await navigate('/labels', 'Local labels');
+  await navigate('/labels', 'Labels');
   await evaluate(`document.querySelector('input[name=name]').value='Synthetic group'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
   await waitFor(`!!document.querySelector('a[href^="/?label="]')`, 'label created');
   const labelID = await evaluate(`new URL(document.querySelector('a[href^="/?label="]').href).searchParams.get('label')`);
@@ -1039,45 +1042,54 @@ try {
   await waitFor(`location.pathname===${JSON.stringify(detail+'/labels')} && !!document.querySelector('input[name=label][type=checkbox]')`, 'label assignments');
   await evaluate(`document.querySelector('input[name=label][type=checkbox]').checked=true; document.querySelector('input[name=action][value=assign]').form.requestSubmit(); true`);
   await waitFor(`!!document.querySelector('input[name=old]') && document.querySelector('input[name=label][type=checkbox]').checked`, 'label assignment saved');
-  for (const [path,heading] of [['/','Podcasts'],['/explorer','Archive explorer'],['/problems','Current problems'],['/bulk','Bulk non-destructive actions']]) {
+  for (const [path,heading] of [['/','Podcasts'],['/explorer','Episodes'],['/problems','Problems'],['/bulk','Several podcasts at once']]) {
     await settle();
     const next = await page('Page.navigate',{url:origin+path+'?label='+labelID});
     if(next.errorText)throw new Error(`navigation failed: ${next.errorText}`);
-    await waitFor(`location.pathname===${JSON.stringify(path)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(heading)} && document.querySelector('select[name=label]')?.value===${JSON.stringify(labelID)}`, 'label filter '+path);
+    await waitFor(`location.pathname===${JSON.stringify(path)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(heading)} && (document.querySelector('select[name=label]')?.value===${JSON.stringify(labelID)} || document.querySelector('nav[aria-label="Filter by label"] a[aria-current=true]')?.href.includes(${JSON.stringify(labelID)}))`, 'label filter '+path);
     assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow label filter overflows '+path);
   }
   await evaluate(`document.querySelector('input[name=target]').checked=true; document.querySelector('input[name=operation][value=add]').form.requestSubmit(); true`);
   await waitFor(`document.body.innerText.includes('Selected (1)')`, 'bulk selection');
   await evaluate(`document.querySelector('select[name=action]').value='pause'; document.querySelector('input[name=operation][value=preview]').form.requestSubmit(); true`);
-  await waitFor(`document.body.innerText.includes('Confirm pause') && document.body.innerText.includes('Eligible')`, 'bulk preview');
+  await waitFor(`document.body.innerText.includes('Confirm pausing downloads') && document.body.innerText.includes('Eligible')`, 'bulk preview');
   await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
-  await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pause')`, 'bulk pause outcome');
+  await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pausing downloads')`, 'bulk pause outcome');
   await page('Emulation.setScriptExecutionDisabled',{value:false});
+  // A label filter and the focused menu survive the refresh of the list.
+  const card = `document.getElementById('archive-tools-'+${JSON.stringify(detail.slice('/podcasts/'.length))})`;
+  const labelled = `document.querySelector('nav[aria-label="Filter by label"] a[aria-current=true]')?.href.includes(${JSON.stringify(labelID)})`;
   await navigate('/', 'Podcasts');
-  await evaluate(`(() => {const filter=document.querySelector('select[name=label]');filter.value=${JSON.stringify(labelID)};filter.dispatchEvent(new Event('change',{bubbles:true}));filter.focus();document.querySelector('[data-view-region="home"]').dataset.beforeVerify='yes';return true;})()`);
+  await evaluate(`document.querySelector('nav[aria-label="Filter by label"] a[href*="'+${JSON.stringify(labelID)}+'"]').click(); true`);
+  await waitFor(`document.readyState==='complete' && location.search.includes('label='+${JSON.stringify(labelID)}) && ${labelled}`, 'label filter applied');
+  await evaluate(`(() => {${card}.open=true;document.querySelector('[data-view-region="home"]').dataset.beforeVerify='yes';return true;})()`);
   await inline(detail+'/verify');
-  await waitFor(`location.pathname==='/' && !location.search && ${feedbackText('missing')} && document.querySelector('[data-view-region="home"]')?.dataset.beforeVerify===undefined && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)} && document.activeElement===document.querySelector('select[name=label]')`, 'unapplied label and focus survive home refresh');
-  await evaluate(`document.querySelector('select[name=label]').form.requestSubmit(); true`);
-  await waitFor(`location.search.includes('label='+${JSON.stringify(labelID)}) && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)}`, 'preserved label filter applied');
-  await navigate('/bulk', 'Bulk non-destructive actions');
+  await waitFor(`location.pathname==='/' && location.search.includes('label='+${JSON.stringify(labelID)}) && ${feedbackText('missing')} && document.querySelector('[data-view-region="home"]')?.dataset.beforeVerify===undefined && ${labelled} && !${card}.open && document.activeElement===${card}.querySelector('summary')`, 'label filter and menu focus survive home refresh');
+  // Menus close with Escape and hand the focus back.
+  await evaluate(`${card}.open=true; ${card}.querySelector('.menu-panel button').focus(); true`);
+  await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  assert(await evaluate(`!${card}.open && document.activeElement===${card}.querySelector('summary')`), 'Escape must close the menu and restore the focus');
+  assert(await evaluate(`[...document.querySelectorAll('time[datetime*="T"]')].every(t=>/ UTC$/.test(t.title) && !t.textContent.includes('UTC'))`), 'times are not shown in the reader\'s zone with a UTC tooltip');
+  await navigate('/bulk', 'Several podcasts at once');
   for (const scheme of ['dark','light']) {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
     for (const width of [1440,375]) { await viewport(width); await typography(`bulk ${scheme} ${width}`); }
-    await navigate('/labels', 'Local labels');
+    await navigate('/labels', 'Labels');
     for (const width of [1440,375]) { await viewport(width); await typography(`labels ${scheme} ${width}`); }
-    await navigate('/bulk', 'Bulk non-destructive actions');
+    await navigate('/bulk', 'Several podcasts at once');
   }
   // The ordinary native navigation must traverse the complete history in
   // both directions, including a date tie and undated records across pages.
   assert.match(provider, /^\/podcasts\/p-[a-f0-9]{32}$/);
   await page('Emulation.setScriptExecutionDisabled',{value:true});
   await navigate(provider, 'Pagination example');
-  const pageIDs = () => evaluate(`[...document.querySelectorAll('.episode-table tbody tr td:first-child a')].map(a=>a.getAttribute('href'))`);
+  const pageIDs = () => evaluate(`[...document.querySelectorAll('.episodes tbody tr td:first-child a')].map(a=>a.getAttribute('href'))`);
   async function episodePage(count, links, label) {
-    const expected = 'Showing '+count+' of 205 episodes';
-    const state = await evaluate(`(() => {const navs=[...document.querySelectorAll('.episode-pagination')];return {navs:navs.map(n=>({label:n.querySelector('span').textContent.trim(),links:[...n.querySelectorAll('a')].map(a=>a.textContent.trim())})),rows:document.querySelectorAll('.episode-table tbody tr').length};})()`);
+    const expected = (label==='latest'?'Newest ':'')+count+' of 205';
+    const state = await evaluate(`(() => {const navs=[...document.querySelectorAll('.episode-pagination')];return {navs:navs.map(n=>({label:n.querySelector('span').textContent.trim(),links:[...n.querySelectorAll('a')].map(a=>a.textContent.trim())})),rows:document.querySelectorAll('.episodes tbody tr').length};})()`);
     assert.equal(state.rows,count,label+' row count');
-    assert.equal(state.navs.length,2,label+' navigation count');
+    assert.equal(state.navs.length,1,label+' navigation count');
     for (const n of state.navs) {assert.equal(n.label,expected);assert.deepEqual(n.links,links);}
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
@@ -1094,20 +1106,21 @@ try {
     assert(target,label+' link missing');
     await settle();
     await evaluate(`([...document.querySelector('.episode-pagination').querySelectorAll('a')].find(a=>a.textContent.trim()===${JSON.stringify(label)})).click(); true`);
-    await waitFor(`location.pathname===${JSON.stringify(target)} && location.hash==='#episodes' && document.readyState==='complete' && document.querySelectorAll('.episode-table tbody tr').length===${count}`, label+' episode page');
+    await waitFor(`location.pathname===${JSON.stringify(target)} && location.hash==='#episodes' && document.readyState==='complete' && document.querySelectorAll('.episodes tbody tr').length===${count}`, label+' episode page');
   }
   const latest = await episodePage(100,['Older episodes'],'latest');
   await turnEpisodePage('Older episodes',100);
-  const middle = await episodePage(100,['Newer episodes','Latest','Older episodes'],'middle');
+  const middle = await episodePage(100,['Newest episodes','Older episodes'],'middle');
   await turnEpisodePage('Older episodes',5);
-  const oldest = await episodePage(5,['Newer episodes','Latest'],'oldest');
+  const oldest = await episodePage(5,['Newest episodes','Newer episodes'],'oldest');
   assert.equal(new Set([...latest,...middle,...oldest]).size,205,'episode history overlaps or is incomplete');
   await turnEpisodePage('Newer episodes',100);
   assert.deepEqual(await pageIDs(),middle,'reverse middle page differs');
-  await turnEpisodePage('Newer episodes',100);
+  await turnEpisodePage('Newest episodes',100);
   assert.deepEqual(await pageIDs(),latest,'reverse latest page differs');
   await turnEpisodePage('Older episodes',100);
-  await turnEpisodePage('Latest',100);
+  await turnEpisodePage('Older episodes',5);
+  await turnEpisodePage('Newest episodes',100);
   assert.deepEqual(await pageIDs(),latest,'latest link differs');
   console.log('Real browser: all episode pages, exact row counts, reverse navigation, latest link and responsive no-script pagination passed.');
   await viewport(1440);

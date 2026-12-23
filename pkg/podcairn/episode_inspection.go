@@ -29,11 +29,15 @@ type materialSummary struct {
 type episodeInspection struct {
 	CSRF, ID, Title, Author, Publisher, Description, Phase, Availability, Integrity, Format, Protection, Digest, HashOrigin, RSSState, Intent, Next, Back, Return string
 	Meta                                                                                                                                                          PodcastMeta
+	Length                                                                                                                                                        string
 	Size                                                                                                                                                          int64
-	Published, FirstSeen, Checked, Observed                                                                                                                       time.Time
+	Published, Archived, FirstSeen, Checked, Observed                                                                                                             time.Time
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	Overflow                                                                                                                                                      int
 	Materials                                                                                                                                                     []inspectedMaterial
+	Recordings                                                                                                                                                    []episodeRecording
+	OtherVersions                                                                                                                                                 int
+	Change                                                                                                                                                        *audioChangeView
 	Summary                                                                                                                                                       []materialSummary
 }
 
@@ -64,38 +68,47 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 	v.Meta = publicMeta(m)
 	var title, author, publisher, description, code, name string
 	var firstSeen int64
-	var checked sql.NullInt64
+	var checked, archived sql.NullInt64
+	var duration int64
 	var published publicationDate
 	var eligibleForSelection bool
 	e = capture.read(ctx, func(q *sql.Conn) error {
 		var enabled, archiveScope, eligible bool
-		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-verificationFreshness)), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
+		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.archived_at,coalesce(e.final_duration,0),e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-verificationFreshness)), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &archived, &duration, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
 		if e != nil {
 			return e
 		}
 		v.Published = published.Time()
 		v.FirstSeen = time.UnixMilli(firstSeen).UTC()
 		v.Checked = catalogueTime(checked)
+		v.Archived = catalogueTime(archived)
+		v.Length = playingTime(duration)
 		v.CanVerify = v.Phase == "archived" && !m.Deleting
 		v.CanRequalify = v.Phase == "held" && requalifiable(code) && !m.Deleting
 		switch {
 		case !enabled:
-			v.RSSState = "Distribution disabled"
+			v.RSSState = "Turned off"
 		case !archiveScope:
-			v.RSSState = "Archive not currently eligible for distribution"
+			v.RSSState = "Not offered: the podcast has something to resolve first"
 		case v.Protection != "":
-			v.RSSState = "Protected original — not distributed"
+			v.RSSState = "Not offered: the original could not be fully checked"
 		case v.Phase != "archived":
-			v.RSSState = "Audio not archived"
+			v.RSSState = "Not offered yet: the audio is not archived"
 		case !eligible || !validQualifiedMedia(v.Format, name):
-			v.RSSState = "Recorded integrity, ownership or recovery evidence prevents distribution"
+			v.RSSState = "Not offered: the file has something to resolve first"
 		default:
-			v.RSSState = "Catalogue eligible — live resource proof still required"
+			v.RSSState = "Can be offered; checked once more when an app asks for it"
 			eligibleForSelection = true
+		}
+		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {
+			return e
+		}
+		if v.Change, e = readAudioChange(ctx, q, podcast, episode); e != nil {
+			return e
 		}
 		// Fixed kinds are the supported inventory vocabulary, not a row cap.
 		// Historical versions are counted separately from declarations and current assets.
-		for _, kind := range []string{"artwork", "chapters", "chapter-art", "transcript", "notes", "wavpack-correction"} {
+		for _, kind := range []string{"artwork", "chapters", "chapter-art", "transcript", "audio", "notes", "wavpack-correction"} {
 			s := materialSummary{Kind: kind}
 			if e = q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(d.current_id IS NULL OR d.retry_at>0),0) FROM companion_declarations d WHERE d.podcast_id=? AND d.episode_id=? AND d.kind=? AND d.source_generation=? AND d.generation=?`, podcast, episode, kind, m.SourceGeneration, m.Generation).Scan(&s.Declarations, &s.Pending); e != nil {
 				return e
@@ -133,12 +146,12 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 				a.Integrity = "Recovery pending"
 			}
 			if a.State == "retained" && preferred {
-				a.Version = "Current declaration or untracked retained asset"
+				a.Version = "Newest kept"
 			} else if a.State == "retained" {
-				a.Version = "Historical version"
+				a.Version = "Older version"
 			}
 			if a.Kind == "wavpack-correction" {
-				a.NoteState = "Private correction material; never distributed separately"
+				a.NoteState = "Correction file, kept privately"
 			}
 			a.intact, a.body = intact, note
 			v.Materials = append(v.Materials, a)
@@ -174,15 +187,15 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		a := &v.Materials[i]
 		switch {
 		case a.Kind == "wavpack-correction":
-			a.Distribution = "Private correction material; never a separate RSS resource"
+			a.Distribution = "Never offered on its own"
 		case a.State != "retained":
-			a.Distribution = "Original not retained"
+			a.Distribution = "The original is not kept"
 		case !a.intact:
-			a.Distribution = "Recorded integrity or recovery evidence prevents qualification"
+			a.Distribution = "Not offered: the file has something to resolve first"
 		case !eligibleForSelection:
 			a.Distribution = v.RSSState
 		default:
-			a.Distribution = "Catalogue permits qualification; live resource proof required"
+			a.Distribution = "Can be offered; checked once more when an app asks for it"
 			if !v.HasGrant {
 				a.Distribution += "; no active consumer grant"
 			}
@@ -190,26 +203,30 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		if eligibleForSelection && a.State == "retained" && a.intact {
 			switch {
 			case a.Kind == "wavpack-correction":
-				a.Selection = "Not separately selected"
+				a.Selection = "Not offered on its own"
+			case a.Kind == audioKind:
+				a.Selection = "Offered as another version of this episode"
+			case a.Kind == noteImageKind:
+				a.Selection = "Shown inside the show notes"
 			case a.Kind == "chapter-art":
-				a.Selection = "Conditional on the associated chapter projection and image proof"
+				a.Selection = "Offered together with its chapters"
 			case selected[a.ID]:
-				a.Selection = "Selected catalogue candidate; live proof may change selection"
+				a.Selection = "First choice for this episode"
 				if a.structured {
 					a.Selection += "; qualified inline metadata only, not a raw asset endpoint"
 				}
 			case a.Kind == "artwork":
-				a.Selection = "Retained original; no current qualified publisher artwork association"
+				a.Selection = "Kept; the feed no longer uses this picture"
 			default:
-				a.Selection = "Not a primary catalogue candidate; historical or alternate fallback may qualify"
+				a.Selection = "Not the first choice; may be used if another one fails"
 			}
 		}
 		if a.Kind == "notes" && a.State == "retained" {
-			a.NoteState = "Retained; no qualified text shown"
+			a.NoteState = "Kept; the text can’t be shown safely"
 			if a.intact && len(a.body) > 0 {
 				if catalogueDigest(a.body) != a.Digest {
 					a.Integrity = "Digest mismatch in retained note"
-					a.Distribution = "Retained note digest mismatch; not qualified"
+					a.Distribution = "Not offered: the stored text no longer matches its checksum"
 					a.Selection = ""
 				} else {
 					if a.structured || a.Role == "metadata" {
@@ -218,9 +235,9 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 						a.Note = inspectionNote(ctx, &m, a.body)
 					}
 					if a.Note != "" {
-						a.NoteState = "Qualified text (links and active markup omitted)"
+						a.NoteState = "Text only; links and formatting are left out"
 						if a.structured || a.Role == "metadata" {
-							a.NoteState = "Qualified metadata fields (URLs and raw source omitted)"
+							a.NoteState = "Details only; addresses are left out"
 						}
 					}
 				}
@@ -248,7 +265,7 @@ func inspectionNote(ctx context.Context, m *PodcastMeta, b []byte) string {
 	if e != nil {
 		return ""
 	}
-	text, e := publisherPlainText(ctx, []byte(qualified), 6*maxMediaNoteBytes, 65536)
+	text, e := publisherPlainText(ctx, []byte(qualified), 6*maxMediaNoteBytes, 1<<20)
 	if e != nil || !p.notes(text) {
 		return ""
 	}

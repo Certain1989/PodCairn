@@ -1,0 +1,13 @@
+{{define "icon"}}<svg viewBox="0 0 16 16" aria-hidden="true">
+{{- if eq . "fine"}}<path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+{{- else if eq . "busy"}}<path d="M8 2v8M4.5 7L8 10.5 11.5 7M3 14h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+{{- else if or (eq . "bad") (eq . "warn")}}<path d="M8 1.5L15 14H1z" fill="currentColor"/><path d="M8 6v4M8 11.6v.6" stroke="var(--card)" stroke-width="1.7" stroke-linecap="round"/>
+{{- else if eq . "ask"}}<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M6 6.3a2 2 0 1 1 2.7 2c-.5.2-.7.5-.7 1M8 11.4v.4" fill="none" stroke="var(--card)" stroke-width="1.6" stroke-linecap="round"/>
+{{- else if eq . "idle"}}<path d="M5 3v10M11 3v10" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+{{- else if eq . "skip"}}<path d="M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+{{- else}}<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 4.5V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>{{end}}</svg>{{end}}
+{{define "status"}}<span class="state {{.Kind}}">{{template "icon" .Kind}}{{.Text}}</span>{{end}}
+{{define "archived"}}<p class="count-row"><span>{{.Owned}} of {{.Eligible}} archived</span><span class="quiet">{{formatSize .Bytes}}</span></p>{{if .Eligible}}<progress class="{{.Bar}}" value="{{.Owned}}" max="{{.Eligible}}" aria-label="{{.Owned}} of {{.Eligible}} episodes archived"></progress>{{end}}{{end}}
+{{define "observed"}}<p class="observation-note">Recorded <span data-observed>{{formatObservationTime .}}</span> · <a href="">Refresh</a> <span data-live-note></span></p>{{end}}
+{{define "change-guard"}}<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">{{end}}
+{{define "label-chips"}}{{if .LabelLinks}}<nav aria-label="Filter by label"><ul class="chips">{{range .LabelLinks}}<li><a href="{{.Link}}"{{if .Selected}} aria-current="true"{{end}}>{{.Name}}</a></li>{{end}}<li><a class="edit" href="/labels">Edit labels</a></li></ul></nav>{{end}}{{end}}

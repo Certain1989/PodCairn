@@ -12,7 +12,7 @@ import (
 // The library's writer handles the canonical text fields. Inspect upstream
 // frame envelopes ourselves before passing any metadata to a writer: versions
 // have different size encodings and unsynchronisation semantics.
-const maxID3Frames = 4096
+const maxID3Frames = 1 << 15
 
 type inspectedID3Frame struct {
 	id      string
@@ -294,9 +294,6 @@ func id3String(enc byte, data []byte, terminal bool) (string, []byte, error) {
 		for len(text) >= width && text[len(text)-1] == 0 && (width == 1 || text[len(text)-2] == 0) {
 			text = text[:len(text)-width]
 		}
-	}
-	if len(text) > 64<<10 {
-		return "", nil, errMediaHeld
 	}
 	var s string
 	switch enc {

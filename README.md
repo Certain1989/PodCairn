@@ -13,9 +13,9 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.3).** This documentation describes the 2.0.0 beta (schema 35; beta 2 shipped schema 34), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.3).** This documentation describes the 2.0.0 beta (schema 36; beta 2 shipped schema 34), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives, and the archive format may still change during the beta, so a later version may require a fresh archive. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
-<a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
+<a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
 PodCairn keeps successfully archived podcasts on **your own storage**, independent of later publisher changes or withdrawals. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and use your existing compatible podcast client.
 
@@ -37,15 +37,15 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 35). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 36). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>
-    <td width="50%"><strong>Manage a subscription</strong><br><a href="docs/screenshots/subscription-detail.png"><img src="docs/screenshots/subscription-detail.png" alt="Dark subscription detail with archive status and acquisition controls"></a><br>Inspect recorded archive status and manage acquisition.</td>
-    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark publisher identity reconciliation preview with mapping counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
+    <td width="50%"><strong>Manage a subscription</strong><br><a href="docs/screenshots/subscription-detail.png"><img src="docs/screenshots/subscription-detail.png" alt="Dark podcast page with its actions, archive status and episodes"></a><br>Inspect recorded archive status and manage acquisition.</td>
+    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark comparison of a feed with the archive, with counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
   </tr>
   <tr>
-    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with profile selector and restart status"></a><br>Review capacity settings before restarting.</td>
+    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with the profile choice and restart status"></a><br>Review capacity settings before restarting.</td>
     <td width="50%"><strong>Administrator notifications</strong><br><a href="docs/screenshots/notifications.png"><img src="docs/screenshots/notifications.png" alt="Dark notification destination settings with Gotify selected and delivery disabled"></a><br>Configure a receiver for actionable problems.</td>
   </tr>
 </table>
@@ -71,12 +71,12 @@ task docker:build
 
 This builds `podcairn:local-<full-source-revision>` on the matching native architecture. `task docker:init` and `task docker:run` keep development archive data under `${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev`, outside the build context.
 
-In a separate new deployment directory, prepare two distinct, empty bind-mount roots with the default non-root UID/GID 65534:
+In a separate new deployment directory, prepare two distinct, empty bind-mount roots for the user the Compose example runs as. The user and the sharing mode are fixed at the first start; see [Before the first start](docs/guides/installation.md#before-the-first-start):
 
 ```sh
 test ! -e config && test ! -L config && \
 test ! -e media && test ! -L media && \
-sudo install -d -o 65534 -g 65534 -m 0700 config media
+sudo install -d -o 12345 -g 12345 -m 0700 config media
 ```
 
 Copy the [headless Compose example](docs/guides/installation.md#docker-compose), check the actual host mounts, then run `docker compose up -d`. Remove the initialization command after successful provisioning for strict subsequent startup. Use one exclusive writer per archive.
@@ -116,7 +116,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 - Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time.
 - Preserve original media and independent deployment secrets. An unavailable publisher episode cannot be reconstructed if it was never archived; verification records evidence, not a guarantee of complete health.
-- Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Use conservative redaction for sensitive feeds.
+- Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Select **Careful names** when you add a sensitive feed.
 - Filesystem consumers need a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging.
 - Notifications supplement, not replace, external liveness, storage and backup monitoring.
 

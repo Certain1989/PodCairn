@@ -25,13 +25,13 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 35
+const catalogueVersion = 36
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
 const catalogueApplicationID = 0x50434331
 
-//go:embed catalogue_v35.sql
+//go:embed catalogue_v36.sql
 var catalogueBaseline string
 
 // The current baseline is the only admitted schema.
@@ -53,6 +53,8 @@ func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
+	errCatalogueNewer     = fmt.Errorf("%w: created by a newer PodCairn", errCatalogue)
+	errCatalogueOlder     = fmt.Errorf("%w: created by an unsupported earlier PodCairn", errCatalogue)
 	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
 	errRepairUnsupported  = errors.New("repair intent requires supported recovery; held")
 )
@@ -69,7 +71,8 @@ type catalogue struct {
 	managementEpoch    *byte // management-relevant committed writes
 	opmlCaptures       atomic.Int64
 	managementCaptures atomic.Int64
-	db                 *sql.DB
+	db                 *sql.DB  // one fresh connection per write
+	reads              *sql.DB  // one validated connection, kept between reads
 	dir                *os.File // borrowed from the writer's retained root
 	file               *os.File // retain the exact opened catalogue inode
 	archiveID          string
@@ -205,16 +208,28 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		return nil, errCatalogue
 	}
 	version, err := catalogueHeaderVersion(f)
-	if err != nil || !supportedCatalogueVersion(version) {
-		_ = f.Close()
-		return nil, errCatalogue
+	if err == nil {
+		err = catalogueVersionError(version)
 	}
-	db, err := cataloguePoolMode(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName), mode)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	path := filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName)
+	db, err := cataloguePoolMode(path, mode)
 	if err != nil {
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
+	reads, err := cataloguePoolMode(path, mode)
+	if err != nil {
+		_, _ = db.Close(), f.Close()
+		return nil, errCatalogue
+	}
+	// Opening SQLite and parsing the schema costs more than most reads.
+	// Every use still checks the file identity and all connection settings.
+	reads.SetMaxIdleConns(1)
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -224,6 +239,20 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		return nil, err
 	}
 	return c, nil
+}
+
+// catalogueVersionError names the cause when a catalogue of this application
+// has a version that this program cannot use.
+func catalogueVersionError(version int) error {
+	switch {
+	case supportedCatalogueVersion(version):
+		return nil
+	case version > catalogueVersion:
+		return errCatalogueNewer
+	case version > 0:
+		return errCatalogueOlder
+	}
+	return errCatalogue
 }
 
 // initCatalogue is called only during explicit empty-root initialization
@@ -289,8 +318,8 @@ func (c *catalogue) Close() error {
 	if c.db == nil {
 		return nil
 	}
-	err := errors.Join(c.db.Close(), c.file.Close())
-	c.db = nil
+	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
+	c.db, c.reads = nil, nil
 	return err
 }
 
@@ -399,12 +428,16 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 	if c.db == nil || c.checkFile() != nil {
 		return errCatalogue
 	}
-	conn, err := checkedCatalogueConn(ctx, c.db)
+	conn, err := checkedCatalogueConn(ctx, c.reads)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if conn.Close() != nil && result == nil {
+		if result != nil {
+			// Keep only a connection whose last use ended normally.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		if e := conn.Close(); e != nil && !errors.Is(e, sql.ErrConnDone) && result == nil {
 			result = errCatalogue
 		}
 	}()
@@ -650,12 +683,21 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		assetInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE /*affected*/ (a.kind!='wavpack-correction' OR a.state!='retained'))`, "w.asset_id"),
 		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE /*affected*/ (a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id)))`, "a.asset_id"))
 	checks = append(checks, assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE /*affected*/ (a.kind!='transcript' OR a.state!='retained'))`, "m.asset_id"), podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE /*affected*/ (d.kind!='transcript'))`, "m.podcast_id"))
+	checks = append(checks,
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_audio c JOIN companion_assets a ON a.asset_id=c.asset_id WHERE /*affected*/ (a.kind!='audio' OR a.state!='retained'))`, "c.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE /*affected*/ (a.kind='audio' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM companion_audio c WHERE c.asset_id=a.asset_id)))`, "a.asset_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_intent_audio c JOIN companion_file_intents i ON i.podcast_id=c.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE /*affected*/ (d.kind!='audio' OR i.phase='receiving'))`, "c.podcast_id"),
+		// Shared images belong to the show, a recording to its own episode.
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM supplement_roles r JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE /*affected*/ (d.locator!=r.locator OR d.kind!=CASE WHEN r.role IN ('image','person') THEN 'artwork' WHEN r.role='note-image' THEN 'note-image' ELSE 'audio' END OR d.episode_id IS NOT CASE WHEN r.role IN ('image','person','note-image') THEN NULL ELSE r.episode_id END))`, "r.podcast_id"))
+	checks = append(checks,
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_removals v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.kind!='audio' OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f WHERE f.asset_id=v.asset_id)))`, "v.asset_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE /*affected*/ (e.phase!='archived' OR c.changes=0 AND c.state NOT IN ('observed','settled')))`, "c.episode_id"))
 	checks = append(checks, podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE /*affected*/ (d.kind!='transcript'))`, "d.podcast_id"))
 	checks = append(checks,
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id WHERE /*affected*/ (r.source_generation>p.source_generation OR r.last_generation>p.generation))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r WHERE /*affected*/ (r.fallback_asset_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artwork_roles old JOIN companion_versions v ON v.declaration_id=old.declaration_id AND v.podcast_id=old.podcast_id AND v.source_generation=old.source_generation WHERE old.podcast_id=r.podcast_id AND old.episode_key=r.episode_key AND old.role=r.role AND old.first_generation<=r.fallback_generation AND old.last_generation>=r.fallback_generation AND v.asset_id=r.fallback_asset_id)))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles WHERE /*affected*/ 1 GROUP BY podcast_id,episode_key HAVING count(DISTINCT role)!=CASE WHEN episode_key='' THEN 3 ELSE 2 END OR max(CASE WHEN role='itunes' THEN last_generation END)!=max(CASE WHEN role='media' THEN last_generation END) OR (episode_key='' AND max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END)))`, "podcast_id"))
-	return checks
+	return append(checks, vocabularyInvariants()...)
 }
 
 func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error {

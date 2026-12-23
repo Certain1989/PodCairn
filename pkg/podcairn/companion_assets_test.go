@@ -422,7 +422,7 @@ func TestLargePublisherNotesAcceptedSnapshot(t *testing.T) {
 		if e := q.QueryRowContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=?`, testPodcastID).Scan(&b); e != nil {
 			return e
 		}
-		if len(b) <= maxPrivateObservation {
+		if len(b) <= 128<<10 {
 			t.Fatal("fixture did not exceed former limit")
 		}
 		var item RSSItem

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -206,9 +208,34 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		keys = append(keys, "audio_format")
 	}
 	format := field(r, "audio_format")
+	folder := ""
+	if typed, supplied := r.PostForm["folder"]; supplied {
+		keys = append(keys, "folder")
+		folder = folderName(strings.TrimSpace(typed[0]))
+	}
 	if !directoryForm(r, keys...) || !validRootBinding(field(r, "choice")) || field(r, "confirm") != "yes" || format != "" && !validAudioFormat(format) {
 		app.managementRefusal(w, r, "explicit confirmation required", 400, "/add")
 		return
+	}
+	// The preview stays usable when only the folder name has to change.
+	if slices.Contains(keys, "folder") {
+		if !validPodcastFolder(folder) || len(readableName(field(r, "folder"), 1<<20)) > maxFolderNameLen {
+			app.managementRefusal(w, r, "This folder name cannot be used. Go back and enter a shorter name with at least one letter or digit", 422, "/add")
+			return
+		}
+		taken, e := folderOccupancy(r.Context(), app.Roots)
+		occupied := false
+		if e == nil {
+			occupied, e = taken(folder)
+		}
+		if e != nil {
+			app.unavailablePage(w, r, "archive unavailable")
+			return
+		}
+		if occupied {
+			app.managementRefusal(w, r, "This folder name is already taken. Go back and choose another one", 409, "/add")
+			return
+		}
 	}
 	choice, ok := app.choices.takeChoice(csrfToken(r), field(r, "choice"), true)
 	if !ok {
@@ -220,8 +247,8 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
-	if len(keys) == 3 {
+	if slices.Contains(keys, "audio_format") {
 		choice.opts.audioFormat = format
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.opts.strict, plainHTTP: choice.opts.plainHTTP, audioFormat: choice.opts.audioFormat}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator, strictMetadata: choice.opts.strict, plainHTTP: choice.opts.plainHTTP, audioFormat: choice.opts.audioFormat, folder: folder}})
 }

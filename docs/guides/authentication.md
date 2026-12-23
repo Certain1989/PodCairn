@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -199,9 +199,10 @@ writer, missing required credential, ambiguous credential source or invalid
 listener configuration is refused. Recreating the service invalidates old
 management sessions; archive identity, stable episode paths and independent
 RSS grants are not reset by administrator or transport changes. The upstream
-subscription's credentials are separate: use the confirmed source rotation
-operation for the same archive, never delete and re-add to replace its
-locator. Private upstream locators must enter only through the protected
+subscription's credentials are separate. A user name and password are changed
+under **Feed login** on the podcast page; for a new address use the confirmed
+source rotation operation for the same archive, never delete and re-add to
+replace its locator. Private upstream locators must enter only through the protected
 management channel, not command arguments or logs. Rotating a distribution
 grant itself remains an explicit separate authorization change.
 

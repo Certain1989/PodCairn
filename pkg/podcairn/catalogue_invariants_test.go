@@ -238,6 +238,36 @@ func TestCatalogueInvariantKeyScope(t *testing.T) {
 			t.Fatal("wide invalid mutation admitted")
 		}
 	})
+	// Many rows of one podcast are checked through that podcast alone, with
+	// the same verdict as the complete check.
+	const many = `WITH RECURSIVE s(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM s WHERE i<200) `
+	for _, tc := range []struct {
+		query string
+		valid bool
+	}{
+		{many + `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) SELECT printf('%032x',i+4096),?,1767225600000,'guid','wide-'||i,'Example','pending' FROM s`, true},
+		{many + `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+4096),?,1767225600000,'guid','wide-'||i,'Example','pending',i FROM s`, false},
+		{many + `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) SELECT printf('%032x',i+4096),?,1767225600000,'guid','wide-'||i,'Example',iif(i=150,'acquiring','pending') FROM s`, false},
+		{many + `INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256,effective) SELECT printf('%064x',i),?,iif(i=150,'artwork','notes'),'inline:'||i,'text/plain','',0,0,'retained','inline',x'61',printf('%064x',i),'inline:'||i FROM s`, false},
+	} {
+		observe(tc.query, []any{testPodcastID}, func(m *catalogueMutation, tx *sql.Tx) {
+			if !m.wide || m.full || m.keys == nil {
+				t.Fatal("changes in one podcast took the complete fallback")
+			}
+			for _, check := range m.plan {
+				if check.domain == globalDomain || !check.reads.overlaps(m.changed) {
+					continue
+				}
+				if q, args := m.validationSQL(check); len(args) != 1 || args[0] != testPodcastID || q == check.query {
+					t.Fatalf("unbounded check: %s %v", q, args)
+				}
+			}
+			scoped, complete := m.validate(ctx, tx), checkCatalogueInvariants(ctx, tx)
+			if (scoped == nil) != tc.valid || (complete == nil) != tc.valid {
+				t.Fatalf("scoped=%v complete=%v: %.300s", scoped, complete, tc.query[len(many):])
+			}
+		})
+	}
 	// The wide fallback does not permanently disable ordinary optimization.
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE podcasts SET title='Wide synthetic update'`); return e }))
 	if c.scopeDisabled {

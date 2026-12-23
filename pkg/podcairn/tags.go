@@ -2,7 +2,11 @@ package podcairn
 
 import "errors"
 
-const maxTagBytes = 5 << 20
+// One item of publisher metadata inside an audio file: a text, a picture, a
+// container header with its sample tables. The tables of a very long episode
+// and an uncompressed cover both take many megabytes, and an episode is not
+// worth losing over them.
+const maxTagBytes = 32 << 20
 
 // A whole ID3v2 tag is read for inspection. Chaptered episodes embed one
 // picture per chapter, which commonly makes the tag tens of megabytes; each

@@ -37,7 +37,7 @@ func issueURLGrant(t *testing.T, g *rssTestGateway, podcast, rotate string) rssC
 	if code != 200 || h.Get("Cache-Control") != "no-store" {
 		t.Fatalf("issue URL: %d", code)
 	}
-	match := regexp.MustCompile(`Private URL: <code class="wrap-value">([^<]+)</code>`).FindSubmatch(b)
+	match := regexp.MustCompile(`Private address: <code class="wrap-value">([^<]+)</code>`).FindSubmatch(b)
 	if len(match) != 2 {
 		t.Fatal("one-time URL absent")
 	}

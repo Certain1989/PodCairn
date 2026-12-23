@@ -387,6 +387,7 @@ func TestPublicationChronologyAndIdentity(t *testing.T) {
 	// The same millisecond is not sufficient evidence of an identical episode.
 	changed := items[1]
 	changed.PubDate = "2026-01-02T00:00:00.123456790Z"
+	changed.Title = "Another recording"
 	changed.Enclosure.URL = "https://example.invalid/changed"
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(changed)))
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

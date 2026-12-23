@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 35).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -20,10 +20,13 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
 | Feed | 64 MiB / 100,000 items; adjustable |
 | OPML import | 2 MiB / 200 feeds; adjustable |
-| Incoming cover / external companion | 5 MiB / 256 MiB; adjustable downward |
-| Image decode | 4096 per dimension, 16 million pixels per image; embedded tag pictures up to 528 per file and 256 million pixels in total; fixed |
-| XML | Depth 64, element text 1 MiB, names/attributes/comments 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
-| Metadata | 128 KiB per private observation; fixed |
+| Incoming cover / external companion | 64 MiB / 256 MiB; adjustable downward |
+| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A larger original is archived without a delivered copy |
+| Tags inside audio | 64 MiB for one ID3 tag, 32 MiB for one item, 4096 chapters; fixed |
+| Show notes | Archived up to the size of the feed; up to 1 MiB of visible text is delivered; 4096 linked images per episode; fixed |
+| RSS XML | Depth 64, 1024 attributes per element, addresses 32 KiB; text, attributes and comments only by the feed size; token budget max(1,048,576, configured feed bytes / 8); fixed |
+| OPML XML | Depth 64, names/attributes/comments 64 KiB, 1,048,576 tokens; fixed |
+| Metadata | 8 MiB per private observation; fixed |
 | Regex filters | Up to 32, each at most 1024 bytes; fixed |
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
 | HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
@@ -38,6 +41,14 @@ decoding validation has a fixed CPU budget of 240 seconds per object. Long
 lossless episodes fit within it on typical hardware, while very long low-bitrate
 lossy files can exceed it at any size. An object that exceeds a bound is deferred
 or held for review, never accepted unvalidated.
+
+A feed beyond its limits is not read at all, because a part of it would look as
+if episodes had been withdrawn. The podcast page and **Problems** then name the
+limit to raise. Archived episodes are not affected.
+
+A document type without declarations of its own, as in RSS 0.91, is accepted and
+never fetched, and HTML's names for characters, such as `&nbsp;`, are
+understood. Documents that declare entities are refused.
 
 See the [deployment resource budgets](installation.md#deployment-resource-budgets)
 for ranges and coupled validation. These are operation and working-set limits,
@@ -107,16 +118,16 @@ Invalid or ambiguous bases and unqualified links provide no relative-link
 authority. HTML base elements, embeds and images are not fetched or used to
 change scope. No note link is emitted relative to the archive URL.
 
-Publication dates accept full-input RFC-style dates with explicit supported
-zones (including numeric colon offsets, English full month and weekday names,
-and Sept), and ISO-style instants with explicit numeric offsets or Z. Up to
-nine fractional digits are preserved; surplus precision, invalid calendar
-values, inconsistent weekdays and unknown zones remain undated. Future dates
-are not suppressed. The existing space-separated legacy timestamp without a
-zone retains its UTC convention; other missing zones are not inferred. Dublin
+Publication dates accept RFC-style dates with English month names (also *Sept*)
+and ISO-style dates, each with a numeric offset or a customary zone name such as
+GMT, CET, CEST, BST, EST or AEST. Because a date becomes a permanent part of the
+file name, small mistakes are tolerated: a wrong or non-English weekday is
+ignored, a missing or unknown zone counts as UTC, and a missing time as midnight.
+In these cases the publisher's original text is kept in the private metadata.
+Up to nine fractional digits are preserved; surplus precision and invalid
+calendar values remain undated. Future dates are not suppressed. Dublin
 Core dates are private provenance, never publication, filter or identity
-witnesses. The raw publication declaration is retained separately from its
-parsed instant; the first accepted identity date is immutable.
+witnesses. The first accepted identity date is immutable.
 
 The two supported historical extension namespace aliases are
 `http://www.itunes.com/DTDs/Podcast-1.0.dtd` and
@@ -184,7 +195,7 @@ Some feeds declare the same episode in several audio formats. The public
 feed preview lists the formats such items offer and preselects the
 recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
 the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 35) and can be changed in the podcast's
+choice is stored per podcast (schema 36) and can be changed in the podcast's
 settings, which list only the formats the accepted feed declares and keep a
 saved choice visible if the feed drops it. With a single format there is
 nothing to choose. For each item with a GUID, the first declaration of the chosen
@@ -197,8 +208,97 @@ are not archived yet. Archived episodes keep their file; a later repair from
 the publisher would offer the newly selected edition only as a replacement
 that needs separate approval. Adding a podcast without the preview keeps the
 publisher's first declaration until a format is chosen. The choice covers
-standard enclosures only; `podcast:alternateEnclosure` declarations keep
-their existing role as a private fallback.
+standard enclosures; for `podcast:alternateEnclosure` see
+[other languages and cuts](#other-languages-and-cuts).
+
+#### Check interval per podcast
+
+Every podcast follows the general `POLL_INTERVAL` unless its settings name an
+interval of its own, from five minutes to a week. The scheduler wakes at the
+shortest interval in use and skips feeds that are not due. A changed setting,
+a changed source and a failed refresh do not wait for the interval; retry
+backoff applies as usual.
+
+#### Feeds with a user name and password
+
+Enter the login when adding a feed, or later in the podcast's settings. It is
+sent only over HTTPS and only to the scheme, host and port of the feed's own
+address; every redirect is decided anew, and the optional HTTP fallback never
+carries it. Changing the subscription to another server removes the login.
+Media on the same origin receives it too. The stored password is never shown
+again, but it is part of the catalogue and therefore of every backup: protect
+backups accordingly. User name and password count as private values of this
+archive and are never delivered in feeds, notes or files.
+
+#### Paged feeds
+
+A feed that names an older page with `atom:link rel="next"` is read to its end,
+so the whole history is archived rather than its newest part. At most 5000
+pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
+together. When a page cannot be read, the pages before it are accepted and the
+next refresh reads the feed in full again. The episodes that were not shown do
+not count as withdrawn. A feed's validators cover only
+its first page. If they say that nothing changed, the older pages are not
+requested, except once a day and after a start, so that a correction on an
+older page arrives within a day. Page addresses are kept as private as the
+feed's own address.
+
+#### Images in show notes
+
+Every image that the show notes of a podcast or an episode link to is archived
+once per podcast as the unchanged original, after the audio. An image embedded
+in the notes themselves is kept with them. The private feed shows both in their
+original place as re-encoded copies from this server, so a podcast app contacts
+nobody else. See [private RSS](private-rss.md#images-in-show-notes).
+
+Images declared with a width or height of one pixel or less only report that the
+notes were opened. They are neither fetched nor shown. The images of episodes
+that your filters skip are not fetched. Pictures in old notes often no longer
+exist: the podcast page counts them, they are no problem of the archive, and
+PodCairn asks for them less and less often, at last once a week. An archived
+image is not requested again.
+
+PNG, JPEG, GIF and still WebP images are shown. Animated WebP, AVIF, HEIC, SVG,
+BMP and TIFF originals are archived but not delivered.
+
+#### Banner images, photos of people and trailers
+
+`podcast:image`, `podcast:person` photos and `podcast:trailer` audio are
+archived as companion files and offered in the private feed at local
+addresses. Moving images and the superseded `podcast:images` form are not
+archived.
+
+#### Other languages and cuts
+
+A feed can name further audio versions of an episode with
+`podcast:alternateEnclosure`, for example another language, another cut or
+another sound quality. They are not archived unless you choose **Archive other
+versions too** in the podcast's settings. Every version is a complete further
+file, so this can multiply the storage a podcast needs. Video versions are
+never downloaded. Archived versions appear on the episode page and in the
+private feed next to the episode's own recording. Stopping keeps what is
+already archived.
+
+#### Replaced audio
+
+When a feed names a new audio file for an archived episode, PodCairn keeps the
+original and downloads nothing. If the new address is still there at a
+successful check at least 24 hours later, the podcast and the episode show a
+note with what the feed says: when the change was seen, how many episodes
+changed at the same time, how often this one changed, whether title or notes
+changed too, and the stated sizes. Changing query values and tracking prefixes
+are not a change. PodCairn cannot tell a correction from new advertising.
+
+**Keep new version** downloads the newer file as an additional one; the
+original stays the episode's recording and the private feed offers both.
+**Keep only the original** closes the note until the address changes again.
+Both apply only to the version the page showed. If the publisher replaced it
+in the meantime, nothing is changed and you decide again.
+**Remove this version** deletes an additional file after confirmation, never
+the original. For another language or cut this is possible once the podcast no
+longer archives other versions. A backup taken before such a removal names a
+file that is gone: restoring only the catalogue then reports the difference
+instead of continuing, so take a new backup after removing files.
 
 ### Publisher feed changes and source rotation
 
@@ -211,12 +311,14 @@ corroborated title/date/positive-length pairs in a broader migration, can be
 proposed as mappings. Exact locator overlap can indicate suspicious turnover
 even if titles and dates have both changed; conflicting entries remain deferred
 rather than becoming automatic acquisitions or mappings. Similar titles, bytes
-or dates alone are not equivalence. Conflicting, missing or competing evidence
+or dates alone are not equivalence. An archived episode whose GUID returns with a
+different title and a different file is treated as a new recording and held for
+review, even when the date is the same. Conflicting, missing or competing evidence
 remains unresolved. Independently
 qualified historical resources remain accessible, subject to integrity and
 privacy checks.
 
-Use the archive settings' reconciliation preview to inspect the current feed
+Use **Compare feed and archive** in the podcast's settings to inspect the current feed
 or explicitly validate a prospective HTTPS locator. Permanent redirects and
 publisher relocation declarations are indications, not authority to replace
 subscription settings. The preview does not adopt a source. Confirming the

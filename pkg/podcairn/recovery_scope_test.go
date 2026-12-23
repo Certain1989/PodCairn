@@ -74,7 +74,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	}
 	a, b, c, d := item(0), item(1), item(2), item(3)
 	conflict := b
-	conflict.PubDate = "Tue, 06 Jan 2026 00:00:00 GMT"
+	conflict.PubDate, conflict.Title, conflict.Enclosure.URL = "Tue, 06 Jan 2026 00:00:00 GMT", "Another recording", "https://example.invalid/other"
 	x := sampleItem("synthetic-unallocated", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/x")
 	y, z := x, x
 	y.Title = "Second"

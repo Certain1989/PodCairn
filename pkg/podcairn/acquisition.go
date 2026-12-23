@@ -620,7 +620,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.size, v.hash, v.episode)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,final_size=?,final_sha256=?,hash_origin='acquired_final',archived_at=?,verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.size, v.hash, time.Now().UnixMilli(), v.episode)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))
@@ -665,13 +665,13 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	}
 	var done unix.Stat_t
 	stamped := unix.Fstat(int(final.file.Fd()), &done) == nil && done.Nlink == 1
-	scan := ""
+	scan, length := "", int64(0)
 	if s, ok := ctx.Value(audioScanKey{}).(*audioScan); ok {
-		scan = s.recorded // of exactly these bytes, inspected in this acquisition
+		scan, length = s.recorded, s.length // of exactly these bytes, inspected in this acquisition
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if stamped {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,'') WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, v.episode, v.hash)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,''),final_duration=nullif(?,0) WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, length, v.episode, v.hash)); e != nil {
 				return e
 			}
 		}
@@ -699,6 +699,12 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	}
 	if e := recoverCompanionFiles(ctx, r); e != nil {
 		return e
+	}
+	if e := recoverRecordingRemovals(ctx, r); e != nil {
+		if r.catalogue.recoveryRequired() || ctx.Err() != nil {
+			return e
+		}
+		slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
 	}
 	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
 		return e

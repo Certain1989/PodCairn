@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -138,6 +139,9 @@ func TestCatalogueUnsupportedVersionRefused(t *testing.T) {
 					}
 					if !errors.Is(e, errCatalogue) {
 						t.Fatalf("unsupported version accepted: %v", e)
+					}
+					if category := failureCategory(e); strings.Contains(category, "newer") != (version > catalogueVersion) || strings.Contains(category, "earlier version") != (version > 0 && version < catalogueVersion) {
+						t.Fatalf("unclear refusal: %s", category)
 					}
 					assertUpgradeBytes(t, path, before)
 					assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))

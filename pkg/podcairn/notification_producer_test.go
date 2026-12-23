@@ -47,8 +47,8 @@ func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
 	check("cover", notificationUnknown)
 	problems, e := readProblemOverview(ctx, &App{Roots: r, Heartbeat: NewPollHeartbeat()}, "cover", "")
 	catMust(t, e)
-	if len(problems.Rows) != 1 || problems.Rows[0].Integrity.CoverStatus != "missing" || problems.Rows[0].Integrity.Health != "Degraded" {
-		t.Fatal("owned cover fault not visible in Problems", problems.Rows)
+	if len(problems.rows()) != 1 || problems.rows()[0].Integrity.CoverStatus != "missing" || problems.rows()[0].Integrity.Health != "Degraded" {
+		t.Fatal("owned cover fault not visible in Problems", problems.rows())
 	}
 	// Projection uses the same durable occurrence; no duplicate alerts.
 	catMust(t, saveNotificationSettings(ctx, r.catalogue, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))

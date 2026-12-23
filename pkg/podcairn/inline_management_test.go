@@ -108,7 +108,7 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	s := sessionFor(t, g)
 	base := "/podcasts/" + publicID(id)
 	w := request(h, protectedRequest("GET", base, nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unsubscribe — keep media") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Catalogue version `+strconv.Itoa(catalogueVersion)) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<summary>Unsubscribe<span>Files stay</span>") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Catalogue version `+strconv.Itoa(catalogueVersion)) {
 		t.Fatal("active confirmation unavailable")
 	}
 	values := url.Values{"confirm": {"DELETE"}, "mode": {"retire-delete"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"2"}}

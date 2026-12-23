@@ -14,20 +14,23 @@ var templateFuncs = template.FuncMap{
 		if t.IsZero() {
 			return "—"
 		}
-		return t.Format("2006-01-02")
+		return t.Format("2 Jan 2006")
 	},
-	"formatTime": func(t time.Time) string {
-		if t.IsZero() {
-			return "never"
+	"formatTime":            func(t time.Time) template.HTML { return recordedTime(t, "never") },
+	"formatObservationTime": func(t time.Time) template.HTML { return recordedTime(t, "not yet") },
+	"originalFile":          originalFile,
+	"episodeStatus":         episodeStatusLine,
+	// Any integer type; the catalogue counts in both int and int64.
+	"counted": func(n any, one, many string) string {
+		if text := fmt.Sprint(n); text != "1" {
+			return text + " " + many
 		}
-		return t.UTC().Format("2006-01-02 15:04 UTC")
+		return "1 " + one
 	},
-	"formatObservationTime": func(t time.Time) string {
-		if t.IsZero() {
-			return "not observed"
-		}
-		return t.UTC().Format("2006-01-02 15:04:05")
-	},
+	"words": words, "jobWords": jobWords,
+	"card":  func(page HomeData, podcast PodcastView) podcastCard { return podcastCard{page, podcast} },
+	"guard": func(csrf string, m PodcastMeta) changeGuard { return changeGuard{csrf, m} },
+	"issue": func(csrf string, podcast problemArchive) problemCard { return problemCard{csrf, podcast} },
 	"formatDateValue": func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -41,25 +44,28 @@ var templateFuncs = template.FuncMap{
 		}
 		return string(r[:max]) + "..."
 	},
-	"formatSize": func(size int64) string {
-		switch {
-		case size >= 1<<30:
-			return fmt.Sprintf("%.1f GB", float64(size)/(1<<30))
-		case size >= 1<<20:
-			return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
-		case size >= 1<<10:
-			return fmt.Sprintf("%.1f KB", float64(size)/(1<<10))
-		default:
-			return fmt.Sprintf("%d B", size)
-		}
-	},
+	"formatSize": formatSize,
+}
+
+func formatSize(size int64) string {
+	switch {
+	case size >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(size)/(1<<30))
+	case size >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
+	case size >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(size)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
 }
 
 // documentView carries only presentation metadata alongside the existing
 // page data. Templates are immutable and shared across all browser themes.
 type documentView struct {
-	Theme string
-	Data  any
+	Theme      string
+	NeedsOwner int
+	Data       any
 }
 
 func embeddedPageStyles() template.CSS {
@@ -84,7 +90,7 @@ func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "settings", "notifications.html": "settings", "settings.html": "settings", "bulk.html": "bulk", "reconciliation.html": "podcasts", "labels.html": "labels", "add.html": "add", "distribution.html": "settings", "backup_policy.html": "settings", "podcast_distribution.html": "podcasts"}[page]
+		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "settings", "notifications.html": "settings", "settings.html": "settings", "bulk.html": "podcasts", "reconciliation.html": "podcasts", "labels.html": "podcasts", "add.html": "podcasts", "distribution.html": "settings", "backup_policy.html": "settings", "podcast_distribution.html": "podcasts"}[page]
 		measure := "workspace"
 		switch page {
 		case "backup_policy.html", "podcast_distribution.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "network.html", "labels.html", "management_refusal.html", "notifications.html", "settings.html":
@@ -98,7 +104,7 @@ func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 		case "podcast_distribution.html":
 			source = "distribution.html"
 		}
-		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/settings_nav.html", "templates/"+source))
+		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/status.html", "templates/integrity.html", "templates/settings_nav.html", "templates/"+source))
 		templates[page] = t
 	}
 	return templates

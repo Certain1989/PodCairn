@@ -231,7 +231,7 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 		var unresolved int64
 		if err == nil {
 			err = cat.read(ctx, func(q *sql.Conn) error {
-				for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "staging_holds"} {
+				for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"} {
 					var present int64
 					if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&present); e != nil {
 						return e

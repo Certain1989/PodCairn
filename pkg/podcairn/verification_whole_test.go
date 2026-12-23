@@ -67,7 +67,7 @@ func TestVerifyWholePodcastInSteps(t *testing.T) {
 		step()
 	}
 	summary := s.jobInfo(job).verificationSummary
-	if s.jobStatus(job) != "degraded" || !strings.Contains(summary, "coverage: complete; audio checked: 2; companions checked: 134") || !strings.Contains(summary, "audio mismatch: 1") || strings.Split(summary, " ")[0] != strings.Split(summary, " ")[2] {
+	if s.jobStatus(job) != "degraded" || !strings.Contains(summary, "Episodes: 1 verified, 1 damaged. Extras: 134 verified.") || strings.Contains(summary, "Not every file") || strings.Split(summary, " ")[0] != strings.Split(summary, " ")[2] {
 		t.Fatal(s.jobStatus(job), summary)
 	}
 

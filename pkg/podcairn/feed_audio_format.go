@@ -150,7 +150,7 @@ func offeredAudioFormatList(feed *RSSFeed) string {
 // AudioFormatLabel names the current preference.
 func (m PodcastMeta) AudioFormatLabel() string {
 	if m.AudioFormat == "" {
-		return "publisher's first enclosure"
+		return "the publisher’s first file"
 	}
 	return audioFormatLabels[m.AudioFormat]
 }

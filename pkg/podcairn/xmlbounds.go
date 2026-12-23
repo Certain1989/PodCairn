@@ -14,11 +14,11 @@ const (
 	maxXMLDepth  = 64
 	maxXMLTokens = 1 << 20
 	maxXMLField  = 64 << 10
-	// Element text such as long-form show notes; names, attributes,
-	// comments and instructions keep maxXMLField. The document bound
-	// limits the total.
-	maxXMLText   = 1 << 20
-	maxFeedItems = 10000
+	// Names, and in OPML also attributes and other markup. The text and the
+	// attributes of a feed are bounded by the document as a whole: one large
+	// show note or link must never cost the archive the entire feed.
+	maxXMLAttributes = 1024
+	maxFeedItems     = 10000
 	// These are supported per-snapshot representation ceilings, independent
 	// of a deployment lowering the admission policy. Never bound total history.
 	maxSupportedFeedBytes = 128 << 20
@@ -38,9 +38,13 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 
 func validateXMLWithReferences(data []byte, root string, countElement string, maxCount, tokenLimit int, refs *feedReferenceEvidence) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
+	if root == "rss" {
+		// Publishers write HTML's names for characters, such as &nbsp;, without
+		// declaring them. The table is fixed; a document cannot add to it.
+		d.Entity = xml.HTMLEntity
+	}
 	var namespaces feedNamespaceStack
 	var scopes [maxXMLDepth]feedBase
-	var textSizes [maxXMLDepth]int
 	var names [maxXMLDepth]xml.Name
 	var texts [maxXMLDepth]strings.Builder
 	depth, roots, count, channels := 0, 0, 0, 0
@@ -71,7 +75,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 		}
 		switch v := tok.(type) {
 		case xml.StartElement:
-			if depth == maxXMLDepth || len(v.Name.Local)+len(v.Name.Space) > maxXMLField || len(v.Attr) > 64 {
+			if depth == maxXMLDepth || len(v.Name.Local)+len(v.Name.Space) > maxXMLField || len(v.Attr) > maxXMLAttributes {
 				return errXMLBounds
 			}
 			if root == "rss" {
@@ -107,7 +111,6 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 					return errXMLBounds
 				}
 			}
-			textSizes[depth] = 0
 			names[depth] = v.Name
 			texts[depth].Reset()
 			depth++
@@ -123,7 +126,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 			attrSize := 0
 			for _, a := range v.Attr {
 				attrSize += len(a.Name.Local) + len(a.Name.Space) + len(a.Value)
-				if attrSize > maxXMLField || ((a.Name.Local == "url" || a.Name.Local == "href" || a.Name.Local == "xmlUrl" || a.Name.Local == "htmlUrl") && len(a.Value) > maxLocatorBytes) {
+				if root != "rss" && (attrSize > maxXMLField || (a.Name.Local == "url" || a.Name.Local == "href" || a.Name.Local == "xmlUrl" || a.Name.Local == "htmlUrl") && len(a.Value) > maxLocatorBytes) {
 					return errXMLBounds
 				}
 			}
@@ -156,10 +159,6 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 					return errXMLBounds
 				}
 			} else {
-				textSizes[depth-1] += len(v)
-				if textSizes[depth-1] > maxXMLText {
-					return errXMLBounds
-				}
 				if refs != nil {
 					// Preserve links in individual mixed-content parts as well as
 					// complete scalar values assembled at the closing element.
@@ -168,9 +167,13 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			}
 		case xml.Directive:
-			return errXMLBounds // DTDs and entities are not supported.
+			// Old feeds name the RSS 0.91 document type. It is never fetched;
+			// declarations inside the document are not supported.
+			if root != "rss" || roots != 0 || !bytes.HasPrefix(v, []byte("DOCTYPE")) || bytes.ContainsRune(v, '[') {
+				return errXMLBounds
+			}
 		case xml.ProcInst:
-			if len(v.Inst) > maxXMLField || strings.EqualFold(v.Target, "xml") && (root == "rss" || v.Target != "xml" || roots != 0) || root != "rss" && v.Target != "xml" {
+			if root != "rss" && len(v.Inst) > maxXMLField || strings.EqualFold(v.Target, "xml") && (root == "rss" || v.Target != "xml" || roots != 0) || root != "rss" && v.Target != "xml" {
 				return errXMLBounds
 			}
 			// Processing instructions have no fetch or projection authority.
@@ -183,7 +186,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			}
 		case xml.Comment:
-			if len(v) > maxXMLField {
+			if root != "rss" && len(v) > maxXMLField {
 				return errXMLBounds
 			}
 		}

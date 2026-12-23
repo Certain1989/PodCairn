@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,7 +23,8 @@ type schedulerJob struct {
 	deleteCompanionFiles                  int
 	deleteRetire                          bool
 	strictMetadata, plainHTTP             bool
-	audioFormat                           string
+	audioFormat, folder                   string
+	login                                 *feedLogin
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
 	verify                                *verificationRun
@@ -38,7 +40,7 @@ type verificationRun struct {
 }
 
 func (p *verificationRun) summary() string {
-	return fmt.Sprintf("%d of %d files checked; %s", p.report.checked(), p.total, p.report.summary())
+	return fmt.Sprintf("%d of %d files checked. %s", p.report.checked(), p.total, p.report.summary())
 }
 
 func (j schedulerJob) key() string {
@@ -55,13 +57,17 @@ func (j schedulerJob) key() string {
 		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.podcastID, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
 	}
 	if j.kind == "add" {
-		return fmt.Sprintf("add:%t:%t:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, j.locator)
+		login := ""
+		if j.login != nil {
+			login = fmt.Sprintf("%x", sha256.Sum256([]byte(j.login.evidence())))
+		}
+		return fmt.Sprintf("add:%t:%t:%s:%s:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, login, j.folder, j.locator)
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
 }
 
 func (j schedulerJob) options() subscriptionOptions {
-	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat}
+	return subscriptionOptions{strict: j.strictMetadata, plainHTTP: j.plainHTTP, audioFormat: j.audioFormat, login: j.login, folder: j.folder}
 }
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
@@ -83,6 +89,9 @@ type archiveScheduler struct {
 	active                                  map[string]context.CancelFunc
 	wake                                    chan struct{}
 	verifyInterval, pollInterval            time.Duration
+	pollEvery                               time.Duration // coordinator-owned time between passes
+	pollReview                              atomic.Bool   // a podcast's interval changed
+	polled                                  map[string]polledFeed
 	verifyPassBudget                        verificationPassBudget
 	verificationRetryAfter                  time.Time
 	verificationInitialized                 bool
@@ -127,7 +136,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *archiveScheduler {
-	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
+	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed)}
 }
 
 // Only the already-admitted native coordinator and its two bounded worker
@@ -508,8 +517,9 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		s.deletionResults = nil
 	}()
 	s.deletionPass()
-	pollTicker := time.NewTicker(interval)
-	s.app.activity.tick(time.Now().Add(interval))
+	s.pollEvery = s.pollTick(interval)
+	pollTicker := time.NewTicker(s.pollEvery)
+	s.app.activity.tick(time.Now().Add(s.pollEvery))
 	defer pollTicker.Stop()
 	continuationTicker := time.NewTicker(continuationInterval)
 	defer continuationTicker.Stop()
@@ -569,9 +579,13 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			}
 			servicedDeletion = true
 		}
+		if s.pollReview.Swap(false) {
+			// The pass itself adopts the new tick and skips feeds not yet due.
+			pollDue = true
+		}
 		select {
 		case tick := <-pollTicker.C:
-			s.app.activity.tick(tick.Add(interval))
+			s.app.activity.tick(tick.Add(s.pollEvery))
 			pollDue = true
 		default:
 		}
@@ -596,6 +610,12 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		// Start a coalesced poll only when no previous pass is active.
 		if poll == nil && pollDue {
 			pollDue = false
+			// Removed, retired and resubscribed podcasts also change the tick.
+			if every := s.pollTick(interval); every != s.pollEvery {
+				s.pollEvery = every
+				pollTicker.Reset(every)
+				s.app.activity.tick(time.Now().Add(every))
+			}
 			s.app.activity.pass(true)
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.turnContext(), min(max(interval, time.Second), verificationTimeout))
@@ -727,7 +747,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		case <-s.ctx.Done():
 			return
 		case tick := <-pollTicker.C:
-			s.app.activity.tick(tick.Add(interval))
+			s.app.activity.tick(tick.Add(s.pollEvery))
 			pollDue = true
 		case <-continuationTicker.C:
 			continuationDue = true
