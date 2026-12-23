@@ -358,6 +358,10 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 			return errAcquisitionHeld
 		}
 		envelope, e = wavPackEnvelope(ctx, st2.file, size, false)
+		if q.protected && errors.Is(e, errMediaHeld) {
+			// A damaged original is kept without a proof for its correction file.
+			envelope, e = "", nil
+		}
 		if e != nil {
 			return e
 		}
@@ -412,6 +416,9 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return e
 			}
 		}
+		if e := recordAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
@@ -443,6 +450,10 @@ func tripAcquisition(f acquisitionFault, step string) error {
 func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
+			return e
+		}
+
+		if e := forgetAssessment(ctx, tx, v.episode); e != nil {
 			return e
 		}
 

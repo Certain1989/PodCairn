@@ -53,7 +53,7 @@ func originalMPEGLayer(f *os.File, size int64) (int, error) {
 	}
 	layer := 4 - int((h[1]>>1)&3)
 	if mpegFrameLength(h[:], layer) == 0 {
-		return 0, errMediaHeld
+		return 0, errMediaFrames
 	}
 	return layer, nil
 }

@@ -76,7 +76,10 @@ func validReplayGain(name, s string) bool {
 	return e == nil && !math.IsNaN(x) && !math.IsInf(x, 0) && ((peak && x >= 0 && x <= 100) || (!peak && x >= -100 && x <= 100))
 }
 
-func validateChapterGraph(chapters []id3Chapter, ids map[string]int, duration uint64) error {
+// Chapter times are the publisher's hints and are kept unchanged. A chapter
+// that ends after the audio is common when an introduction was cut after the
+// chapters were made; it says nothing about the audio itself.
+func validateChapterGraph(chapters []id3Chapter, ids map[string]int) error {
 	states := make([]byte, len(chapters))
 	starts := make([]uint32, len(chapters))
 	ends := make([]uint32, len(chapters))
@@ -97,9 +100,6 @@ func validateChapterGraph(chapters []id3Chapter, ids map[string]int, duration ui
 		states[i] = 1
 		c := chapters[i]
 		if c.kind == "CHAP" {
-			if uint64(c.times[1]) > duration {
-				return errMediaHeld
-			}
 			starts[i], ends[i] = c.times[0], c.times[1]
 		} else {
 			starts[i] = math.MaxUint32
@@ -153,6 +153,13 @@ func validateChapterGraph(chapters []id3Chapter, ids map[string]int, duration ui
 	return nil
 }
 
+// maxStrayZeros is the longest padding slot of any MPEG layer.
+const maxStrayZeros = 4
+
+// Some encoders write a zero padding slot that the frame header does not
+// announce. Such bytes carry nothing and decoders skip them, so up to one slot
+// is accepted between two frames, never at the end. Longer runs may be lost
+// audio.
 func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets map[uint32]bool, layer int) (uint64, error) {
 	r := bufio.NewReaderSize(io.NewSectionReader(src, start, end-start), 64<<10)
 	var h [4]byte
@@ -166,15 +173,44 @@ func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets 
 		if _, ok := offsets[uint32(pos)]; ok {
 			offsets[uint32(pos)] = true
 		}
+		skipped := false
+		for stray := 0; rate != 0 && pos < end && stray < maxStrayZeros; stray++ {
+			b, e := r.Peek(1)
+			if e != nil {
+				return 0, errMediaFrames
+			}
+			if b[0] != 0 {
+				break
+			}
+			_, _ = r.Discard(1)
+			skipped = true
+			pos++
+			// A chapter may name the frame behind the slot.
+			if _, ok := offsets[uint32(pos)]; ok {
+				offsets[uint32(pos)] = true
+			}
+		}
 		if end-pos < 4 {
-			return 0, errMediaHeld
+			return 0, errMediaFrames
 		}
 		if _, e := io.ReadFull(r, h[:]); e != nil {
-			return 0, errMediaHeld
+			return 0, errMediaFrames
 		}
 		n := mpegFrameLength(h[:], layer)
-		if n < 4 || int64(n) > end-pos {
-			return 0, errMediaHeld
+		if n < 4 {
+			return 0, errMediaFrames
+		}
+		if skipped {
+			noteFinding(ctx, findingStrayZeros)
+		}
+		if int64(n) > end-pos {
+			// Publishers cut recordings without regard to frames. Only the
+			// acquisition can tell this from a broken-off transfer.
+			if samples < minPlausibleFrames*1152 {
+				return 0, errMediaFrames
+			}
+			noteFinding(ctx, findingCutFrame)
+			break
 		}
 		v := (h[1] >> 3) & 3
 		sampleRate := [3]int{44100, 48000, 32000}[(h[2]>>2)&3]
@@ -192,12 +228,12 @@ func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets 
 			num = 384
 		}
 		if rate != 0 && (rate != sampleRate || v != version) {
-			return 0, errMediaHeld
+			return 0, errMediaFrames
 		}
 		rate, version = sampleRate, v
 		samples += num
 		if _, e := io.CopyN(io.Discard, r, int64(n-4)); e != nil {
-			return 0, errMediaHeld
+			return 0, errMediaFrames
 		}
 		pos += int64(n)
 	}
@@ -205,7 +241,7 @@ func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets 
 		offsets[uint32(end)] = true
 	}
 	if rate == 0 {
-		return 0, errMediaHeld
+		return 0, errMediaFrames
 	}
 	return (samples*1000 + uint64(rate) - 1) / uint64(rate), nil
 }

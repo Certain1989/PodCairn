@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -21,6 +22,7 @@ type catalogueJob struct {
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
 	allowProtected                           bool
+	fullyReceived                            bool // the transfer itself proved the response complete
 	alternate, selectedAlternate             string
 	alternateLength                          int64
 }
@@ -350,6 +352,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		r.catalogue.requireRecovery()
 		result = errors.Join(result, errCatalogueUncertain)
 	}()
+	ctx, _ = withAudioScan(ctx, "")
 	err := streamCatalogueEpisodeWithFault(ctx, r, client, j, id, fault)
 	if err == nil {
 		return nil
@@ -386,7 +389,10 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	// when this acquisition attempt is authorized to do so.
 	if (holdMediaFailure && errors.Is(err, errMediaHeld)) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id)); e != nil {
+				return e
+			}
+			return recordAssessment(ctx, tx, j.id)
 		}); e != nil {
 			return e
 		}
@@ -404,7 +410,6 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
-	ctx, _ = withAudioScan(ctx, "")
 	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	// Inspection and decoding also work only on the staged copy.
@@ -758,6 +763,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	// complete, explicitly sized response disagrees, record the discrepancy
 	// and still require the ordinary structural/tag/readback checks. Without
 	// a transport length, retain the conservative mismatch refusal.
+	j.fullyReceived = resp.ContentLength >= 0 || resp.ProtoMajor >= 2 || slices.Contains(resp.TransferEncoding, "chunked") || j.ep.EnclosureLength == n
 	if j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
 		if resp.ContentLength < 0 {
 			return nil, 0, "", mediaGeneric, errMediaLength

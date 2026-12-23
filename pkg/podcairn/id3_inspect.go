@@ -43,6 +43,11 @@ func undoID3Unsync(data []byte) ([]byte, error) {
 }
 
 func inspectMP3Tag(f *os.File, size int64) (start, end int64, frames []inspectedID3Frame, err error) {
+	defer func() {
+		if err == errMediaHeld {
+			err = errMediaTag
+		}
+	}()
 	var h [10]byte
 	if size < 10 || size > maxEpisodeBytes {
 		return 0, 0, nil, errMediaHeld

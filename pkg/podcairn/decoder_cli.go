@@ -137,6 +137,10 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	if result == decoderQualified {
 		return q, nil
 	}
+	if !q.protected {
+		// Otherwise the inspectors have refused the file already.
+		noteUndecided(ctx)
+	}
 	// Do not label a decoder failure as a verified ordinary acquisition.
 	// Keep the existing protected-original schema while the qualification
 	// model is reconciled; the log reason distinguishes the decoder outcome.

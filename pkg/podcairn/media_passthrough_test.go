@@ -3,12 +3,14 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -151,7 +153,7 @@ func TestAdverseMediaNative(t *testing.T) {
 		name, mime string
 		mutate     func([]byte) []byte
 	}{
-		{"truncated.mp3", "audio/mpeg", func(b []byte) []byte { return b }},
+		{"plain.mp3", "audio/mpeg", func(b []byte) []byte { return append(b, "SYNTHETIC TRAILING BYTES"...) }},
 		{"unsafe-cover.m4b", "audio/mp4", func(b []byte) []byte { return b }},
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return b[:len(b)-1] }},
 		{"audio.flac", "audio/flac", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
@@ -163,6 +165,8 @@ func TestAdverseMediaNative(t *testing.T) {
 		{"alac.m4a", "audio/mp4", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
 		{"audio.flac", "audio/mpeg", func(b []byte) []byte { return b }},
+		{"hybrid.wv.b64", "audio/wavpack", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
+		{"plain.mp3", "", func(b []byte) []byte { return append([]byte("SYNTHETIC LEADING BYTES"), b...) }},
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return bytes.Replace(b, []byte("Synthetic tone"), []byte("https://bad.xx"), 1) }},
 	} {
 		t.Run(tc.name+"/"+tc.mime, func(t *testing.T) {
@@ -173,6 +177,10 @@ func TestAdverseMediaNative(t *testing.T) {
 			catMust(t, e)
 			raw, e := os.ReadFile("testdata/media/" + tc.name)
 			catMust(t, e)
+			if strings.HasSuffix(tc.name, ".b64") {
+				raw, e = base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(raw)), ""))
+				catMust(t, e)
+			}
 			raw = tc.mutate(raw)
 			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(raw)), Header: http.Header{"Content-Type": {tc.mime}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
@@ -181,7 +189,7 @@ func TestAdverseMediaNative(t *testing.T) {
 			// Structurally valid publisher material without a private value of
 			// this feed (artwork text, a link title) is the publisher's own
 			// disclosure and is delivered under the owner rule; every other
-			// case here is invalid media and is held.
+			// case here is invalid media and stays private.
 			if tc.name == "unsafe-cover.m4b" || bytes.Contains(raw, []byte("https://bad.xx")) {
 				catMust(t, e)
 				v, err := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
@@ -192,16 +200,9 @@ func TestAdverseMediaNative(t *testing.T) {
 				repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
 				return
 			}
-			if e == nil {
-				t.Fatal("invalid media admitted")
-			}
-			var phase string
-			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-				return c.QueryRowContext(ctx, `SELECT phase FROM episodes WHERE episode_id=?`, j.id).Scan(&phase)
-			}))
-			if phase != "held" {
-				t.Fatal("invalid media not held", phase)
-			}
+			// Recognizable audio is kept, but never delivered.
+			catMust(t, e)
+			requirePrivateOriginal(t, r, j.id)
 			catalogueCount(t, r.catalogue, "intents", 0)
 		})
 	}

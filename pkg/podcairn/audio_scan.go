@@ -20,6 +20,9 @@ type audioScanKey struct{}
 type audioScan struct {
 	known, recorded string
 	length          int64 // milliseconds, 0 when the format's inspection does not measure it
+	findings        []string
+	assessed        bool // the file reached the inspectors
+	undecided       bool // no result about the file, for example without a decoder
 }
 
 // noteAudioLength records the playing time an inspector established from the

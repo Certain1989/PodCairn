@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,8 @@ var (
 	errMediaLinkedPicture   = fmt.Errorf("linked picture: %w", errMediaPicture)
 	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
 	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
+	errMediaTag             = fmt.Errorf("leading tag not qualified: %w", errMediaHeld)
+	errMediaFrames          = fmt.Errorf("audio frame sequence not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
 )
 
@@ -463,7 +466,15 @@ func hasMP4FreePrefix(src *os.File, size int64) bool {
 }
 
 func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
+	scan, _ := ctx.Value(audioScanKey{}).(*audioScan)
+	if scan == nil {
+		ctx, scan = withAudioScan(ctx, "")
+	}
 	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
+	if !j.fullyReceived && slices.Contains(scan.findings, findingCutFrame) {
+		return qualifiedMedia{}, errMediaLength
+	}
+	noteAssessed(ctx, e)
 	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
 		reason := failureReason(e)
 		j.meta.retentionOnly = true
@@ -471,6 +482,8 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 		if e == nil {
 			q.protected = true
 			q.protectedReason = reason
+		} else if errors.Is(e, errMediaHeld) && j.fullyReceived && ctx.Err() == nil {
+			q, e = retainPlausibleMedia(ctx, src, size, j.reserved, e)
 		}
 	}
 	if e != nil {

@@ -106,7 +106,12 @@ func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *P
 		return e
 	}
 	noteAudioLength(ctx, duration, 1000)
-	if e = validateChapterGraph(chapters, ids, duration); e != nil {
+	for _, c := range chapters {
+		if uint64(c.times[1]) > duration {
+			noteFinding(ctx, findingLateChapter)
+		}
+	}
+	if e = validateChapterGraph(chapters, ids); e != nil {
 		return e
 	}
 	// Offsets are hints from publishers. If not on a frame boundary, the

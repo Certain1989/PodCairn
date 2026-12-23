@@ -163,18 +163,10 @@ func TestCorruptCodecConfigurationNative(t *testing.T) {
 			}
 			t.Run("acquisition", func(t *testing.T) {
 				r, _, j := fixture(t)
-				if e := ingestCatalogueEpisode(ctx, r, client(bad), j); !errors.Is(e, errMediaHeld) {
-					t.Fatalf("invalid codec accepted or wrong failure: %v", e)
-				}
-				var phase string
-				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-					return c.QueryRowContext(ctx, `SELECT phase FROM episodes WHERE episode_id=?`, j.id).Scan(&phase)
-				}))
-				if phase != "held" {
-					t.Fatal(phase)
-				}
+				// Recognizable audio is kept, but never delivered.
+				catMust(t, ingestCatalogueEpisode(ctx, r, client(bad), j))
+				requirePrivateOriginal(t, r, j.id)
 				catalogueCount(t, r.catalogue, "intents", 0)
-				catalogueCount(t, r.catalogue, "path_claims", 0)
 			})
 			t.Run("repair", func(t *testing.T) {
 				r, media, j := fixture(t)

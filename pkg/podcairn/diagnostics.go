@@ -142,10 +142,25 @@ func failureReason(err error) string {
 	}
 }
 
+// structureDetail names the part of an MPEG file that was refused. The stored
+// reason stays the general one.
+func structureDetail(err error) string {
+	switch {
+	case errors.Is(err, errMediaTag):
+		return "leading-tag"
+	case errors.Is(err, errMediaFrames):
+		return "audio-frames"
+	}
+	return ""
+}
+
 func logAcquisitionFailure(id, episode string, err error) {
 	attrs := []any{"reason", failureReason(err), "podcast", publicID(id)}
 	if validRootBinding(episode) {
 		attrs = append(attrs, "episode", episode)
+	}
+	if detail := structureDetail(err); detail != "" {
+		attrs = append(attrs, "detail", detail)
 	}
 	var status *mediaHTTPFailure
 	if errors.As(err, &status) && status.status >= 100 && status.status <= 599 {

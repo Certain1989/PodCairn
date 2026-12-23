@@ -105,6 +105,11 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_scan=CASE WHEN final_sha256=? THEN final_scan END,final_duration=CASE WHEN final_sha256=? THEN final_duration END,final_sha256=?,final_size=?,hash_origin=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=?`, time.Now().UnixMilli(), v.hash, v.hash, v.hash, v.size, newOrigin, v.episode, v.expected, v.expectedSize, v.origin)); e != nil {
 			return e
 		}
+		if v.hash != v.expected {
+			if e := forgetAssessment(ctx, tx, v.episode); e != nil {
+				return e
+			}
+		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
 				return e
