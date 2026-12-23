@@ -28,7 +28,7 @@ func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
-	return coverCopy(data, inputLimit)
+	return coverCopy(context.Background(), data, inputLimit)
 }
 
 // waitCoverDecode waits for the one decoder of pictures. The caller unlocks it.
@@ -46,8 +46,11 @@ func waitCoverDecode(ctx context.Context) error {
 }
 
 // coverCopy encodes a picture anew. The caller holds coverDecode.
-func coverCopy(data []byte, inputLimit int64) ([]byte, error) {
-	im, err := decodeCover(data, inputLimit)
+func coverCopy(ctx context.Context, data []byte, inputLimit int64) ([]byte, error) {
+	if int64(len(data)) > inputLimit {
+		return nil, errCover
+	}
+	im, err := decodeCoverReader(ctx, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +59,7 @@ func coverCopy(data []byte, inputLimit int64) ([]byte, error) {
 	if jpeg.Encode(w, coverDerivative(im), &jpeg.Options{Quality: 85}) != nil {
 		return nil, errCover
 	}
-	return buf.Bytes(), nil
+	return buf.Bytes(), ctx.Err()
 }
 
 // Retention of a qualified original does not require the derivative encoder
@@ -116,13 +119,6 @@ func coverDerivative(im image.Image) image.Image {
 	return out
 }
 
-func decodeCover(data []byte, inputLimit int64) (image.Image, error) {
-	if int64(len(data)) > inputLimit {
-		return nil, errCover
-	}
-	return decodeCoverReader(context.Background(), bytes.NewReader(data), int64(len(data)))
-}
-
 // Identical complete-original qualification for small and file-backed raster
 // assets. The consumer still gets only a separately encoded safe thumbnail.
 func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (image.Image, error) {
@@ -131,6 +127,9 @@ func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (ima
 	}
 	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(source, 0, size)} }
 	cfg, kind, err := image.DecodeConfig(reader())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || !coverDimensions(cfg.Width, cfg.Height) {
 		return nil, errCover
 	}

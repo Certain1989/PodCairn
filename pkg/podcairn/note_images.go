@@ -293,7 +293,7 @@ func embeddedNoteImageContent(ctx context.Context, r *archiveRoots, podcast, id,
 		return nil, e
 	}
 	defer coverDecode.Unlock()
-	return coverCopy(data, maxArtworkInputBytes)
+	return coverCopy(ctx, data, maxArtworkInputBytes)
 }
 
 // wantedNoteImageSQL holds for an image that a current note of the show, or of

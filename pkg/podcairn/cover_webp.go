@@ -27,6 +27,9 @@ func decodeWebP(ctx context.Context, source io.ReaderAt, size int64) (image.Imag
 	}
 	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(source, 0, size)} }
 	cfg, e := webp.DecodeConfig(reader())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if e != nil || !coverDimensions(cfg.Width, cfg.Height) {
 		return nil, errCover
 	}
