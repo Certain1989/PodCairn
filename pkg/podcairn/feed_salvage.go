@@ -101,27 +101,31 @@ func feedExceeds(data []byte, budget resourceBudgets) bool {
 func (f *RSSFeed) leaveOutUnusable(left []feedDeclaration) bool {
 	items := f.Channel.Items
 	out := make([]bool, len(items))
-	guids, addresses := map[string]bool{}, map[string]bool{}
+	guids, addresses, relative := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	declare := func(guid, address string) {
 		if guid = strings.TrimSpace(guid); guid != "" {
 			guids[guid] = true
 		}
-		if address != "" {
+		if u, e := url.Parse(address); e == nil && address != "" && !u.IsAbs() {
+			relative[addressEnd(u)] = true
+		} else if address != "" {
 			addresses[address] = true
 		}
 	}
-	base, _ := url.Parse(f.documentURL)
-	for i := range left {
-		v := &left[i]
+	for _, v := range left {
 		for _, guid := range v.guids {
 			declare(guid, "")
 		}
-		for j, address := range v.addresses {
-			if u, e := url.Parse(address); e == nil && base != nil && address != "" {
-				v.addresses[j] = base.ResolveReference(u).String()
-			}
-			declare("", v.addresses[j])
+		for _, address := range v.addresses {
+			declare("", address)
 		}
+	}
+	named := func(address string) bool {
+		if addresses[address] || len(relative) == 0 || address == "" {
+			return addresses[address]
+		}
+		u, e := url.Parse(address)
+		return e != nil || relative[addressEnd(u)]
 	}
 	for i, item := range items {
 		ep, e := observe(item)
@@ -131,12 +135,12 @@ func (f *RSSFeed) leaveOutUnusable(left []feedDeclaration) bool {
 		}
 	}
 	f.left = left
-	if len(guids)+len(addresses) == 0 {
+	if len(guids)+len(addresses)+len(relative) == 0 {
 		return true
 	}
 	kept := make([]RSSItem, 0, len(items))
 	for i, item := range items {
-		if !out[i] && !guids[strings.TrimSpace(item.GUID)] && !addresses[item.Enclosure.URL] {
+		if !out[i] && !guids[strings.TrimSpace(item.GUID)] && !named(item.Enclosure.URL) {
 			kept = append(kept, item)
 		}
 	}
@@ -147,6 +151,17 @@ func (f *RSSFeed) leaveOutUnusable(left []feedDeclaration) bool {
 	f.partial, f.omitted = true, f.omitted+len(items)-len(kept)
 	f.Channel.Items = kept
 	return true
+}
+
+// addressEnd is the part of an address that no base can change. Which one
+// applies to a relative address in a damaged entry can't be told for certain,
+// so that every address with the same end may be the one that it names.
+func addressEnd(u *url.URL) string {
+	name := u.Path[strings.LastIndexByte(u.Path, '/')+1:]
+	if name == "." || name == ".." {
+		name = ""
+	}
+	return name + "?" + u.RawQuery
 }
 
 // feedDeclaration is what a damaged entry says about its episode.

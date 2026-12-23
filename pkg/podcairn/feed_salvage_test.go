@@ -122,6 +122,8 @@ func TestDamagedEntryIdentityNeverGuessed(t *testing.T) {
 		"same second GUID":             {`<item><title>A</title><guid>y</guid><guid><![CDATA[x]]></guid></item>`, `<item><title>A</title><guid>x</guid>` + audio},
 		"same audio":                   {"<item><title>A</title><guid>\x01</guid>" + audio, `<item><title>A</title><guid>x</guid>` + audio},
 		"same relative audio":          {`<item><title>A</title><title>B</title><enclosure url='/x.mp3'/></item>`, `<item><title>A</title><guid>x</guid>` + audio},
+		"relative under a base":        {`<item xml:base="https://media.invalid/a/"><title>A</title><title>B</title><enclosure url="show/x.mp3?v=1"/></item>`, `<item><title>A</title><guid>x</guid><enclosure url="https://media.invalid/a/show/x.mp3?v=1"/></item>`},
+		"base of the enclosure":        {`<item><title>A</title><title>B</title><enclosure xml:base="https://media.invalid/b/" url="?v=1"/></item>`, `<item xml:base="https://media.invalid/b/"><title>A</title><guid>x</guid><enclosure url="?v=1"/></item>`},
 		"sound entry with a long GUID": {`<item><title>A</title><guid>` + strings.Repeat("g", 33000) + `</guid>` + audio, `<item><title>A</title><guid>x</guid>` + audio},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -132,6 +134,16 @@ func TestDamagedEntryIdentityNeverGuessed(t *testing.T) {
 				t.Fatal(len(got), feed.partial, feed.omitted)
 			}
 		})
+	}
+	// The base of the feed itself, and one that another page does not have.
+	inherited := strings.Replace(string(salvageFeed(salvageItem(1), `<item><title>A</title><title>B</title><enclosure url="x.mp3"/></item>`)), "<channel>", `<channel xml:base="https://media.invalid/">`, 1)
+	page, e := parseFeedScoped([]byte(inherited), nil, "https://example.invalid/feed")
+	catMust(t, e)
+	other, e := parseFeedScoped(salvageFeed(salvageItem(2), `<item><title>A</title><enclosure url="https://media.invalid/x.mp3"/></item>`), nil, "https://example.invalid/feed?page=2")
+	catMust(t, e)
+	page.Channel.Items = append(page.Channel.Items, other.Channel.Items...)
+	if !page.leaveOutUnusable(page.left) || len(page.Channel.Items) != 2 || page.omitted != 2 {
+		t.Fatal("conflict across pages", len(page.Channel.Items), page.omitted)
 	}
 	if _, e := parseFeedScoped(salvageFeed(`<item><title>A</title><title>B</title><guid>good-1</guid></item>`, salvageItem(1)), nil, "https://example.invalid/feed"); e == nil {
 		t.Fatal("accepted the only entry although another one contradicts it")

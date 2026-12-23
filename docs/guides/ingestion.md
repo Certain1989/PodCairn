@@ -100,7 +100,8 @@ two steps, so that one slip does not keep every other episode from being archive
    entry is left out instead.
 2. Entries that are still damaged are left out, for example one with two different
    GUIDs, titles or dates, broken tags or an unusable audio address. An entry that
-   has the same GUID or audio address as one that is left out waits with it. The
+   has the same GUID or audio address as one that is left out waits with it. For a
+   relative address, the same file name and query are enough. The
    other entries are read as usual. The podcast then appears under **Problems**
    until a check finds the feed intact.
 
