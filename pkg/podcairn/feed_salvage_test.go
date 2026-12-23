@@ -163,6 +163,14 @@ func TestDamagedFeedKeepsLimits(t *testing.T) {
 	if _, _, ok := withoutDamagedEntries(data, head, 10*(head+len(bad)), func([]byte) bool { read++; return true }); ok || read != 10 {
 		t.Fatal(ok, read)
 	}
+	// The time that a sound feed of 8 MiB takes on this machine and build. A
+	// damaged one of that size may read 128 MiB again; without the bound the
+	// long head alone would mean hundreds of GiB.
+	start := time.Now()
+	if _, e := ParseFeed(salvageFeed(salvageItem(1), "<!--"+strings.Repeat("y", 4<<20)+"-->", strings.Repeat("<x:a>text</x:a>", 280000))); e != nil {
+		t.Fatal(e)
+	}
+	limit := max(20*time.Second, 10*time.Since(start))
 	for name, hostile := range map[string]string{
 		"open comments":   strings.Repeat("<!--", 2<<20),
 		"open CDATA":      strings.Repeat("<![CDATA[", 1<<20),
@@ -178,8 +186,8 @@ func TestDamagedFeedKeepsLimits(t *testing.T) {
 		if _, e := ParseFeed([]byte(data)); name == "long head" && e == nil {
 			t.Error("examined every entry below a long head")
 		}
-		if d := time.Since(start); d > 20*time.Second {
-			t.Error(name, d)
+		if d := time.Since(start); d > limit {
+			t.Error(name, d, limit)
 		}
 	}
 }
