@@ -255,19 +255,13 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	return v, ctx.Err()
 }
 
-// readStableProblemArchive reads one podcast again when the catalogue changed
-// between its parts. If it keeps changing, the podcast is read in one piece,
-// with general names. sql.ErrNoRows means that the podcast is gone.
-func readStableProblemArchive(ctx context.Context, app *App, id string, now time.Time, names bool) (p problemArchive, e error) {
+// readStableProblemArchive reads one podcast as of one moment. sql.ErrNoRows
+// means that the podcast is gone.
+func readStableProblemArchive(ctx context.Context, app *App, id string, now time.Time, names bool) (problemArchive, error) {
 	c := app.Roots.catalogue
-	for attempt := range managementCaptureAttempts + 1 {
-		s, release := beginManagementCapture(c)
-		p, e = readProblemArchive(ctx, app, &s, id, now, names && attempt < managementCaptureAttempts)
-		release()
-		if !errors.Is(e, errManagementChanged) {
-			break
-		}
-	}
+	p, e := captureStable(ctx, c, func(ctx context.Context, s *managementCapture) (problemArchive, error) {
+		return readProblemArchive(ctx, app, s, id, now, names)
+	})
 	if errors.Is(e, sql.ErrNoRows) {
 		exists := true
 		if e := c.read(ctx, func(q *sql.Conn) error {

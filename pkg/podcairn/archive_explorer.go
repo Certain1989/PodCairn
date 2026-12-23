@@ -274,14 +274,26 @@ func compareExplorer(a, b explorerRow, order string) int {
 // A global safe-text sort cannot sort on the raw database title. Select the
 // best page-sized working set in a streaming pass. Count only the same safe
 // projections that are eligible for display. No unbounded result slice or
-// arbitrary total catalogue limit. A concurrent write yields an explicit
-// retry instead of mixed-generation counts or stale disclosure evidence.
+// arbitrary total catalogue limit. A concurrent write repeats the pass in
+// one piece instead of mixing counts or using stale disclosure evidence.
 func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (explorerView, error) {
+	var scopeID string
+	if f.Archive != "" {
+		id, e := resolveCatalogue(ctx, c, f.Archive)
+		if e != nil {
+			return explorerView{}, e
+		}
+		scopeID = id
+	}
+	return captureStable(ctx, c, func(ctx context.Context, s *managementCapture) (explorerView, error) {
+		return captureArchiveExplorer(ctx, s, f, scopeID)
+	})
+}
+
+func captureArchiveExplorer(ctx context.Context, s *managementCapture, f explorerFilters, scopeID string) (explorerView, error) {
 	v := explorerView{Filters: f, Observed: time.Now().UTC(), Scope: "All archives"}
-	s, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
 	var labelErr error
-	v.Labels, labelErr = labelOptions(ctx, &s, f.Label)
+	v.Labels, labelErr = labelOptions(ctx, s, f.Label)
 	if labelErr != nil {
 		return v, labelErr
 	}
@@ -289,33 +301,19 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 	first.After = ""
 	v.First = first.link()
 	var anchor explorerRow
-	var anchorArchive, scopeID string
+	var anchorArchive string
 	var anchorMeta, anchorPresented PodcastMeta
 	// Retain at most the anchor archive's evidence until this request ends.
 	// Its epoch is checked by every later read, and it is not cached across
 	// requests or reused for another archive.
 	anchorCtx, closeAnchor := withMetadataScope(ctx)
 	defer closeAnchor()
-	if f.Archive != "" {
-		id, e := resolveCatalogue(ctx, c, f.Archive)
-		if e != nil {
-			return v, e
-		}
-		scopeID = id
-	}
 	if f.After != "" {
 		var id string
 		if e := s.read(ctx, func(q *sql.Conn) error {
 			return q.QueryRowContext(ctx, `SELECT podcast_id FROM episodes WHERE episode_id=?`, f.After).Scan(&id)
 		}); e != nil {
 			return v, e
-		}
-		match, e := labelMatch(ctx, &s, id, f.Label)
-		if e != nil {
-			return v, e
-		}
-		if !match {
-			return v, errManagementChanged
 		}
 		if scopeID != "" && id != scopeID {
 			return v, errSettings
@@ -325,7 +323,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		if e != nil {
 			return v, e
 		}
-		rows, e := readExplorerRows(anchorCtx, &s, id, "", f.After, v.Observed, f.Query != "", f.needsState())
+		rows, e := readExplorerRows(anchorCtx, s, id, "", f.After, v.Observed, f.Query != "", f.needsState())
 		if e != nil {
 			return v, e
 		}
@@ -337,13 +335,12 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 			presented.Description = inspectionNote(anchorCtx, &m, []byte(m.Description))
 		}
 		anchor = projectExplorerRow(anchorCtx, &m, presented, rows[0])
-		if !matchesExplorer(anchorCtx, f, &m, presented, rows[0], anchor) {
-			return v, errManagementChanged
-		}
+		// The last episode of the previous page only marks a position. It need
+		// not match the filters any more, for example after its download.
 		anchorMeta, anchorPresented = m, presented
 	}
 	scan := func(id string) error {
-		match, e := labelMatch(ctx, &s, id, f.Label)
+		match, e := labelMatch(ctx, s, id, f.Label)
 		if e != nil {
 			return e
 		}
@@ -371,7 +368,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		}
 		cursor := ""
 		for {
-			raw, e := readExplorerRows(ctx, &s, id, cursor, "", v.Observed, f.Query != "", f.needsState())
+			raw, e := readExplorerRows(ctx, s, id, cursor, "", v.Observed, f.Query != "", f.needsState())
 			if e != nil {
 				return e
 			}
@@ -440,7 +437,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 			break
 		}
 		id := strings.TrimPrefix(v.Rows[i].Archive, "p-")
-		rows, e := readExplorerRows(ctx, &s, id, "", v.Rows[i].ID, v.Observed, false, true)
+		rows, e := readExplorerRows(ctx, s, id, "", v.Rows[i].ID, v.Observed, false, true)
 		if e != nil {
 			return explorerView{}, e
 		}
@@ -483,7 +480,7 @@ func (app *App) handleArchiveExplorer(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		switch {
 		case errors.Is(e, errManagementChanged), errors.Is(e, sql.ErrNoRows):
-			app.changedPage(w, r, "The catalogue changed while this page was read; return to the first page and retry")
+			app.changedPage(w, r, "The list changed so much that this page of it no longer exists")
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
 		case errors.Is(e, errSettings):

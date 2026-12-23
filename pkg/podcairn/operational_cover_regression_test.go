@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,4 +98,62 @@ func TestManagementCoverCatalogueContention(t *testing.T) {
 		t.Fatal("cover did not recover unchanged")
 	}
 	checkUnknown(publicID(strings.Repeat("0", 32)))
+}
+
+// A page asks for all its covers at once. Each must arrive, not only the one
+// that reaches the single picture decoder first.
+func TestCoversRequestedTogether(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	var count atomic.Int32
+	count.Store(1)
+	var reject atomic.Bool
+	client := nativeTestClient(t, ctx, &count, &reject)
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	catMust(t, e)
+	app := &App{Roots: r, coverSlots: make(chan struct{}, 2)}
+	h := testGate(t, app).middleware(app.routes())
+	path := "/podcasts/" + publicID(id) + "/cover.jpg"
+	if w := request(h, protectedRequest("GET", path, nil)); w.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatal("no cover")
+	}
+	r.covers = coverCache{}
+	time.Sleep(200 * time.Millisecond) // one request for the other page
+	// Another picture is being decoded while the page loads.
+	coverDecode.Lock()
+	type reply struct {
+		code int
+		kind string
+	}
+	const covers = 40
+	replies := make(chan reply, covers)
+	for range covers {
+		go func() {
+			w := request(h, protectedRequest("GET", path, nil))
+			replies <- reply{w.Code, w.Header().Get("Content-Type")}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	if w := request(h, protectedRequest("GET", "/podcasts/"+publicID(strings.Repeat("0", 32)), nil)); w.Code == http.StatusTooManyRequests {
+		t.Error("waiting covers block other pages")
+	}
+	coverDecode.Unlock()
+	for range covers {
+		if v := <-replies; v != (reply{200, "image/jpeg"}) {
+			t.Errorf("cover: %+v", v)
+		}
+	}
+}
+
+func TestCoverCacheBounded(t *testing.T) {
+	var c coverCache
+	for i := range 40 {
+		c.put(strconv.Itoa(i), make([]byte, 1<<20))
+	}
+	c.put("large", make([]byte, coverCacheBytes))
+	if c.bytes != coverCacheBytes || len(c.data) != 16 || len(c.order) != 16 || c.get("39") == nil || c.get("0") != nil || c.get("large") != nil {
+		t.Fatalf("%d bytes, %d covers", c.bytes, len(c.data))
+	}
 }

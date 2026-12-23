@@ -212,9 +212,13 @@ func storageLess(a, b storageArchive, order string) bool {
 	return x > y || x == y && a.ID < b.ID
 }
 func readStorageOverview(ctx context.Context, r *archiveRoots, order string, after string, afterBytes int64) (storageView, error) {
+	return captureStable(ctx, r.catalogue, func(ctx context.Context, s *managementCapture) (storageView, error) {
+		return captureStorageOverview(ctx, s, r, order, after, afterBytes)
+	})
+}
+
+func captureStorageOverview(ctx context.Context, s *managementCapture, r *archiveRoots, order string, after string, afterBytes int64) (storageView, error) {
 	v := storageView{Sort: order, Continued: after != "", First: storageURL(order, 0, ""), Observed: time.Now().UTC()}
-	s, releaseCapture := beginManagementCapture(r.catalogue)
-	defer releaseCapture()
 	cursor := ""
 	for {
 		var ids []string
@@ -314,19 +318,9 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid storage cursor", 400)
 		return
 	}
-	var v storageView
-	for attempt := 0; attempt < managementCaptureAttempts; attempt++ {
-		v, e = readStorageOverview(r.Context(), app.Roots, order, after, key)
-		if !errors.Is(e, errManagementChanged) {
-			break
-		}
-	}
+	v, e := readStorageOverview(r.Context(), app.Roots, order, after, key)
 	if e != nil {
-		if errors.Is(e, errManagementChanged) {
-			app.changedPage(w, r, "The catalogue changed while storage was read; retry")
-		} else {
-			app.unavailablePage(w, r, "complete storage overview unavailable; retry")
-		}
+		app.unavailablePage(w, r, "complete storage overview unavailable; retry")
 		return
 	}
 	v.CSRF = csrfToken(r)

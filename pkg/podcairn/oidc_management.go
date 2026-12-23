@@ -367,7 +367,16 @@ func setOIDCFlowCookie(w http.ResponseWriter, handle string) {
 	http.SetCookie(w, &http.Cookie{Name: oidcTransactionCookie, Value: handle, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(oidcTransactionTTL / time.Second)})
 }
 func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto bool, g *authGate, ip netip.Addr) {
-	destination := oidcDestination(r.URL)
+	o.signInFor(w, r, oidcDestination(r.URL), "", auto, g, ip)
+}
+
+// signInAgain answers a form that was sent after the session had ended. The
+// submission is dropped, never replayed: signing in leads back to its page.
+func (o *oidcManagement) signInAgain(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) {
+	o.signInFor(w, r, formPage(r), "Your session has ended, so nothing was changed. Sign in, then try again.", true, g, ip)
+}
+
+func (o *oidcManagement) signInFor(w http.ResponseWriter, r *http.Request, destination, message string, auto bool, g *authGate, ip netip.Addr) {
 	if destination != "/" && !g.admit(ip, true) {
 		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
 		return
@@ -396,7 +405,7 @@ func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto boo
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
-	o.show(w, r, http.StatusUnauthorized, "")
+	o.show(w, r, http.StatusUnauthorized, message)
 }
 func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) bool {
 	p := r.URL.Path

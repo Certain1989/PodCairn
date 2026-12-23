@@ -96,10 +96,13 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 	if e != nil {
 		return v, e
 	}
+	return captureStable(ctx, c, func(ctx context.Context, capture *managementCapture) (problemDetail, error) {
+		return captureProblemDetail(ctx, capture, app, v, query, id, slug, issue, offset)
+	})
+}
 
-	capture, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
-	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed, true)
+func captureProblemDetail(ctx context.Context, capture *managementCapture, app *App, v problemDetail, query, id, slug, issue string, offset int64) (problemDetail, error) {
+	p, e := readProblemArchive(ctx, app, capture, id, v.Observed, true)
 	if e != nil {
 		return v, e
 	}
@@ -172,8 +175,6 @@ func (app *App) handleProblemDetail(w http.ResponseWriter, r *http.Request, q ur
 			http.Error(w, "invalid problem detail", 400)
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
-		case errors.Is(e, errManagementChanged):
-			app.changedPage(w, r, "The catalogue changed while this problem was read; retry")
 		default:
 			app.unavailablePage(w, r, "complete problem detail unavailable; retry")
 		}

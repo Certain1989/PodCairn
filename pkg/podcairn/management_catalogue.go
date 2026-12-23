@@ -200,9 +200,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid label filter", 400)
 		return
 	}
-	capture, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
-	options, err := labelOptions(ctx, &capture, label)
+	options, err := labelOptions(ctx, &managementCapture{c: c}, label)
 	if err != nil {
 		http.Error(w, "Labels unavailable", 409)
 		return
@@ -217,11 +215,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var ids []string
-	read := c.read
-	if label != "" {
-		read = capture.read
-	}
-	e := read(ctx, func(conn *sql.Conn) error {
+	e := c.read(ctx, func(conn *sql.Conn) error {
 		var e error
 		ids, e = labelIDPage(ctx, conn, after, label, subscriptionPageSize+1)
 		return e
@@ -270,11 +264,6 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		}
 		v := PodcastView{Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
 		v.Labels = s.labels
-		if label != "" && capture.check(ctx) != nil {
-			http.Error(w, "Archive changed; retry", 409)
-			return
-		}
-
 		if app.scheduler != nil {
 			v.Acquisition = app.scheduler.mediaStatus(id)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 var errManagementChanged = errors.New("catalogue changed during management capture")
@@ -17,6 +18,7 @@ type managementCapture struct {
 	c       *catalogue
 	started bool
 	epoch   *byte
+	held    *sql.Conn // set while the whole capture owns the catalogue
 }
 
 // Register before reading the first page. A writer that began before
@@ -27,6 +29,12 @@ func beginManagementCapture(c *catalogue) (managementCapture, func()) {
 }
 
 func (s *managementCapture) read(ctx context.Context, fn func(*sql.Conn) error) error {
+	if s.held != nil {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		return fn(s.held)
+	}
 	return s.c.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(q *sql.Conn) error {
 		if s.started && s.epoch != s.c.managementEpoch {
 			return errManagementChanged
@@ -34,6 +42,42 @@ func (s *managementCapture) read(ctx context.Context, fn func(*sql.Conn) error) 
 		s.started, s.epoch = true, s.c.managementEpoch
 		return fn(q)
 	})
+}
+
+// catalogueReader is the catalogue itself or a capture of it.
+type catalogueReader interface {
+	read(context.Context, func(*sql.Conn) error) error
+}
+
+// managementHold bounds how long one page may keep writers waiting. Downloads
+// queue for their short transactions and lose nothing by it.
+const managementHold = 5 * time.Second
+
+// captureStable reads a view that consists of several parts. It first yields to
+// other work between the parts. While downloads run, something is written every
+// few moments, so a view that a write interrupted is read once more in one
+// piece: writers wait, and the result is consistent. view must only read
+// through the capture it is given.
+func captureStable[T any](ctx context.Context, c *catalogue, view func(context.Context, *managementCapture) (T, error)) (T, error) {
+	v, e := func() (T, error) {
+		s, release := beginManagementCapture(c)
+		defer release()
+		return view(ctx, &s)
+	}()
+	if !errors.Is(e, errManagementChanged) {
+		return v, e
+	}
+	hold, cancel := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), managementHold)
+	defer cancel()
+	result := c.read(hold, func(q *sql.Conn) error {
+		v, e = view(hold, &managementCapture{c: c, held: q})
+		return e
+	})
+	if result != nil {
+		var none T
+		return none, result
+	}
+	return v, nil
 }
 
 func (s *managementCapture) check(ctx context.Context) error {

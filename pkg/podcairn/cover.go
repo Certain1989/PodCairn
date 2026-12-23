@@ -31,6 +31,46 @@ func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 	return coverCopy(context.Background(), data, inputLimit)
 }
 
+// Pages ask for all their covers at once, but only one picture is decoded at a
+// time. Finished covers are kept by the digest of the verified original, so a
+// page doesn't encode the same pictures again on every visit.
+const (
+	coverCacheBytes = 16 << 20
+	coverWait       = 8 * time.Second // For the whole request, within the write timeout
+)
+
+type coverCache struct {
+	mu    sync.Mutex
+	bytes int
+	order []string // Oldest first
+	data  map[string][]byte
+}
+
+func (c *coverCache) get(hash string) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data[hash]
+}
+
+func (c *coverCache) put(hash string, data []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(data) > coverCacheBytes/4 || c.data[hash] != nil {
+		return
+	}
+	for c.bytes+len(data) > coverCacheBytes {
+		c.bytes -= len(c.data[c.order[0]])
+		delete(c.data, c.order[0])
+		c.order = c.order[1:]
+	}
+	if c.data == nil {
+		c.data = map[string][]byte{}
+	}
+	c.data[hash] = data
+	c.order = append(c.order, hash)
+	c.bytes += len(data)
+}
+
 // waitCoverDecode waits for the one decoder of pictures. The caller unlocks it.
 func waitCoverDecode(ctx context.Context) error {
 	tick := time.NewTicker(5 * time.Millisecond)

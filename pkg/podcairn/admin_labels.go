@@ -245,9 +245,19 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	s, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
-	v := labelsView{CSRF: csrfToken(r)}
+	v, e := captureStable(ctx, c, func(ctx context.Context, s *managementCapture) (labelsView, error) {
+		return readLabels(ctx, s, id)
+	})
+	if e != nil {
+		app.unavailablePage(w, r, "Labels unavailable; retry")
+		return
+	}
+	v.CSRF = csrfToken(r)
+	app.render(w, r, "labels.html", v)
+}
+
+func readLabels(ctx context.Context, s *managementCapture, id string) (labelsView, error) {
+	var v labelsView
 	e := s.read(ctx, func(q *sql.Conn) error { var e error; v.Labels, e = labelsQuery(ctx, q, ""); return e })
 	if e == nil && id != "" {
 		var m PodcastMeta
@@ -274,11 +284,10 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	if e != nil || s.check(ctx) != nil {
-		app.unavailablePage(w, r, "Labels unavailable; retry")
-		return
+	if e != nil {
+		return v, e
 	}
-	app.render(w, r, "labels.html", v)
+	return v, s.check(ctx)
 }
 
 func labelURL(path, label string) string {
