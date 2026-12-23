@@ -133,6 +133,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		if refs.refusal != nil {
 			return refs.refusal
 		}
+		first.partial, first.omitted = first.partial || page.feed.partial, first.omitted+page.feed.omitted
 		repeated := visited[page.effective] && page.effective != next
 		visited[page.effective] = true
 		added := 0
@@ -151,7 +152,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			// Some servers answer any page number with a page they have
 			// already sent. What they link to next is not worth following.
 			first.pages++
-			first.partial = page.feed.Channel.next != "" && !visited[page.feed.Channel.next]
+			first.partial = first.partial || page.feed.Channel.next != "" && !visited[page.feed.Channel.next]
 			return nil
 		}
 		next = page.feed.Channel.next

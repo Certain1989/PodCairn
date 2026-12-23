@@ -156,7 +156,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	return nil
 }
 
-// Schema 37 only adds two empty tables. Every existing row must stay the same.
+// Schema 37 only adds empty tables and lets two triggers accept a new mount.
+// Every existing row must stay the same.
 func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
 	want, e := expectedSchemaDigest(ctx, 37)
 	if e != nil {

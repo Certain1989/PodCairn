@@ -521,7 +521,7 @@ func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventor
 			if e != nil || current != checked {
 				return errSnapshotMediaMismatch
 			}
-			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=? WHERE episode_id=?`, fileStamp(st), id); e != nil {
+			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=nullif(?,'') WHERE episode_id=?`, fileStamp(st), id); e != nil {
 				return e
 			}
 		}

@@ -129,7 +129,10 @@ func (p *problemArchive) describe() {
 	add(a.ChangedAudio, problemSentence{Owner: true, Detail: "Your archived originals are safe and nothing was downloaded. You can keep the new versions as well.", Link: page + "#choices", Next: "Decide"}, "episode has new audio from the publisher.", "episodes have new audio from the publisher.")
 	add(a.Choices-a.ChangedAudio, problemSentence{Owner: true, Detail: "They came back with a restored backup and don’t work until you approve them.", Link: page + "/distribution", Next: "Review logins"}, "RSS login waits for your approval.", "RSS logins wait for your approval.")
 	add(a.Held, problemSentence{Owner: true, Detail: "PodCairn could not establish that archiving them is safe, so it did not go ahead.", Link: link("held"), Next: "See why"}, "episode is held back.", "episodes are held back.")
-	add(a.Conflicts, problemSentence{Owner: true, Detail: "The feed describes episodes in a way that fits more than one recording. Nothing was replaced.", Link: link("conflict"), Next: "Show details"}, "episode identity is unclear.", "episode identities are unclear.")
+	if a.DamagedEntries > 0 {
+		out = append(out, problemSentence{Text: "The feed contains damaged entries.", Detail: "They were left out; all other episodes are archived as usual. Only the publisher can repair them. PodCairn tries again at every check and does not mark missing episodes as withdrawn meanwhile.", Link: link("conflict"), Next: "Show details"})
+	}
+	add(a.Conflicts-a.DamagedEntries, problemSentence{Owner: true, Detail: "The feed describes episodes in a way that fits more than one recording. Nothing was replaced.", Link: link("conflict"), Next: "Show details"}, "episode identity is unclear.", "episode identities are unclear.")
 	add(a.UnknownPaths, problemSentence{Owner: true, Detail: "They are in the podcast’s folder but were not put there by PodCairn. It leaves them alone.", Link: link("unknown"), Next: "Show details"}, "file is unknown.", "files are unknown.")
 	add(a.IntentHeld+a.Preview, problemSentence{Owner: true, Detail: "An interrupted or prepared repair needs a look before it goes on.", Link: link("recovery"), Next: "Show details"}, "repair waits for you.", "repairs wait for you.")
 
@@ -144,7 +147,7 @@ func (p *problemArchive) describe() {
 	explained := map[string]bool{
 		"feed": true, decisionRule: true,
 		"integrity": a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.CompanionDamaged > 0 || a.coverFault(),
-		"media":     a.Held > 0, "identity": a.Conflicts > 0,
+		"media":     a.Held > 0, "identity": a.Conflicts > a.DamagedEntries,
 		"repair": a.IntentHeld+a.Preview > 0,
 	}
 	for _, v := range p.NotificationIncidents {

@@ -22,7 +22,7 @@
   {{if .CompanionPending}}<dt>Extras to fetch</dt><dd>{{.CompanionPending}}</dd>{{end}}
   {{if .CompanionIncomplete}}<dt>Extras incomplete</dt><dd>{{.CompanionIncomplete}}</dd>{{end}}
   {{if .CompanionUnpaired}}<dt>WavPack correction files without a confirmed partner</dt><dd>{{.CompanionUnpaired}}, kept privately</dd>{{end}}
-  {{if .Conflicts}}<dt>Unclear episode identity</dt><dd>{{.Conflicts}}</dd>{{end}}
+  {{if .Conflicts}}<dt>Unclear or damaged feed entries</dt><dd>{{.Conflicts}}</dd>{{end}}
   {{if .UnknownPaths}}<dt>Files PodCairn doesn’t know</dt><dd>{{.UnknownPaths}}</dd>{{end}}
   {{if .IntentHeld}}<dt>Repairs held back</dt><dd>{{.IntentHeld}}</dd>{{end}}
   {{if .Preview}}<dt>Repairs waiting for your approval</dt><dd>{{.Preview}}</dd>{{end}}

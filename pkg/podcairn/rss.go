@@ -655,7 +655,13 @@ func (d *rssDelivery) noteHint(ctx context.Context, class int, podcast, object, 
 
 // fileStamp names the exact file state behind a digest check. The device
 // number is left out because it can change with a reboot or remount.
+//
+// The stored form has no sign, so a file dated before 1970 has no stamp and is
+// read again when needed.
 func fileStamp(v unix.Stat_t) string {
+	if v.Mtim.Sec < 0 || v.Ctim.Sec < 0 {
+		return ""
+	}
 	return fmt.Sprintf("%d:%d:%d.%d:%d.%d", v.Ino, v.Size, v.Mtim.Sec, v.Mtim.Nsec, v.Ctim.Sec, v.Ctim.Nsec)
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -90,4 +91,26 @@ func TestDurableFileStamp(t *testing.T) {
 	}
 	check(true)
 	g.feed(t, id, cred, 2)
+}
+
+// Some archives and copy tools give files a date before 1970. Such a file is
+// verified like any other and only has no stamp.
+func TestFileDateBefore1970(t *testing.T) {
+	ctx := t.Context()
+	r, _, media, id, _ := deletionFixture(t)
+	var episode, folder, name, status string
+	var stamp sql.NullString
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name FROM episodes e JOIN podcasts p USING(podcast_id) JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' ORDER BY e.ordinal LIMIT 1`).Scan(&episode, &folder, &name)
+	}))
+	old := time.Date(1969, 1, 2, 3, 4, 5, 6, time.UTC)
+	catMust(t, os.Chtimes(filepath.Join(media, folder, name), old, old))
+	got, _, e := verifyCatalogueEpisode(ctx, r, id, episode, 1<<30)
+	catMust(t, e)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_status,final_stamp FROM episodes WHERE episode_id=?`, episode).Scan(&status, &stamp)
+	}))
+	if got != "verified" || status != "verified" || stamp.Valid {
+		t.Fatal(got, status, stamp)
+	}
 }

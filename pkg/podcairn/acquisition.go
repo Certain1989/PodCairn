@@ -419,6 +419,9 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		if e := recordAssessment(ctx, tx, v.episode); e != nil {
 			return e
 		}
+		if e := recordMediaReceipt(ctx, tx, v.episode, hash, q.receipt); e != nil {
+			return e
+		}
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
@@ -454,6 +457,9 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		}
 
 		if e := forgetAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `DELETE FROM media_receipts WHERE episode_id=?`, v.episode); e != nil {
 			return e
 		}
 
@@ -682,7 +688,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if stamped {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,''),final_duration=nullif(?,0) WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, length, v.episode, v.hash)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=nullif(?,''),final_scan=nullif(?,''),final_duration=nullif(?,0) WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, length, v.episode, v.hash)); e != nil {
 				return e
 			}
 		}
@@ -698,6 +704,9 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 // prevent unrelated episodes from being examined. Repair intents are routed
 // to their own recovery protocol, never treated as acquisitions.
 func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
+	if e := rebindJournals(ctx, r); e != nil {
+		return e
+	}
 	if e := recoverMediaProtection(ctx, r.catalogue); e != nil {
 		return e
 	}

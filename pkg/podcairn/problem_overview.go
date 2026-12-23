@@ -30,7 +30,7 @@ var problemCategories = []problemCategory{
 	{"companion-damaged", "Damaged extras", "extras", ""},
 	{"companion-stale", "Extras due for verification", "extras", ""},
 	{"companion-unchecked", "Extras not verified yet", "extras", ""},
-	{"conflict", "Unclear episode identity", "records", ""},
+	{"conflict", "Unclear or damaged feed entries", "records", ""},
 	{"unknown", "Files PodCairn doesn’t know", "files", ""},
 	{"recovery", "Unfinished repairs", "records", ""},
 	{"refresh", "Feed can’t be reached", "podcasts", ""},

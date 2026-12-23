@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,8 +21,17 @@ func asReleased36(t *testing.T, r *archiveRoots) {
 	want, e := expectedSchemaDigest(ctx, 36)
 	catMust(t, e)
 	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`DROP TABLE media_findings; DROP TABLE media_assessments; PRAGMA user_version=36`)
-		return e
+		if _, e := tx.Exec(`DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; PRAGMA user_version=36`); e != nil {
+			return e
+		}
+		for _, name := range []string{"immutable_deletion_file", "immutable_deletion_intent"} {
+			start := strings.Index(catalogueBaseline, "CREATE TRIGGER "+name+" ")
+			sql := catalogueBaseline[start:]
+			if _, e := tx.Exec(sql[:strings.Index(sql, "END;")+4]); e != nil {
+				return e
+			}
+		}
+		return nil
 	}, func(ctx context.Context, q catalogueQuery) error {
 		return validateCatalogueStructure(ctx, q, r.id, false, true, 36, want)
 	}))

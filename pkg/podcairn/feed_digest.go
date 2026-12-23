@@ -24,7 +24,8 @@ func acceptedFeedDigest(feed *RSSFeed, limit int) (string, error) {
 		NoteBases                                        publisherNoteBases `json:",omitzero"`
 		// The same items read completely tell more: the rest is gone.
 		Partial bool `json:",omitempty"`
-	}{ch.ContentEncoded, ch.ITunesSummary, ch.PublisherMetadata, feed.privateRefs.digest(), ch.NoteBases, feed.partial})
+		Omitted int  `json:",omitempty"`
+	}{ch.ContentEncoded, ch.ITunesSummary, ch.PublisherMetadata, feed.privateRefs.digest(), ch.NoteBases, feed.partial, feed.omitted})
 	if e != nil {
 		return "", errXMLBounds
 	}

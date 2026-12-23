@@ -1,0 +1,172 @@
+package podcairn
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func salvageFeed(items ...string) []byte {
+	return []byte(`<?xml version="1.0" encoding="UTF-8"?><!-- <channel> <item>no</item> --><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:x="a>b"><channel><title>Example</title>` + strings.Join(items, "\n") + `</channel></rss>`)
+}
+
+func salvageItem(n int) string {
+	return fmt.Sprintf(`<item><title>Good %d</title><guid>good-%d</guid><pubDate>Mon, 05 Jan 2026 0%d:00:00 GMT</pubDate><itunes:summary>x</itunes:summary><description><![CDATA[An <item> in a text </item>]]></description><enclosure url="https://example.invalid/%d.mp3" type="audio/mpeg" length="5"/></item>`, n, n, n, n)
+}
+
+func TestDamagedFeedEntryLeftOut(t *testing.T) {
+	const audio = `<enclosure url="https://example.invalid/x.mp3"/></item>`
+	for name, bad := range map[string]string{
+		"two titles":        `<item><title>A</title><title>B</title><guid>x</guid>` + audio,
+		"title with markup": `<item><title>A <b>bold</b></title><guid>x</guid>` + audio,
+		"two guids":         `<item><title>A</title><guid>x</guid><guid>y</guid>` + audio,
+		"long guid":         `<item><title>A</title><guid>` + strings.Repeat("g", 33000) + `</guid>` + audio,
+		"bad percent":       `<item><title>A</title><guid>x</guid><enclosure url="https://example.invalid/100%.mp3"/></item>`,
+		"broken address":    "<item><title>A</title><guid>x</guid><enclosure url=\"https://example.invalid/\xe9.mp3\"/></item>",
+		"broken GUID":       "<item><title>A</title><guid>x\xe9</guid>" + audio,
+		"wrong nesting":     `<item><title>A</guid><guid>x</title>` + audio,
+		"open quote":        `<item><title>A</title><guid isPermaLink="false>x</guid></item>`,
+		"open CDATA":        `<item><title><![CDATA[A</title><guid>x</guid></item>`,
+		"deep nesting":      `<item><title>A</title><guid>x</guid><description>` + strings.Repeat("<div>", 70) + strings.Repeat("</div>", 70) + `</description>` + audio,
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The last entry has no CDATA, which would end an open one.
+			feed, e := parseFeedScoped(salvageFeed(salvageItem(1), salvageItem(2), bad, `<item><title>Good 3</title><guid>good-3</guid>`+audio), nil, "https://example.invalid/feed")
+			catMust(t, e)
+			var got []string
+			for _, item := range feed.Channel.Items {
+				got = append(got, item.GUID)
+			}
+			if strings.Join(got, " ") != "good-1 good-2 good-3" || !feed.partial || feed.omitted != 1 {
+				t.Fatal(got, feed.partial, feed.omitted)
+			}
+		})
+	}
+}
+
+// Slips with one possible reading are repaired; the entry is complete, and its
+// identity is the one that a corrected feed has.
+func TestFeedTextRepaired(t *testing.T) {
+	for name, c := range map[string]struct{ title, want, url string }{
+		"ampersand":          {`Q & A &c &nbsp;&amp; &unknown; &#38;`, "Q & A &c \u00a0& &unknown; &", "a=1&b=2&copy=3"},
+		"control characters": {"A\x0b\x00B&#11;C&#x1F600;", "ABC\U0001f600", "a=1"},
+		"broken UTF-8":       {"Caf\xe9 Café", "Caf\ufffd Café", "a=1"},
+		"inside CDATA":       {"<![CDATA[Q & A &#11; \x01]]> & B", "Q & A &#11;  & B", "a=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := `<item><title>` + c.title + `</title><guid>x</guid><enclosure url="https://example.invalid/x.mp3?` + c.url + `"/></item>`
+			feed, e := parseFeedScoped(salvageFeed(salvageItem(1), item, salvageItem(2)), nil, "https://example.invalid/feed")
+			catMust(t, e)
+			if len(feed.Channel.Items) != 3 || feed.partial || feed.omitted != 0 {
+				t.Fatal(len(feed.Channel.Items), feed.partial, feed.omitted)
+			}
+			if got := feed.Channel.Items[1]; got.Title != c.want || got.Enclosure.URL != "https://example.invalid/x.mp3?"+c.url {
+				t.Fatalf("%q %q", got.Title, got.Enclosure.URL)
+			}
+		})
+	}
+	// Bytes of another encoding are not UTF-8 slips.
+	legacy := strings.Replace(string(salvageFeed(salvageItem(1), "<item><title>Caf\xe9 & B</title><guid>x</guid></item>")), "UTF-8", "ISO-8859-1", 1)
+	feed, e := ParseFeed([]byte(legacy))
+	catMust(t, e)
+	if got := feed.Channel.Items[1].Title; got != "Café & B" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestDamagedFeedStillRefused(t *testing.T) {
+	bad := `<item><title>A</title><title>B</title></item>`
+	for name, data := range map[string][]byte{
+		"no sound entry":   salvageFeed(bad),
+		"damaged channel":  []byte(strings.Replace(string(salvageFeed(salvageItem(1), bad)), "<title>Example", "<title>Exam</guid>ple", 1)),
+		"cut off":          salvageFeed(salvageItem(1), salvageItem(2))[:len(salvageFeed(salvageItem(1)))+20],
+		"text, not a feed": []byte("<html><item></item></html>"),
+	} {
+		if feed, e := ParseFeed(data); e == nil {
+			t.Errorf("%s: accepted %d entries", name, len(feed.Channel.Items))
+		}
+	}
+	// A limit is reported as such, and never met by leaving entries out.
+	budget := defaultResourceBudgets()
+	budget.FeedItems = 1
+	if _, e := parseFeedScopedWithBudgets(salvageFeed(salvageItem(1), salvageItem(2), bad), http.Header{}, "", budget); !errors.Is(e, errFeedCapacity) && !errors.Is(e, errXMLBounds) {
+		t.Fatal(e)
+	}
+	feed, e := ParseFeed(salvageFeed(salvageItem(1)))
+	if e != nil || feed.partial || feed.omitted != 0 {
+		t.Fatal("sound feed changed", e)
+	}
+}
+
+// An episode's absence is dated once a complete feed no longer shows it, and
+// only if it was there before.
+func TestFeedAbsenceDated(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	for generation, step := range []struct {
+		items []string
+		dated int
+	}{
+		{[]string{salvageItem(1), salvageItem(2), salvageItem(3)}, 0},
+		{[]string{salvageItem(1), salvageItem(2)}, 1},
+		{[]string{salvageItem(1)}, 1}, // the third became undated below
+		{[]string{salvageItem(1), salvageItem(2), salvageItem(3)}, 0},
+	} {
+		feed, e := ParseFeed(salvageFeed(step.items...))
+		catMust(t, e)
+		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(int64(generation)), feed))
+		catalogueCount(t, r.catalogue, "feed_absences", step.dated)
+		if generation == 1 {
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM feed_absences`); return e }))
+		}
+	}
+}
+
+// Leaving out an entry never makes an episode look withdrawn, new episodes are
+// found, and the notice goes away once the publisher has repaired the feed.
+func TestDamagedFeedEntryKeepsEpisodes(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	generation := int64(0)
+	accept := func(items ...string) {
+		t.Helper()
+		feed, e := ParseFeed(salvageFeed(items...))
+		catMust(t, e)
+		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(generation), feed))
+		generation++
+	}
+	check := func(present, absent, entries int) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			var p, a int
+			var etag sql.NullString
+			if e := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM episodes WHERE availability='present'),(SELECT count(*) FROM episodes WHERE availability='absent'),etag FROM podcasts WHERE podcast_id=?`, testPodcastID).Scan(&p, &a, &etag); e != nil {
+				return e
+			}
+			s, e := readArchiveStatus(ctx, q, testPodcastID, time.Now(), false)
+			if e != nil {
+				return e
+			}
+			if p != present || a != absent || s.DamagedEntries != entries || s.Conflicts != entries || s.needsOwner() || entries > 0 && etag.Valid {
+				t.Fatalf("present %d, absent %d, status %d of %d, validator %v", p, a, s.DamagedEntries, s.Conflicts, etag)
+			}
+			return nil
+		}))
+	}
+	accept(salvageItem(1), salvageItem(2))
+	check(2, 0, 0)
+	accept(salvageItem(1), strings.Replace(salvageItem(2), "<title>", "<title>Bad</title><title>", 1), salvageItem(3))
+	check(3, 0, 1)
+	accept(salvageItem(1), strings.Replace(salvageItem(2), "<title>", "<title>Bad</title><title>", 1), salvageItem(3), salvageItem(4))
+	check(4, 0, 1)
+	accept(salvageItem(1), salvageItem(3), salvageItem(4))
+	check(3, 1, 0)
+}

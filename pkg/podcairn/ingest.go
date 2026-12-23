@@ -25,6 +25,7 @@ type catalogueJob struct {
 	fullyReceived                            bool // the transfer itself proved the response complete
 	alternate, selectedAlternate             string
 	alternateLength                          int64
+	receipt                                  *mediaReceipt
 }
 
 // Build a complete redaction context with bounded working memory. Never
@@ -450,7 +451,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e != nil {
 		return e
 	}
-	qualified.selectedAlternate = j.selectedAlternate
+	qualified.selectedAlternate, qualified.receipt = j.selectedAlternate, j.receipt
 	if e = prepareQualifiedAcquisition(ctx, r, id, name, rawHash, qualified, fault); e != nil {
 		return e
 	}
@@ -778,5 +779,6 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 		return nil, 0, "", mediaGeneric, e
 	}
 	complete = true
+	j.receipt = newMediaReceipt(resp, j.ep.EnclosureURL)
 	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), declared, nil
 }

@@ -48,7 +48,7 @@ func (a *archiveStatus) Bar() string {
 // needsOwner reports recorded evidence that stays until someone acts. Work
 // that PodCairn repeats by itself, such as retries, is not included.
 func (a *archiveStatus) needsOwner() bool {
-	return a.coverFault() || a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Held+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.Preview+a.CompanionDamaged+a.Choices > 0
+	return a.coverFault() || a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Held+a.Conflicts-a.DamagedEntries+a.UnknownPaths+a.IntentHeld+a.Preview+a.CompanionDamaged+a.Choices > 0
 }
 
 // podcastStatusLine names the most important recorded state. It says that

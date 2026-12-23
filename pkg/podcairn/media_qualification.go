@@ -74,6 +74,7 @@ type qualifiedMedia struct {
 	protected         bool
 	protectedReason   string
 	selectedAlternate string
+	receipt           *mediaReceipt
 }
 
 func declaredMediaType(h http.Header) (mediaFamily, error) {

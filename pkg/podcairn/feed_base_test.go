@@ -221,12 +221,13 @@ func TestFeedScopedBaseArchiveLifecycle(t *testing.T) {
 	defer r.Close()
 	check(r)
 	// An unusable first declaration is never replaced by the scoped
-	// declarations that follow it.
+	// declarations that follow it; the entry is left out.
 	body = strings.Replace(scopedFeedFixture(fmt.Sprint(len(raw))), `<enclosure xml:base="./"`, `<enclosure/><enclosure xml:base="./"`, 1)
-	if e := refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousEnclosure) {
-		t.Fatal("conflicting scoped resource admitted", e)
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	catalogueCount(t, r.catalogue, "observations WHERE reason='damaged-entry'", 1)
+	if now, e := loadVerificationTarget(ctx, r.catalogue, id, job.id); e != nil || now.hash != before.hash || now.folder != before.folder || now.name != before.name {
+		t.Fatal("archived original changed", e)
 	}
-	check(r)
 	body = scopedFeedFixture(fmt.Sprint(len(raw)))
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	repair, _, e := loadUpstreamRepairJob(ctx, r.catalogue, id, job.id)

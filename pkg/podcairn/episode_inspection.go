@@ -31,7 +31,8 @@ type episodeInspection struct {
 	Meta                                                                                                                                                          PodcastMeta
 	Length                                                                                                                                                        string
 	Size                                                                                                                                                          int64
-	Published, Archived, FirstSeen, Checked, Observed                                                                                                             time.Time
+	ServerType, ServerDate                                                                                                                                        string
+	Withdrawn, Received, Published, Archived, FirstSeen, Checked, Observed                                                                                        time.Time
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	HeldReason, HeldCode                                                                                                                                          string
 	Findings                                                                                                                                                      []string
@@ -97,6 +98,14 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			if requalifiable(code) {
 				v.HeldReason = requalReason(code)
 			}
+		}
+		var gone, received sql.NullInt64
+		if e = q.QueryRowContext(ctx, `SELECT (SELECT noticed_at FROM feed_absences WHERE episode_id=?1),(SELECT received_at FROM media_receipts WHERE episode_id=?1),coalesce((SELECT content_type FROM media_receipts WHERE episode_id=?1),''),coalesce((SELECT last_modified FROM media_receipts WHERE episode_id=?1),'')`, episode).Scan(&gone, &received, &v.ServerType, &v.ServerDate); e != nil {
+			return e
+		}
+		v.Received = catalogueTime(received)
+		if v.Availability == "absent" {
+			v.Withdrawn = catalogueTime(gone)
 		}
 		if v.Phase == "archived" || v.Phase == "held" {
 			if v.Findings, e = readMediaFindings(ctx, q, episode); e != nil {

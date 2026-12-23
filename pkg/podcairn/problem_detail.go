@@ -38,7 +38,7 @@ func problemDetailQuery(issue string) string {
 	case "companion-stale":
 		return companion(`'Verification outside freshness window'`, `v.status='verified' AND (v.checked_at<?2 OR v.checked_at>?3)`)
 	case "conflict":
-		return `SELECT observation_id AS key,coalesce(episode_id,'') AS episode,'' AS asset,'identity' AS kind,'Conflicting or unresolved identity observation' AS reason FROM observations WHERE podcast_id=?1 AND kind IN ('conflict','unresolved') UNION ALL SELECT identity_sha256,'','','identity','Compact identity evidence; no individual episode assigned' FROM identity_overflow WHERE podcast_id=?1`
+		return `SELECT observation_id AS key,coalesce(episode_id,'') AS episode,'' AS asset,'identity' AS kind,CASE reason WHEN '` + damagedEntryReason + `' THEN 'Damaged entry in the feed, left out' ELSE 'Conflicting or unresolved identity observation' END AS reason FROM observations WHERE podcast_id=?1 AND kind IN ('conflict','unresolved') UNION ALL SELECT identity_sha256,'','','identity','Compact identity evidence; no individual episode assigned' FROM identity_overflow WHERE podcast_id=?1`
 	case "unknown":
 		return `SELECT claim_key AS key,'' AS episode,'' AS asset,'path' AS kind,'Unknown or ambiguous archive path; no owned episode assigned' AS reason FROM path_claims WHERE podcast_id=?1 AND reason IN ('unknown','ambiguous') UNION ALL SELECT exact_name,'','','path','Nonportable path alias; no owned episode assigned' FROM path_aliases WHERE podcast_id=?1 AND reason='nonportable-name'`
 	case "recovery":

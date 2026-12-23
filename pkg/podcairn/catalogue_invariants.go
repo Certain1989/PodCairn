@@ -304,7 +304,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 1, -1
 	case "path_claims":
 		return 4, 0
-	case "protected_originals", "protected_promotions", "archived_alternate_sources", "media_assessments", "media_findings":
+	case "protected_originals", "protected_promotions", "archived_alternate_sources", "media_assessments", "media_findings", "media_receipts", "feed_absences":
 		return 0, -1
 	case "folder_claims":
 		return -1, 2
