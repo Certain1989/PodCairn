@@ -78,6 +78,11 @@ static int pc_limit(int resource, rlim_t maximum)
     return setrlimit(resource, &limit);
 }
 
+/* RLIMIT_NPROC is deliberately left as inherited. Linux compares it with
+ * every thread of the same user ID on the host, not with this process, so any
+ * fixed value fails wherever other services share the ID. The filter admits
+ * only threads of this process, whose stacks count towards RLIMIT_AS, and the
+ * CPU limit and the parent's deadline end all of them. */
 static int pc_decoder_confine(void)
 {
     struct stat input;
@@ -87,7 +92,7 @@ static int pc_decoder_confine(void)
                         fstat(3, &input) || !S_ISREG(input.st_mode))) return -1;
     if (pc_close_extra_fds() ||
         pc_limit(RLIMIT_AS, 768UL*1024*1024) ||
-        pc_limit(RLIMIT_CPU, 240) || pc_limit(RLIMIT_NPROC, 128) ||
+        pc_limit(RLIMIT_CPU, 240) ||
         pc_limit(RLIMIT_NOFILE, 32) || pc_limit(RLIMIT_FSIZE, 0) ||
         pc_limit(RLIMIT_CORE, 0) ||
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) ||
