@@ -216,7 +216,7 @@ func validQualifiedMedia(format, name string) bool {
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
-func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+func inspectCatalogueMedia(ctx context.Context, src io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
 	// Only an independently supplied RSS GUID identifies the episode itself;
 	// a locator fallback identity is not exempt from private-value checks.
 	j.meta.episodeGUID = ""
@@ -389,7 +389,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 	return q, nil
 }
 
-func hasMP4FreePrefix(src *os.File, size int64) bool {
+func hasMP4FreePrefix(src io.ReaderAt, size int64) bool {
 	if size < 28 {
 		return false
 	}

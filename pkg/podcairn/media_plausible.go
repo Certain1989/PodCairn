@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,7 +27,7 @@ const (
 // time. Such a file is kept as a protected original, which is never delivered,
 // if it is recognizably audio, whatever type the server declared. Everything
 // else keeps the refusal.
-func retainPlausibleMedia(ctx context.Context, src *os.File, size int64, reserved string, cause error) (qualifiedMedia, error) {
+func retainPlausibleMedia(ctx context.Context, src io.ReaderAt, size int64, reserved string, cause error) (qualifiedMedia, error) {
 	format, e := plausibleFormat(ctx, src, size)
 	if e != nil {
 		if errors.Is(e, errMediaHeld) {
@@ -56,7 +55,7 @@ func retainPlausibleMedia(ctx context.Context, src *os.File, size int64, reserve
 // plausibleFormat recognizes a supported audio format from its identifying
 // header, or from the frames of a stream without one. This is evidence of the
 // format, not of an intact file.
-func plausibleFormat(ctx context.Context, src *os.File, size int64) (string, error) {
+func plausibleFormat(ctx context.Context, src io.ReaderAt, size int64) (string, error) {
 	h := make([]byte, min(size, 1<<10))
 	if len(h) < 32 {
 		return "", errMediaHeld
@@ -111,7 +110,7 @@ func plausibleOgg(h []byte) (string, error) {
 	return "", errMediaHeld
 }
 
-func plausibleHeader(src *os.File, at, n int64) ([]byte, error) {
+func plausibleHeader(src io.ReaderAt, at, n int64) ([]byte, error) {
 	if n <= 0 || n > maxPlausibleHeader {
 		return nil, errMediaHeld
 	}
@@ -123,7 +122,7 @@ func plausibleHeader(src *os.File, at, n int64) ([]byte, error) {
 }
 
 // plausibleASF requires an audio stream and no video stream.
-func plausibleASF(src *os.File, size int64) (string, error) {
+func plausibleASF(src io.ReaderAt, size int64) (string, error) {
 	const mediaType = "\xcf\x11\xa8\xfd\x00\x80\x5f\x5c\x44\x2b"
 	b, e := plausibleHeader(src, 0, min(size, 1<<20))
 	if e != nil {
@@ -136,7 +135,7 @@ func plausibleASF(src *os.File, size int64) (string, error) {
 }
 
 // plausibleMatroska requires an audio codec and no video codec.
-func plausibleMatroska(src *os.File, size int64) (string, error) {
+func plausibleMatroska(src io.ReaderAt, size int64) (string, error) {
 	b, e := plausibleHeader(src, 0, min(size, 1<<20))
 	if e != nil {
 		return "", e
@@ -162,7 +161,7 @@ func plausibleMatroska(src *os.File, size int64) (string, error) {
 
 // plausibleMP4 requires a movie box with an audio track and no common video
 // coding. Picture tracks for chapters are ordinary.
-func plausibleMP4(ctx context.Context, src *os.File, size int64) (string, error) {
+func plausibleMP4(ctx context.Context, src io.ReaderAt, size int64) (string, error) {
 	var h [16]byte
 	for at, boxes := int64(0), 0; size-at >= 16 && boxes < 1<<16; boxes++ {
 		if ctx.Err() != nil {
@@ -248,7 +247,7 @@ func plausibleFrame(h []byte) (format string, length int, id [2]byte) {
 // plausibleFrames finds runs of consecutive frames of one kind. Unlike the
 // qualifying scans it steps over bytes that belong to no frame, but at least
 // three quarters of the file behind a leading tag have to be frames.
-func plausibleFrames(ctx context.Context, src *os.File, size int64) (string, error) {
+func plausibleFrames(ctx context.Context, src io.ReaderAt, size int64) (string, error) {
 	const header = 7
 	const maxFrame = 8<<10 + header
 	start := int64(0)

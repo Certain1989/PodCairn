@@ -101,7 +101,7 @@ func catalogueLogicalTables(version int) []string {
 		"notification_incidents",
 	}
 	if version >= 37 {
-		tables = append(tables, "media_assessments", "media_findings", "media_receipts", "feed_absences")
+		tables = append(tables, "media_assessments", "media_findings", "media_receipts", "feed_absences", "delivery_copies")
 	}
 	return tables
 }

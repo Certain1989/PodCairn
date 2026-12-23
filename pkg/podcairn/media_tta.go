@@ -5,14 +5,13 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"io"
-	"os"
 )
 
 // TTA1 file framing: https://tta.sourceforge.net/en/tta-format-description/.
 // This checks the identification header, complete seek table, encoded frame
 // extents and their CRCs, not the decoded residuals. ID3 metadata is retained
 // privately unless qualified, and the shared APEv2 inspector handles tail tags.
-func hasTTAHeader(f *os.File, size int64) bool {
+func hasTTAHeader(f io.ReaderAt, size int64) bool {
 	var h [10]byte
 	if size < 22 || size > maxEpisodeBytes {
 		return false
@@ -42,7 +41,7 @@ func hasTTAHeader(f *os.File, size int64) bool {
 	return e == nil && string(magic[:]) == "TTA1"
 }
 
-func inspectTTA(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
+func inspectTTA(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta) error {
 	start, end, _, e := inspectMP3Tag(f, size)
 	if e != nil || end-start < 31 {
 		return errMediaHeld

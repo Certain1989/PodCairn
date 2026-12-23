@@ -21,7 +21,7 @@ func asReleased36(t *testing.T, r *archiveRoots) {
 	want, e := expectedSchemaDigest(ctx, 36)
 	catMust(t, e)
 	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; PRAGMA user_version=36`); e != nil {
+		if _, e := tx.Exec(`DROP TABLE delivery_copies; DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; PRAGMA user_version=36`); e != nil {
 			return e
 		}
 		for _, name := range []string{"immutable_deletion_file", "immutable_deletion_intent"} {
@@ -307,12 +307,13 @@ func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
 		v, ok := p.next(ctx, r.catalogue, time.Now())
 		return ok && tryProtectedPromotion(ctx, r, v) == promotionExamined
 	}
-	if next() {
-		t.Fatal("fresh result examined again")
+	for range 2 {
+		if !next() || next() {
+			t.Fatal("original without a repaired copy not examined exactly once")
+		}
+		requirePrivateOriginal(t, r, j.id)
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.Exec(`DELETE FROM delivery_copies WHERE outcome='ready'`))
+		}))
 	}
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM media_assessments`); return e }))
-	if !next() || next() {
-		t.Fatal("original of an earlier revision not examined exactly once")
-	}
-	requirePrivateOriginal(t, r, j.id)
 }

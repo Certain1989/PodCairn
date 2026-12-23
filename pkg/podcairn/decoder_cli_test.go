@@ -121,7 +121,7 @@ func checkDecoderNative(t *testing.T, name, mime string, positive, negative []by
 				if code == 200 || bytes.Equal(delivered, fixture.raw) {
 					t.Fatal("undecodable content syndicated")
 				}
-				catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, job.id, nil))
+				catMust(t, examineOriginal(ctx, r, testPodcastID, job.id, nil))
 				repairBytes(t, retained, fixture.raw)
 			} else {
 				if code != 200 || !bytes.Equal(delivered, fixture.raw) {

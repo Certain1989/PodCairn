@@ -173,7 +173,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionIncomplete += repairs
 	a.IntentHeld += repairs
 
-	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived' AND `+undeliveredOriginalSQL, id).Scan(&a.Protected); e != nil {
 		return a, e
 	}
 	var promotions, restored int

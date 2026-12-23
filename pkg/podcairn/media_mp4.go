@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"math/bits"
-	"os"
 	"sort"
 )
 
@@ -105,7 +105,7 @@ func (p *mp4Inspector) boxes(b []byte) ([]mp4Box, error) {
 	return out, nil
 }
 func mp4Full(b []byte, version byte) bool { return len(b) >= 4 && b[0] == version && mp4Zero(b[1:4]) }
-func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) (string, error) {
+func inspectMP4(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta) (string, error) {
 	if size < 32 || size > maxEpisodeBytes {
 		return "", errMediaHeld
 	}
@@ -283,7 +283,7 @@ func (p *mp4Inspector) movie(b []byte) error {
 		}
 	}
 	for _, a := range boxes {
-		if seen[a.kind] && a.kind != "trak" {
+		if seen[a.kind] && a.kind != "trak" && a.kind != "free" {
 			return errMediaHeld
 		}
 		seen[a.kind] = true
@@ -344,7 +344,7 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 	}
 	seen := map[string]bool{}
 	for _, a := range boxes {
-		if seen[a.kind] {
+		if seen[a.kind] && a.kind != "free" {
 			return t, errMediaHeld
 		}
 		seen[a.kind] = true
@@ -388,6 +388,10 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 		case "mdia":
 			if e := p.media(a.data, &t); e != nil {
 				return t, e
+			}
+		case "free":
+			if !mp4Zero(a.data) {
+				return t, errMediaHeld
 			}
 		default:
 			return t, errMediaHeld
@@ -1020,7 +1024,7 @@ func mp4MPEGObject(b []byte) (byte, bool) {
 	return dec[0], true
 }
 
-func (t *mp4Track) inspectMPEGAt(f *os.File, offset int64, size, delta uint32, final bool) error {
+func (t *mp4Track) inspectMPEGAt(f io.ReaderAt, offset int64, size, delta uint32, final bool) error {
 	var header [4]byte
 	if size < 4 {
 		return errMediaCodec
@@ -1406,7 +1410,7 @@ func (p *mp4Inspector) timeline(t *mp4Track) bool {
 	// must still fit their independently checked durations.
 	return total == t.presentation || t.codec == "ac3" && mp4WithinTick(total, t.presentation)
 }
-func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
+func (p *mp4Inspector) validateTracks(f io.ReaderAt, mdats []mp4Span) error {
 	var audio, secondary, chap, pictures *mp4Track
 	for i := range p.tracks {
 		t := &p.tracks[i]
@@ -1606,7 +1610,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	}
 	return p.validateSpans(f, mdats)
 }
-func (p *mp4Inspector) validateSpans(f *os.File, mdats []mp4Span) error {
+func (p *mp4Inspector) validateSpans(f io.ReaderAt, mdats []mp4Span) error {
 	// Ensure every referenced byte is in an mdat, ranges never alias, and no
 	// unreferenced opaque payload remains (only bounded zero padding).
 	sort.Slice(p.spans, func(i, j int) bool { return p.spans[i].start < p.spans[j].start })
@@ -1630,7 +1634,7 @@ func (p *mp4Inspector) validateSpans(f *os.File, mdats []mp4Span) error {
 	}
 	return nil
 }
-func mp4Padding(f *os.File, start, end int64) bool {
+func mp4Padding(f io.ReaderAt, start, end int64) bool {
 	if start == end {
 		return true
 	}

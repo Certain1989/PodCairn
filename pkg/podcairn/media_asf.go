@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"os"
 	"strings"
 	"unicode/utf16"
 )
@@ -434,7 +433,7 @@ func (a *asfAudioStream) packet(b []byte, retain bool) error {
 	return nil
 }
 
-func inspectASF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectASF(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	if size < 80 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}

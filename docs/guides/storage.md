@@ -178,7 +178,7 @@ its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Management displays the initial qualification reason, without
 source values. AC-3-family auxiliary and skip data are not yet qualified for
 consumer disclosure; even decodable originals remain protected rather than
-being discarded or transcoded. Protected files are not advertised by private RSS and must
+being discarded or transcoded. Private RSS never delivers protected files as they are, and they must
 not be visible to read-only media consumers. Local reconciliation requalifies
 protected originals against the current metadata context, including paused and
 retired subscriptions without network requests. Eligible originals are published
@@ -242,7 +242,8 @@ recognizably audio in a supported format and the transfer proved that it was
 received completely. Formats with an identifying header are recognized by it;
 MP3, MP2, MP1, raw AAC, LATM, AC-3 and E-AC-3 need three quarters of the file
 to be consecutive frames of one kind. Protected originals are not offered in private
-RSS and do not count towards a quota. A file that is not recognizably audio is
+RSS themselves, only as a [repaired copy](#repaired-copies-for-podcast-apps), and do not count
+towards a quota. A file that is not recognizably audio is
 held and not stored.
 
 The catalogue records which revision of these checks examined an episode. After
@@ -254,6 +255,44 @@ minutes, each at most once a day after the checks refused its file. Protected
 originals without a result, for example because the decoder did not run, are
 examined again every six hours. This takes turns with downloads and with the
 verification of stored files.
+
+### Repaired copies for podcast apps
+
+For a protected original that is complete but damaged, PodCairn tries to make a
+copy that podcast apps can play. This happens right after the download and
+without another one. The original stays in `podcairn-private`, unchanged.
+
+| Format | What is repaired |
+|---|---|
+| MP3, MP2, MP1, raw AAC (ADTS) | Foreign bytes and incomplete frames between the sound ones are left out. An MP3 frame that needs data from a lost one becomes silent. Unusable parts of the ID3 tag, or the parts with a private value, are left out; if nothing usable remains, the tag holds only the archive's title |
+| FLAC | Damaged comments, pictures and other information blocks are left out |
+| Ogg (Vorbis, Opus, FLAC, Speex) | Damaged comments are replaced by the title (not for Speex), and an incomplete or foreign end is left out |
+| MP4, M4A, M4B | Unknown parts are blanked out; if that is not enough, also the descriptive information, then the chapters |
+| WAV, AIFF | Everything but the audio and its format is left out, except sound WAV information, and wrong sizes are corrected |
+| Matroska, WebM | Tags, chapters and attachments are blanked out |
+
+Nothing is encoded again, so the audio that is kept is exactly the publisher's.
+The copy has to pass the same checks as an intact file: structure, search for
+private values and complete decoding. There is no copy when
+
+- the decoder does not get through the audio, or audio data inside a format with
+  checksums is wrong. Such an original stays held back;
+- more than a quarter of an MP3 or ADTS file would be left out, or a gap contains audio of
+  another kind, for example with another sample rate;
+- it is not proven that the end of the file was received;
+- the repair needs more than 65,536 parts or a description larger than 1 MiB;
+- the format is not in the table. AC-3, WMA, WavPack, TTA, AU, CAF and AMR are
+  not repaired.
+
+The copy is not stored as a second file. The catalogue holds a description of what
+to take from the original and what to put in between, and the copy is assembled while it
+is delivered. It therefore needs no additional space, except while it is
+decoded once in an unnamed private file. It is not written to the podcast
+folder, where media servers read; the episode page says that the original is kept
+privately and shows the size of the version for apps.
+
+A file that the decoder did not get through is tried again once a day and after a
+restart, because the reason can also be the host.
 
 The decoder does not set its own limit on the number of processes, because
 Linux counts that limit per user ID across the whole host. Use the container's

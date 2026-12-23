@@ -77,7 +77,7 @@ func beginRSSItem(enc *xml.Encoder, item rssFile, base string) error {
 			return e
 		}
 	}
-	return rssEncodeValue(enc, "enclosure", rssEnclosure{base + "/media/" + item.id, item.size, item.mime})
+	return rssEncodeValue(enc, "enclosure", rssEnclosure{base + "/media/" + item.id, item.deliveredSize(), item.mime})
 }
 func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a companionRSSRef, p companionProof, meta *PodcastMeta, extra *rssSupplements) error {
 	link := base + "/asset/" + a.id

@@ -109,6 +109,9 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 			if e := forgetAssessment(ctx, tx, v.episode); e != nil {
 				return e
 			}
+			if e := forgetDeliveryCopy(ctx, tx, v.episode); e != nil {
+				return e
+			}
 		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {

@@ -38,6 +38,27 @@ CREATE TABLE media_receipts (
     completeness TEXT NOT NULL CHECK(completeness IN ('framed','feed-size','unproven'))
 ) STRICT;
 
+-- The attempt to make a repaired copy of a damaged private original for podcast
+-- apps. The copy is never stored: recipe lists the ranges of the original it
+-- consists of and the bytes in between, see delivery_recipe.go. size, sha256,
+-- scan and duration describe the assembled copy, left_out the bytes of the
+-- original that are not in it. The row belongs to exactly one original and goes
+-- with it. rules is as in media_assessments.
+CREATE TABLE delivery_copies (
+    episode_id TEXT PRIMARY KEY REFERENCES protected_originals(episode_id) ON DELETE CASCADE,
+    original TEXT NOT NULL CHECK(length(original)=64 AND original NOT GLOB '*[^0-9a-f]*'),
+    rules INTEGER NOT NULL CHECK(rules BETWEEN 1 AND 4294967295),
+    made_at INTEGER NOT NULL CHECK(made_at BETWEEN 0 AND 253402300799999),
+    outcome TEXT NOT NULL CHECK(length(outcome) BETWEEN 1 AND 64 AND outcome NOT GLOB '*[^a-z0-9-]*'),
+    size INTEGER CHECK(size BETWEEN 1 AND 1099511627776),
+    sha256 TEXT CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    scan TEXT CHECK(length(scan) BETWEEN 1 AND 256),
+    duration INTEGER CHECK(duration BETWEEN 1 AND 315360000000),
+    left_out INTEGER CHECK(left_out BETWEEN 0 AND 1099511627776),
+    recipe BLOB CHECK(length(recipe) BETWEEN 1 AND 1048576),
+    CHECK((outcome='ready')=(recipe IS NOT NULL) AND (outcome='ready')=(size IS NOT NULL) AND (outcome='ready')=(sha256 IS NOT NULL) AND (outcome='ready')=(left_out IS NOT NULL) AND (outcome='ready' OR scan IS NULL AND duration IS NULL))
+) STRICT;
+
 -- When a complete reading of the feed first no longer showed an episode. An
 -- episode that was already gone before schema 37 has no row.
 CREATE TABLE feed_absences (

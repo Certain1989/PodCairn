@@ -114,7 +114,9 @@ entry; do not adopt or automatically remove it. Only when anonymous and
 unlink-on-open staging are unsupported does the bounded 64 MiB memory fallback
 remain. Insufficient time, storage or incomplete inventory evidence fails the
 entire feed rather than silently truncating it. Missing, unowned, held,
-prepared, aliased, mismatched or unverified entries are omitted. Both feed
+prepared, aliased, mismatched or unverified entries are omitted. A damaged original is
+delivered as its [repaired copy](storage.md#repaired-copies-for-podcast-apps), if there is one; the
+feed then states the size of the copy. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
 the feed with 503 rather than silently omitting history.

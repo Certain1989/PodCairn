@@ -66,7 +66,7 @@ func TestTransferProofNative(t *testing.T) {
 				return
 			}
 			catMust(t, e)
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 			var reason string
 			var proof transferProof
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -114,7 +114,7 @@ func TestPromotionRequiresTransferProofNative(t *testing.T) {
 			if tc.change != "" {
 				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(tc.change); return e }))
 			}
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
 			catMust(t, e)
 			if v.protected == tc.promoted {
@@ -170,7 +170,7 @@ func TestWrongServerTypeDeliveredNative(t *testing.T) {
 				catMust(t, e)
 				if late {
 					requirePrivateOriginal(t, r, j.id)
-					catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+					catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 				}
 				v, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
 				catMust(t, e)

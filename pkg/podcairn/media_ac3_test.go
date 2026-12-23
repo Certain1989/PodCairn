@@ -94,7 +94,7 @@ func TestConfinedDecoderAC3Retention(t *testing.T) {
 			if !bytes.Equal(pcm, decodedPCM(t, out)) {
 				t.Fatal("audio changed")
 			}
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 			repairAbsent(t, filepath.Join(media, v.folder, v.name))
 			g := newRSSNativeTLS(t, r)
 			g.action(t, "/settings/distribution", "enable", "", 303)

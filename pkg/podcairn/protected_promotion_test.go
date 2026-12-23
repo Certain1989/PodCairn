@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -48,7 +49,7 @@ func TestProtectedPromotionKillHelper(t *testing.T) {
 	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	defer r.Close()
-	e = beginProtectedPromotion(ctx, r, testPodcastID, os.Getenv("PODCAIRN_TEST_ID"), func(step string) error {
+	e = examineOriginal(ctx, r, testPodcastID, os.Getenv("PODCAIRN_TEST_ID"), func(step string) error {
 		if step == os.Getenv("PODCAIRN_TEST_STEP") {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		}
@@ -80,7 +81,7 @@ func testProtectedPromotionRecovery(t *testing.T, profile string) {
 			if before.Mode().Perm() != privateFileMode {
 				t.Fatal("protected original readable by group")
 			}
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, v.episode, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, v.episode, nil))
 			catalogueCount(t, r.catalogue, "protected_promotions", 0)
 			if _, e = os.Stat(public); !os.IsNotExist(e) {
 				t.Fatal("strict original published", e)
@@ -131,7 +132,7 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 	public := filepath.Join(media, v.folder, v.name)
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
 	stop := errors.New("synthetic interruption")
-	e := beginProtectedPromotion(ctx, r, testPodcastID, v.episode, func(step string) error {
+	e := examineOriginal(ctx, r, testPodcastID, v.episode, func(step string) error {
 		if step == "promotion-prepared" {
 			return stop
 		}
@@ -163,7 +164,7 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 	r, _, media, v, raw = promotionFixture(t)
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") }))
-	catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, v.episode, nil))
+	catMust(t, examineOriginal(ctx, r, testPodcastID, v.episode, nil))
 	catalogueCount(t, r.catalogue, "protected_originals", 1)
 	catalogueCount(t, r.catalogue, "protected_promotions", 0)
 	repairBytes(t, filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name), raw)
@@ -256,4 +257,11 @@ func testProtectedAudioPermissionRepair(t *testing.T, profile string) {
 	catMust(t, recoverAcquisitions(ctx, r))
 	catalogueCount(t, r.catalogue, "intents", 0)
 	repairAbsent(t, path)
+}
+
+// examineOriginal is a promotion without the attempt to make a repaired copy.
+func examineOriginal(ctx context.Context, r *archiveRoots, podcast, episode string, fault acquisitionFault) error {
+	w, e := beginProtectedPromotion(ctx, r, podcast, episode, fault)
+	w.close()
+	return e
 }

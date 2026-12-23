@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"hash/crc32"
-	"os"
+	"io"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -42,7 +42,7 @@ func undoID3Unsync(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-func inspectMP3Tag(f *os.File, size int64) (start, end int64, frames []inspectedID3Frame, err error) {
+func inspectMP3Tag(f io.ReaderAt, size int64) (start, end int64, frames []inspectedID3Frame, err error) {
 	defer func() {
 		if err == errMediaHeld {
 			err = errMediaTag

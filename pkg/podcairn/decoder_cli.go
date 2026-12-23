@@ -69,19 +69,20 @@ func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome
 	return validateDecoderFileWithin(ctx, input, mediaCheckLimit(input.size))
 }
 
+// An input without a name is a temporary copy, see decodeRecipeCopy.
 // The time starts once the decoder is free, so that a file does not lose its own
 // time to the one before it.
 func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time.Duration) (decoderOutcome, error) {
 	if ctx.Err() != nil {
 		return decoderInterrupted, ctx.Err()
 	}
-	if input == nil || input.file == nil || input.size <= 0 || input.size > maxEpisodeBytes || input.links != 1 {
+	if input == nil || input.file == nil || input.size <= 0 || input.size > maxEpisodeBytes || input.links > 1 {
 		return decoderInterrupted, errInspectionUncertain
 	}
 	var before, after unix.Stat_t
 	fd := int(input.file.Fd())
 	flags, err := unix.FcntlInt(input.file.Fd(), unix.F_GETFL, 0)
-	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size || before.Nlink != 1 || before.Uid != uint32(os.Geteuid()) {
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size || uint64(before.Nlink) != input.links || before.Uid != uint32(os.Geteuid()) {
 		return decoderInterrupted, errInspectionUncertain
 	}
 	if _, err := input.file.Seek(0, io.SeekStart); err != nil {

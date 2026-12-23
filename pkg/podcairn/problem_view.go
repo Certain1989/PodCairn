@@ -163,7 +163,7 @@ func (p *problemArchive) describe() {
 	}
 	add(a.CompanionIncomplete-a.CompanionDamaged, problemSentence{Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately, and PodCairn asks for them again later.", Link: link("incomplete"), Next: "Show extras"}, "extra could not be archived yet.", "extras could not be archived yet.")
 	add(a.RepairPending+a.CleanupPending, problemSentence{Detail: "PodCairn finishes it by itself.", Link: link("recovery"), Next: "Show details"}, "repair is being finished.", "repairs are being finished.")
-	add(a.Protected, problemSentence{Detail: "The original files are kept, but left out of your private RSS because they could not be fully checked.", Link: link("protected"), Next: "Show details"}, "episode is kept but not published.", "episodes are kept but not published.")
+	add(a.Protected, problemSentence{Detail: "The original files are kept, but left out of your private RSS because they did not pass every check and have no repaired copy.", Link: link("protected"), Next: "Show details"}, "episode is kept but not published.", "episodes are kept but not published.")
 	if p.OtherRetry {
 		out = append(out, problemSentence{Text: "A download from another server failed.", Detail: "PodCairn tries again by itself."})
 	}

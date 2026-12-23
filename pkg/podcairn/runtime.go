@@ -1064,7 +1064,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		return
 	}
 	if w.promotion != nil {
-		ctx, cancel := context.WithTimeout(ctx, 2*mediaCheckMaximum)
+		ctx, cancel := context.WithTimeout(ctx, promotionLimit)
 		defer cancel()
 		v.examined = tryProtectedPromotion(ctx, s.app.Roots, *w.promotion)
 		return
@@ -1193,6 +1193,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		s.clearRetryContext(ctx, id, "media")
 		s.setMediaState(id, "episode-archived")
 		slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
+		examineStoredOriginal(ctx, r, j.id)
 		v.progress = true
 		return
 	}

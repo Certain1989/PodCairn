@@ -204,7 +204,7 @@ func TestConfinedDecoderOperationalRecovery(t *testing.T) {
 			catMust(t, e)
 			repairBytes(t, private, raw)
 			repairAbsent(t, public)
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 			repairAbsent(t, public)
 			g := newRSSNativeTLS(t, r)
 			g.action(t, "/settings/distribution", "enable", "", 303)
@@ -222,7 +222,7 @@ func TestConfinedDecoderOperationalRecovery(t *testing.T) {
 			catMust(t, recoverAcquisitions(ctx, r))
 			repairBytes(t, private, raw)
 			decoderExecutable = original
-			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+			catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 			repairAbsent(t, private)
 			repairBytes(t, public, raw)
 			after, e := os.Stat(public)

@@ -4,13 +4,12 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"os"
 )
 
 // RFC 4867 single-channel AMR storage. The magic, frame type, padding
 // and complete frame extents give structural evidence, not a full speech
 // decode. Mode changes and valid SID/no-data frames are ordinary input.
-func inspectAMR(ctx context.Context, f *os.File, size int64, wide bool) error {
+func inspectAMR(ctx context.Context, f io.ReaderAt, size int64, wide bool) error {
 	magic := "#!AMR\n"
 	if wide {
 		magic = "#!AMR-WB\n"
@@ -105,7 +104,7 @@ func inspectAMRSample(b []byte, wide bool, frames int, modeSet uint16) bool {
 
 // Both ordinary and fragmented ISO-BMFF sample maps use the same bounded
 // AMR frame validation. The caller also proves the sample is within an mdat.
-func (t mp4Track) inspectAMRAt(f *os.File, offset int64, size uint32) error {
+func (t mp4Track) inspectAMRAt(f io.ReaderAt, offset int64, size uint32) error {
 	var sample [50 * 61]byte // max frames per sample times max octet-aligned frame size
 	if size == 0 || size > uint32(len(sample)) || size > t.frameBytes {
 		return errMediaCodec

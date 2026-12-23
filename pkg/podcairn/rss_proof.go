@@ -19,6 +19,7 @@ import (
 // from no evidence. Keep four full feeds' evidence, independent of hash progress.
 type rssProofKey struct {
 	digest     rssDigestKey
+	copy       string // digest of a repaired copy
 	mime       string
 	published  publicationDate
 	contextKey string
@@ -44,7 +45,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.proofContext, item.ordinal}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.copyHash(), item.mime, item.published, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
@@ -102,7 +103,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, allowed, e)
 	}
 	_, _, _, scanned := parseAudioScan(item.scan)
-	if scanned || f.size <= rssInlineProofBytes {
+	if scanned || f.contentSize() <= rssInlineProofBytes {
 		allowed, e := currentArchiveProof(ctx, f, item)
 		if !errors.Is(e, context.DeadlineExceeded) {
 			return finish(f, allowed, e)
@@ -206,16 +207,28 @@ func archiveProofContext(meta *PodcastMeta) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// proofJob is the context in which a file is examined before its delivery.
+func (f rssFile) proofJob() catalogueJob {
+	j := catalogueJob{reserved: f.reserved()}
+	if f.proofMeta == nil || f.restricted {
+		return j
+	}
+	j.meta = *f.proofMeta
+	if f.guid != "" {
+		j.ep = EpisodeEntry{GUID: f.guid, IdentityKind: "guid"}
+	}
+	return j
+}
+
 func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
-	ctx, _ = withAudioScan(ctx, item.scan)
+	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s == nil {
+		ctx, _ = withAudioScan(ctx, item.scan)
+	}
 	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}
-	j := catalogueJob{reserved: item.reserved(), meta: *item.proofMeta}
-	if item.guid != "" {
-		j.ep = EpisodeEntry{GUID: item.guid, IdentityKind: "guid"}
-	}
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
+	q, e := inspectCatalogueMedia(ctx, f.content(), f.contentSize(), mediaGeneric, item.proofJob())
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

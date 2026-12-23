@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"os"
 )
 
 // Validate a complete RIFF/WAVE stream, including ordinary companded and
@@ -111,7 +110,7 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 
 // MPEG WAVE block alignment is a codec hint, not a byte stride through
 // variable-sized MPEG frames. Validate their entire extent and sample clock.
-func (w wavFormat) checkAudio(ctx context.Context, f *os.File, pos, n int64) (uint64, error) {
+func (w wavFormat) checkAudio(ctx context.Context, f io.ReaderAt, pos, n int64) (uint64, error) {
 	if w.kind != 0x55 {
 		if e := w.checkBlocks(ctx, f, pos, n); e != nil {
 			return 0, e
@@ -151,7 +150,7 @@ func (w wavFormat) checkAudio(ctx context.Context, f *os.File, pos, n int64) (ui
 	return total, nil
 }
 
-func (w wavFormat) checkBlocks(ctx context.Context, f *os.File, pos, n int64) error {
+func (w wavFormat) checkBlocks(ctx context.Context, f io.ReaderAt, pos, n int64) error {
 	if n <= 0 || uint64(n)%w.block != 0 {
 		return errMediaHeld
 	}
@@ -189,7 +188,7 @@ func (w wavFormat) checkBlocks(ctx context.Context, f *os.File, pos, n int64) er
 	return nil
 }
 
-func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectWAV(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	var head [12]byte
 	if size < 44 || size > maxEpisodeBytes {
 		return errMediaHeld
@@ -360,7 +359,7 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 
 // inspectRIFXPCM8 admits only the endian-neutral PCM8 subset of big-endian
 // RIFF/WAVE. Other RIFX codecs and ancillary chunks remain unqualified.
-func inspectRIFXPCM8(ctx context.Context, file *os.File, size int64) error {
+func inspectRIFXPCM8(ctx context.Context, file io.ReaderAt, size int64) error {
 	if size < 44 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}
@@ -466,12 +465,12 @@ func inspectWAVInfo(p *passthroughMetadata, d []byte) error {
 // ADTS is a framed audio representation, not a proof of successful decoding.
 // Validate the full stream and constant codec configuration, including each
 // declared frame length. No arbitrary trailing bytes are accepted.
-func inspectADTS(ctx context.Context, f *os.File, size int64) error {
+func inspectADTS(ctx context.Context, f io.ReaderAt, size int64) error {
 	_, e := scanADTS(ctx, f, 0, size, nil)
 	return e
 }
 
-func hasTaggedADTS(f *os.File, size int64) bool {
+func hasTaggedADTS(f io.ReaderAt, size int64) bool {
 	start, end, _, e := inspectMP3Tag(f, size)
 	if e != nil || start == 0 || end-start < 7 {
 		return false
@@ -480,7 +479,7 @@ func hasTaggedADTS(f *os.File, size int64) bool {
 	_, e = f.ReadAt(h[:], start)
 	return e == nil && h[0] == 0xff && h[1]&0xf6 == 0xf0
 }
-func scanADTS(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+func scanADTS(ctx context.Context, f io.ReaderAt, start, end int64, offsets map[uint32]bool) (uint64, error) {
 	size := end - start
 	if start < 0 || size < 8 || end > maxEpisodeBytes {
 		return 0, errMediaHeld

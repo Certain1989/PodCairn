@@ -33,6 +33,22 @@ type intentFile struct {
 	links  uint64
 	mode   uint32
 	change *rssChangeToken // set only on RSS opens
+	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
+}
+
+// content is what an app gets, which is the file itself or a repaired copy.
+func (f *intentFile) content() io.ReaderAt {
+	if f.recipe != nil {
+		return assembledMedia{f.file, f.recipe}
+	}
+	return f.file
+}
+
+func (f *intentFile) contentSize() int64 {
+	if f.recipe != nil {
+		return f.recipe.size
+	}
+	return f.size
 }
 
 func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {

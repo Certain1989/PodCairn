@@ -30,7 +30,7 @@ func problemDetailQuery(issue string) string {
 	}
 	switch issue {
 	case "protected":
-		return `SELECT e.episode_id AS key,e.episode_id AS episode,'' AS asset,'audio' AS kind,'Protected original; not distributed' AS reason FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?1 AND e.phase='archived'`
+		return `SELECT e.episode_id AS key,e.episode_id AS episode,'' AS asset,'audio' AS kind,'Protected original; not distributed' AS reason FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?1 AND e.phase='archived' AND ` + undeliveredOriginalSQL
 	case "companion-damaged":
 		return companion(`'Recorded '||v.status`, `v.status!='verified'`)
 	case "companion-unchecked":

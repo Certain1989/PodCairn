@@ -69,7 +69,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
+		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id AND ` + undeliveredOriginalSQL + `),'')`
 
 		query := `SELECT e.episode_id,` + publisherDisplayTitleSQL + `,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
 		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}

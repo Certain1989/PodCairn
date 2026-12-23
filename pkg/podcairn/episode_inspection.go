@@ -36,12 +36,43 @@ type episodeInspection struct {
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	HeldReason, HeldCode                                                                                                                                          string
 	Findings                                                                                                                                                      []string
+	Copy                                                                                                                                                          *deliveryCopyView
 	Overflow                                                                                                                                                      int
 	Materials                                                                                                                                                     []inspectedMaterial
 	Recordings                                                                                                                                                    []episodeRecording
 	OtherVersions                                                                                                                                                 int
 	Change                                                                                                                                                        *audioChangeView
 	Summary                                                                                                                                                       []materialSummary
+}
+
+// deliveryCopyView describes the repaired copy that apps get of a damaged
+// original.
+type deliveryCopyView struct {
+	Size, LeftOut int64
+	Length        string
+}
+
+// readDeliveryCopy returns the copy, or why there is none.
+func readDeliveryCopy(ctx context.Context, q catalogueQuery, episode, digest, protection string) (*deliveryCopyView, string, error) {
+	var outcome copyOutcome
+	var v deliveryCopyView
+	var length int64
+	e := q.QueryRowContext(ctx, `SELECT outcome,coalesce(size,0),coalesce(left_out,0),coalesce(duration,0) FROM delivery_copies WHERE episode_id=? AND original=?`, episode, digest).Scan(&outcome, &v.Size, &v.LeftOut, &length)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return nil, "", e
+	}
+	switch {
+	case outcome == copyReady:
+		v.Length = playingTime(length)
+		return &v, "", nil
+	case outcome == copyUnrepairable:
+		return nil, "Not offered: the original did not pass every check, and it could not be repaired", nil
+	case outcome == copyUndecoded:
+		return nil, "Not offered: the audio could not be played through to its end", nil
+	case protection == unprovenTransferReason:
+		return nil, "Not offered: the original may be incomplete", nil
+	}
+	return nil, "Not offered yet: the original did not pass every check; PodCairn tries to repair a copy for apps", nil
 }
 
 // The read-only management view reports catalogue evidence, not successful
@@ -117,19 +148,28 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 				return e
 			}
 		}
+		withheld := ""
+		if v.Protection != "" && v.Phase == "archived" {
+			if v.Copy, withheld, e = readDeliveryCopy(ctx, q, episode, v.Digest, v.Protection); e != nil {
+				return e
+			}
+		}
 		switch {
 		case !enabled:
 			v.RSSState = "Turned off"
 		case !archiveScope:
 			v.RSSState = "Not offered: the podcast has something to resolve first"
-		case v.Protection != "":
-			v.RSSState = "Not offered: the original could not be fully checked"
+		case withheld != "":
+			v.RSSState = withheld
 		case v.Phase != "archived":
 			v.RSSState = "Not offered yet: the audio is not archived"
 		case !eligible || !validQualifiedMedia(v.Format, name):
 			v.RSSState = "Not offered: the file has something to resolve first"
 		default:
 			v.RSSState = "Can be offered; checked once more when an app asks for it"
+			if v.Copy != nil {
+				v.RSSState = "Can be offered as a repaired copy; checked once more when an app asks for it"
+			}
 			eligibleForSelection = true
 		}
 		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {

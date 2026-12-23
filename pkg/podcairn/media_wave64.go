@@ -3,7 +3,7 @@ package podcairn
 import (
 	"context"
 	"encoding/binary"
-	"os"
+	"io"
 )
 
 // Sony Wave64 uses 128-bit chunk identifiers, 64-bit sizes including the
@@ -12,7 +12,7 @@ import (
 const wave64RIFF = "riff\x2e\x91\xcf\x11\xa5\xd6\x28\xdb\x04\xc1\x00\x00"
 const wave64Suffix = "\xf3\xac\xd3\x11\x8c\xd1\x00\xc0\x4f\x8e\xdb\x8a"
 
-func inspectWave64(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectWave64(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	if size < 104 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}

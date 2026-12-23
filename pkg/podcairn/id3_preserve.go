@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -160,7 +159,7 @@ const maxStrayZeros = 4
 // announce. Such bytes carry nothing and decoders skip them, so up to one slot
 // is accepted between two frames, never at the end. Longer runs may be lost
 // audio.
-func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets map[uint32]bool, layer int) (uint64, error) {
+func scanMPEGAudio(ctx context.Context, src io.ReaderAt, start, end int64, offsets map[uint32]bool, layer int) (uint64, error) {
 	r := bufio.NewReaderSize(io.NewSectionReader(src, start, end-start), 64<<10)
 	var h [4]byte
 	var samples uint64

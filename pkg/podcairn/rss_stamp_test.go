@@ -32,7 +32,7 @@ func TestDurableFileStamp(t *testing.T) {
 		defer d.stopAndWait()
 		item, e := d.episode(ctx, id, episode)
 		catMust(t, e)
-		f, e := d.open(ctx, item)
+		f, e := d.open(ctx, id, item)
 		catMust(t, e)
 		defer f.close()
 		if d.trustStamp(f, item) != want {

@@ -129,7 +129,7 @@ func checkConstrainedRetention(t *testing.T, original string, raw []byte, name, 
 	catMust(t, recoverAcquisitions(ctx, r))
 	repairBytes(t, private, raw)
 	decoderExecutable = original
-	catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
+	catMust(t, examineOriginal(ctx, r, testPodcastID, j.id, nil))
 	repairAbsent(t, private)
 	repairBytes(t, public, raw)
 	after, e := os.Stat(public)

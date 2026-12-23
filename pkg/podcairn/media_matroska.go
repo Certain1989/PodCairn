@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/crc32"
+	"io"
 	"math"
-	"os"
 	"strings"
 )
 
@@ -19,7 +19,7 @@ type ebmlElement struct {
 }
 type ebmlInspector struct {
 	ctx                      context.Context
-	f                        *os.File
+	f                        io.ReaderAt
 	p                        passthroughMetadata
 	count                    int
 	track, uid               uint64
@@ -889,7 +889,7 @@ func (p *ebmlInspector) index(e ebmlElement, depth int) error {
 		}
 	})
 }
-func inspectMatroska(ctx context.Context, f *os.File, size int64, m *PodcastMeta) (string, error) {
+func inspectMatroska(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) (string, error) {
 	if size < 32 || size > maxEpisodeBytes {
 		return "", errMediaHeld
 	}

@@ -201,7 +201,7 @@ func TestPromotionOnNewMount(t *testing.T) {
 	r, config, media, v, raw := promotionFixture(t)
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
 	stop := errors.New("synthetic interruption")
-	if e := beginProtectedPromotion(ctx, r, testPodcastID, v.episode, func(s string) error {
+	if e := examineOriginal(ctx, r, testPodcastID, v.episode, func(s string) error {
 		if s == "promotion-renamed" {
 			return stop
 		}

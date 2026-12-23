@@ -64,6 +64,7 @@ func catalogueVocabulary() []catalogueWords {
 		{table: "media_context_restrictions", column: "reason", words: mediaRestrictionReasons},
 		{table: "protected_originals", column: "reason", anchor: "episode_id", domain: episodeDomain, words: protectedReasons},
 		{table: "media_findings", column: "finding", anchor: "episode_id", domain: episodeDomain, words: mediaFindings, since: 37},
+		{table: "delivery_copies", column: "outcome", anchor: "episode_id", domain: episodeDomain, words: copyOutcomes, since: 37},
 		{table: "upstream_retry", column: "operation", words: retryOperations},
 		{table: "companion_assets", column: "kind", anchor: "asset_id", domain: assetDomain, words: companionKinds},
 		{table: "companion_declarations", column: "kind", anchor: "podcast_id", domain: podcastDomain, words: declaredCompanionKinds},
