@@ -78,10 +78,11 @@ type catalogue struct {
 	managementEpoch    *byte // management-relevant committed writes
 	opmlCaptures       atomic.Int64
 	managementCaptures atomic.Int64
-	db                 *sql.DB  // one fresh connection per write
-	reads              *sql.DB  // one validated connection, kept between reads
-	dir                *os.File // borrowed from the writer's retained root
-	file               *os.File // retain the exact opened catalogue inode
+	commits            atomic.Uint64 // counted before each commit, under mu
+	db                 *sql.DB       // one fresh connection per write
+	reads              *sql.DB       // one validated connection, kept between reads
+	dir                *os.File      // borrowed from the writer's retained root
+	file               *os.File      // retain the exact opened catalogue inode
 	archiveID          string
 	version            int
 	schemaCookie       int64 // validated schema, guarded by mu
@@ -583,6 +584,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		}
 		return err
 	}
+	c.commits.Add(1)
 	// A failed commit does not prove rollback; require a fresh writer.
 	if err = tx.Commit(); err != nil {
 		c.poison()

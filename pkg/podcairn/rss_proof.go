@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -152,6 +153,34 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending
+}
+
+// disclosureContext reads what the podcast keeps private now, as a key for
+// comparison.
+func (d *rssDelivery) disclosureContext(ctx context.Context, podcast string) (key string, e error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		meta, e := catalogueMeta(ctx, c, podcast)
+		if e == nil {
+			e = classifyCatalogue(ctx, c, podcast, &meta)
+		}
+		key = archiveProofContext(&meta)
+		return e
+	})
+	return key, e
+}
+
+// sameDisclosure reports, right before a body is sent, whether the proof was
+// made with what the podcast keeps private now. A value can become known while
+// a large file is being verified. commits was read before the catalogue was,
+// so that it is only read again after a later commit.
+func (d *rssDelivery) sameDisclosure(ctx context.Context, podcast, key string, commits uint64) bool {
+	if d.roots.catalogue.commits.Load() == commits {
+		return true
+	}
+	now, e := d.disclosureContext(ctx, podcast)
+	return e == nil && now == key
 }
 
 // Hash the bounded, immutable redaction context once per feed. Never persist or

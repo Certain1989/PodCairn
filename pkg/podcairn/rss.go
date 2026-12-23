@@ -98,6 +98,7 @@ type rssDelivery struct {
 	proofBusy        map[rssProofKey]bool
 	proofWorkers     int
 	proofWorkerLimit int
+	beforeBody       func() // tests change the archive here
 	companionProofs  companionProofCache
 }
 
@@ -377,8 +378,33 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		unlock()
 		return
 	}
+	// Right before a body is sent, the grant and what the podcast keeps private
+	// have to be those that it was examined with.
+	commits := d.roots.catalogue.commits.Load()
+	admitted := func(key string) bool {
+		if d.beforeBody != nil {
+			d.beforeBody()
+		}
+		if !d.authorize(w, ctx, p[2], cred) {
+			return false
+		}
+		if !d.sameDisclosure(ctx, p[2], key, commits) {
+			rssUnavailable(w, "archive busy")
+			return false
+		}
+		return true
+	}
+	examined := func() (func() bool, error) {
+		key, e := d.disclosureContext(ctx, p[2])
+		return func() bool { return admitted(key) }, e
+	}
 	if embedded {
+		authorized, e := examined()
 		unlock()
+		if e != nil {
+			rssUnavailable(w, "archive unavailable")
+			return
+		}
 		imageCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 		b, e := embeddedNoteImageContent(imageCtx, d.roots, p[2], p[4], p[5])
 		stop()
@@ -390,7 +416,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 			http.NotFound(w, r)
 			return
 		}
-		serveAssetBytes(ctx, d, w, r, b, "image/jpeg", func() bool { return d.authorize(w, ctx, p[2], cred) })
+		serveAssetBytes(ctx, d, w, r, b, "image/jpeg", authorized)
 		return
 	}
 	class := verificationClassAudio
@@ -402,7 +428,13 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 			class = verificationClassCompanion
 			f, e = d.openCompanionRecording(ctx, p[2], item)
 		} else if errors.Is(e, sql.ErrNoRows) {
-			serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, func() bool { return d.authorize(w, ctx, p[2], cred) })
+			authorized, e := examined()
+			if e != nil {
+				unlock()
+				rssUnavailable(w, "archive unavailable")
+				return
+			}
+			serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, authorized)
 			return
 		}
 	} else if item, e = d.episode(ctx, p[2], p[4]); e == nil {
@@ -459,7 +491,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	defer d.releaseStream()
-	if !d.authorize(w, ctx, p[2], cred) {
+	if !admitted(item.proofContext) {
 		return
 	}
 	if !d.currentChange(f) {
