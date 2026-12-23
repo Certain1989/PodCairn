@@ -356,7 +356,8 @@ func (g *authGate) admit(ip netip.Addr, hash bool) bool {
 	if burst == 0 {
 		burst, rate = 32, 8
 	}
-	return g.requests.take(now, float64(4*burst), float64(4*rate)) && limit.requests.take(now, float64(burst), float64(rate))
+	// The address first: refused repeats must not use up what others share.
+	return limit.requests.take(now, float64(burst), float64(rate)) && g.requests.take(now, float64(4*burst), float64(4*rate))
 }
 
 func (g *authGate) cached(key [32]byte) bool {

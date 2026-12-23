@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -208,6 +209,7 @@ func TestRealBrowserForms(t *testing.T) {
 	if !contendedCover.Load() {
 		t.Fatal("browser did not exercise contended cover")
 	}
+	dropResumeCheck(t, app.scheduler)
 	assertBrowserSubscriptionAdmissions(t, app.scheduler)
 	if deletionPolls.Load() < 3 {
 		t.Fatal("browser did not retry and observe durable deletion completion")
@@ -530,6 +532,9 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 			next.ServeHTTP(w, req)
 			if req.Method == http.MethodPost && req.URL.Path == detail+"/verify" && req.Header.Get("Accept") == "application/json" {
 				job, ok := a.scheduler.pop()
+				if ok && job.kind == "refresh" {
+					job, ok = a.scheduler.pop() // The check that Resume asked for.
+				}
 				if !ok || job.kind != "verify" || job.podcastID != testPodcastID {
 					t.Error("unexpected verification job")
 					return
@@ -854,5 +859,17 @@ func TestRealBrowserSettings(t *testing.T) {
 	catMust(t, e)
 	if effective.poll != 2*time.Hour || effective.reserve.absolute != 3<<30 || resourceProfile(effective.budgets) != "performance" || r.configuration.PollInterval != time.Hour || r.configuration.settingsRevision != record.revision {
 		t.Fatal("wrong pending local preferences or live mutation")
+	}
+}
+
+// dropResumeCheck removes the one feed check that Resume asked for.
+func dropResumeCheck(t *testing.T, s *archiveScheduler) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := len(s.queue)
+	s.queue = slices.DeleteFunc(s.queue, func(job schedulerJob) bool { return job.kind == "refresh" })
+	if before-len(s.queue) != 1 {
+		t.Fatalf("feed checks after Resume: got %d, want 1", before-len(s.queue))
 	}
 }

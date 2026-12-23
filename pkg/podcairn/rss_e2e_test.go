@@ -47,7 +47,7 @@ func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*ht
 func newRSSNativeTLSWithBudgets(t *testing.T, r *archiveRoots, budgets resourceBudgets, configure func(*httptest.Server, *App)) *rssTestGateway {
 	t.Helper()
 	ctx := t.Context()
-	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), budgets: budgets}
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), budgets: budgets, coverSlots: make(chan struct{}, 2)}
 	hash := testGate(t, app).password
 	s := httptest.NewUnstartedServer(nil)
 	origin := "https://" + s.Listener.Addr().String()
