@@ -28,7 +28,7 @@
       "identity": {
         "launcher_sha256": "abfcd439909d3ec717310a02143b3d4e631a3099ddb14d03a56d0467fa83bc7e",
         "layout_sha256": "c29bd333e19c16aa3f9301cc2f737b653acf5e494c122fd0650ef7d5bfbc02ec",
-        "link_sha256": "513202396e3c40c51e799af45aa32b814a6f83480a022563da485f1eceb76c17"
+        "link_sha256": "27e8915fc3279568ec8532f064d234e29a94e4a554347909a7d3ed5648c38728"
       }
     },
     "arm64": {
@@ -41,7 +41,7 @@
       "identity": {
         "launcher_sha256": "abfcd439909d3ec717310a02143b3d4e631a3099ddb14d03a56d0467fa83bc7e",
         "layout_sha256": "c29bd333e19c16aa3f9301cc2f737b653acf5e494c122fd0650ef7d5bfbc02ec",
-        "link_sha256": "526dcbf48eb057f4e18fab76ad685b3fd33317e221a0a674fec532b6622e822e"
+        "link_sha256": "4b496b146b8705d38a1fcfe12cfaa656e01e8e0699acc706e8643ab58384aff2"
       }
     }
   },
