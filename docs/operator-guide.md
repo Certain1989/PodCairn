@@ -3,10 +3,10 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 37), a pre-release for testing, not the published v1.0.0 release. For
+schema 38), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
-Archives of beta 3 (schema 36) are [upgraded at the first
+Archives of beta 3 (schema 36) and beta 4 (schema 37) are [upgraded at the first
 start](guides/installation.md#updating); earlier formats are not admitted. Do not
 initialize over existing data or attempt an implicit conversion. Preserve both roots and their backups.
 
@@ -62,9 +62,10 @@ view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results keep themselves
-current while the page is visible: every five seconds while work is running,
-otherwise every minute, for up to 30 minutes after you last used the page. A
-section is never replaced while you are typing or selecting text in it, or
+current as long as the page is visible: every five seconds while work is running,
+otherwise every minute. A page in the background asks for nothing and catches up as
+soon as you return to it. When PodCairn does not answer, the page says so and keeps
+trying. A section is never replaced while you are typing or selecting text in it, or
 while a button or link in it has the focus. Each section shows the time it describes and a **Refresh** link,
 which is also how it works without JavaScript.
 
@@ -351,8 +352,7 @@ consumer access continues to require the existing resource proofs.
 **Activity** combines scheduler observations, bounded recent outcomes and
 management jobs with paged catalogue pending, held and retry counts. It does
 not start acquisition. The live section refreshes every five seconds while
-visible for up to 30 minutes, without replacing focused controls; reload to
-continue or refresh catalogue counts. No JavaScript is needed for manual
+visible, without replacing focused controls; reload to refresh catalogue counts. No JavaScript is needed for manual
 reload. Times and recent outcomes describe the current process; persisted
 retry evidence may survive restart. A scheduled tick is not an ETA for a
 particular archive. A feed refresh can succeed while audio or companion
@@ -538,14 +538,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 36. This baseline does not
-admit catalogues from previous schema versions or unknown future schemas.
-Startup refuses unsupported schemas rather than converting or resetting them.
-Do not use a different writer to change a refused catalogue. Retain the
-original archive and its backups. A future supported upgrade must verify an
-exact pre-upgrade database backup, preserve archive identities and retained
-state, and validate its destination schema and integrity in a transaction
-under both exclusive archive locks before scheduling or serving requests.
+Fresh archives use catalogue schema 38. Schemas 36 and 37 are
+[upgraded at the first start](guides/installation.md#updating): PodCairn first
+writes a verified copy of the old catalogue, then changes it in one transaction
+under both exclusive archive locks, and keeps the change only if every existing
+record is still the same. Startup refuses all other schemas, older or newer, rather
+than converting or resetting them. Do not use a different writer to change a
+refused catalogue. Retain the original archive and its backups.
 A database-only migration backup is not a complete archive backup.
 
 Offline clone planning and confirmation independently verify the full backup;
@@ -686,6 +685,9 @@ work writes; if it stays busy, a themed **temporarily unavailable** page (HTTP
 is read once more in one piece, during which background writes wait for at most
 five seconds. If that does not succeed either, a themed notice says that the
 page can't be shown at the moment, with a link to the same view.
+Large pages are read one after another. When several tabs ask for one at the same
+time, the others wait up to 15 seconds for their turn before a page says that
+PodCairn is busy.
 
 ## Detailed reference and previous section links
 
