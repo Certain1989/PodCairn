@@ -311,7 +311,10 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if e := pollCatalogue(ctx, r, client, id, expected); e != nil {
 		return e
 	}
-	return confirmAudioChanges(ctx, r.catalogue, id, time.Now())
+	if e := confirmAudioChanges(ctx, r.catalogue, id, time.Now()); e != nil {
+		return e
+	}
+	return forgetUnusedLocators(ctx, r, id, time.Now())
 }
 
 func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {

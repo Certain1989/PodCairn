@@ -518,6 +518,9 @@ func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionArmed, id, j.id, j.podcast)); e != nil {
 			return e
 		}
+		if e := locatorUsed(ctx, tx, j.podcast, j.ep.EnclosureURL); e != nil {
+			return e
+		}
 		return tripAcquisition(fault, "before-media-protection-begin-commit")
 	})
 }

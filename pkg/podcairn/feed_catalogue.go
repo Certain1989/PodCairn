@@ -654,7 +654,14 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
 		}
+		audio, e := newAudioLocators(ctx, tx, podcast, feed, privacy)
+		if e != nil {
+			return e
+		}
 		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p); e != nil {
+			return e
+		}
+		if e = audio.record(ctx, tx, podcast, feed.partial, time.Now()); e != nil {
 			return e
 		}
 		f := p.filters
@@ -1136,6 +1143,11 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 // the existing restricted-context policy: an interrupted or incomplete
 // history remains restricted and receives no new locator records.
 func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool) error {
+	for v := range values {
+		if e := locatorUsed(ctx, tx, podcast, v); e != nil {
+			return e
+		}
+	}
 	return retainLocatorRole(ctx, tx, podcast, values, locatorRoleLocator)
 }
 

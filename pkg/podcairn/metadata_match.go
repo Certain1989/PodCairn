@@ -72,10 +72,15 @@ func (m *secretMatcher) build() {
 // contains reports a private value in s that does not lie wholly inside
 // public. A cancelled search counts as a match.
 func (m *secretMatcher) contains(ctx context.Context, s, public string) bool {
+	return m.find(ctx, s, func(v string) bool { return public == "" || !strings.Contains(public, v) })
+}
+
+// find shows every private value in s to match until that returns true. A
+// value can be shown more than once.
+func (m *secretMatcher) find(ctx context.Context, s string, match func(v string) bool) bool {
 	m.once.Do(m.build)
-	private := func(v string) bool { return public == "" || !strings.Contains(public, v) }
 	for _, v := range m.short {
-		if strings.Contains(s, v) && private(v) {
+		if strings.Contains(s, v) && match(v) {
 			return true
 		}
 	}
@@ -91,7 +96,7 @@ func (m *secretMatcher) contains(ctx context.Context, s, public string) bool {
 			if n > len(s)-pos {
 				continue
 			}
-			if _, found := m.values[s[pos:pos+n]]; found && private(s[pos:pos+n]) {
+			if _, found := m.values[s[pos:pos+n]]; found && match(s[pos:pos+n]) {
 				return true
 			}
 		}

@@ -120,7 +120,7 @@ func TestCarriedItemsEqualRecorded(t *testing.T) {
 			}
 			accept(feed)
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-				_, e := tx.Exec(`UPDATE podcasts SET last_changed_at=0; UPDATE feed_absences SET noticed_at=0`)
+				_, e := tx.Exec(`UPDATE podcasts SET last_changed_at=0; UPDATE feed_absences SET noticed_at=0; UPDATE unused_locators SET seen=0,replaced=replaced*0`)
 				return e
 			}))
 			states[i] = dump()

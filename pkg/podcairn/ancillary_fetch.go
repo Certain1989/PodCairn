@@ -16,7 +16,10 @@ func fetchAncillary(ctx context.Context, c *catalogue, client HTTPClient, podcas
 func fetchAncillaryScoped(ctx context.Context, c *catalogue, client HTTPClient, podcast, locator string, timeout time.Duration, validators FeedValidators) (*http.Response, error) {
 
 	if e := c.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='ancillary-fetch' WHERE podcast_id=? AND held_reason IS NULL AND paused=0`, podcast))
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='ancillary-fetch' WHERE podcast_id=? AND held_reason IS NULL AND paused=0`, podcast)); e != nil {
+			return e
+		}
+		return locatorUsed(ctx, tx, podcast, locator)
 	}); e != nil {
 		return nil, e
 	}

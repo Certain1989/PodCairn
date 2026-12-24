@@ -17,18 +17,21 @@ CREATE TABLE picture_checks (
     CHECK(whole IS NOT NULL OR servable IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
--- Audio addresses that the feed replaced by others before they were ever used,
--- and since when. Such an address stays private like every other until it is
--- forgotten, see superseded_locators.go. A row goes with its private address,
--- and is removed when the feed names the address again.
-CREATE TABLE superseded_locators (
+-- Audio addresses that nothing but the enclosure of a feed item ever named and
+-- that PodCairn never asked for: when the feed named each one first, and since
+-- when it names others instead. They are private like every other address, but
+-- once replaced they can be forgotten, see unused_locators.go. An address
+-- without a row here is kept for good; the row goes as soon as the address is
+-- used for a request.
+CREATE TABLE unused_locators (
     podcast_id TEXT NOT NULL,
     value TEXT NOT NULL,
-    since INTEGER NOT NULL CHECK(since BETWEEN 0 AND 253402300799999),
+    seen INTEGER NOT NULL CHECK(seen BETWEEN 0 AND 253402300799999),
+    replaced INTEGER CHECK(replaced BETWEEN 0 AND 253402300799999),
     PRIMARY KEY(podcast_id,value),
     FOREIGN KEY(podcast_id,value) REFERENCES private_locators(podcast_id,value) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX superseded_locators_since ON superseded_locators(podcast_id,since);
+CREATE INDEX unused_locators_replaced ON unused_locators(podcast_id,replaced);
 
 -- How many versions of a changed extra stay beside the first one; 0 stands for
 -- all. Without a row the built-in number applies. Audio is not limited by it.
