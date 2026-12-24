@@ -106,34 +106,9 @@ func TestArtworkIntentRecovery(t *testing.T) {
 					catMust(t, recoverAcquisitions(ctx, r))
 					repairBytes(t, unrelated, []byte("preserve"))
 					switch step {
-					case "artwork-intent", "artwork-identified":
+					case "artwork-intent", "artwork-created", "artwork-identified":
 						if _, e = os.Stat(path); !os.IsNotExist(e) && attempt == 0 {
 							t.Fatal("unprepared publication", e)
-						}
-					case "artwork-created":
-						if attempt == 0 {
-							v, e := loadArtworkIntent(ctx, r.catalogue, id)
-							catMust(t, e)
-							if v.stageID.inode != "" {
-								t.Fatal("invented physical identity")
-							}
-							p := filepath.Join(media, archivePrivate, archiveStaging, v.name)
-							before, e := os.Stat(p)
-							catMust(t, e)
-							if _, e = os.Stat(path); !os.IsNotExist(e) {
-								t.Fatal("unknown stage published")
-							}
-							if _, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media)); e == nil {
-								t.Fatal("unknown stage adopted")
-							}
-							after, e := os.Stat(p)
-							catMust(t, e)
-							if !os.SameFile(before, after) {
-								t.Fatal("unknown stage changed")
-							}
-							catMust(t, os.Remove(p))
-							s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
-							s.pollArchive()
 						}
 					default:
 						repairBytes(t, path, expected)

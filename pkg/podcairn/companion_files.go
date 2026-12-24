@@ -378,7 +378,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer stage.close()
 	cancel := func() error {
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxRetainedCompanionBytes+1 {
+			if !stage.scratch(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxRetainedCompanionBytes+1 {
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
