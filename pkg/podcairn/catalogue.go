@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -248,6 +249,12 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
+	}
+	// The check reads all pages in the order of their use. On a hard disk or a
+	// network share that takes minutes, unless the system has the file in memory.
+	// Whether this works does not matter, as the check finds what it can't read.
+	if st, err := f.Stat(); err == nil {
+		_, _ = io.CopyBuffer(io.Discard, struct{ io.Reader }{backupContextReader{ctx, io.NewSectionReader(f, 0, st.Size())}}, make([]byte, 1<<20))
 	}
 	if err := c.validate(ctx, allowPending); err != nil {
 		_ = c.Close()
