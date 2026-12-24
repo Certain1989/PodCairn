@@ -11,7 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"strings"
+	"regexp"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -134,6 +134,10 @@ func (v *deliveryCopy) notesWarning() string {
 	return "Note from PodCairn: the publisher’s file is damaged. Up to about " + lostSeconds(v.lost) + " seconds of audio may be missing or silent in this episode."
 }
 
+// noteMarkup finds a common HTML tag. Plain notes can contain the character <
+// or an address in angle brackets.
+var noteMarkup = regexp.MustCompile(`(?i)</?(a|abbr|article|b|big|blockquote|br|center|cite|code|dd|del|div|dl|dt|em|figcaption|figure|font|footer|h[1-6]|header|hr|i|iframe|img|ins|li|mark|ol|p|pre|q|s|section|small|span|strike|strong|sub|sup|table|tbody|td|tfoot|th|thead|time|tr|tt|u|ul|video)(\s[^<>]*)?/?>`)
+
 // withNotesWarning puts the warning in front of the notes, in their own form.
 func withNotesWarning(warning, notes string) string {
 	switch {
@@ -141,7 +145,7 @@ func withNotesWarning(warning, notes string) string {
 		return notes
 	case notes == "":
 		return warning
-	case strings.Contains(notes, "<"):
+	case noteMarkup.MatchString(notes):
 		return "<p>" + warning + "</p>\n" + notes
 	}
 	return warning + "\n\n" + notes

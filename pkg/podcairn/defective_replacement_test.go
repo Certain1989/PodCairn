@@ -299,7 +299,14 @@ func TestNotesWarning(t *testing.T) {
 	if !strings.Contains(w, "about 12.0 seconds") {
 		t.Fatal(w)
 	}
-	for notes, want := range map[string]string{"": w, "Plain": w + "\n\nPlain", "<p>Rich</p>": "<p>" + w + "</p>\n<p>Rich</p>"} {
+	cases := map[string]string{"": w}
+	for _, plain := range []string{"Plain", "3 < 5 > 2", "Under 5 (<5)", "I <3 this", "Mail <host@example.com>", "See <https://example.com/a>", "a<b", "<Name>"} {
+		cases[plain] = w + "\n\n" + plain
+	}
+	for _, rich := range []string{"<p>Rich</p>", "One<br>two", "One<BR/>two", "One<br />two", `See <a href="https://example.com/?a=1">this</a>, 3 < 5`, "Some <strong>bold</strong> text", "<ul>\n<li>One</li></ul>"} {
+		cases[rich] = "<p>" + w + "</p>\n" + rich
+	}
+	for notes, want := range cases {
 		if got := withNotesWarning(w, notes); got != want {
 			t.Error(got)
 		}
