@@ -832,22 +832,24 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 		return true
 	}
 	p.last, s.nativePollAfter = id, id
-	if id == s.mediaActive {
-		return p.walk.exhausted()
-	}
 	m, e := loadCatalogueMeta(s.turnContext(), r.catalogue, id)
 	if errors.Is(e, errWriterBusy) {
 		return p.walk.exhausted()
 	}
 	if e != nil || m.Deleting {
-		delete(s.mediaReady, id)
+		if id != s.mediaActive {
+			delete(s.mediaReady, id)
+		}
 		return p.walk.exhausted()
 	}
 	backedOff := s.retryBlocked(id, "feed", s.retryNow())
-	if id == s.mediaPromotes && !m.Paused && !backedOff && s.pollDue(id, &m, p.started) {
-		// After an update the sweep occupies a podcast for hours. The queued
-		// check runs between two of its recordings instead of being skipped.
-		s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+	if s.mediaUses(id) {
+		// The first download of a podcast, like the sweep after an update,
+		// occupies it for hours or days. The queued check runs between two of
+		// its recordings instead of being skipped.
+		if !m.Paused && !backedOff && s.pollDue(id, &m, p.started) {
+			s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+		}
 		return p.walk.exhausted()
 	}
 	// Local ownership evidence is independent of permission to poll the publisher.
