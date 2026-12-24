@@ -505,8 +505,7 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 
 // Effective media locators protect later display and tag classification, not
 // acquisition authority. The intent carries a durable barrier before network
-// I/O. Distinguish no request yet, uncertain context, and proven retention;
-// only the middle state can establish genuinely missing historical evidence.
+// I/O, so nothing is published or served from a context that may still grow.
 const mediaProtectionArmed = "media-protection-armed"
 const mediaProtectionHold = "media-protection-incomplete"
 const mediaProtectionRetained = "media-protection-retained"
@@ -535,17 +534,13 @@ func advanceMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, 
 }
 
 // Called before startup reconciliation, and during restore before any restored
-// intent may be resolved. Only an active request without a retention proof
-// can have lost context. An armed request never began; a retained request has
-// already proven the complete context in a committed transaction.
+// intent may be resolved. Every destination is retained before it is followed,
+// so an interruption can only lose an address that was never requested. No
+// stored byte came from it, and the next attempt records its own destinations.
 func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bool) error {
-	if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT podcast_id,'interrupted-context' FROM podcasts WHERE held_reason='ancillary-fetch' ON CONFLICT(podcast_id) DO NOTHING; UPDATE podcasts SET held_reason=NULL WHERE held_reason='ancillary-fetch'`); e != nil {
+	if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE held_reason='ancillary-fetch'`); e != nil {
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT DISTINCT e.podcast_id,'interrupted-context' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.held_reason=? ON CONFLICT(podcast_id) DO NOTHING`, mediaProtectionHold); e != nil {
-		return e
-	}
-
 	var reason any
 	if restored {
 		reason = "restored-identity-unverified"
@@ -554,14 +549,23 @@ func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bo
 	return e
 }
 
+// Earlier versions restricted the podcast for good after an interruption. What
+// the restriction kept from qualifying is examined again without it.
+func liftInterruptedRestrictions(ctx context.Context, tx *sql.Tx) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM delivery_copies WHERE episode_id IN (SELECT e.episode_id FROM media_context_restrictions r JOIN episodes e ON e.podcast_id=r.podcast_id JOIN protected_originals pr ON pr.episode_id=e.episode_id WHERE r.reason='interrupted-context' AND pr.reason IN ('unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-disclosure')); DELETE FROM media_context_restrictions WHERE reason='interrupted-context'`)
+	return e
+}
+
 func recoverMediaProtection(ctx context.Context, c *catalogue) error {
 	var pending bool
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`) OR EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch')`).Scan(&pending)
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`) OR EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch') OR EXISTS(SELECT 1 FROM media_context_restrictions WHERE reason='interrupted-context')`).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}
-	return c.write(ctx, func(tx *sql.Tx) error { return sealInterruptedMediaProtection(ctx, tx, false) })
+	return c.write(ctx, func(tx *sql.Tx) error {
+		return errors.Join(sealInterruptedMediaProtection(ctx, tx, false), liftInterruptedRestrictions(ctx, tx))
+	})
 }
 
 func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {

@@ -254,14 +254,8 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 				assertMediaProtectionState(t, reopened, 0, 1, newHistory)
 				assertMediaProtectionOutputsHeld(t, reopened, cred, 503)
 				catMust(t, recoverAcquisitions(ctx, reopened))
-				unknown := 1
-				if step == "after-media-protection-begin" || step == "before-media-protection-clear-commit" {
-					unknown = 0
-				}
-				assertMediaProtectionState(t, reopened, unknown, 0, newHistory)
-				if unknown != 0 {
-					assertRestrictedProtection(t, reopened, cred, 0)
-				}
+				// Only a destination that was never requested can be missing.
+				assertMediaProtectionState(t, reopened, 0, 0, newHistory)
 				catalogueCount(t, reopened.catalogue, "intents", 0)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
 				catMust(t, reopened.catalogue.read(ctx, func(c *sql.Conn) error {
@@ -285,21 +279,13 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 				catMust(t, e)
 				defer reopened.Close()
 				catMust(t, recoverAcquisitions(ctx, reopened))
-				assertMediaProtectionState(t, reopened, unknown, 0, newHistory)
+				assertMediaProtectionState(t, reopened, 0, 0, newHistory)
 				// Actual useful work succeeds after a second restart, without
 				// mutating the unrelated archive or approving replacement.
 				catMust(t, protectionRequest(t, reopened, target, repair, nil))
-				if unknown != 0 {
-					assertMediaProtectionState(t, reopened, 1, 0, 0)
-					want := 1
-					if repair {
-						want = 0
-					}
-					assertRestrictedProtection(t, reopened, cred, want)
-				} else {
-					assertMediaProtectionState(t, reopened, 0, 0, 1)
-				}
+				assertMediaProtectionState(t, reopened, 0, 0, 1)
 				repairBytes(t, path, retained)
+				assertUnrestrictedProtection(t, reopened, cred, repair)
 			})
 		}
 	}
@@ -336,16 +322,7 @@ func TestMediaProtectionGuardRetry(t *testing.T) {
 			catMust(t, protectionRequest(t, r, target, repair, nil))
 			assertMediaProtectionState(t, r, 0, 0, 1)
 			repairBytes(t, path, retained)
-			g := newRSSNativeTLS(t, r)
-			want := 2
-			if repair {
-				want = 1
-			}
-			g.feed(t, testPodcastID, cred, want)
-			code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
-			if code != 200 || bytes.Contains(b, []byte(protectionSentinel)) {
-				t.Fatal("successful retention did not restore safe distribution", code)
-			}
+			assertUnrestrictedProtection(t, r, cred, repair)
 		})
 	}
 }
@@ -377,16 +354,15 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 					catMust(t, e)
 					defer rest.Close()
-					assertMediaProtectionState(t, rest, 1, 0, 0)
+					assertMediaProtectionState(t, rest, 0, 0, 0)
 					catMust(t, recoverAcquisitions(ctx, rest))
-					// No-file acquisitions need no copied inode authority. Losing the
-					// journal must not clear the durable privacy restriction.
+					// No-file acquisitions need no copied inode authority.
 					wantIntents := 0
 					if repair {
 						wantIntents = 1
 					}
 					catalogueCount(t, rest.catalogue, "intents", wantIntents)
-					assertMediaProtectionState(t, rest, 1, 0, 0)
+					assertMediaProtectionState(t, rest, 0, 0, 0)
 					catalogueCount(t, rest.catalogue, "rss_grants", 1)
 					g := newRSSNativeTLS(t, rest)
 					g.action(t, "/settings/distribution", "enable", "", 303)
@@ -397,10 +373,62 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 					g.action(t, manage, "enable", "", 303)
 					newCred := g.action(t, manage, "create", "", 200)
-					assertRestrictedProtection(t, rest, newCred, 0)
+					g.feed(t, testPodcastID, newCred, 1)
 					repairBytes(t, filepath.Join(rcfg.MediaDir, "Example", filepath.Base(path)), retained)
 				})
 			}
+		})
+	}
+}
+
+// The recorded destination keeps the private value out of the feed, while the
+// episodes stay in it.
+func assertUnrestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCredential, repair bool) {
+	t.Helper()
+	g := newRSSNativeTLS(t, r)
+	defer g.server.Close()
+	want := 2
+	if repair {
+		want = 1
+	}
+	g.feed(t, testPodcastID, cred, want)
+	code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 200 || bytes.Contains(b, []byte(protectionSentinel)) {
+		t.Fatal("successful retention did not restore safe distribution", code)
+	}
+}
+
+// Earlier versions restricted a podcast for good after an interrupted request.
+func TestInterruptedContextRestrictionLifted(t *testing.T) {
+	for _, reason := range mediaRestrictionReasons {
+		t.Run(reason, func(t *testing.T) {
+			ctx := t.Context()
+			r, cfg, _, _, _, cred := protectionRecoveryFixture(t, false)
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, reason) }))
+			assertRestrictedProtection(t, r, cred, 0)
+			var id, hash string
+			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+				return c.QueryRowContext(ctx, `SELECT episode_id,final_sha256 FROM episodes WHERE phase='archived'`).Scan(&id, &hash)
+			}))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO protected_originals VALUES(?,'unqualified-media-metadata')`, id); e != nil {
+					return e
+				}
+				_, e := tx.ExecContext(ctx, `INSERT INTO delivery_copies(episode_id,original,rules,made_at,outcome) VALUES(?,?,?,1,'unrepairable')`, id, hash, mediaRules)
+				return e
+			}))
+			catMust(t, r.Close())
+			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+			catMust(t, e)
+			defer r.Close()
+			catMust(t, recoverAcquisitions(ctx, r))
+			kept := 1
+			if reason == "interrupted-context" {
+				kept = 0
+			}
+			catalogueCount(t, r.catalogue, "media_context_restrictions", kept)
+			catalogueCount(t, r.catalogue, "delivery_copies", kept)
+			catalogueCount(t, r.catalogue, "protected_originals", 1)
 		})
 	}
 }
