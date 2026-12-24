@@ -249,7 +249,7 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 		return []byte(`<rss version="2.0"><channel><title>Readable Archive</title>` + items + `</channel></rss>`)
 	}
 	first := item(mixed, "synthetic-mixed-component", mixed, "Thu, 01 Jan 2026 00:00:00 +0000")
-	feed := wrap(first + item(conflict, "Conflict A", "https://media.invalid/audio/a", "Fri, 02 Jan 2026 00:00:00 +0000") + item(conflict, "Conflict B", "https://media.invalid/audio/b", "Fri, 02 Jan 2026 00:00:00 +0000"))
+	feed := wrap(first + item(conflict, "Conflict A", "https://media.invalid/audio/a", "Fri, 02 Jan 2026 00:00:00 +0000") + item(conflict, "Conflict B", "https://media.invalid/audio/a", "Fri, 02 Jan 2026 00:00:00 +0000"))
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/feed.xml" {
 			return syntheticResponse(req, feed, "application/rss+xml"), nil

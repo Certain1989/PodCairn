@@ -549,7 +549,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	if !validNewLocator(scope.requested) || !validNewLocator(scope.effective) {
 		return errOutboundPolicy
 	}
-	if e := prepareBlankGUIDs(ctx, c, podcast, feed, create != nil); e != nil {
+	if e := prepareFeedIdentities(ctx, c, podcast, feed, create != nil); e != nil {
 		return e
 	}
 	groups, order, hash, e := validatedFeedObservations(feed)
@@ -969,6 +969,15 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		// Release proven records before reserving new evidence. Recount after
 		// allocation so the transaction uses net capacity rather than order.
+		shared := make(map[string]bool)
+		for _, item := range feed.Channel.Items {
+			if item.SharedGUID != "" && !shared[item.SharedGUID] {
+				shared[item.SharedGUID] = true
+				if e = clearSharedConflict(ctx, writes, podcast, item.SharedGUID); e != nil {
+					return e
+				}
+			}
+		}
 		if len(deferredEvidence) > 0 {
 			*budget = observationBudget{}
 			for _, writeEvidence := range deferredEvidence {

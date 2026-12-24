@@ -377,6 +377,19 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if episode != "" || len(held) > 0 || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
+	// A conflict about an ID may be one that this version can settle. That
+	// takes the entries of the feed, so read it in full once after a start.
+	if _, read := r.conflictsRead.Load(id); !read && sent != (FeedValidators{}) {
+		var conflict bool
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind='conflict' AND reason='identity-conflict')`, id).Scan(&conflict)
+		}); e != nil {
+			return e
+		}
+		if conflict {
+			sent = FeedValidators{}
+		}
+	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
 	defer func() {
 		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
@@ -396,6 +409,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	r.conflictsRead.Store(id, true)
 	scope.effective = effective
 	scope.validators = validators
 	if feed == nil {
@@ -488,7 +502,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
-	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+	if e = prepareFeedIdentities(ctx, nil, "", feed, true); e != nil {
 		return "", e
 	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {

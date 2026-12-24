@@ -114,7 +114,6 @@ func TestConflictHistoryRespectsIdentityNamespace(t *testing.T) {
 	a := sampleItem("https://example.invalid/shared", "A", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/shared")
 	b := a
 	b.Title = "B"
-	b.Enclosure.URL = "https://example.invalid/other"
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(a, b)))
 	x := a
 	x.GUID = "distinct"

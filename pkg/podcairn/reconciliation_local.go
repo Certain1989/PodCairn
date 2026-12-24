@@ -60,7 +60,7 @@ func runLocalReconciliation(ctx context.Context, c *catalogue, client HTTPClient
 	scope.validators = validators
 	confirmation := reconciliationConfirmation{original: p.locator, source: p.source, generation: p.generation}
 	if req.Action == "reconcile-preview" {
-		if e = prepareBlankGUIDs(ctx, c, podcast, feed, false); e != nil {
+		if e = prepareFeedIdentities(ctx, c, podcast, feed, false); e != nil {
 			return e
 		}
 		var plan reconciliationPlan

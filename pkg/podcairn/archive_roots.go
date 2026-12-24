@@ -34,6 +34,7 @@ type archiveRoots struct {
 	id                                                  string
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
+	conflictsRead                                       sync.Map // podcast ID, if its feed was read again because of an ID conflict
 	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 	covers                                              coverCache
 	pictures                                            pictureArchive

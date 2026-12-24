@@ -6,6 +6,14 @@ import (
 	"strings"
 )
 
+// prepareFeedIdentities settles what identifies each entry of a feed.
+func prepareFeedIdentities(ctx context.Context, c *catalogue, podcast string, feed *RSSFeed, fresh bool) error {
+	if e := prepareBlankGUIDs(ctx, c, podcast, feed, fresh); e != nil {
+		return e
+	}
+	return separateSharedGUIDs(ctx, c, podcast, feed, fresh)
+}
+
 // Blank declarations are not publisher identities. Preserve their exact raw
 // value in accepted items, while using the existing GUID-less rule for a new
 // item. A previously allocated literal blank GUID is immutable; its original

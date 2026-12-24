@@ -149,7 +149,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 		app.managementRefusal(w, r, "prospective RSS feed unavailable", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	if err = prepareBlankGUIDs(ctx, c, id, feed, false); err != nil {
+	if err = prepareFeedIdentities(ctx, c, id, feed, false); err != nil {
 		app.managementRefusal(w, r, "publisher identity ambiguous", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
