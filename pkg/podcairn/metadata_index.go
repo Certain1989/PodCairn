@@ -48,6 +48,7 @@ func (b metadataBloom) maybe(s string) bool {
 
 type metadataIndex struct {
 	db             *sql.DB
+	parent         *metadataIndex // whose database this is, if shared
 	ctx            context.Context
 	refs           atomic.Int64
 	cleanup        runtime.Cleanup
@@ -98,6 +99,10 @@ func (i *metadataIndex) retain() bool {
 func (i *metadataIndex) release() {
 	if i.refs.Add(-1) == 0 {
 		i.cleanup.Stop()
+		if i.parent != nil {
+			i.parent.release()
+			return
+		}
 		_ = i.db.Close()
 	}
 }

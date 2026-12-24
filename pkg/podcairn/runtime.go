@@ -414,7 +414,10 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 		r.olderPagesRead.Store(id, time.Now())
 	}
 	if episode != "" {
-		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
+		var accepted acceptedFeed
+		if accepted, e = loadAcceptedFeed(ctx, r.catalogue, id, feed); e == nil {
+			e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, accepted)
+		}
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}
@@ -1363,7 +1366,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+		if e = r.catalogue.classify(ctx, c, id, &meta); e != nil {
 			return e
 		}
 		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {

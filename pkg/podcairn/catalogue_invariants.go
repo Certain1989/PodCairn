@@ -177,6 +177,7 @@ type catalogueMutation struct {
 	wide    bool
 	rows    int
 	keys    map[string]*invariantRowKeys
+	touched map[string]bool // tables with changed rows
 }
 
 func newCatalogueMutation(ctx context.Context) *catalogueMutation {
@@ -189,7 +190,7 @@ func newCatalogueMutation(ctx context.Context) *catalogueMutation {
 		catalogueInvariantPlan.CompareAndSwap(nil, &built)
 		plan = catalogueInvariantPlan.Load()
 	}
-	return &catalogueMutation{plan: *plan, changed: make(invariantColumns), keys: make(map[string]*invariantRowKeys)}
+	return &catalogueMutation{plan: *plan, changed: make(invariantColumns), keys: make(map[string]*invariantRowKeys), touched: make(map[string]bool)}
 }
 
 func (m *catalogueMutation) statement(action sqlite.AuthorizerActionCode, table, column, db string) {
@@ -231,6 +232,7 @@ func (m *catalogueMutation) row(data sqlite.SQLitePreUpdateData) {
 	if data.Op != sqlite3.SQLITE_UPDATE || data.Depth() > 0 || len(m.changed[data.TableName]) == 0 {
 		m.changed.add(data.TableName, "")
 	}
+	m.touched[data.TableName] = true
 	if m.wide && m.keys == nil {
 		return
 	}
@@ -290,6 +292,8 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 0, 1
 	case "companion_assets", "companion_declarations":
 		return 3, 2
+	case "observations":
+		return -1, 1
 	case "companion_versions", "companion_version_links":
 		return -1, 2
 	case "companion_overflow":
@@ -310,7 +314,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return -1, 2
 	case "rss_grants", "acquisition_rules":
 		return -1, 1
-	case "feed_credentials", "publisher_show_origin", "publisher_relocation_hints", "publisher_deferrals", "publisher_deferral_witnesses", "podcasts", "accepted_items", "deletion_intents", "deletion_files", "artwork_evidence", "artwork_intents", "protected_deletion_dirs", "artwork_roles", "supplement_roles":
+	case "feed_credentials", "publisher_show_origin", "publisher_relocation_hints", "publisher_deferrals", "publisher_deferral_witnesses", "podcasts", "accepted_items", "deletion_intents", "deletion_files", "artwork_evidence", "artwork_intents", "protected_deletion_dirs", "artwork_roles", "supplement_roles", "private_locators", "identity_overflow":
 		return -1, 0
 	default:
 		return -1, -1

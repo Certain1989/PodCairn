@@ -294,7 +294,7 @@ func repairDisplayPath(ctx context.Context, c *catalogue, podcast, path string) 
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, conn, podcast, &meta); e != nil {
+		if e = c.classify(ctx, conn, podcast, &meta); e != nil {
 			return e
 		}
 		safe = publicText(&meta, path, "")

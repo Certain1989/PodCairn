@@ -658,7 +658,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		if e != nil {
 			return e
 		}
-		if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+		if e := d.roots.catalogue.classify(ctx, c, podcast, &meta); e != nil {
 			return e
 		}
 		f.restricted = meta.MetadataContextRestricted
@@ -1170,7 +1170,7 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 	}
 
 	if e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		return classifyCatalogue(ctx, c, podcast, &meta)
+		return d.roots.catalogue.classify(ctx, c, podcast, &meta)
 	}); e != nil {
 		return "archive feed unavailable"
 	}

@@ -206,7 +206,7 @@ func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after
 			return e
 		}
 
-		return classifyCatalogue(ctx, conn, podcast, &j.meta)
+		return c.classify(ctx, conn, podcast, &j.meta)
 	})
 	return j, e
 }
@@ -721,7 +721,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	}
 	// Always rebuild classification from the durable context after disarming.
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return classifyCatalogue(ctx, conn, j.podcast, &j.meta)
+		return c.classify(ctx, conn, j.podcast, &j.meta)
 	}); e != nil {
 		return nil, 0, "", mediaGeneric, e
 	}

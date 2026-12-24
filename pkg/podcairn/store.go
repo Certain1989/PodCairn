@@ -63,12 +63,13 @@ type PodcastMeta struct {
 	DownloadAfter *time.Time `json:"download_after,omitzero"`
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
-	Slug                string          `json:"-"`
-	descriptiveMetadata bool            // native default; legacy remains conservative
-	privateNoteURLs     map[string]bool // known source URL host/path; never serialized
-	privateMetadata     []string        // small, ephemeral redaction context
-	metadataMatcher     *secretMatcher  // finds privateMetadata; nil for a few values
-	metadataIndex       *metadataIndex  // immutable disk-backed context for large native histories
+	Slug                string              `json:"-"`
+	descriptiveMetadata bool                // native default; legacy remains conservative
+	privateNoteURLs     map[string]bool     // known source URL host/path; never serialized
+	privateMetadata     []string            // small, ephemeral redaction context
+	metadataMatcher     *secretMatcher      // finds privateMetadata; nil for a few values
+	evidence            *classifiedEvidence // where the context below comes from, if it is kept
+	metadataIndex       *metadataIndex      // immutable disk-backed context for large native histories
 	metadataClassified  bool
 	metadataAttempted   bool
 	retentionOnly       bool   // structural inspection for protected original storage, never public qualification

@@ -175,7 +175,7 @@ func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *arch
 			if e != nil {
 				return e
 			}
-			if e = classifyCatalogue(ctx, q, podcast, &meta); e != nil {
+			if e = r.catalogue.classify(ctx, q, podcast, &meta); e != nil {
 				return e
 			}
 		}

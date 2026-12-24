@@ -41,7 +41,7 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 		if j.meta, e = catalogueMeta(ctx, q, podcast); e != nil {
 			return e
 		}
-		return classifyCatalogue(ctx, q, podcast, &j.meta)
+		return r.catalogue.classify(ctx, q, podcast, &j.meta)
 	}); e != nil {
 		return v, e
 	}
@@ -88,7 +88,7 @@ func (d *rssDelivery) companionRecording(ctx context.Context, podcast, id string
 			if e != nil {
 				return e
 			}
-			if e = classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+			if e = d.roots.catalogue.classify(ctx, c, podcast, &meta); e != nil {
 				return e
 			}
 			classified, contextKey = &meta, archiveProofContext(&meta)

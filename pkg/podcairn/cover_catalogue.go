@@ -79,7 +79,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+		if e = r.catalogue.classify(ctx, c, id, &meta); e != nil {
 			return e
 		}
 		limited, e := capacityLimited(ctx, c, id)

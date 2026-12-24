@@ -117,6 +117,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.privateMetadata = nil
 	meta.metadataMatcher = nil
 	meta.metadataIndex = nil
+	meta.evidence = nil
 	meta.privateNoteURLs = nil
 	meta.metadataClassified = false
 	meta.metadataAttempted = true

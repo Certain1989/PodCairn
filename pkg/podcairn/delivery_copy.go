@@ -166,7 +166,7 @@ func copyFile(ctx context.Context, r *archiveRoots, v protectedPromotion) (item 
 		if e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END FROM episodes e WHERE e.episode_id=?`, v.episode).Scan(&title, &item.guid); e != nil {
 			return e
 		}
-		return classifyCatalogue(ctx, q, v.podcast, &meta)
+		return r.catalogue.classify(ctx, q, v.podcast, &meta)
 	})
 	if e != nil {
 		return item, "", e

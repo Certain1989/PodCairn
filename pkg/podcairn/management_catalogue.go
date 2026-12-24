@@ -39,7 +39,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			return e
 		}
 		if detail {
-			if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
+			if e = c.classify(ctx, conn, id, &s.meta); e != nil {
 				return e
 			}
 			s.presented = publicMeta(s.meta)

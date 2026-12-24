@@ -94,7 +94,8 @@ type catalogue struct {
 	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	recoveryOnce       sync.Once
-	recordedFeeds      sync.Map // podcast to the source whose items this process recorded in full
+	evidence           evidenceCache // guarded by mu
+	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
 	poisoned           chan struct{}
 }
 
@@ -332,6 +333,7 @@ func (c *catalogue) Close() error {
 	if c.db == nil {
 		return nil
 	}
+	c.evidence.clear()
 	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
 	c.db, c.reads = nil, nil
 	return err
@@ -591,6 +593,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		return err
 	}
 	c.commits.Add(1)
+	c.evidence.forget(mutation)
 	// A failed commit does not prove rollback; require a fresh writer.
 	if err = tx.Commit(); err != nil {
 		c.poison()
