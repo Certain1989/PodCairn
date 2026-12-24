@@ -234,12 +234,10 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	}
 	h := sha256.New()
 	// Only private staging is written until the file is published. A long
-	// recording must not keep the feed or the pages of the podcast waiting.
-	reclaim := func() {}
-	if a.kind == audioKind {
-		reclaim = lendPodcast(a.podcast)
-		defer func() { reclaim() }()
-	}
+	// recording, or a server that stops answering within a small picture, must
+	// not keep the feed or the pages of the podcast waiting.
+	reclaim := lendPodcast(a.podcast)
+	defer reclaim()
 	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, limit+1), make([]byte, 64<<10))
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())

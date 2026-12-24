@@ -220,3 +220,34 @@ func podcastLent(id string) bool {
 	defer podcastLocks.mu.Unlock()
 	return podcastLocks.m[id].lent
 }
+
+// A server that stops in the middle of a small picture blocks nobody.
+func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
+	r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+	arriving, finish := make(chan struct{}, 1), make(chan struct{})
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		res := syntheticResponse(req, nil, "image/gif")
+		res.ContentLength = -1
+		res.Body = io.NopCloser(&gatedBody{ctx: req.Context(), raw: []byte("GIF89a......"), entered: arriving, release: finish})
+		return res, nil
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for finished := false; !finished; { // the picture is one of several extras
+			finished, _ = acquireCompanion(t.Context(), r, client, testPodcastID, newPassBudget(media))
+		}
+	}()
+	<-arriving
+	now, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	unlock, ok := waitPodcast(now, testPodcastID, false)
+	if ok {
+		unlock()
+	}
+	close(finish)
+	<-done
+	if !ok {
+		t.Fatal("reader refused")
+	}
+}

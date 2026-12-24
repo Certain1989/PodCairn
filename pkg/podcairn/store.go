@@ -172,8 +172,9 @@ func tryLockPodcast(id string) (func(), bool) {
 	return waitPodcast(done, id, true)
 }
 
-// sharePodcastWait bounds how long a request waits for a short exclusive step.
-const sharePodcastWait = 5 * time.Second
+// sharePodcastWait bounds how long a request waits for a short exclusive step,
+// such as a slow publisher's answer to a request for a file.
+const sharePodcastWait = 10 * time.Second
 
 // sharePodcast admits a reader, waiting briefly for an exclusive step to end.
 func sharePodcast(ctx context.Context, id string) (func(), bool) {
