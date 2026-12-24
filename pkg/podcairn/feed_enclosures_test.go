@@ -214,15 +214,17 @@ func TestEquivalentStandardEnclosureArchiveLifecycle(t *testing.T) {
 	defer r.Close()
 	check(r, true)
 	// A later distinct declaration leaves the first, archived edition in
-	// place; an unusable first declaration still refuses the snapshot.
+	// place; an unusable first declaration leaves out the entry, and the
+	// archived episode stays as it is.
 	feed = body(one + tag(strings.Replace(loc, "edition=1", "edition=2", 1), "1", "audio/mpeg"))
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	check(r, true)
 	feed = body(`<enclosure/>` + one)
-	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousEnclosure) {
-		t.Fatal("unusable first declaration admitted", e)
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	catalogueCount(t, r.catalogue, "observations WHERE reason='damaged-entry'", 1)
+	if now, e := loadVerificationTarget(ctx, r.catalogue, id, j.id); e != nil || now.hash != v.hash || now.name != v.name {
+		t.Fatal("original changed", e)
 	}
-	check(r, true)
 	feed = body(one)
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	check(r, false)

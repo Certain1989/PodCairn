@@ -67,7 +67,8 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 			b[100] ^= 1
 			return b
 		}},
-		{"truncated.mp2", []string{"-c:a", "mp2"}, func(b []byte) []byte { return b[:len(b)-1] }},
+		// A cut last frame is judged with the transfer; see TestCutLastFrameNative.
+		{"damaged.mp2", []string{"-c:a", "mp2"}, func(b []byte) []byte { return append(b[:len(b)/2], b[len(b)/2+1:]...) }},
 		{"truncated.au", []string{"-c:a", "pcm_mulaw"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"corrupt.oga", []string{"-c:a", "flac", "-f", "ogg"}, func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
 		{"truncated.wv", []string{"-c:a", "wavpack"}, func(b []byte) []byte { return b[:len(b)-1] }},

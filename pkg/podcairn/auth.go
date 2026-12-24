@@ -174,6 +174,7 @@ type authGate struct {
 	importFormBytes               int64
 	verified                      map[[32]byte]time.Time
 	inflight, hashSlots, hashWait chan struct{}
+	covers, coverQueue            chan struct{}
 	lifecycle                     sync.Mutex
 	stopping                      bool
 	requestsDone                  sync.WaitGroup
@@ -200,7 +201,7 @@ func managementGate(cfg Config) (*authGate, error) {
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.String() != cfg.PublicOrigin {
 		return nil, errManagementConfig
 	}
-	g := &authGate{importFormBytes: int64(budgets.OPMLBytes) + (32 << 10), mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, budgets.ManagementRequests), hashSlots: make(chan struct{}, budgets.ManagementHashWorkers), hashWait: make(chan struct{}, 8)}
+	g := &authGate{importFormBytes: int64(budgets.OPMLBytes) + (32 << 10), mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, budgets.ManagementRequests), hashSlots: make(chan struct{}, budgets.ManagementHashWorkers), hashWait: make(chan struct{}, 8), covers: make(chan struct{}, max(1, budgets.ManagementRequests/2)), coverQueue: make(chan struct{}, 128)}
 	if cfg.TrustedProxyIP != "" && cfg.TrustedProxyHost != "" {
 		return nil, errManagementConfig
 	}
@@ -355,7 +356,8 @@ func (g *authGate) admit(ip netip.Addr, hash bool) bool {
 	if burst == 0 {
 		burst, rate = 32, 8
 	}
-	return g.requests.take(now, float64(4*burst), float64(4*rate)) && limit.requests.take(now, float64(burst), float64(rate))
+	// The address first: refused repeats must not use up what others share.
+	return limit.requests.take(now, float64(burst), float64(rate)) && g.requests.take(now, float64(4*burst), float64(4*rate))
 }
 
 func (g *authGate) cached(key [32]byte) bool {
@@ -451,6 +453,12 @@ func (g *authGate) sameOrigin(r *http.Request) bool {
 	return err == nil && u.User == nil && u.Scheme+"://"+u.Host == g.origin
 }
 
+// browserForm reports whether a person sent a form of this site from a page.
+// The page's own script and other clients keep the plain status.
+func (g *authGate) browserForm(r *http.Request) bool {
+	return r.Method == http.MethodPost && !inlineAction(r) && strings.Contains(r.Header.Get("Accept"), "text/html") && !rssPath(r.URL.Path) && g.sameOrigin(r)
+}
+
 func (g *authGate) stopAndWait() {
 	g.lifecycle.Lock()
 	g.stopping = true
@@ -538,6 +546,23 @@ func managementReadQuery(r *http.Request) bool {
 	return len(parts) == 5 && parts[1] == "podcasts" && strings.HasPrefix(parts[2], "p-") && validRootBinding(strings.TrimPrefix(parts[2], "p-")) && (parts[3] == "episode" || parts[3] == "reconciliation") && validRootBinding(parts[4])
 }
 
+// coverTurn keeps the covers of one page from taking every management request.
+// They wait in a bounded queue for a share of the requests.
+func (g *authGate) coverTurn(ctx context.Context) (func(), bool) {
+	select {
+	case g.coverQueue <- struct{}{}:
+		defer func() { <-g.coverQueue }()
+	default:
+		return nil, false
+	}
+	select {
+	case g.covers <- struct{}{}:
+		return func() { <-g.covers }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
 func (g *authGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -562,7 +587,19 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		g.requestsDone.Add(1)
 		g.lifecycle.Unlock()
 		defer g.requestsDone.Done()
+		cover := false
 		if !archive {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cover.jpg") {
+				ctx, cancel := context.WithTimeout(r.Context(), coverWait)
+				defer cancel()
+				r, cover = r.WithContext(ctx), true
+				release, ok := g.coverTurn(ctx)
+				if !ok {
+					http.Error(w, "busy", http.StatusTooManyRequests)
+					return
+				}
+				defer release()
+			}
 			select {
 			case g.inflight <- struct{}{}:
 				defer func() { <-g.inflight }()
@@ -598,7 +635,13 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			return
 		}
 		// Management rate admission and authentication are independent of RSS grants.
-		if !g.admit(ip, false) {
+		admitted := g.admit(ip, false)
+		for cover && !admitted && r.Context().Err() == nil {
+			// A page with many covers exceeds the burst; the rest follow.
+			time.Sleep(50 * time.Millisecond)
+			admitted = g.admit(ip, false)
+		}
+		if !admitted {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
@@ -614,16 +657,30 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				g.oidc.signIn(w, r, true, g, ip)
 				return
 			}
+			if g.oidc != nil && status == http.StatusUnauthorized && g.browserForm(r) {
+				g.oidc.signInAgain(w, r, g, ip)
+				return
+			}
 			if status == http.StatusUnauthorized && g.mode == "basic" {
 				w.Header().Set("WWW-Authenticate", `Basic realm="podcairn", charset="UTF-8"`)
 			}
-			http.Error(w, http.StatusText(status), status)
+			text := http.StatusText(status)
+			if g.oidc != nil && status == http.StatusUnauthorized && inlineAction(r) {
+				// Shown as a notification beside the button that was used.
+				text = "Your session has ended. Reload the page to sign in again."
+			}
+			http.Error(w, text, status)
 			return
 		}
+		noteSignedIn(w)
 		// Validate a POST's authenticated session and origin before reading
 		// the bounded form body; the hidden token is checked after parsing.
 		token := g.sessionToken(r, ip, time.Now())
 		if g.oidc != nil && token == "" {
+			if g.browserForm(r) {
+				g.oidc.signInAgain(w, r, g, ip)
+				return
+			}
 			http.Error(w, "session expired", http.StatusUnauthorized)
 			return
 		}

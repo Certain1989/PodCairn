@@ -104,9 +104,11 @@ type RSSFeed struct {
 	inputBudget  resourceBudgets
 	expansion    feedExpansionBudget
 	releaseInput func()
-	pages        int  // documents read for this snapshot
-	morePages    bool // a limited read left further pages unread
-	partial      bool // the feed names further pages that could not be read
+	pages        int               // documents read for this snapshot
+	morePages    bool              // a limited read left further pages unread
+	partial      bool              // further pages could not be read, or entries were left out
+	omitted      int               // damaged entries that were left out
+	left         []feedDeclaration // what those declare
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -731,7 +733,7 @@ func parseFeedScoped(data []byte, header http.Header, effective string) (*RSSFee
 	return parseFeedScopedWithBudgets(data, header, effective, defaultResourceBudgets())
 }
 
-func parseFeedScopedWithBudgets(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
+func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
 	charset, headerXML, err := feedHTTPCharset(header)
 	if err != nil {
 		return nil, err

@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"os"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,15 +14,15 @@ import (
 // frame payloads are not suitable for public delivery merely because an ID3
 // reader can skip them. A protected retention pass can keep the intact tag.
 
-func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, layer int) error {
-	return inspectID3WrappedAudio(ctx, f, size, meta, func(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+func inspectOriginalMPEG(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta, layer int) error {
+	return inspectID3WrappedAudio(ctx, f, size, meta, func(ctx context.Context, f io.ReaderAt, start, end int64, offsets map[uint32]bool) (uint64, error) {
 		return scanMPEGAudio(ctx, f, start, end, offsets, layer)
 	})
 }
 
 // The ID3 structure and chapter graph are independent of the framed audio
 // codec. Qualify metadata and the complete framed stream together.
-func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, scan func(context.Context, *os.File, int64, int64, map[uint32]bool) (uint64, error)) error {
+func inspectID3WrappedAudio(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta, scan func(context.Context, io.ReaderAt, int64, int64, map[uint32]bool) (uint64, error)) error {
 	start, end, frames, err := inspectMP3Tag(f, size)
 	if err != nil {
 		return err
@@ -106,7 +106,12 @@ func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *P
 		return e
 	}
 	noteAudioLength(ctx, duration, 1000)
-	if e = validateChapterGraph(chapters, ids, duration); e != nil {
+	for _, c := range chapters {
+		if uint64(c.times[1]) > duration {
+			noteFinding(ctx, findingLateChapter)
+		}
+	}
+	if e = validateChapterGraph(chapters, ids); e != nil {
 		return e
 	}
 	// Offsets are hints from publishers. If not on a frame boundary, the

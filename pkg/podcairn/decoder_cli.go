@@ -15,7 +15,34 @@ import (
 
 var decoderOwner uint32
 
-const decoderWallLimit = 5 * time.Minute
+// The structure check and the decoding of a file each have this much time. It
+// grows with the size, because a slow host may need minutes for a recording of
+// many hours. The CPU limit in the decoder is the upper bound.
+const (
+	mediaCheckBase    = 5 * time.Minute
+	mediaCheckRate    = 128 << 10 // bytes per second, a small part of what is usual
+	mediaCheckMaximum = time.Hour
+)
+
+var mediaCheckLimit = func(size int64) time.Duration {
+	return min(mediaCheckBase+time.Duration(size/mediaCheckRate)*time.Second, mediaCheckMaximum)
+}
+
+// inspectMediaWithin runs a structure check within its time. A check that runs
+// out of it is a refusal like any other limit; only a stop is an interruption.
+func inspectMediaWithin(ctx context.Context, limit time.Duration, inspect func(context.Context) (qualifiedMedia, error)) (qualifiedMedia, error) {
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	q, e := inspect(bounded)
+	if ctx.Err() != nil {
+		return qualifiedMedia{}, ctx.Err()
+	}
+	if bounded.Err() != nil {
+		noteUndecided(ctx)
+		return qualifiedMedia{}, errMediaTime
+	}
+	return q, e
+}
 
 // One child across acquisition, upstream repair and local requalification.
 // This also bounds the aggregate decoder address-space budget independently
@@ -36,22 +63,26 @@ const (
 // establishes its syscall/descriptor and resource limits before opening the
 // input. No output bytes, metadata, or diagnostic text reach PodCairn.
 func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome, error) {
-	return validateDecoderFileWithin(ctx, input, decoderWallLimit)
+	if input == nil {
+		return decoderInterrupted, errInspectionUncertain
+	}
+	return validateDecoderFileWithin(ctx, input, mediaCheckLimit(input.size))
 }
 
-// The production caller always supplies the fixed wall budget. Keeping the
-// duration explicit here permits bounded process-lifecycle regression tests.
+// An input without a name is a temporary copy, see decodeRecipeCopy.
+// The time starts once the decoder is free, so that a file does not lose its own
+// time to the one before it.
 func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time.Duration) (decoderOutcome, error) {
 	if ctx.Err() != nil {
 		return decoderInterrupted, ctx.Err()
 	}
-	if input == nil || input.file == nil || input.size <= 0 || input.size > maxEpisodeBytes || input.links != 1 {
+	if input == nil || input.file == nil || input.size <= 0 || input.size > maxEpisodeBytes || input.links > 1 {
 		return decoderInterrupted, errInspectionUncertain
 	}
 	var before, after unix.Stat_t
 	fd := int(input.file.Fd())
 	flags, err := unix.FcntlInt(input.file.Fd(), unix.F_GETFL, 0)
-	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size || before.Nlink != 1 || before.Uid != uint32(os.Geteuid()) {
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size || uint64(before.Nlink) != input.links || before.Uid != uint32(os.Geteuid()) {
 		return decoderInterrupted, errInspectionUncertain
 	}
 	if _, err := input.file.Seek(0, io.SeekStart); err != nil {
@@ -65,23 +96,16 @@ func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time
 	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || owner.Uid != decoderOwner {
 		return decoderUnavailable, nil
 	}
-	bounded, cancel := context.WithTimeout(ctx, wall)
-	defer cancel()
 	select {
 	case decoderAdmission <- struct{}{}:
 		defer func() { <-decoderAdmission }()
-	case <-bounded.Done():
-		if ctx.Err() != nil {
-			return decoderInterrupted, ctx.Err()
-		}
-		return decoderBudget, nil
+	case <-ctx.Done():
 	}
-	if bounded.Err() != nil {
-		if ctx.Err() != nil {
-			return decoderInterrupted, ctx.Err()
-		}
-		return decoderBudget, nil
+	if ctx.Err() != nil {
+		return decoderInterrupted, ctx.Err()
 	}
+	bounded, cancel := context.WithTimeout(ctx, wall)
+	defer cancel()
 	// Admission may have taken time. Do not start a child on a descriptor
 	// whose identity or metadata changed while waiting for the permit.
 	if unix.Fstat(fd, &after) != nil || !statStable(before, after) {
@@ -137,6 +161,10 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	if result == decoderQualified {
 		return q, nil
 	}
+	if !q.protected {
+		// Otherwise the inspectors have refused the file already.
+		noteUndecided(ctx)
+	}
 	// Do not label a decoder failure as a verified ordinary acquisition.
 	// Keep the existing protected-original schema while the qualification
 	// model is reconciled; the log reason distinguishes the decoder outcome.
@@ -152,7 +180,10 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	if !allowProtected || q.format == "" {
 		return qualifiedMedia{}, reason
 	}
-	q.protected = true
-	q.protectedReason = failureReason(reason)
+	if !q.protected {
+		// An earlier reason, such as a contradicted type, decides whether the
+		// file may ever leave private storage and must not get lost.
+		q.protected, q.protectedReason = true, failureReason(reason)
+	}
 	return q, nil
 }

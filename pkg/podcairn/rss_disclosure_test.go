@@ -80,7 +80,7 @@ func TestFeedNeedsCurrentDisclosureProof(t *testing.T) {
 	d := fresh()
 	item, e := d.episode(ctx, id, j.id)
 	catMust(t, e)
-	f, e := d.open(ctx, item)
+	f, e := d.open(ctx, testPodcastID, item)
 	catMust(t, e)
 	defer f.close()
 	if !d.trustStamp(f, item) {
@@ -124,7 +124,7 @@ func busyProofs(d *rssDelivery, item rssFile) map[rssProofKey]bool {
 	busy := map[rssProofKey]bool{}
 	for k := range d.verified.entries {
 		if k.digest == item.hash {
-			busy[rssProofKey{k, item.mime, item.published, item.proofContext, item.ordinal}] = true
+			busy[rssProofKey{k, "", item.mime, item.published, item.proofContext, item.ordinal}] = true
 		}
 	}
 	return busy

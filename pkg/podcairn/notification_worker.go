@@ -306,16 +306,20 @@ func (w *notificationWorker) qualifiedTitle(s notificationSettings, podcast stri
 	}
 	bounded, cancel := context.WithTimeout(w.ctx, time.Second)
 	defer cancel()
-	capture, release := beginManagementCapture(w.app.Roots.catalogue)
-	defer release()
 	ctx, close := withMetadataScope(bounded)
 	defer close()
-	m, e := capture.metadata(ctx, podcast)
+	m, e := captureStable(ctx, w.app.Roots.catalogue, func(ctx context.Context, s *managementCapture) (PodcastMeta, error) {
+		m, e := s.metadata(ctx, podcast)
+		if e == nil {
+			e = s.check(ctx)
+		}
+		return m, e
+	})
 	if e != nil || !m.descriptiveMetadata || m.MetadataContextRestricted || m.MetadataHistoryUnknown {
 		return ""
 	}
 	title := publicTextContext(ctx, &m, m.Title, "")
-	if strings.ContainsAny(title, "<>/\\@[]{}") || s.Destination.Token != "" && strings.Contains(title, s.Destination.Token) || capture.check(ctx) != nil {
+	if strings.ContainsAny(title, "<>/\\@[]{}") || s.Destination.Token != "" && strings.Contains(title, s.Destination.Token) {
 		return ""
 	}
 	return notificationTitle(title)

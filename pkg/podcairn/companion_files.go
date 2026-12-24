@@ -145,10 +145,10 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 // Caller holds the podcast lock. Reserve an intent before creating scratch;
 // an uncertain commit or a crash cannot authorize adopting unknown bytes.
 func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
-	return retainCompanionFileWithLimit(ctx, r, a, p, effective, body, length, closeBody, validators, fault, maxLargeCompanionBytes)
+	return retainCompanionFileWithLimit(ctx, r, a, p, effective, body, length, length >= 0, closeBody, validators, fault, maxLargeCompanionBytes)
 }
 
-func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) error {
+func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, framed bool, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) (result error) {
 	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != noteImageKind && a.kind != "chapters" && a.kind != audioKind && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
@@ -182,6 +182,20 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	if e != nil {
 		return e
 	}
+	// An orderly stop leaves nothing behind; this runs after the staged file
+	// is closed. What cannot be cleaned up now is finished at the next start.
+	defer func() {
+		if result == nil || ctx.Err() == nil || fault != nil {
+			return
+		}
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if v, e := loadCompanionFileIntent(clean, r.catalogue, a.podcast); e == nil && v.phase == "receiving" && v.stage == stageName {
+			if e = finishCompanionFile(clean, r, a.podcast, nil); e != nil {
+				result = errors.Join(result, e)
+			}
+		}
+	}()
 	if e = tripAcquisition(fault, "companion-intent"); e != nil {
 		return e
 	}
@@ -253,7 +267,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	defer f.close()
 	var audio companionAudio
 	if a.kind == audioKind {
-		audio, e = qualifyCompanionAudio(ctx, r, a.podcast, a.locator, stageName, f)
+		audio, e = qualifyCompanionAudio(ctx, r, a.podcast, a.locator, stageName, f, framed)
 	} else {
 		e = qualifyCompanionFileOriginal(ctx, f, a.kind, a.representationMIME())
 	}

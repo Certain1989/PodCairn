@@ -149,6 +149,7 @@ func TestMalformedAdvisoryUnknownTransport(t *testing.T) {
 				}
 				resp := syntheticResponse(req, raw, "audio/mpeg")
 				resp.ContentLength = -1
+				resp.ProtoMajor = 2 // states its end without a length
 				return resp, nil
 			})
 			id, e := createCatalogueSubscription(ctx, r, client, "https://publisher.example/series.xml")

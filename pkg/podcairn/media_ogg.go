@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
-	"os"
 )
 
 // Ogg's CRC is MSB-first, with no initial/final XOR. The standard Go CRC32
@@ -197,7 +196,7 @@ func opusMultiSamples(packet []byte, streams int) (uint64, bool) {
 // Qualify a single, non-chained audio logical stream. Validate every page,
 // complete packet envelope, codec identification and comment packet. This is
 // not a full audio decode; audio packet internals remain codec payload.
-func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) (mediaFamily, error) {
+func inspectOgg(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta) (mediaFamily, error) {
 	if size < 27 || size > maxEpisodeBytes {
 		return mediaGeneric, errMediaHeld
 	}

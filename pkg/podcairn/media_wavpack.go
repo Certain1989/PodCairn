@@ -42,14 +42,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
-	"os"
 	"strings"
 )
 
 // WavPack blocks carry lengths, sample indices and a sequence of typed
 // word-aligned metadata records. Check every block and the complete sample
 // group envelope. The compressed sample payload is not decoded here.
-func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectWavPack(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	return inspectWavPackStream(ctx, f, size, m, false, nil)
 }
 

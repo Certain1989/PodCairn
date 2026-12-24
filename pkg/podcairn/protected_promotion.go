@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -77,10 +78,29 @@ func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion, 
 }
 
 func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromotion, f *intentFile) (bool, error) {
+	q, e := examineProtected(ctx, r, v, f)
+	return q.qualified, e
+}
+
+type protectedExam struct {
+	qualified  bool
+	repairable bool // a copy without the damage may pass
+	framed     bool
+	refused    copyOutcome // the result if it is neither, unless there is none
+}
+
+func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion, f *intentFile) (protectedExam, error) {
+	var out protectedExam
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
+	scan, _ := ctx.Value(audioScanKey{}).(*audioScan)
+	if scan == nil {
+		ctx, scan = withAudioScan(ctx, "")
+	}
 	var meta PodcastMeta
 	var ep EpisodeEntry
+	var transfer transferProof
+	var declared []string
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
 		meta, e = catalogueMeta(ctx, q, v.podcast)
@@ -97,100 +117,153 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 		if e = q.QueryRowContext(ctx, `SELECT identity_kind,coalesce(guid,'') FROM episodes WHERE episode_id=?`, v.episode).Scan(&ep.IdentityKind, &ep.GUID); e != nil {
 			return e
 		}
+		if transfer, declared, e = storedTransfer(ctx, q, v.episode, v.hash); e != nil {
+			return e
+		}
 		return classifyCatalogue(ctx, q, v.podcast, &meta)
 	})
 	if e != nil {
-		return false, e
+		return out, e
 	}
 	var before, after unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
-		return false, errInspectionUncertain
+		return out, errInspectionUncertain
 	}
 	j := catalogueJob{reserved: v.name, meta: meta, ep: ep}
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	})
 	if ctx.Err() != nil {
-		return false, ctx.Err()
+		return out, ctx.Err()
 	}
 	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
-		return false, errInspectionUncertain
+		return out, errInspectionUncertain
 	}
-	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
-		return false, nil
+	noteAssessed(ctx, e)
+	out.framed = transfer == transferFramed
+	if errors.Is(e, errMediaHeld) {
+		out.repairable, out.refused = transfer != transferUnproven && !errors.Is(e, errMediaTime), copyUnrepairable
+		if errors.Is(e, errMediaTime) {
+			out.refused = copyUndecoded
+		}
+		return out, nil
 	}
-	if e != nil || q.format != v.format || q.protected {
-		return false, e
+	if e != nil {
+		return out, e
+	}
+	out.refused = copyUnrepairable
+	if q.format != v.format || q.protected {
+		return out, nil
+	}
+	if !compatibleDeclaration(declaredMediaType(declared), q.family) {
+		noteFinding(ctx, findingType)
+	}
+	// A cut last frame can also be the end of a transfer that broke off. An
+	// original without a receipt was stored before schema 37.
+	if transfer == transferUnproven || transfer != transferFramed && scan.found(findingCutFrame) {
+		return out, nil
 	}
 	result, e := validateDecoderFile(ctx, f)
-	return e == nil && result == decoderQualified, e
+	if result != decoderQualified {
+		noteUndecided(ctx)
+		out.refused = ""
+	}
+	out.qualified = e == nil && result == decoderQualified
+	out.repairable = result == decoderIndeterminate || result == decoderBudget
+	return out, e
 }
 
 // The caller holds the podcast lock. No intent is created for a persistent
 // policy failure, a missing/damaged original, or an occupied destination.
-func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, episode string, fault acquisitionFault) error {
-
+// It returns the open original if a repaired copy may be possible instead.
+func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, episode string, fault acquisitionFault) (*copyWork, error) {
 	v0, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	if !v0.protected || v0.held || v0.size <= 0 || v0.size > maxEpisodeBytes {
-		return nil
+	if !v0.protected {
+		return nil, nil // it has been moved
+	}
+	if v0.held || v0.size <= 0 || v0.size > maxEpisodeBytes {
+		return nil, errAcquisitionHeld // since it was selected
 	}
 	v := protectedPromotion{episode: episode, podcast: podcast, folder: v0.folder, name: v0.name, format: v0.format, hash: v0.hash, size: v0.size}
 	private, public, e := promotionDirs(ctx, r, v)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer private.Close()
 	defer public.Close()
 	if e = checkFinalNames(ctx, private, v.name, true); e != nil {
-		return e
+		return nil, e
 	}
 	if e = checkFinalNames(ctx, public, v.name, false); e != nil {
-		return e
+		return nil, e
 	}
 	f, e := inspectIntentFile(private, v.name)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	defer f.close()
+	var work *copyWork
+	defer func() {
+		if work == nil {
+			f.close()
+		}
+	}()
 	if f == nil {
-		return errAcquisitionHeld
+		return nil, errAcquisitionHeld
 	}
 	v.fileID = f.id
 	if e = promotionMatches(ctx, f, v, privateFileMode); e != nil {
-		return e
+		return nil, e
 	}
-	ok, e := promotionQualified(ctx, r, v, f)
-	if e != nil || !ok {
-		return e
+	ctx, _ = withAudioScan(ctx, "")
+	q, e := examineProtected(ctx, r, v, f)
+	if e != nil {
+		return nil, e
+	}
+	if !q.qualified {
+		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := recordAssessment(ctx, tx, v.episode); e != nil || q.repairable || q.refused == "" {
+				return e
+			}
+			return recordDeliveryCopy(ctx, tx, v.episode, &deliveryCopy{outcome: q.refused, original: v.hash})
+		})
+		if e == nil && q.repairable {
+			work = &copyWork{target: v, file: f, framed: q.framed}
+		}
+		return work, e
 	}
 	v.privateID, e = directoryIdentity(private)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	v.publicID, e = directoryIdentity(public)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if e = f.file.Sync(); e != nil {
-		return e
+		return nil, e
 	}
 	if e = private.Sync(); e != nil {
-		return e
+		return nil, e
 	}
 	if e = public.Sync(); e != nil {
-		return e
+		return nil, e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := recordAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
 		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO protected_promotions(episode_id,private_mount,private_device,private_inode,public_mount,public_device,public_inode,file_mount,file_device,file_inode,size,sha256) SELECT e.episode_id,?,?,?,?,?,?,?,?,?,?,? FROM episodes e JOIN protected_originals pr ON pr.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND p.generation=? AND p.held_reason IS NULL AND e.error_code IS NULL AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)`, v.privateID.mount, v.privateID.device, v.privateID.inode, v.publicID.mount, v.publicID.device, v.publicID.inode, v.fileID.mount, v.fileID.device, v.fileID.inode, v.size, v.hash, v.episode, v.podcast, v.hash, v.size, v0.generation, v.name))
 	})
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if e = tripAcquisition(fault, "promotion-prepared"); e != nil {
-		return e
+		return nil, e
 	}
-	return finishProtectedPromotion(ctx, r, episode, fault)
+	return nil, finishProtectedPromotion(ctx, r, episode, fault)
 }
 
 // Recover either side of the atomic move. Never adopt a destination by digest
@@ -348,6 +421,10 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 }
 func cancelProtectedPromotion(ctx context.Context, r *archiveRoots, v protectedPromotion) error {
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		// The file passed; without a result the next sweep tries again.
+		if e := forgetAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM protected_promotions WHERE episode_id=? AND restored=0`, v.episode))
 	})
 }
@@ -376,31 +453,162 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *archiveScheduler) retryProtectedPromotion(ctx context.Context) {
-	r := s.app.Roots
-	if r.catalogue.recoveryRequired() {
-		return
-	}
-	var episode, podcast string
-	var pending bool
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))) ORDER BY e.episode_id<=?,e.episode_id LIMIT 1`, s.promotionCursor).Scan(&episode, &podcast, &pending)
-	})
-	if e != nil {
-		return
-	}
-	s.promotionCursor = episode
-	unlock, ok := tryLockPodcast(podcast)
+// promotableSQL leaves out originals that may be incomplete, because no
+// examination can prove otherwise.
+const promotableSQL = `SELECT e.episode_id,e.podcast_id,pp.episode_id IS NOT NULL FROM protected_originals pr CROSS JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN protected_promotions pp ON pp.episode_id=e.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.phase='archived' AND (pp.restored=0 OR (pp.episode_id IS NULL AND NOT EXISTS(SELECT 1 FROM media_receipts m WHERE m.episode_id=e.episode_id AND m.sha256=e.final_sha256 AND m.completeness='unproven') AND e.error_code IS NULL AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id)))`
+
+// receivingSQL selects the originals that only wait for a picture or transcript.
+var receivingSQL = strings.Replace(promotableSQL, "p.held_reason IS NULL", "p.held_reason='ancillary-fetch'", 1)
+
+// promotionTarget is a protected original that may be examined again. pending
+// marks a promotion that has begun and only needs finishing.
+type promotionTarget struct {
+	episode, podcast string
+	pending          bool
+}
+
+// promotionOutcome tells the sweep how to go on.
+type promotionOutcome string
+
+const (
+	promotionBusy     promotionOutcome = "busy"     // the podcast is in use
+	promotionExamined promotionOutcome = "examined" // moved, refused or undecided
+	promotionFailed   promotionOutcome = "failed"   // something changed meanwhile
+)
+
+func tryProtectedPromotion(ctx context.Context, r *archiveRoots, v promotionTarget) promotionOutcome {
+	unlock, ok := tryLockPodcast(v.podcast)
 	if !ok {
-		return
+		return promotionBusy
 	}
-	defer unlock()
-	if pending {
-		e = finishProtectedPromotion(ctx, r, episode, nil)
+	var work *copyWork
+	var e error
+	if v.pending {
+		e = finishProtectedPromotion(ctx, r, v.episode, nil)
 	} else {
-		e = beginProtectedPromotion(ctx, r, podcast, episode, nil)
+		work, e = beginProtectedPromotion(ctx, r, v.podcast, v.episode, nil)
+	}
+	unlock()
+	if work != nil {
+		e = makeDeliveryCopy(ctx, r, work)
+		work.close()
 	}
 	if e != nil {
-		slog.Warn("protected promotion incomplete", "reason", failureReason(e), "podcast", publicID(podcast))
+		slog.Warn("protected promotion incomplete", "reason", failureReason(e), "podcast", publicID(v.podcast))
+		return promotionFailed
 	}
+	return promotionExamined
+}
+
+// examineStoredOriginal looks at the audio of a finished download that was
+// kept privately. Most often it only lacks a repaired copy. It reports whether
+// the sweep has to do it soon, because the podcast is in use.
+func examineStoredOriginal(ctx context.Context, r *archiveRoots, episode string) (later bool) {
+	var v promotionTarget
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(`+receivingSQL+` AND pr.episode_id=?)`, episode).Scan(&later); e != nil || later {
+			return e
+		}
+		return q.QueryRowContext(ctx, promotableSQL+` AND pr.episode_id=?`, episode).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	if later || errors.Is(e, sql.ErrNoRows) {
+		return later
+	}
+	if e != nil {
+		slog.Warn("protected promotion incomplete", "reason", failureReason(e))
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, promotionLimit)
+	defer cancel()
+	return tryProtectedPromotion(ctx, r, v) != promotionExamined
+}
+
+// promotionSweep examines the originals that have no result under the current
+// checks, makes repaired copies of those that stay private, and finishes moves
+// that were interrupted. An update, or a repaired host, can make a whole
+// archive eligible. Results are recorded, so a sweep continues after a restart.
+// A new original is examined right after its download; later sweeps take what
+// could not be decided then, and come sooner after a failure. The sweep shares
+// the media lane and takes turns with the other work there. Coordinator-owned.
+type promotionSweep struct {
+	cursor    string
+	before    int64 // start of the sweep, in milliseconds; later originals are new
+	started   int64 // start of the program, in milliseconds
+	turn      bool
+	failed    bool // in this sweep
+	failures  int  // sweeps in a row
+	notBefore time.Time
+}
+
+const (
+	promotionLimit = 2 * mediaCheckMaximum
+
+	promotionSweepRetry    = 5 * time.Second
+	promotionSweepInterval = 6 * time.Hour
+)
+
+// due reports whether the sweep may take the free media lane. While other work
+// is waiting, it goes first and the sweep gets every second turn.
+func (p *promotionSweep) due(waiting bool, now time.Time) bool {
+	if now.Before(p.notBefore) {
+		return false
+	}
+	if waiting && !p.turn {
+		p.turn = true
+		return false
+	}
+	p.turn = false
+	return true
+}
+
+// next selects the following original without using the media lane. After the
+// last one it plans the next sweep.
+func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
+	const rest = ` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`
+	args := []any{p.cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli())}
+	var v promotionTarget
+	passedOver := false
+	e := c.read(ctx, func(q *sql.Conn) error {
+		// A podcast is passed over while one of its pictures or transcripts is
+		// received. That is over soon, so such a sweep must not count as complete.
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch') AND EXISTS(`+receivingSQL+rest+`)`, args...).Scan(&passedOver); e != nil {
+			return e
+		}
+		return q.QueryRowContext(ctx, promotableSQL+rest, args...).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	p.failed = p.failed || passedOver
+	switch {
+	case errors.Is(e, sql.ErrNoRows):
+		wait, failures := promotionSweepInterval, 0
+		if p.failed {
+			failures = p.failures + 1
+			wait = min(wait, promotionSweepRetry<<min(p.failures, 16))
+		}
+		at := now.Add(wait)
+		*p = promotionSweep{started: p.started, before: at.UnixMilli(), notBefore: at, failures: failures}
+	case e != nil:
+		p.notBefore = now.Add(promotionSweepRetry)
+	}
+	return v, e == nil
+}
+
+// soon plans a sweep for an original that could not be examined right after its
+// download. One that is under way does not include it, but is followed soon.
+func (p *promotionSweep) soon(now time.Time) {
+	if p.cursor != "" || !now.Before(p.notBefore) {
+		p.failed = true
+		return
+	}
+	if at := now.Add(promotionSweepRetry); at.Before(p.notBefore) {
+		p.notBefore, p.before = at, at.UnixMilli()
+	}
+}
+
+func (p *promotionSweep) apply(v promotionTarget, outcome promotionOutcome, now time.Time) {
+	if outcome == promotionBusy {
+		p.notBefore = now.Add(promotionSweepRetry)
+		return
+	}
+	p.cursor = v.episode
+	p.failed = p.failed || outcome == promotionFailed
 }

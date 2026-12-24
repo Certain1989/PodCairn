@@ -81,7 +81,7 @@ type companionRSSRow struct {
 // open while performing filesystem or consumer qualification. A nil selection
 // is used by catalogue regression tests; production passes only the episodes
 // in its current verified batch (or the explicit show-level selection).
-func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, episodes []string, visit func([]companionRSSRow) error, only ...[]string) error {
+func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast string, episodes []string, visit func([]companionRSSRow) error, only ...[]string) error {
 	cursor := companionRSSRow{ordinal: -1}
 	filter, scope := "", "e.podcast_id"
 	show := episodes == nil

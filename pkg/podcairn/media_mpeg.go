@@ -1,6 +1,6 @@
 package podcairn
 
-import "os"
+import "io"
 
 // MPEG Layer I and II use the same frame header as Layer III, but different
 // bitrate tables, frame sizes and sample counts. Layer III uses the same
@@ -42,7 +42,7 @@ func mpegFrameLength(h []byte, layer int) int {
 	return 144000*table[bi]/rate + pad
 }
 
-func originalMPEGLayer(f *os.File, size int64) (int, error) {
+func originalMPEGLayer(f io.ReaderAt, size int64) (int, error) {
 	start, _, _, e := inspectMP3Tag(f, size)
 	if e != nil {
 		return 0, e
@@ -53,7 +53,7 @@ func originalMPEGLayer(f *os.File, size int64) (int, error) {
 	}
 	layer := 4 - int((h[1]>>1)&3)
 	if mpegFrameLength(h[:], layer) == 0 {
-		return 0, errMediaHeld
+		return 0, errMediaFrames
 	}
 	return layer, nil
 }

@@ -1,7 +1,7 @@
 package podcairn
 
 import (
-	"os"
+	"io"
 )
 
 type fragmentDefaults struct{ track, duration, size, flags uint32 }
@@ -25,7 +25,7 @@ func (p *mp4Inspector) fragmentDefaults(b []byte) error {
 
 // A self-contained, audio-only fragmented file with exactly one track and
 // complete local sample ranges. No network references or opaque free data.
-func (p *mp4Inspector) fragment(f *os.File, b []byte, offset int64) error {
+func (p *mp4Inspector) fragment(f io.ReaderAt, b []byte, offset int64) error {
 	if !p.fragmented || len(p.tracks) != 1 || p.tracks[0].kind != "soun" || p.tracks[0].id != p.defaults.track || p.indexed {
 		return errMediaHeld
 	}
@@ -242,7 +242,7 @@ func (p *mp4Inspector) fragmentIndex(b []byte, boxSize int64) error {
 	}
 	return nil
 }
-func (p *mp4Inspector) validateFragments(f *os.File, mdats []mp4Span) error {
+func (p *mp4Inspector) validateFragments(f io.ReaderAt, mdats []mp4Span) error {
 	if len(p.fragments) == 0 || p.fragmentSamples == 0 || len(p.tracks) != 1 || p.tracks[0].count != 0 || p.tracks[0].duration != 0 || p.duration != 0 || p.chpl || len(p.tracks[0].edits) != 0 || p.tracks[0].ref != 0 {
 		return errMediaHeld
 	}

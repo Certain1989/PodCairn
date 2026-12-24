@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -36,11 +36,11 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 Episodes above the 2 GiB default are supported up to 4 GiB. To accept them, raise
 `ACQUISITION_MAX_EPISODE_MIB` and, if needed, `ACQUISITION_PASS_MIB` so that one
 pass still covers its feed refreshes plus one full acquisition turn. Each episode
-transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB). Full
-decoding validation has a fixed CPU budget of 240 seconds per object. Long
-lossless episodes fit within it on typical hardware, while very long low-bitrate
-lossy files can exceed it at any size. An object that exceeds a bound is deferred
-or held for review, never accepted unvalidated.
+transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB). The
+structure check and the complete decoding each have five minutes plus one second
+for every 128 KiB, at most one hour; the wait for another file's decoding does not
+count. A fully received original that runs out of this time is kept privately and
+checked again later. It is never published unvalidated.
 
 A feed beyond its limits is not read at all, because a part of it would look as
 if episodes had been withdrawn. The podcast page and **Problems** then name the
@@ -74,9 +74,9 @@ or explicit endian declaration, or declared ISO-8859-1/Windows-1252. An
 explicit compatible HTTP charset may identify an encoding without an XML
 encoding declaration only for an XML media type. A generic UTF-16 label
 requires a BOM. BOM, declaration and HTTP charset must agree; unsupported
-charsets, malformed surrogates, undefined Windows-1252 bytes and invalid XML
-characters are refused. Both parser passes share the same bounded UTF-8
-stream, with no silent replacement or guessed legacy charset. XML 1.1 is
+charsets, malformed surrogates and undefined Windows-1252 bytes are refused.
+Both parser passes share the same bounded UTF-8 stream, with no guessed legacy
+charset. XML 1.1 is
 accepted only in the XML 1.0-compatible subset. Processing instructions
 are inert; no stylesheet, DTD, external entity or arbitrary named HTML
 entity is fetched or expanded. The raw transfer and decoded and normalized document are
@@ -85,9 +85,44 @@ The item count is bounded by `FEED_MAX_ITEMS`. Resolved-reference expansion
 and evidence also have a structural bound of four times the actual normalized
 XML size (with the established 40 MiB allowance for small feeds), further
 limited by four times `FEED_MAX_BYTES`. A larger configured allowance alone
-cannot admit disproportionate expansion of a small document. A malformed or excessive
-refresh preserves the prior accepted snapshot and archive; no prefix is
+cannot admit disproportionate expansion of a small document. An excessive or
+unreadable refresh preserves the prior accepted snapshot and archive; no prefix is
 accepted. Raise the deployment limits only after considering available memory.
+
+**Damaged feeds.** If a feed is refused as it is, PodCairn reads it once more in
+two steps, so that one slip does not keep every other episode from being archived:
+
+1. Slips in the text with only one possible reading are repaired: an `&` that starts
+   no known character name stands for itself. In titles, descriptions and similar
+   texts, control characters are dropped, and in a UTF-8 feed an undecodable byte
+   becomes the replacement character `�`. Such a feed is complete, and the log says
+   that it was repaired. A GUID, address or date is never changed like this: its
+   entry is left out instead.
+2. Entries that are still damaged are left out, for example one with two different
+   GUIDs, titles or dates, broken tags or an unusable audio address. An entry that
+   has the same GUID or audio address as one that is left out waits with it. For a
+   relative address, the same file name and query are enough. The
+   other entries are read as usual. The podcast then appears under **Problems**
+   until a check finds the feed intact.
+
+While entries are left out, no missing episode is taken for withdrawn. Entries that
+are repaired or left out still count towards the limits of the feed. A feed that is
+damaged outside its entries, ends early, exceeds a limit or would take too much work
+to repair is still refused.
+
+**Withdrawn episodes.** When a complete reading no longer shows an episode, its
+page says when that was first noticed. Its archived files stay. Episodes that were
+already gone before schema 37 have no such date.
+
+### What the server said about a recording
+
+With every episode audio file PodCairn stores what the server answered: when it was
+received, the media type, length, file date and entity tag it stated, and the
+address that finally delivered it. These facts can't be asked for later, because
+servers replace files and disappear. They are private, never part of the RSS feed,
+and exist for files downloaded with schema 37 or later. PodCairn also records what
+proves that the file is complete. The episode page shows the date of receipt, the file
+date and the type.
 
 ### Relative locators and identity
 
@@ -183,7 +218,8 @@ for the worker; publication retains exclusive per-archive locking. Pause,
 Unsubscribe, settings changes, feed requests and distribution changes do not
 wait for the download to finish: the worker lends them the podcast. Pause is
 stored at once and takes effect after the current episode; **Stop now** drops
-the current download and its partial file. Shutdown cancels and joins the worker
+the current download and its partial file. Resume checks the feed at once
+instead of at the next interval. Shutdown cancels and joins the worker
 before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
@@ -195,7 +231,7 @@ Some feeds declare the same episode in several audio formats. The public
 feed preview lists the formats such items offer and preselects the
 recommended one: a lossless format (FLAC, WAV, AIFF) when offered, otherwise
 the lossy format that is most often the largest file of the same item. The
-choice is stored per podcast (schema 36) and can be changed in the podcast's
+choice is stored per podcast and can be changed in the podcast's
 settings, which list only the formats the accepted feed declares and keep a
 saved choice visible if the feed drops it. With a single format there is
 nothing to choose. For each item with a GUID, the first declaration of the chosen

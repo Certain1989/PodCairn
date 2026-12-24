@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"os"
+	"io"
 )
 
 // Sun/NeXT AU consists of a fixed big-endian header, optional annotation,
 // and an interleaved sample stream. Only fixed-width audio encodings are
 // qualified here; an unknown encoding is not evidence of valid audio.
-func inspectAU(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectAU(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	var h [24]byte
 	if size <= 24 || size > maxEpisodeBytes {
 		return errMediaHeld

@@ -211,6 +211,9 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) ([]bulkResult, [
 					}
 					app.Heartbeat.Forget(t.ID)
 				}
+				if state.Action == "resume" {
+					app.checkResumed(ctx, t.ID)
+				}
 				r.Outcome = "Settings saved"
 			} else {
 				r.Outcome = "Not confirmed: busy, changed or unavailable"
@@ -275,11 +278,15 @@ func bulkPageQuery(r *http.Request) (label, after string, e error) {
 	return
 }
 func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, after string) (bulkView, error) {
+	return captureStable(ctx, c, func(ctx context.Context, s *managementCapture) (bulkView, error) {
+		return captureBulkPage(ctx, s, state, label, after)
+	})
+}
+
+func captureBulkPage(ctx context.Context, s *managementCapture, state bulkState, label, after string) (bulkView, error) {
 	v := bulkView{Revision: state.Revision, Action: state.Action, Label: label, After: after, First: bulkURL(label, ""), Preview: state.Preview, Running: state.Running, Count: len(state.Targets), Limit: bulkTargetLimit, Credential: state.Credential}
-	s, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
 	var e error
-	v.Labels, e = labelOptions(ctx, &s, label)
+	v.Labels, e = labelOptions(ctx, s, label)
 	if e != nil {
 		return v, e
 	}

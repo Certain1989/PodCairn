@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
-	"os"
 )
 
 var bigEndian = binary.BigEndian
@@ -30,7 +29,7 @@ func aiffRate(b []byte) bool {
 // Validate complete AIFF/AIFC PCM and companded audio by the declared sample
 // count and sound-data chunk. Bounded ancillary bytes never qualify merely
 // because an audio decoder ignores them.
-func inspectAIFF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectAIFF(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	var h [12]byte
 	if size < 54 || size > maxEpisodeBytes {
 		return errMediaHeld
@@ -235,7 +234,7 @@ func aiffMarkers(p *passthroughMetadata, b []byte, frames uint64) bool {
 
 // CAF PCM/companded audio: validate complete chunk bounds and integral packet
 // counts. Unknown ancillary metadata is kept only in the protected original.
-func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+func inspectCAF(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta) error {
 	var head [8]byte
 	if size < 64 || size > maxEpisodeBytes {
 		return errMediaHeld
@@ -512,7 +511,7 @@ func cafALACCookie(b []byte, rate float64, frames, channels, bits uint64) (uint6
 // Variable-byte packet lengths are numeric evidence, streamed rather than
 // copied into a whole-document allocation. The table must consume its
 // exact extent and account for every byte of the data chunk.
-func cafVariablePackets(ctx context.Context, f *os.File, pos, n int64, frames uint64, check func(uint64, uint64) error) (count, valid, total, largest uint64, result error) {
+func cafVariablePackets(ctx context.Context, f io.ReaderAt, pos, n int64, frames uint64, check func(uint64, uint64) error) (count, valid, total, largest uint64, result error) {
 	if n < 24 {
 		return 0, 0, 0, 0, errMediaCodec
 	}

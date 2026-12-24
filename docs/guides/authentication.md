@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -120,7 +120,9 @@ expire no later than 30 minutes or the ID token expiry, whichever is earlier,
 and are bound to the trusted client IP. If the provider issues ID tokens that
 are valid for only a few minutes, PodCairn asks for a new sign-in just as
 often; an hour is a sensible token validity for this application. The log shows
-the length of each new session. Restart invalidates all transactions
+the length of each new session. A form sent after the session ended leads to
+sign-in and then back to its page; nothing is submitted, so use the button
+again. Restart invalidates all transactions
 and sessions. Signing out revokes the local session; it does not sign out of
 the identity provider. Group or subject permission changes take effect on
 next login (existing sessions can remain valid until expiry); recreate the

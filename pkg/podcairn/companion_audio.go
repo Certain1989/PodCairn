@@ -23,7 +23,7 @@ const companionAudioRetry = 6 * time.Hour
 const companionAudioRejectedRetry = 30 * 24 * time.Hour
 
 func companionAudioRetryDelay(e error) time.Duration {
-	for _, rejected := range []error{errMediaHeld, errMediaType, errMediaInspectionLimit, errObjectCapacity, errBodyLimit} {
+	for _, rejected := range []error{errMediaHeld, errMediaInspectionLimit, errObjectCapacity, errBodyLimit} {
 		if errors.Is(e, rejected) {
 			return companionAudioRejectedRetry
 		}
@@ -33,7 +33,7 @@ func companionAudioRetryDelay(e error) time.Duration {
 
 // qualifyCompanionAudio inspects and completely decodes a staged recording.
 // Private values in its tags do not prevent keeping it; the feed refuses it.
-func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locator, stage string, f *intentFile) (v companionAudio, e error) {
+func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locator, stage string, f *intentFile, framed bool) (v companionAudio, e error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 	j := catalogueJob{ep: EpisodeEntry{EnclosureURL: locator}}
@@ -46,15 +46,16 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 		return v, e
 	}
 	ctx, scan := withAudioScan(ctx, "")
-	work, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	q, e := inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
-	if errors.Is(e, errMediaHeld) && work.Err() == nil {
-		j.meta.retentionOnly = true
-		q, e = inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+	inspect := func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
 	}
-	if e == nil && work.Err() != nil {
-		e = work.Err()
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
+	if errors.Is(e, errMediaHeld) && !errors.Is(e, errMediaTime) {
+		j.meta.retentionOnly = true
+		q, e = inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
+	}
+	if !framed && scan.found(findingCutFrame) {
+		return v, errMediaLength // it may have broken off
 	}
 	if e != nil {
 		return v, e

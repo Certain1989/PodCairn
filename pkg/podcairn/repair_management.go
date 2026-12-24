@@ -34,7 +34,14 @@ func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	if ctx == nil {
 		ctx = s.turnContext()
 	}
-	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
+	limit := verificationTimeout
+	if job.kind == "repair-preview" {
+		limit = mediaCheckMaximum // includes a download and both checks
+	}
+	if job.kind == "repair-confirm" && job.repair.mode == repairDefective {
+		limit += promotionLimit // the new file is examined once more
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var report repairReport
 	var e error
@@ -94,17 +101,22 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 			return repairReport{}, errWriterBusy
 		}
 		defer unlock()
-		return planRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, qualifiedRepairExchange)
+		report, e := planRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, qualifiedRepairExchange)
+		e = explainReplacement(r.catalogue, &report, e)
+		return report, e
 	case "repair-preview":
-		return prepareRepairPreview(ctx, r, repairPreviewRequest{
+		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: job.podcastID, episode: job.episode, backupRoot: root,
 			mode: spec.mode, sourceKind: spec.source, authority: spec.authority,
 		}, podcastClient(ctx, r.catalogue, app.Client, newPassBudget(anchorDir(r.media)), job.podcastID), qualifiedRepairExchange, nil)
+		e = explainReplacement(r.catalogue, &report, e)
+		return report, e
 	case "repair-confirm":
 		e := confirmRepair(ctx, r, job.podcastID, job.episode, spec.transaction, spec.token, spec.mode, spec.authority, qualifiedRepairExchange, nil)
 		if e != nil {
 			return repairReport{}, e
 		}
+		finishReplacement(ctx, r, job.episode, spec.mode)
 		status := "restored"
 		if repairReplacement(spec.mode) {
 			status = "replaced"
@@ -135,6 +147,7 @@ type repairPageData struct {
 	CSRF, Podcast, Episode, Job, Operation, State           string
 	Report                                                  repairReport
 	CanPreview, CanConfirm, CanCancel, CanStop, Replacement bool
+	Defective                                               bool // the original is kept privately
 }
 
 func (app *App) repairScope(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
@@ -163,7 +176,12 @@ func (app *App) handleRepairPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	app.render(w, r, "repair.html", repairPageData{CSRF: csrfToken(r), Podcast: publicID(podcast), Episode: episode})
+	v, e := loadVerificationTarget(r.Context(), app.Roots.catalogue, podcast, episode)
+	if e != nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.render(w, r, "repair.html", repairPageData{CSRF: csrfToken(r), Podcast: publicID(podcast), Episode: episode, Defective: v.protected})
 }
 func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	podcast, episode, authority, ok := app.repairScope(w, r)
@@ -178,7 +196,7 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	spec := repairJobSpec{authority: authority}
 	if action == "plan" {
 		spec.mode, spec.source = field(r, "mode"), field(r, "source")
-		if spec.mode != "missing-exact" && spec.mode != "damaged-exact" || spec.source != "backup" && spec.source != "upstream" {
+		if spec.mode != "missing-exact" && spec.mode != "damaged-exact" && (spec.mode != repairDefective || spec.source != "upstream") || spec.source != "backup" && spec.source != "upstream" {
 			app.managementRefusal(w, r, "invalid repair selection", 400, "/problems")
 			return
 		}
@@ -257,6 +275,7 @@ func (app *App) handleRepairJobView(w http.ResponseWriter, r *http.Request, id s
 			data.Replacement = repairReplacement(view.report.Mode)
 		}
 	}
+	data.Defective = view.report.Mode == repairDefective
 	data.CanStop = (state == "queued" || state == "running") && (view.operation == "repair-plan" || view.operation == "repair-preview")
 	// The raw one-use token stays in the bounded server-side view.
 	data.Report.Token = ""

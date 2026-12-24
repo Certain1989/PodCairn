@@ -25,7 +25,7 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 36
+const catalogueVersion = 37
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
@@ -34,12 +34,19 @@ const catalogueApplicationID = 0x50434331
 //go:embed catalogue_v36.sql
 var catalogueBaseline string
 
-// The current baseline is the only admitted schema.
+//go:embed catalogue_v37.sql
+var catalogueAdditions37 string
+
+// The current schema, and the released one that is upgraded to it. A released
+// schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
-	if version != catalogueVersion {
-		return ""
+	switch version {
+	case 36:
+		return catalogueBaseline
+	case catalogueVersion:
+		return catalogueBaseline + catalogueAdditions37
 	}
-	return catalogueBaseline
+	return ""
 }
 
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
@@ -71,10 +78,11 @@ type catalogue struct {
 	managementEpoch    *byte // management-relevant committed writes
 	opmlCaptures       atomic.Int64
 	managementCaptures atomic.Int64
-	db                 *sql.DB  // one fresh connection per write
-	reads              *sql.DB  // one validated connection, kept between reads
-	dir                *os.File // borrowed from the writer's retained root
-	file               *os.File // retain the exact opened catalogue inode
+	commits            atomic.Uint64 // counted before each commit, under mu
+	db                 *sql.DB       // one fresh connection per write
+	reads              *sql.DB       // one validated connection, kept between reads
+	dir                *os.File      // borrowed from the writer's retained root
+	file               *os.File      // retain the exact opened catalogue inode
 	archiveID          string
 	version            int
 	schemaCookie       int64 // validated schema, guarded by mu
@@ -576,6 +584,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		}
 		return err
 	}
+	c.commits.Add(1)
 	// A failed commit does not prove rollback; require a fresh writer.
 	if err = tx.Commit(); err != nil {
 		c.poison()
@@ -700,12 +709,12 @@ func catalogueInvariantQueries() []catalogueInvariant {
 	return append(checks, vocabularyInvariants()...)
 }
 
-func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error {
+func readCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) (int, error) {
 	var version int
 	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
-		return errCatalogue
+		return 0, errCatalogue
 	}
-	return nil
+	return version, nil
 }
 
 func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalogueInvariant, query string, args ...any) error {
@@ -746,10 +755,14 @@ func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalo
 }
 
 func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
-	if e := checkCatalogueInvariantVersion(ctx, q); e != nil {
+	version, e := readCatalogueInvariantVersion(ctx, q)
+	if e != nil {
 		return e
 	}
 	for _, check := range catalogueInvariantQueries() {
+		if version < check.since {
+			continue
+		}
 		if e := checkCatalogueInvariant(ctx, q, check, check.query); e != nil {
 			return e
 		}

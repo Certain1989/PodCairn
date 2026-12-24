@@ -102,7 +102,7 @@ func TestID3AdverseChapterGraphNative(t *testing.T) {
 		name string
 		tag  []byte
 	}{
-		{"cycle", append(toc("a", "b"), toc("b", "a")...)}, {"missing-child", append(chapter("one", 3000), toc("root", "missing")...)}, {"duplicate-id", append(chapter("one", 3000), chapter("one", 3000)...)}, {"outside-duration", chapter("one", 10000000)}, {"linked-picture", id3Frame("APIC", []byte("\x00-->\x00\x03\x00https://example.invalid/cover"))},
+		{"cycle", append(toc("a", "b"), toc("b", "a")...)}, {"missing-child", append(chapter("one", 3000), toc("root", "missing")...)}, {"duplicate-id", append(chapter("one", 3000), chapter("one", 3000)...)}, {"linked-picture", id3Frame("APIC", []byte("\x00-->\x00\x03\x00https://example.invalid/cover"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -110,17 +110,54 @@ func TestID3AdverseChapterGraphNative(t *testing.T) {
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 			catMust(t, e)
-			if e = ingestCatalogueEpisode(ctx, r, nativeFixtureClient(chapterTestTag(4, 0, tc.tag, audio)), j); e == nil {
-				t.Fatal("adverse ID3 admitted")
-			}
-			var phase string
-			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-				return c.QueryRowContext(ctx, `SELECT phase FROM episodes WHERE episode_id=?`, j.id).Scan(&phase)
-			}))
-			if phase != "held" {
-				t.Fatal("not held", phase)
-			}
+			// Recognizable audio is kept, but never delivered.
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(chapterTestTag(4, 0, tc.tag, audio)), j))
+			requirePrivateOriginal(t, r, j.id)
 			catalogueCount(t, r.catalogue, "intents", 0)
+		})
+	}
+}
+
+// Publishers leave chapters that end after the audio, repeat a title and
+// write short numbers. The audio is sound, so the file is delivered as it is.
+func TestID3PublisherChapterQuirksNative(t *testing.T) {
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	title := chapterTestFrame(4, "TIT2", []byte("\x03Synthetic title"))
+	chapter := func(id string, start, end uint32) []byte {
+		p := chapterTestPayload(4, id, start, end, unknownChapterOffset, unknownChapterOffset, []byte("\x03Synthetic chapter"))
+		return chapterTestFrame(4, "CHAP", p)
+	}
+	doubled := chapterTestPayload(4, "one", 0, 1000, unknownChapterOffset, unknownChapterOffset, []byte("\x03Synthetic chapter"))
+	doubled = append(doubled, title...)
+	for _, tc := range []struct {
+		name string
+		tag  []byte
+	}{
+		{"ends-after-audio", append(chapter("one", 0, 1000), chapter("two", 1000, 27000)...)},
+		{"starts-after-audio", append(chapter("one", 0, 1000), chapter("two", 3600000, 3610000)...)},
+		{"title-twice", append(append(append([]byte{}, title...), title...), chapter("one", 0, 1000)...)},
+		{"chapter-title-twice", chapterTestFrame(4, "CHAP", doubled)},
+		{"track-digit", append(chapterTestFrame(4, "TRCK", []byte("\x004")), chapter("one", 0, 27000)...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, _, media := syntheticArchive(t)
+			nativeIngestFixture(t, r, media, 1)
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			raw := chapterTestTag(4, 0, tc.tag, audio)
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+			catMust(t, e)
+			if v.protected {
+				t.Fatal("sound audio kept private for its chapters")
+			}
+			var name string
+			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+				return c.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&name)
+			}))
+			repairBytes(t, filepath.Join(media, j.folder, name), raw)
 		})
 	}
 }

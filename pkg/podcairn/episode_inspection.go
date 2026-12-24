@@ -31,14 +31,51 @@ type episodeInspection struct {
 	Meta                                                                                                                                                          PodcastMeta
 	Length                                                                                                                                                        string
 	Size                                                                                                                                                          int64
-	Published, Archived, FirstSeen, Checked, Observed                                                                                                             time.Time
+	ServerType                                                                                                                                                    string
+	Withdrawn, ServerDate, Received, Published, Archived, FirstSeen, Checked, Observed                                                                            time.Time
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
+	HeldReason, HeldCode                                                                                                                                          string
+	Findings                                                                                                                                                      []string
+	Copy                                                                                                                                                          *deliveryCopyView
 	Overflow                                                                                                                                                      int
 	Materials                                                                                                                                                     []inspectedMaterial
 	Recordings                                                                                                                                                    []episodeRecording
 	OtherVersions                                                                                                                                                 int
 	Change                                                                                                                                                        *audioChangeView
 	Summary                                                                                                                                                       []materialSummary
+}
+
+// deliveryCopyView describes the repaired copy that apps get of a damaged
+// original.
+type deliveryCopyView struct {
+	Size, LeftOut int64
+	Length, Lost  string
+}
+
+// readDeliveryCopy returns the copy, or why there is none.
+func readDeliveryCopy(ctx context.Context, q catalogueQuery, episode, digest, protection string) (*deliveryCopyView, string, error) {
+	var outcome copyOutcome
+	var v deliveryCopyView
+	var length, lost int64
+	e := q.QueryRowContext(ctx, `SELECT outcome,coalesce(size,0),coalesce(left_out,0),coalesce(duration,0),coalesce(lost,0) FROM delivery_copies WHERE episode_id=? AND original=?`, episode, digest).Scan(&outcome, &v.Size, &v.LeftOut, &length, &lost)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return nil, "", e
+	}
+	switch {
+	case outcome == copyReady:
+		v.Length = playingTime(length)
+		if lost > 0 {
+			v.Lost = lostSeconds(lost)
+		}
+		return &v, "", nil
+	case outcome == copyUnrepairable:
+		return nil, "Not offered: the original did not pass every check, and it could not be repaired", nil
+	case outcome == copyUndecoded:
+		return nil, "Not offered: the audio could not be played through to its end", nil
+	case protection == unprovenTransferReason:
+		return nil, "Not offered: the original may be incomplete", nil
+	}
+	return nil, "Not offered yet: the original did not pass every check; PodCairn tries to repair a copy for apps", nil
 }
 
 // The read-only management view reports catalogue evidence, not successful
@@ -55,12 +92,17 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 	if asset != "" && (!validCompanionID(asset) || after != "") {
 		return v, errSettings
 	}
+	return captureStable(ctx, c, func(ctx context.Context, capture *managementCapture) (episodeInspection, error) {
+		return captureEpisodeInspection(ctx, capture, podcast, episode, after, asset)
+	})
+}
+
+func captureEpisodeInspection(ctx context.Context, capture *managementCapture, podcast, episode, after, asset string) (episodeInspection, error) {
+	var v episodeInspection
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 	v.ID, v.Observed = episode, time.Now().UTC()
 	v.AssetFiltered = asset != ""
-	capture, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
 	m, e := capture.metadata(ctx, podcast)
 	if e != nil {
 		return v, e
@@ -85,19 +127,52 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		v.Length = playingTime(duration)
 		v.CanVerify = v.Phase == "archived" && !m.Deleting
 		v.CanRequalify = v.Phase == "held" && requalifiable(code) && !m.Deleting
+		if v.Phase == "held" {
+			v.HeldCode = code
+			if requalifiable(code) {
+				v.HeldReason = requalReason(code)
+			}
+		}
+		var gone, received sql.NullInt64
+		if e = q.QueryRowContext(ctx, `SELECT (SELECT noticed_at FROM feed_absences WHERE episode_id=?)`, episode).Scan(&gone); e != nil {
+			return e
+		}
+		var kind, modified string
+		if e = q.QueryRowContext(ctx, `SELECT received_at,coalesce(content_type,''),coalesce(last_modified,'') FROM media_receipts WHERE episode_id=? AND sha256=?`, episode, v.Digest).Scan(&received, &kind, &modified); e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		v.ServerType, v.ServerDate = shownReceipt(kind, modified)
+		v.Received = catalogueTime(received)
+		if v.Availability == "absent" {
+			v.Withdrawn = catalogueTime(gone)
+		}
+		if v.Phase == "archived" || v.Phase == "held" {
+			if v.Findings, e = readMediaFindings(ctx, q, episode); e != nil {
+				return e
+			}
+		}
+		withheld := ""
+		if v.Protection != "" && v.Phase == "archived" {
+			if v.Copy, withheld, e = readDeliveryCopy(ctx, q, episode, v.Digest, v.Protection); e != nil {
+				return e
+			}
+		}
 		switch {
 		case !enabled:
 			v.RSSState = "Turned off"
 		case !archiveScope:
 			v.RSSState = "Not offered: the podcast has something to resolve first"
-		case v.Protection != "":
-			v.RSSState = "Not offered: the original could not be fully checked"
+		case withheld != "":
+			v.RSSState = withheld
 		case v.Phase != "archived":
 			v.RSSState = "Not offered yet: the audio is not archived"
 		case !eligible || !validQualifiedMedia(v.Format, name):
 			v.RSSState = "Not offered: the file has something to resolve first"
 		default:
 			v.RSSState = "Can be offered; checked once more when an app asks for it"
+			if v.Copy != nil {
+				v.RSSState = "Can be offered as a repaired copy; checked once more when an app asks for it"
+			}
 			eligibleForSelection = true
 		}
 		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {
@@ -170,7 +245,7 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		for i, a := range v.Materials {
 			ids[i] = a.ID
 		}
-		if e = visitCompanionRSSRefs(ctx, c, podcast, []string{episode}, func(page []companionRSSRow) error {
+		if e = visitCompanionRSSRefs(ctx, capture, podcast, []string{episode}, func(page []companionRSSRow) error {
 			for _, row := range page {
 				selected[row.ref.id] = true
 			}
@@ -359,8 +434,6 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 		switch {
 		case errors.Is(e, sql.ErrNoRows):
 			http.NotFound(w, r)
-		case errors.Is(e, errManagementChanged):
-			app.changedPage(w, r, "The catalogue changed while this episode was read; retry")
 		case errors.Is(e, errSettings):
 			http.Error(w, "invalid inspection page", 400)
 		default:

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"os"
 )
 
 // LOAS AudioSyncStream framing carrying LATM AudioMuxElements. The ordinary
@@ -12,7 +11,7 @@ import (
 // StreamMuxConfig and reuse of the most recently verified configuration.
 // This is structural qualification, not an AAC decoder. Multiplexed streams,
 // opaque otherData and unsupported config versions are not inferred as audio.
-func inspectLOAS(ctx context.Context, f *os.File, size int64) error {
+func inspectLOAS(ctx context.Context, f io.ReaderAt, size int64) error {
 	if size < 4 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}

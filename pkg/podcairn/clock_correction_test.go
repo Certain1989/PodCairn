@@ -156,6 +156,38 @@ func TestHeldRequalificationClockCorrection(t *testing.T) {
 	c = r.catalogue
 	due(now.Add(requalificationInterval-time.Millisecond), "")
 	due(now.Add(requalificationInterval), j.id)
+	// An answer without audio waits a day, whatever the clock said, and longer
+	// the longer nothing else has come.
+	assessed := func(at time.Time, reason string, since time.Duration) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			if _, e := tx.Exec(`UPDATE episodes SET error_code=?`, reason); e != nil {
+				return e
+			}
+			_, e := tx.Exec(`INSERT OR REPLACE INTO media_assessments(episode_id,rules,first_at,assessed_at) VALUES(?,?,?,?)`, j.id, mediaRules, at.Add(-since).UnixMilli(), at.UnixMilli())
+			return e
+		}))
+	}
+	later := now.Add(48 * time.Hour)
+	assessed(later.Add(-time.Hour), "unqualified-media", 0)
+	due(later, "")
+	due(later.Add(assessedRetryInterval), j.id)
+	assessed(later.Add(100*24*time.Hour), "unqualified-media", 0)
+	due(later.Add(assessedRetryInterval+requalificationInterval), j.id)
+	later = later.Add(200 * 24 * time.Hour)
+	assessed(later, "unrecognized-audio-format", 4*24*time.Hour)
+	due(later.Add(4*24*time.Hour-time.Minute), "")
+	due(later.Add(4*24*time.Hour+time.Minute), j.id)
+	later = later.Add(200 * 24 * time.Hour)
+	assessed(later, "media-inspection-limit", 150*24*time.Hour)
+	due(later.Add(assessedRetryLimit-time.Minute), "")
+	due(later.Add(assessedRetryLimit+time.Minute), j.id)
+	// A decision about the audio itself stands until the checks change.
+	later = later.Add(200 * 24 * time.Hour)
+	assessed(later, "unqualified-media-codec", 0)
+	due(later.Add(100*24*time.Hour), "")
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM media_assessments`); return e }))
+	due(later.Add(100*24*time.Hour), j.id)
 	catMust(t, c.fullIntegrity(ctx))
 }
 

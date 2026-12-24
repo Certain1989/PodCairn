@@ -38,17 +38,22 @@ func (app *App) handleTheme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: themeCookie, Value: r.PostForm.Get("theme"), Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 60 * 60})
-	// Reuse the read-only, bounded local destination allowlist used at login.
-	// Do not redirect to an arbitrary Referer or replay a POST-only document.
-	back := "/"
-	if u, e := url.Parse(r.Referer()); e == nil && u.Scheme == "https" && u.Host == r.Host && u.User == nil {
-		u.Scheme, u.Host = "", ""
-		switch u.Path {
-		case "/add/search", "/add/preview", "/add/confirm":
-			u.Path = "/add"
-			u.RawQuery = ""
-		}
-		back = oidcDestination(u)
+	http.Redirect(w, r, formPage(r), http.StatusSeeOther)
+}
+
+// formPage names the page a form was sent from, or the front page. It reuses
+// the read-only, bounded local destination allowlist used at login: never an
+// arbitrary Referer, never a document that exists only as an answer to a POST.
+func formPage(r *http.Request) string {
+	u, e := url.Parse(r.Referer())
+	if e != nil || u.Scheme != "https" || u.Host != r.Host || u.User != nil {
+		return "/"
 	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
+	u.Scheme, u.Host = "", ""
+	switch u.Path {
+	case "/add/search", "/add/preview", "/add/confirm":
+		u.Path = "/add"
+		u.RawQuery = ""
+	}
+	return oidcDestination(u)
 }

@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -34,7 +33,7 @@ func TestMixedScopedCatalogueScale(t *testing.T) {
 					}
 					if ambiguous && i == n-1 {
 						// An unusable first declaration is never replaced by a
-						// later one, so the whole snapshot stays refused.
+						// later one, so this entry is left out.
 						b.WriteString(`<enclosure/>`)
 					}
 					fmt.Fprintf(&b, `<enclosure url="%05d.mp3" length="%s" type="audio/mpeg"/>`, i, length)
@@ -92,15 +91,16 @@ func TestMixedScopedCatalogueScale(t *testing.T) {
 			t.Logf("quiet poll: %s", time.Since(start))
 			check(1)
 			body = fixture(false, true)
-			if e := refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousEnclosure) {
-				t.Fatal("distinct resource accepted", e)
-			}
-			check(1)
+			catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+			catalogueCount(t, r.catalogue, "accepted_items", n-1)
+			catalogueCount(t, r.catalogue, "episodes WHERE availability='present'", n)
+			catalogueCount(t, r.catalogue, "observations WHERE reason='damaged-entry'", 1)
 			body = fixture(true, false)
 			start = time.Now()
 			catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 			t.Logf("changed snapshot transaction: %s", time.Since(start))
-			check(2)
+			check(3)
+			catalogueCount(t, r.catalogue, "observations", 0)
 			catMust(t, r.catalogue.fullIntegrity(ctx))
 		})
 	}

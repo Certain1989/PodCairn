@@ -20,10 +20,10 @@ const logicalFormatVersion = 1
 
 // Source-version-specific order. A new schema needs its own complete inventory.
 func catalogueLogicalTables(version int) []string {
-	if version != catalogueVersion {
+	if !supportedCatalogueVersion(version) {
 		return nil
 	}
-	return []string{
+	tables := []string{
 		"archive",
 		"trusted_network_rules",
 		"catalogue_backup_policy",
@@ -100,6 +100,10 @@ func catalogueLogicalTables(version int) []string {
 		"notification_settings",
 		"notification_incidents",
 	}
+	if version >= 37 {
+		tables = append(tables, "media_assessments", "media_findings", "media_receipts", "feed_absences", "delivery_copies")
+	}
+	return tables
 }
 
 // Schema fingerprints prove the DDL; the inventory check independently

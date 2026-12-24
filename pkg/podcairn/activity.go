@@ -315,9 +315,13 @@ type activityView struct {
 }
 
 func readActivityOverview(ctx context.Context, app *App, after, authority string) (activityView, error) {
+	return captureStable(ctx, app.Roots.catalogue, func(ctx context.Context, s *managementCapture) (activityView, error) {
+		return captureActivityOverview(ctx, s, app, after, authority)
+	})
+}
+
+func captureActivityOverview(ctx context.Context, s *managementCapture, app *App, after, authority string) (activityView, error) {
 	v := activityView{First: "/activity", Continued: after != "", Observed: time.Now().UTC(), Live: app.activityLive(authority)}
-	s, releaseCapture := beginManagementCapture(app.Roots.catalogue)
-	defer releaseCapture()
 	var ids []string
 	e := s.read(ctx, func(q *sql.Conn) error {
 		var e error

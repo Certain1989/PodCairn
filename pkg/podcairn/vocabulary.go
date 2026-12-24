@@ -16,6 +16,7 @@ type catalogueWords struct {
 	words                 []string
 	// where narrows the rows; empty covers every row of the table.
 	where string
+	since int
 }
 
 const (
@@ -40,7 +41,11 @@ var episodeSupplementRoles = []string{imageRole, personRole, noteImageRole, alte
 
 var mediaRestrictionReasons = []string{"interrupted-context", "locator-capacity", "locator-unqualified"}
 
-var protectedReasons = []string{"unqualified-media", "unqualified-media-metadata", "unqualified-embedded-artwork", "unqualified-media-codec", "unqualified-media-disclosure", "media-inspection-limit"}
+var protectedReasons = []string{"unqualified-media", "unqualified-media-metadata", "unqualified-embedded-artwork", "unqualified-media-codec", "unqualified-media-disclosure", "media-inspection-limit", unprovenTransferReason}
+
+// unprovenTransferReason: the audio passed every check, but neither the server
+// nor the feed said how long it is.
+const unprovenTransferReason = "unproven-transfer"
 
 var retryOperations = []string{"feed", "media", "cover", "server"}
 
@@ -58,6 +63,8 @@ func catalogueVocabulary() []catalogueWords {
 		{table: "podcasts", column: "audio_format", anchor: "podcast_id", domain: podcastDomain, words: audioFormats},
 		{table: "media_context_restrictions", column: "reason", words: mediaRestrictionReasons},
 		{table: "protected_originals", column: "reason", anchor: "episode_id", domain: episodeDomain, words: protectedReasons},
+		{table: "media_findings", column: "finding", anchor: "episode_id", domain: episodeDomain, words: mediaFindings, since: 37},
+		{table: "delivery_copies", column: "outcome", anchor: "episode_id", domain: episodeDomain, words: copyOutcomes, since: 37},
 		{table: "upstream_retry", column: "operation", words: retryOperations},
 		{table: "companion_assets", column: "kind", anchor: "asset_id", domain: assetDomain, words: companionKinds},
 		{table: "companion_declarations", column: "kind", anchor: "podcast_id", domain: podcastDomain, words: declaredCompanionKinds},
@@ -88,7 +95,7 @@ func (v catalogueWords) invariant() catalogueInvariant {
 		where += " AND " + v.where
 	}
 	query := "SELECT EXISTS(SELECT 1 FROM " + v.table + " WHERE /*affected*/ (" + where + "))"
-	return catalogueInvariant{query: query, domain: v.domain, anchor: v.anchor}
+	return catalogueInvariant{query: query, domain: v.domain, anchor: v.anchor, since: v.since}
 }
 
 // A transcript representation is a known media type with an optional charset.

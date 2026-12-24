@@ -6,8 +6,16 @@
 <p>PodCairn never repairs on its own. It first looks at the file, then prepares a replacement separately, and changes the archive only after you approve.</p>
 <p class="quiet">Episode ID: <code>{{.Episode}}</code></p>
 {{if not .Job}}
+{{if .Defective}}<form class="card management-panel" id="healthy-version" method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/plan">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="mode" value="defective-replacement"><input type="hidden" name="source" value="upstream">
+<h2>Look for a healthy version</h2>
+<p>The archive has this file exactly as the publisher delivered it, but it did not pass every check. If the publisher offers a complete, healthy version by now, that one can take its place. It is downloaded and checked first, and you decide before anything changes.</p>
+<button type="submit">Look for a healthy version</button>
+</form>
+{{end}}
 <form class="card management-panel" method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/plan">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">{{if .Defective}}
+<h2>The stored file is missing or has changed</h2>{{end}}
 <fieldset class="repair-choices">
 <legend>What is wrong?</legend>
 <label><input type="radio" name="mode" value="missing-exact" checked required><span>The file is missing</span></label>
@@ -23,14 +31,15 @@
 {{else}}
 <div class="card management-panel" data-repair-result data-state="{{.State}}">
 <p role="status"><strong>{{words .State}}</strong>{{if .Report.Status}} · {{.Report.Status}}{{end}} · <a href="/jobs/{{.Job}}">Refresh</a></p>
-{{if .Report.Path}}<dl><dt>File in the archive</dt><dd class="repair-digest">{{.Report.Path}}</dd><dt>Expected checksum and size</dt><dd class="repair-digest">{{.Report.Expected}} · {{formatSize .Report.Size}}</dd>{{if .Report.Observed}}<dt>Checksum of the damaged file</dt><dd class="repair-digest">{{.Report.Observed}} · {{.Report.ObservedSize}} bytes</dd>{{end}}{{if .Report.Candidate}}<dt>Checksum and size of the replacement</dt><dd class="repair-digest">{{.Report.Candidate}} · {{formatSize .Report.CandidateSize}}</dd>{{end}}<dt>Source and kind</dt><dd>{{.Report.Source}} · {{.Report.Mode}}</dd>{{if .Report.Expires}}<dt>Approve before (UTC)</dt><dd>{{.Report.Expires}}</dd>{{end}}</dl>{{else if .Report.Expected}}<p>The exact file name can’t be shown here, so the repair can’t be approved in this browser.</p>{{end}}
+{{if .Report.Path}}<dl><dt>File in the archive</dt><dd class="repair-digest">{{.Report.Path}}</dd><dt>{{if .Defective}}Checksum and size of the stored file{{else}}Expected checksum and size{{end}}</dt><dd class="repair-digest">{{.Report.Expected}} · {{formatSize .Report.Size}}</dd>{{if and .Report.Observed (not .Defective)}}<dt>Checksum of the damaged file</dt><dd class="repair-digest">{{.Report.Observed}} · {{.Report.ObservedSize}} bytes</dd>{{end}}{{if .Report.Candidate}}<dt>Checksum and size of the replacement</dt><dd class="repair-digest">{{.Report.Candidate}} · {{formatSize .Report.CandidateSize}}</dd>{{end}}<dt>Source and kind</dt><dd>{{.Report.Source}} · {{.Report.Mode}}</dd>{{if .Report.Expires}}<dt>Approve before (UTC)</dt><dd>{{.Report.Expires}}</dd>{{end}}</dl>{{else if .Report.Expected}}<p>The exact file name can’t be shown here, so the repair can’t be approved in this browser.</p>{{end}}
+{{with .Report.Note}}<p>{{.}}</p>{{end}}
 {{if eq .State "failed"}}<p role="alert">The repair did not finish. It may still have started to change the archive, so look at the podcast and at Problems before you try again.</p>{{end}}
 {{if .CanPreview}}<p>The source may be gone by now. The publisher’s file can also differ from the one you had; you will see that and decide.</p>
 <form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/preview"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit">Prepare the replacement</button></form>{{end}}
 {{if .CanConfirm}}
 <section class="confirmation-panel confirmation-block" aria-label="Repair approval">
-{{if .Replacement}}<p role="alert"><strong>Not an exact restoration.</strong> This file differs from the one that was archived. If you approve it, it becomes the archived file from now on; the old checksum and origin stay in the history. A damaged original is removed only after the new file is safely stored and verified.</p>{{else}}<p>This is exactly the file that was archived: checksum and size match. A damaged original is kept until the new file is safely stored and verified, then removed.</p>{{end}}
-<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/confirm"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><input type="hidden" name="mode" value="{{.Report.Mode}}"><label><input type="checkbox" name="confirm" value="yes" required><span>{{if .Replacement}}I approve this different file as the replacement.{{else}}I approve putting this file back.{{end}}</span></label><button type="submit">{{if .Replacement}}Replace the file{{else}}Put the file back{{end}}</button></form>
+{{if .Defective}}<p role="alert"><strong>This version is complete and passed every check.</strong> If you approve it, it takes the place of the damaged file for good. The episode stays the same one in the feed and keeps its file name; the old checksum stays in the history. The damaged file is removed only after the new one is safely stored and verified.</p>{{else if .Replacement}}<p role="alert"><strong>Not an exact restoration.</strong> This file differs from the one that was archived. If you approve it, it becomes the archived file from now on; the old checksum and origin stay in the history. A damaged original is removed only after the new file is safely stored and verified.</p>{{else}}<p>This is exactly the file that was archived: checksum and size match. A damaged original is kept until the new file is safely stored and verified, then removed.</p>{{end}}
+<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/confirm"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><input type="hidden" name="mode" value="{{.Report.Mode}}"><label><input type="checkbox" name="confirm" value="yes" required><span>{{if .Replacement}}I approve this {{if .Defective}}healthy version{{else}}different file{{end}} as the replacement.{{else}}I approve putting this file back.{{end}}</span></label><button type="submit">{{if .Replacement}}Replace the file{{else}}Put the file back{{end}}</button></form>
 </section>
 {{end}}
 {{if .CanCancel}}<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit" data-variant="secondary">Cancel</button></form>{{end}}

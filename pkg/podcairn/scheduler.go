@@ -102,6 +102,7 @@ type archiveScheduler struct {
 	hintDurationQuantum                     time.Duration
 	hintWindow                              verificationHintWindow
 	catchUp                                 verificationCatchUp // coordinator-owned
+	promotions                              promotionSweep      // coordinator-owned
 	runningVerifyID, runningVerifyPodcastID string
 	runningVerifyCancel                     context.CancelFunc
 	retryMu                                 sync.Mutex // protects retry fallback across coordinator and acquisition worker
@@ -120,10 +121,10 @@ type archiveScheduler struct {
 	artworkRecoveryCursor                            string
 	companionRecoveryCursor                          string
 	companionRepairCursor                            string
-	promotionCursor                                  string
 	mediaDue                                         bool
 	mediaResults                                     chan mediaWorkResult
 	mediaActive                                      string // coordinator-owned active acquisition podcast ID
+	mediaPromotes                                    string // podcast of the original that the active promotion examines
 	pollRecoveryDue                                  bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
@@ -136,7 +137,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *archiveScheduler {
-	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed)}
+	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed), promotions: promotionSweep{started: time.Now().UnixMilli(), before: time.Now().UnixMilli()}}
 }
 
 // Only the already-admitted native coordinator and its two bounded worker
@@ -238,6 +239,12 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 	}
 	return ids, nil
 }
+
+// mediaUses reports whether the media lane works on this podcast.
+func (s *archiveScheduler) mediaUses(id string) bool {
+	return s.mediaActive != "" && id != "" && (id == s.mediaActive || id == s.mediaPromotes)
+}
+
 func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,7 +255,7 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	// without preventing unrelated management jobs from progressing.
 	index := 0
 	now := time.Now()
-	for index < len(s.queue) && (now.Before(s.queue[index].notBefore) || (s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].podcastID == s.mediaActive)) {
+	for index < len(s.queue) && (now.Before(s.queue[index].notBefore) || (s.deletionActive && s.queue[index].kind == "delete") || s.mediaUses(s.queue[index].podcastID)) {
 		index++
 	}
 	if index == len(s.queue) {
@@ -382,8 +389,10 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 			readyPodcastID = job.podcastID
 		}
 	case "refresh":
+		started := time.Now()
 		success = s.refreshArchive(job.podcastID, budget, &job)
 		if success {
+			s.polled[job.podcastID] = polledFeed{started, job.generation, job.sourceGeneration}
 			readyPodcastID = job.podcastID
 		}
 	case "add":
@@ -408,6 +417,9 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.mu.Unlock()
 	}
 	s.finish(job, state)
+	if success && job.kind == "refresh" {
+		s.retryRemainingHeld(job.podcastID)
+	}
 	if success && readyPodcastID != "" {
 		s.mediaReady[readyPodcastID] = true
 		s.mediaDue = true
@@ -544,7 +556,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if s.mediaActive != "" {
 			select {
 			case v := <-s.mediaResults:
-				s.mediaActive = ""
+				s.mediaActive, s.mediaPromotes = "", ""
 				s.applyMediaResult(media, v)
 			default:
 			}
@@ -704,17 +716,27 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if s.mediaActive == "" && s.tryDispatchRSSHint(media, time.Now()) {
 			worked = true
 		}
-		// Arbitrate every available media-lane boundary, including cycles
-		// that also serviced poll or management work. Those cycles must not
-		// indefinitely postpone a due scheduled verification turn.
-		if s.mediaActive == "" && s.verifyInterval != 0 && !s.app.Roots.catalogue.recoveryRequired() {
-			due, dueErr := scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
+		verifies := s.mediaActive == "" && s.verifyInterval != 0 && !s.app.Roots.catalogue.recoveryRequired()
+		var due bool
+		if verifies {
+			var dueErr error
+			due, dueErr = scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
 			if dueErr != nil {
 				slog.Warn("scheduled verification status unavailable", "reason", failureReason(dueErr))
 			}
-			if time.Now().Before(s.verificationRetryAfter) {
-				due = false
+			due = due && !time.Now().Before(s.verificationRetryAfter)
+		}
+		waiting := media != nil || due || verifies && s.catchUp.ready(time.Now())
+		if s.mediaActive == "" && !s.app.Roots.catalogue.recoveryRequired() && s.promotions.due(waiting, time.Now()) {
+			if v, ok := s.promotions.next(s.turnContext(), s.app.Roots.catalogue, time.Now()); ok {
+				s.dispatchMedia(media, mediaWork{promotion: &v})
+				worked = true
 			}
+		}
+		// Arbitrate every available media-lane boundary, including cycles
+		// that also serviced poll or management work. Those cycles must not
+		// indefinitely postpone a due scheduled verification turn.
+		if verifies && s.mediaActive == "" {
 			if due && (media == nil || verificationPrefer) {
 				s.dispatchMedia(media, mediaWork{verification: true})
 				verificationPrefer = false
@@ -743,9 +765,15 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			state = "busy"
 		}
 		s.app.activity.markCoordinator(state, time.Now(), min(interval, continuationInterval)+30*time.Second, s.verifyInterval != 0)
+		// Nothing else wakes the coordinator for the next try of the sweep.
+		var sweep <-chan time.Time
+		if s.mediaActive == "" {
+			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.notBefore)))
+		}
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-sweep:
 		case tick := <-pollTicker.C:
 			s.app.activity.tick(tick.Add(s.pollEvery))
 			pollDue = true

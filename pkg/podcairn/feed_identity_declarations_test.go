@@ -71,30 +71,23 @@ func TestConflictingIdentityRefreshPreservesArchive(t *testing.T) {
 	catMust(t, e)
 	pending, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
-	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
-	catMust(t, e)
-	// Whole-snapshot rejection is deliberate: the current catalogue cannot
-	// assign one item with two different GUID declarations to either
-	// identity without inventing authority. Existing accepted work remains.
+	// The catalogue cannot assign one item with two different GUID
+	// declarations to either identity without inventing authority. Only that
+	// item is left out; existing accepted work remains.
 	for _, bad := range []string{
 		strings.Replace(first, `</guid>`, `</guid><guid>publisher-three</guid>`, 1) + second,
 		first + strings.Replace(second, `<guid>publisher-two</guid>`, `<guid>publisher-three</guid><guid>publisher-two</guid>`, 1),
 	} {
 		body = wrap(bad)
-		if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errAmbiguousIdentity) {
-			t.Fatal("ambiguous refresh accepted", e)
-		}
+		catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 		catalogueCount(t, r.catalogue, "episodes", 2)
-		catalogueCount(t, r.catalogue, "accepted_items", 2)
-		after, e := loadCatalogueMeta(ctx, r.catalogue, id)
-		catMust(t, e)
-		if after.Generation != before.Generation {
-			t.Fatal("rejected refresh advanced accepted scope")
-		}
+		catalogueCount(t, r.catalogue, "episodes WHERE availability='present'", 2)
+		catalogueCount(t, r.catalogue, "accepted_items", 1)
+		catalogueCount(t, r.catalogue, "observations WHERE reason='damaged-entry'", 1)
 		job, e := nextCatalogueJob(ctx, r.catalogue, id)
 		catMust(t, e)
 		if job.id != pending.id || job.ep.EnclosureURL != pending.ep.EnclosureURL {
-			t.Fatal("rejected refresh introduced a job or changed prior work")
+			t.Fatal("damaged entry introduced a job or changed prior work")
 		}
 	}
 	catMust(t, r.Close())

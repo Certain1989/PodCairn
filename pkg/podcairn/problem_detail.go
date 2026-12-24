@@ -30,7 +30,7 @@ func problemDetailQuery(issue string) string {
 	}
 	switch issue {
 	case "protected":
-		return `SELECT e.episode_id AS key,e.episode_id AS episode,'' AS asset,'audio' AS kind,'Protected original; not distributed' AS reason FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?1 AND e.phase='archived'`
+		return `SELECT e.episode_id AS key,e.episode_id AS episode,'' AS asset,'audio' AS kind,'Protected original; not distributed' AS reason FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?1 AND e.phase='archived' AND ` + undeliveredOriginalSQL
 	case "companion-damaged":
 		return companion(`'Recorded '||v.status`, `v.status!='verified'`)
 	case "companion-unchecked":
@@ -38,7 +38,7 @@ func problemDetailQuery(issue string) string {
 	case "companion-stale":
 		return companion(`'Verification outside freshness window'`, `v.status='verified' AND (v.checked_at<?2 OR v.checked_at>?3)`)
 	case "conflict":
-		return `SELECT observation_id AS key,coalesce(episode_id,'') AS episode,'' AS asset,'identity' AS kind,'Conflicting or unresolved identity observation' AS reason FROM observations WHERE podcast_id=?1 AND kind IN ('conflict','unresolved') UNION ALL SELECT identity_sha256,'','','identity','Compact identity evidence; no individual episode assigned' FROM identity_overflow WHERE podcast_id=?1`
+		return `SELECT observation_id AS key,coalesce(episode_id,'') AS episode,'' AS asset,'identity' AS kind,CASE reason WHEN '` + damagedEntryReason + `' THEN 'Damaged entry in the feed, left out' ELSE 'Conflicting or unresolved identity observation' END AS reason FROM observations WHERE podcast_id=?1 AND kind IN ('conflict','unresolved') UNION ALL SELECT identity_sha256,'','','identity','Compact identity evidence; no individual episode assigned' FROM identity_overflow WHERE podcast_id=?1`
 	case "unknown":
 		return `SELECT claim_key AS key,'' AS episode,'' AS asset,'path' AS kind,'Unknown or ambiguous archive path; no owned episode assigned' AS reason FROM path_claims WHERE podcast_id=?1 AND reason IN ('unknown','ambiguous') UNION ALL SELECT exact_name,'','','path','Nonportable path alias; no owned episode assigned' FROM path_aliases WHERE podcast_id=?1 AND reason='nonportable-name'`
 	case "recovery":
@@ -96,10 +96,13 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 	if e != nil {
 		return v, e
 	}
+	return captureStable(ctx, c, func(ctx context.Context, capture *managementCapture) (problemDetail, error) {
+		return captureProblemDetail(ctx, capture, app, v, query, id, slug, issue, offset)
+	})
+}
 
-	capture, releaseCapture := beginManagementCapture(c)
-	defer releaseCapture()
-	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed, true)
+func captureProblemDetail(ctx context.Context, capture *managementCapture, app *App, v problemDetail, query, id, slug, issue string, offset int64) (problemDetail, error) {
+	p, e := readProblemArchive(ctx, app, capture, id, v.Observed, true)
 	if e != nil {
 		return v, e
 	}
@@ -172,8 +175,6 @@ func (app *App) handleProblemDetail(w http.ResponseWriter, r *http.Request, q ur
 			http.Error(w, "invalid problem detail", 400)
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
-		case errors.Is(e, errManagementChanged):
-			app.changedPage(w, r, "The catalogue changed while this problem was read; retry")
 		default:
 			app.unavailablePage(w, r, "complete problem detail unavailable; retry")
 		}

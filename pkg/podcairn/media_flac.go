@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
-	"os"
 )
 
 // FLAC is self-framing at the bit level. Walk the subframe and Rice residual
@@ -41,7 +40,7 @@ func parseFLACStreamInfo(data []byte) (flacStreamInfo, error) {
 	return stream, nil
 }
 
-func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
+func inspectFLAC(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMeta) error {
 	if size < 42 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}

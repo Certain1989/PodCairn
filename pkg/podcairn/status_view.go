@@ -48,7 +48,7 @@ func (a *archiveStatus) Bar() string {
 // needsOwner reports recorded evidence that stays until someone acts. Work
 // that PodCairn repeats by itself, such as retries, is not included.
 func (a *archiveStatus) needsOwner() bool {
-	return a.coverFault() || a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Held+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.Preview+a.CompanionDamaged+a.Choices > 0
+	return a.coverFault() || a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Held+a.Conflicts-a.DamagedEntries+a.UnknownPaths+a.IntentHeld+a.Preview+a.CompanionDamaged+a.Choices > 0
 }
 
 // podcastStatusLine names the most important recorded state. It says that
@@ -309,7 +309,7 @@ var plainWords = map[string]string{
 	"active": "active", "paused": "paused", "retired": "unsubscribed", "deleting": "being deleted",
 	"pending": "Waiting to download", "skipped": "Skipped by your filters", "acquiring": "Downloading", "prepared": "Downloaded, being checked", "archived": "Archived", "held": "Held back",
 	"present": "Yes", "absent": "No longer", "unknown": "Not known",
-	"incomplete": "Missing or damaged", "retained": "Kept", "not-recorded": "None",
+	"incomplete": "Not complete", "retained": "Kept", "not-recorded": "None",
 	"eligible": "Can be offered", "ineligible": "Can’t be offered", "disabled": "Turned off",
 	"artwork": "Picture", "chapters": "Chapters", "chapter-art": "Chapter pictures", noteImageKind: "Pictures in the show notes", "transcript": "Transcript", "audio": "Other audio", "notes": "Show notes", "wavpack-correction": "WavPack correction file",
 	"refresh": "looking for new episodes", "verify": "verifying files", "pause": "pausing downloads", "resume": "resuming downloads",

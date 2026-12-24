@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -19,6 +20,7 @@ import (
 // from no evidence. Keep four full feeds' evidence, independent of hash progress.
 type rssProofKey struct {
 	digest     rssDigestKey
+	copy       string // digest of a repaired copy
 	mime       string
 	published  publicationDate
 	contextKey string
@@ -44,7 +46,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.proofContext, item.ordinal}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.copyHash(), item.mime, item.published, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
@@ -102,7 +104,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, allowed, e)
 	}
 	_, _, _, scanned := parseAudioScan(item.scan)
-	if scanned || f.size <= rssInlineProofBytes {
+	if scanned || f.contentSize() <= rssInlineProofBytes {
 		allowed, e := currentArchiveProof(ctx, f, item)
 		if !errors.Is(e, context.DeadlineExceeded) {
 			return finish(f, allowed, e)
@@ -151,6 +153,34 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending
+}
+
+// disclosureContext reads what the podcast keeps private now, as a key for
+// comparison.
+func (d *rssDelivery) disclosureContext(ctx context.Context, podcast string) (key string, e error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		meta, e := catalogueMeta(ctx, c, podcast)
+		if e == nil {
+			e = classifyCatalogue(ctx, c, podcast, &meta)
+		}
+		key = archiveProofContext(&meta)
+		return e
+	})
+	return key, e
+}
+
+// sameDisclosure reports, right before a body is sent, whether the proof was
+// made with what the podcast keeps private now. A value can become known while
+// a large file is being verified. commits was read before the catalogue was,
+// so that it is only read again after a later commit.
+func (d *rssDelivery) sameDisclosure(ctx context.Context, podcast, key string, commits uint64) bool {
+	if d.roots.catalogue.commits.Load() == commits {
+		return true
+	}
+	now, e := d.disclosureContext(ctx, podcast)
+	return e == nil && now == key
 }
 
 // Hash the bounded, immutable redaction context once per feed. Never persist or
@@ -206,20 +236,32 @@ func archiveProofContext(meta *PodcastMeta) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// proofJob is the context in which a file is examined before its delivery.
+func (f rssFile) proofJob() catalogueJob {
+	j := catalogueJob{reserved: f.reserved()}
+	if f.proofMeta == nil || f.restricted {
+		return j
+	}
+	j.meta = *f.proofMeta
+	if f.guid != "" {
+		j.ep = EpisodeEntry{GUID: f.guid, IdentityKind: "guid"}
+	}
+	return j
+}
+
 func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
-	ctx, _ = withAudioScan(ctx, item.scan)
+	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s == nil {
+		ctx, _ = withAudioScan(ctx, item.scan)
+	}
 	if item.proofMeta == nil || item.restricted {
 		return genericArchiveProof(ctx, f, item)
 	}
-	j := catalogueJob{reserved: item.reserved(), meta: *item.proofMeta}
-	if item.guid != "" {
-		j.ep = EpisodeEntry{GUID: item.guid, IdentityKind: "guid"}
-	}
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, j)
+	q, e := inspectCatalogueMedia(ctx, f.content(), f.contentSize(), mediaGeneric, item.proofJob())
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
+	if errors.Is(e, errMediaHeld) {
 		return false, nil
 	}
 	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e

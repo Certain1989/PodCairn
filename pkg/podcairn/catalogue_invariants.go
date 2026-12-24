@@ -62,6 +62,7 @@ type catalogueInvariant struct {
 	rulePatterns       bool
 	networkRules       bool
 	notificationConfig bool
+	since              int // first schema that has the table
 }
 
 func globalInvariant(query string) catalogueInvariant {
@@ -254,7 +255,7 @@ func (m *catalogueMutation) validate(ctx context.Context, q catalogueQuery) erro
 	if m.full || m.wide && m.keys == nil {
 		return checkCatalogueInvariants(ctx, q)
 	}
-	if e := checkCatalogueInvariantVersion(ctx, q); e != nil {
+	if _, e := readCatalogueInvariantVersion(ctx, q); e != nil {
 		return e
 	}
 	for _, check := range m.plan {
@@ -303,7 +304,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 1, -1
 	case "path_claims":
 		return 4, 0
-	case "protected_originals", "protected_promotions", "archived_alternate_sources":
+	case "protected_originals", "protected_promotions", "archived_alternate_sources", "media_assessments", "media_findings", "media_receipts", "feed_absences", "delivery_copies":
 		return 0, -1
 	case "folder_claims":
 		return -1, 2

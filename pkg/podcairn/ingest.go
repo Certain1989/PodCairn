@@ -21,8 +21,10 @@ type catalogueJob struct {
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
 	allowProtected                           bool
+	transfer                                 transferProof
 	alternate, selectedAlternate             string
 	alternateLength                          int64
+	receipt                                  *mediaReceipt
 }
 
 // Build a complete redaction context with bounded working memory. Never
@@ -350,6 +352,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		r.catalogue.requireRecovery()
 		result = errors.Join(result, errCatalogueUncertain)
 	}()
+	ctx, _ = withAudioScan(ctx, "")
 	err := streamCatalogueEpisodeWithFault(ctx, r, client, j, id, fault)
 	if err == nil {
 		return nil
@@ -386,7 +389,10 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	// when this acquisition attempt is authorized to do so.
 	if (holdMediaFailure && errors.Is(err, errMediaHeld)) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id)); e != nil {
+				return e
+			}
+			return recordAssessment(ctx, tx, j.id)
 		}); e != nil {
 			return e
 		}
@@ -404,13 +410,10 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
-	ctx, _ = withAudioScan(ctx, "")
-	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	// Inspection and decoding also work only on the staged copy.
 	reclaim := lendPodcast(j.podcast)
 	defer reclaim()
-	qualified, e := qualifyCatalogueMedia(qualificationCtx, stage, raw, n, declared, j, fault)
+	qualified, e := qualifyCatalogueMedia(ctx, stage, raw, n, declared, j, fault)
 	if e != nil {
 		return e
 	}
@@ -447,7 +450,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e != nil {
 		return e
 	}
-	qualified.selectedAlternate = j.selectedAlternate
+	qualified.selectedAlternate, qualified.receipt = j.selectedAlternate, j.receipt
 	if e = prepareQualifiedAcquisition(ctx, r, id, name, rawHash, qualified, fault); e != nil {
 		return e
 	}
@@ -758,6 +761,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	// complete, explicitly sized response disagrees, record the discrepancy
 	// and still require the ordinary structural/tag/readback checks. Without
 	// a transport length, retain the conservative mismatch refusal.
+	j.transfer = proveTransfer(resp, n, j.ep.EnclosureLength)
 	if j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
 		if resp.ContentLength < 0 {
 			return nil, 0, "", mediaGeneric, errMediaLength
@@ -774,5 +778,6 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 		return nil, 0, "", mediaGeneric, e
 	}
 	complete = true
+	j.receipt = newMediaReceipt(resp, j.ep.EnclosureURL, j.transfer)
 	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), declared, nil
 }

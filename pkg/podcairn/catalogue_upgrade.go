@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 )
 
@@ -65,7 +67,8 @@ func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, err
 // No scheduler or other catalogue users exist here. The retained root locks,
 // checked file identity, full integrity check and absence of a DELETE journal
 // make a stopped-writer copy consistent. Open the copy independently read-only,
-// check its exact binding/schema/integrity and compare its bytes before SQL.
+// check its exact binding/schema/integrity and compare its bytes before SQL. A
+// copy that an interrupted upgrade left must hold the same rows.
 func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error {
 	c := r.catalogue
 	name, e := catalogueUpgradeBackupName(c.version, target)
@@ -120,7 +123,13 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 		return errUpgradeBackup
 	}
 	got, digestErr := upgradeDBDigest(ctx, copyDB.file, size)
-	valid := copyDB.version == c.version && digestErr == nil && got == want && copyDB.fullIntegrity(ctx) == nil && copyDB.checkFile() == nil
+	same := digestErr == nil && got == want
+	if !same {
+		// Rolling back an interrupted upgrade restores every row, but not the
+		// bytes of pages that were unused before.
+		same = sameCatalogueRows(ctx, c, copyDB)
+	}
+	valid := copyDB.version == c.version && same && copyDB.fullIntegrity(ctx) == nil && copyDB.checkFile() == nil
 	// Sync the independently verified exact file descriptor even when reusing
 	// a copy left by interrupted startup, then persist the directory entries.
 	syncErr := copyDB.file.Sync()
@@ -135,14 +144,74 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 	return nil
 }
 
-// The fresh supported baseline has no predecessor. Before a future release
-// admits a known predecessor, register its exact source schema and invoke the
-// backed-up transition below under both writer locks, before runtime access.
+func sameCatalogueRows(ctx context.Context, a, b *catalogue) bool {
+	if a.version != b.version {
+		return false
+	}
+	digest := func(c *catalogue) (v string, e error) {
+		e = c.read(ctx, func(q *sql.Conn) error {
+			v, e = catalogueRowsDigest(ctx, q, c.version)
+			return e
+		})
+		return v, e
+	}
+	x, e := digest(a)
+	y, e2 := digest(b)
+	return e == nil && e2 == nil && x == y
+}
+
+func catalogueRowsDigest(ctx context.Context, q catalogueQuery, version int) (string, error) {
+	h := sha256.New()
+	_, e := exportLogicalRows(ctx, q, h, catalogueLogicalTables(version))
+	return hex.EncodeToString(h.Sum(nil)), e
+}
+
+// upgradeLockedCatalogue brings a released schema up to date, under both writer
+// locks and before the catalogue is used. A refused step leaves the old schema
+// in place. An error alone does not prove that, nor does the missing log line:
+// the change can be stored although its confirmation fails. The old release is
+// certain to fit only while the directory of the verified copy does not exist,
+// because that precedes every change. Otherwise this release finishes the step.
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
-	if ctx.Err() != nil || r.catalogue == nil || r.catalogue.version != catalogueVersion {
+	if ctx.Err() != nil || r.catalogue == nil {
+		return errUpgradeSchema
+	}
+	if r.catalogue.version == 36 {
+		if e := upgradeCatalogue37(ctx, r); e != nil {
+			return e
+		}
+		slog.Info("catalogue upgraded", "from", 36, "to", 37)
+	}
+	if r.catalogue.version != catalogueVersion {
 		return errUpgradeSchema
 	}
 	return nil
+}
+
+// Schema 37 adds empty tables, lets two triggers accept a new mount, and
+// makes the table of unfinished work anew for one more kind of repair. Every
+// existing row must stay the same.
+func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
+	want, e := expectedSchemaDigest(ctx, 37)
+	if e != nil {
+		return e
+	}
+	var before string
+	return commitCatalogueTransition(ctx, r, 37, nil, func(tx *sql.Tx) (e error) {
+		if before, e = catalogueRowsDigest(ctx, tx, 36); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, catalogueAdditions37)
+		return e
+	}, func(ctx context.Context, q catalogueQuery) error {
+		if e := validateCatalogueStructure(ctx, q, r.id, false, true, 37, want); e != nil {
+			return e
+		}
+		if after, e := catalogueRowsDigest(ctx, q, 36); e != nil || after != before {
+			return errUpgradeSchema
+		}
+		return checkCatalogueInvariants(ctx, q)
+	})
 }
 
 // commitCatalogueTransition is used only while both writer roots are held,
@@ -152,7 +221,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 //
 // Foreign keys stay on. A change that rebuilds a referenced table must not
 // drop it here: even with deferred foreign keys, DROP TABLE deletes the rows
-// that reference it through ON DELETE CASCADE. Adding columns or tables is safe.
+// that reference it through ON DELETE CASCADE. Set those aside and drop their
+// table first, as schema 37 does. Adding columns or tables is safe.
 func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
 	c := r.catalogue
 	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {
@@ -193,5 +263,9 @@ func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int,
 		c.poison()
 		return errCatalogueUncertain
 	}
-	return nil
+	if target != catalogueVersion {
+		return nil
+	}
+	// Ordinary writes compare the schema with the one validated here.
+	return c.validate(ctx, false)
 }

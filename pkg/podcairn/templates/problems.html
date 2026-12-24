@@ -26,7 +26,7 @@
 {{end}}
 {{define "restore-choices"}}{{range .Tasks}}{{if eq .State "operator-choice"}}<p><a href="{{.Link}}">{{.Label}}</a> — {{if gt .Count 1000}}1000+{{else}}{{.Count}}{{end}}. This alone doesn’t mean that a restore still needs review.</p>{{end}}{{end}}{{end}}
 {{define "issue"}}{{$csrf := .CSRF}}{{with .Podcast}}{{$path := print "/podcasts/" .Meta.Slug}}{{$meta := .Meta}}
-<section class="card issue" id="{{.Meta.Slug}}"><img src="{{$path}}/cover.jpg" alt="" width="56" height="56"><div><h3><a href="{{$path}}">{{.Meta.Title}}</a>{{if .Meta.Deleting}} <span class="quiet">· being deleted</span>{{else if .Meta.Retired}} <span class="quiet">· unsubscribed</span>{{else if .Meta.Paused}} <span class="quiet">· paused</span>{{end}}</h3>
+<section class="card issue" id="{{.Meta.Slug}}"><img src="{{$path}}/cover.jpg" alt="" width="56" height="56" loading="lazy"><div><h3><a href="{{$path}}">{{.Meta.Title}}</a>{{if .Meta.Deleting}} <span class="quiet">· being deleted</span>{{else if .Meta.Retired}} <span class="quiet">· unsubscribed</span>{{else if .Meta.Paused}} <span class="quiet">· paused</span>{{end}}</h3>
 <ul>{{range $i, $s := .Sentences}}<li><div><p>{{if .Owner}}<strong>{{.Text}}</strong>{{else}}{{.Text}}{{end}}</p><p>{{.Detail}}{{if .Since}} Since {{.Since}}.{{end}}</p></div>{{if not $meta.Deleting}}<div class="archive-actions">
 {{if .Next}}<a class="action-link{{if .Owner}} primary{{end}}" href="{{.Link}}" aria-label="{{.Next}} {{$meta.Title}}: {{.Text}}">{{.Next}}</a>{{end}}
 {{if .Verify}}<form data-inline method="POST" action="{{$path}}/verify"><input type="hidden" name="csrf" value="{{$csrf}}"><button type="submit" data-variant="secondary">Verify files</button></form>{{end}}

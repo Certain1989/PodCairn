@@ -16,8 +16,9 @@ import (
 	"strings"
 )
 
-// A response declaration constrains the possible container; it never proves
-// what the response contains. Empty means no usable declaration (generic).
+// A response declaration never proves what the response contains, and a wrong
+// one does not count against the file: only its bytes decide. A contradiction
+// is noted. Empty means no usable declaration (generic).
 type mediaFamily string
 
 var errMediaUnrecognized = fmt.Errorf("unrecognized audio representation: %w", errMediaHeld)
@@ -30,7 +31,10 @@ var (
 	errMediaLinkedPicture   = fmt.Errorf("linked picture: %w", errMediaPicture)
 	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
 	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
+	errMediaTag             = fmt.Errorf("leading tag not qualified: %w", errMediaHeld)
+	errMediaFrames          = fmt.Errorf("audio frame sequence not qualified: %w", errMediaHeld)
 	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
+	errMediaTime            = fmt.Errorf("structure check out of time: %w", errMediaInspectionLimit)
 )
 
 const (
@@ -59,6 +63,7 @@ const (
 	mediaCAF      mediaFamily = "caf"
 	mediaTTA      mediaFamily = "tta"
 	mediaASF      mediaFamily = "asf"
+	mediaOther    mediaFamily = "other" // not audio, or not a usable type
 )
 
 // Qualified media is returned only after the final bytes have been inspected
@@ -70,79 +75,71 @@ type qualifiedMedia struct {
 	protected         bool
 	protectedReason   string
 	selectedAlternate string
+	receipt           *mediaReceipt
 }
 
-func declaredMediaType(h http.Header) (mediaFamily, error) {
-	values := h.Values("Content-Type")
-	if len(values) == 0 {
-		return mediaGeneric, nil
-	}
-	if len(values) != 1 {
-		return mediaGeneric, errMediaType
-	}
-	if strings.TrimSpace(values[0]) == "" {
-		return mediaGeneric, nil
+func declaredMediaType(values []string) mediaFamily {
+	if len(values) == 0 || len(values) == 1 && strings.TrimSpace(values[0]) == "" {
+		return mediaGeneric
 	}
 	typ, _, err := mime.ParseMediaType(values[0])
-	if err != nil {
-		return mediaGeneric, errMediaType
+	if err != nil || len(values) != 1 {
+		return mediaOther
 	}
 	switch typ {
 	case "application/octet-stream", "binary/octet-stream":
-		return mediaGeneric, nil
+		return mediaGeneric
 	case "audio/mpeg", "audio/x-mpeg":
-		return mediaMPEG, nil
+		return mediaMPEG
 	case "audio/mp1":
-		return mediaMP1, nil
+		return mediaMP1
 	case "audio/mp2", "audio/mpeg2":
-		return mediaMP2, nil
+		return mediaMP2
 	case "audio/webm", "audio/x-matroska", "application/x-matroska", "video/webm", "video/x-matroska":
-		return mediaMatroska, nil
+		return mediaMatroska
 	case "audio/wavpack", "audio/x-wavpack":
-		return mediaWV, nil
+		return mediaWV
 	case "audio/basic", "audio/au", "audio/x-au":
-		return mediaAU, nil
+		return mediaAU
 	case "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg-3":
-		return mediaMP3, nil
+		return mediaMP3
 	case "audio/mp4", "audio/quicktime", "video/quicktime", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4", "audio/3gpp", "audio/3gpp2", "video/3gpp", "video/3gpp2":
-		return mediaMP4, nil
+		return mediaMP4
 	case "audio/flac", "audio/x-flac":
-		return mediaFLAC, nil
+		return mediaFLAC
 	case "audio/ogg", "application/ogg":
-		return mediaOgg, nil
+		return mediaOgg
 	case "audio/opus":
-		return mediaOpus, nil
+		return mediaOpus
 	case "audio/speex", "audio/x-speex":
-		return mediaSpeex, nil
+		return mediaSpeex
 	case "audio/vorbis":
-		return mediaVorbis, nil
+		return mediaVorbis
 	case "audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave", "audio/w64", "audio/x-w64", "audio/x-wave64":
-		return mediaWAV, nil
+		return mediaWAV
 	case "audio/aac", "audio/aacp", "audio/x-aac", "audio/mp4a-latm":
-		return mediaAAC, nil
+		return mediaAAC
 	case "audio/ac3", "audio/x-ac3":
-		return mediaAC3, nil
+		return mediaAC3
 	case "audio/eac3", "audio/x-eac3":
-		return mediaEAC3, nil
+		return mediaEAC3
 	case "audio/amr", "audio/x-amr":
-		return mediaAMR, nil
+		return mediaAMR
 	case "audio/amr-wb", "audio/x-amr-wb":
-		return mediaAMRWB, nil
+		return mediaAMRWB
 	case "audio/aiff", "audio/x-aiff", "audio/aifc", "audio/x-aifc":
-		return mediaAIFF, nil
+		return mediaAIFF
 	case "audio/x-ms-wma", "audio/wma", "audio/asf", "audio/x-ms-asf", "application/vnd.ms-asf", "video/x-ms-asf":
-		return mediaASF, nil
+		return mediaASF
 	case "audio/tta", "audio/x-tta":
-		return mediaTTA, nil
+		return mediaTTA
 	case "audio/caf", "audio/x-caf":
-		return mediaCAF, nil
+		return mediaCAF
 	default:
-		// An unfamiliar audio MIME is not evidence that the file is invalid.
-		// Still require independent complete-container qualification.
 		if strings.HasPrefix(typ, "audio/") {
-			return mediaGeneric, nil
+			return mediaGeneric
 		}
-		return mediaGeneric, errMediaType
+		return mediaOther
 	}
 }
 
@@ -159,7 +156,7 @@ func mediaResponseDeclaration(resp *http.Response) (mediaFamily, error) {
 	if resp.Uncompressed || len(enc) > 1 || len(enc) == 1 && strings.TrimSpace(enc[0]) != "" && !strings.EqualFold(strings.TrimSpace(enc[0]), "identity") {
 		return mediaGeneric, errMediaEncoding
 	}
-	return declaredMediaType(resp.Header)
+	return declaredMediaType(resp.Header.Values("Content-Type")), nil
 }
 
 func mediaForFormat(format string) qualifiedMedia {
@@ -219,7 +216,7 @@ func validQualifiedMedia(format, name string) bool {
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
-func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+func inspectCatalogueMedia(ctx context.Context, src io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
 	// Only an independently supplied RSS GUID identifies the episode itself;
 	// a locator fallback identity is not exempt from private-value checks.
 	j.meta.episodeGUID = ""
@@ -237,9 +234,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 	var q qualifiedMedia
 	switch {
 	case n >= 12 && string(h[:12]) == asfHeader[:12]:
-		if !compatibleDeclaration(declared, mediaASF) {
-			return q, errMediaType
-		}
 		if e := inspectASF(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
@@ -253,18 +247,12 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		q = mediaForFormat(format)
 	case n >= 4 && bytes.Equal(h[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}):
-		if !compatibleDeclaration(declared, mediaMatroska) {
-			return q, errMediaType
-		}
 		format, e := inspectMatroska(ctx, src, size, &j.meta)
 		if e != nil {
 			return q, e
 		}
 		q = mediaForFormat(format)
 	case n >= 4 && string(h[:4]) == "wvpk":
-		if !compatibleDeclaration(declared, mediaWV) {
-			return q, errMediaType
-		}
 		if e := inspectWavPack(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
@@ -276,9 +264,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			format = "awb"
 		}
 		q = mediaForFormat(format)
-		if !compatibleDeclaration(declared, q.family) {
-			return qualifiedMedia{}, errMediaType
-		}
 		if e := inspectAMR(ctx, src, size, wide); e != nil {
 			return qualifiedMedia{}, e
 		}
@@ -292,9 +277,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			format = "eac3"
 		}
 		q = mediaForFormat(format)
-		if !compatibleDeclaration(declared, q.family) {
-			return qualifiedMedia{}, errMediaType
-		}
 		if !j.meta.retentionOnly {
 			return qualifiedMedia{}, errMediaMetadata
 		}
@@ -302,31 +284,19 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return qualifiedMedia{}, e
 		}
 	case n >= 4 && string(h[:4]) == ".snd":
-		if !compatibleDeclaration(declared, mediaAU) {
-			return q, errMediaType
-		}
 		if e := inspectAU(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("au")
 	case n >= 4 && string(h[:4]) == "fLaC":
-		if !compatibleDeclaration(declared, mediaFLAC) {
-			return q, errMediaType
-		}
 		if e := inspectFLAC(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("flac")
 	case n >= 4 && string(h[:4]) == "OggS":
-		if declared != mediaGeneric && declared != mediaOgg && declared != mediaOpus && declared != mediaVorbis && declared != mediaSpeex {
-			return q, errMediaType
-		}
 		kind, e := inspectOgg(ctx, src, size, &j.meta)
 		if e != nil {
 			return q, e
-		}
-		if !compatibleDeclaration(declared, kind) {
-			return q, errMediaType
 		}
 		if kind == mediaOpus {
 			q = mediaForFormat("opus")
@@ -338,9 +308,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			q = mediaForFormat("ogg")
 		}
 	case n >= 8 && string(h[4:8]) == "ftyp" || hasMP4FreePrefix(src, size):
-		if !compatibleDeclaration(declared, mediaMP4) {
-			return q, errMediaType
-		}
 		ext, e := inspectMP4(ctx, src, size, &j.meta)
 		if e != nil {
 			return q, e
@@ -358,79 +325,53 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))
 	case n >= 12 && string(h[:12]) == wave64RIFF[:12]:
-		if !compatibleDeclaration(declared, mediaWAV) {
-			return q, errMediaType
-		}
 		if e := inspectWave64(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("w64")
 	case n >= 12 && string(h[:4]) == "RIFX" && string(h[8:12]) == "WAVE":
-		if !compatibleDeclaration(declared, mediaWAV) {
-			return q, errMediaType
-		}
 		if e := inspectRIFXPCM8(ctx, src, size); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("wav")
 	case n >= 12 && (string(h[:4]) == "RIFF" || string(h[:4]) == "RF64" || string(h[:4]) == "BW64") && string(h[8:12]) == "WAVE":
-		if !compatibleDeclaration(declared, mediaWAV) {
-			return q, errMediaType
-		}
 		if e := inspectWAV(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("wav")
 	case n >= 3 && h[0] == 0x56 && h[1]&0xe0 == 0xe0:
-		if !compatibleDeclaration(declared, mediaAAC) {
-			return q, errMediaType
-		}
 		if e := inspectLOAS(ctx, src, size); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("loas")
 	case n >= 10 && string(h[:3]) == "ID3" && hasTaggedADTS(src, size):
-		if !compatibleDeclaration(declared, mediaAAC) {
-			return q, errMediaType
-		}
 		if e := inspectID3WrappedAudio(ctx, src, size, &j.meta, scanADTS); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("aac")
 	case n >= 7 && h[0] == 0xff && h[1]&0xf6 == 0xf0:
-		if !compatibleDeclaration(declared, mediaAAC) {
-			return q, errMediaType
-		}
 		if e := inspectADTS(ctx, src, size); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("aac")
 	case n >= 12 && string(h[:4]) == "FORM" && (string(h[8:12]) == "AIFF" || string(h[8:12]) == "AIFC"):
-		if !compatibleDeclaration(declared, mediaAIFF) {
-			return q, errMediaType
-		}
 		if e := inspectAIFF(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("aiff")
 	case n >= 4 && string(h[:4]) == "TTA1" || n >= 10 && string(h[:3]) == "ID3" && hasTTAHeader(src, size):
-		if !compatibleDeclaration(declared, mediaTTA) {
-			return q, errMediaType
-		}
 		if e := inspectTTA(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("tta")
 	case n >= 8 && string(h[:4]) == "caff":
-		if !compatibleDeclaration(declared, mediaCAF) {
-			return q, errMediaType
-		}
 		if e := inspectCAF(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("caf")
 	default:
-		if declared == mediaGeneric && string(h[:3]) != "ID3" && !(h[0] == 0xff && h[1]&0xe0 == 0xe0) {
+		mpeg := declared == mediaMPEG || declared == mediaMP1 || declared == mediaMP2 || declared == mediaMP3
+		if !mpeg && string(h[:3]) != "ID3" && !(h[0] == 0xff && h[1]&0xe0 == 0xe0) {
 			return q, errMediaUnrecognized
 		}
 		layer, e := originalMPEGLayer(src, size)
@@ -438,9 +379,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return q, e
 		}
 		q = mediaForFormat([4]string{"", "mp1", "mp2", "mp3"}[layer])
-		if !compatibleDeclaration(declared, q.family) {
-			return qualifiedMedia{}, errMediaType
-		}
 		if e = inspectOriginalMPEG(ctx, src, size, &j.meta, layer); e != nil {
 			return qualifiedMedia{}, e
 		}
@@ -451,7 +389,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 	return q, nil
 }
 
-func hasMP4FreePrefix(src *os.File, size int64) bool {
+func hasMP4FreePrefix(src io.ReaderAt, size int64) bool {
 	if size < 28 {
 		return false
 	}
@@ -463,21 +401,51 @@ func hasMP4FreePrefix(src *os.File, size int64) bool {
 }
 
 func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
-	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
+	scan, _ := ctx.Value(audioScanKey{}).(*audioScan)
+	if scan == nil {
+		ctx, scan = withAudioScan(ctx, "")
+	}
+	inspect := func(work context.Context) (qualifiedMedia, error) {
+		return inspectCatalogueMedia(work, src, size, declared, j)
+	}
+	framed := j.transfer == transferFramed
+	q, e := inspectMediaWithin(ctx, mediaCheckLimit(size), inspect)
+	if !framed && scan.found(findingCutFrame) {
+		return qualifiedMedia{}, errMediaLength
+	}
+	noteAssessed(ctx, e)
 	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
 		reason := failureReason(e)
 		j.meta.retentionOnly = true
-		q, e = inspectCatalogueMedia(ctx, src, size, declared, j)
+		if !errors.Is(e, errMediaTime) {
+			// A second complete check would not be any faster.
+			q, e = inspectMediaWithin(ctx, mediaCheckLimit(size), inspect)
+		}
 		if e == nil {
 			q.protected = true
 			q.protectedReason = reason
+		} else if errors.Is(e, errMediaHeld) && framed && ctx.Err() == nil {
+			q, e = retainPlausibleMedia(ctx, src, size, j.reserved, e)
 		}
+	}
+	if !framed && scan.found(findingCutFrame) {
+		// The reduced second check can get further than the first one.
+		return qualifiedMedia{}, errMediaLength
 	}
 	if e != nil {
 		return qualifiedMedia{}, e
 	}
 	if q.format == "" {
 		return qualifiedMedia{}, errMediaHeld
+	}
+	if !compatibleDeclaration(declared, q.family) {
+		noteFinding(ctx, findingType)
+	}
+	if j.transfer == transferUnproven && !q.protected {
+		if !j.allowProtected {
+			return qualifiedMedia{}, errMediaLength
+		}
+		q.protected, q.protectedReason = true, unprovenTransferReason
 	}
 	// Historical tag-named fault hooks now exercise the original-byte copy
 	// and readback boundaries. Keep their labels stable for fault tests.

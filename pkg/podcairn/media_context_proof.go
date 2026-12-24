@@ -17,7 +17,7 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	}
 	// All original formats share the acquisition inspector. An empty
 	// disclosure context proves only context-independent metadata.
-	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.reserved()})
+	q, e := inspectCatalogueMedia(ctx, f.content(), f.contentSize(), mediaGeneric, item.proofJob())
 	allowed := e == nil && rssMIME(q.format) == item.mime
 	if ctx.Err() != nil {
 		return false, ctx.Err()

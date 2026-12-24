@@ -11,16 +11,16 @@ import (
 const verificationFreshness = 7 * 24 * time.Hour
 
 type archiveStatus struct {
-	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
-	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
-	Downloading                                                                                                                           int // recordings being acquired right now
-	NoteImagesMissing                                                                                                                     int // show-note pictures the publisher no longer delivers
-	CompanionPending                                                                                                                      int // declared, not yet tried or in progress
-	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
-	Choices, ChangedAudio                                                                                                                 int // replaced audio and restored credentials to decide on
-	Bytes                                                                                                                                 int64
-	LastVerification, OldestKnownObservation                                                                                              time.Time
-	Health, CoverStatus                                                                                                                   string
+	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped          int
+	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, DamagedEntries, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete int
+	Downloading                                                                                                                                    int // recordings being acquired right now
+	NoteImagesMissing                                                                                                                              int // show-note pictures the publisher no longer delivers
+	CompanionPending                                                                                                                               int // declared, not yet tried or in progress
+	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                                     int
+	Choices, ChangedAudio                                                                                                                          int // replaced audio and restored credentials to decide on
+	Bytes                                                                                                                                          int64
+	LastVerification, OldestKnownObservation                                                                                                       time.Time
+	Health, CoverStatus                                                                                                                            string
 }
 
 // The same exclusive bucket expression drives detail and aggregate status.
@@ -116,7 +116,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e = conn.QueryRowContext(ctx, `SELECT count(*),(SELECT count(*) FROM audio_changes INDEXED BY audio_change_open WHERE podcast_id=?1 AND state='open') FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?1`, id).Scan(&a.Choices, &a.ChangedAudio); e != nil {
 		return a, e
 	}
-	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts)
+	e = conn.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN reason='`+damagedEntryReason+`' THEN 1 END) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts, &a.DamagedEntries)
 	if e != nil {
 		return a, e
 	}
@@ -173,7 +173,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionIncomplete += repairs
 	a.IntentHeld += repairs
 
-	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived' AND `+undeliveredOriginalSQL, id).Scan(&a.Protected); e != nil {
 		return a, e
 	}
 	var promotions, restored int

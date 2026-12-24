@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"os"
 )
 
 // ATSC A/52:2018, sections 5.4.1, 5.4.2, 7.10 and Annex E.
@@ -121,7 +120,7 @@ func checkAC3Frame(b []byte) (ac3Frame, bool) {
 	return f, true
 }
 
-func inspectRawAC3(ctx context.Context, src *os.File, size int64, enhanced bool) error {
+func inspectRawAC3(ctx context.Context, src io.ReaderAt, size int64, enhanced bool) error {
 	r := bufio.NewReaderSize(io.NewSectionReader(src, 0, size), 64<<10)
 	var previous ac3Frame
 	var frame [4096]byte
@@ -170,7 +169,7 @@ func parseDAC3(b []byte) (f ac3Frame, ok bool) {
 	return f, true
 }
 
-func (t mp4Track) inspectAC3At(f *os.File, offset int64, size uint32) error {
+func (t mp4Track) inspectAC3At(f io.ReaderAt, offset int64, size uint32) error {
 	var packet [4096]byte
 	if size == 0 || size > uint32(len(packet)) {
 		return errMediaCodec

@@ -2,9 +2,9 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 36).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
+[Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
 ## Before the first start
 
@@ -358,15 +358,18 @@ For explicitly mounted empty directories owned by the
 [chosen user](#before-the-first-start):
 
 ```bash
-docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image" init-archive
-docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image"
 ```
+
+Keep `--pids-limit`, or `pids_limit` with Compose. The audio decoder reads files from
+publishers and sets no process limit of its own, so this is the only one.
 
 ### Docker Compose
 
@@ -386,6 +389,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    pids_limit: 512
     volumes:
       - type: bind
         source: ./config
@@ -501,6 +505,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    pids_limit: 512
     volumes:
       - type: bind
         source: ./config
@@ -538,3 +543,39 @@ the writer. Specify either an exact proxy IP or hostname, not both. See the
 [OIDC deployment example](authentication.md) for identity-provider authentication.
 For scheduled backups, add a distinct pre-created private `/backup` bind mount
 (0700, owned by the service) and enable the schedule in Settings → Backups.
+
+## Updating
+
+An archive of 2.0.0-beta.3 is upgraded at the first start of a newer version.
+Podcasts may stay paused during the update.
+
+1. Pause active podcasts and wait until no download is running. This matters for
+   2.0.0-beta.3, which can't continue an interrupted download in a new container.
+2. Stop the container and wait until it has ended: `docker compose stop podcairn`.
+3. Copy the complete config directory while the container is stopped, for example
+   `sudo cp -a config config-before-update`.
+4. Select the new image in the Compose file, then run
+   `docker compose pull podcairn` and `docker compose up -d podcairn`.
+5. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
+   old and the new schema.
+6. Resume paused podcasts. Episodes that were held are only downloaded again once
+   their podcast is active.
+
+Before it changes anything, PodCairn writes a verified copy of the old catalogue to
+`config/backups/catalogue-v36-to-v37`. If the start is interrupted or ends with an
+error, start the same version again: it continues or repeats the upgrade by itself.
+
+**Going back.** Whether the old version still fits depends on that directory, not on
+the log:
+
+- **`config/backups/catalogue-v36-to-v37` does not exist:** nothing was changed.
+  Select the old image again and start it.
+- **It exists:** the upgrade has begun and may be complete, even if the log has no
+  line `catalogue upgraded`. Do not start the old version. If the new one keeps
+  failing, stop it, leave both directories as they are and look for the cause.
+
+The copy of the config directory from step 3 only fits together with the media
+directory of the same moment, for example from a snapshot of both that was taken
+while the container was stopped. The new version moves recordings and stores new ones,
+and an older catalogue does not know about that. So do not restore the config copy on
+its own. Never start two versions on the same archive.

@@ -657,7 +657,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 		}
 		// Episodes that an incomplete read does not show may still be in the feed.
+		var unknownSince map[string]bool
 		if !feed.partial {
+			if unknownSince, e = undatedAbsences(ctx, tx, podcast); e != nil {
+				return e
+			}
 			if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
 				return e
 			}
@@ -975,6 +979,12 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 		}
 
+		if e = recordAbsences(ctx, tx, podcast, unknownSince, !feed.partial, time.Now()); e != nil {
+			return e
+		}
+		if e = recordDamagedEntries(ctx, tx, podcast, p.source, feed.omitted); e != nil {
+			return e
+		}
 		companions.preserveHistorical = plan.bulk || confirmation != nil && (confirmation.original != scope.requested || confirmation.mappings)
 		if e = recordShowCompanions(ctx, writes, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
 			return e

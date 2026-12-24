@@ -33,6 +33,22 @@ type intentFile struct {
 	links  uint64
 	mode   uint32
 	change *rssChangeToken // set only on RSS opens
+	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
+}
+
+// content is what an app gets, which is the file itself or a repaired copy.
+func (f *intentFile) content() io.ReaderAt {
+	if f.recipe != nil {
+		return assembledMedia{f.file, f.recipe}
+	}
+	return f.file
+}
+
+func (f *intentFile) contentSize() int64 {
+	if f.recipe != nil {
+		return f.recipe.size
+	}
+	return f.size
 }
 
 func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
@@ -358,6 +374,10 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 			return errAcquisitionHeld
 		}
 		envelope, e = wavPackEnvelope(ctx, st2.file, size, false)
+		if q.protected && errors.Is(e, errMediaHeld) {
+			// A damaged original is kept without a proof for its correction file.
+			envelope, e = "", nil
+		}
 		if e != nil {
 			return e
 		}
@@ -412,6 +432,12 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return e
 			}
 		}
+		if e := recordAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
+		if e := recordMediaReceipt(ctx, tx, v.episode, hash, q.receipt); e != nil {
+			return e
+		}
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
@@ -443,6 +469,13 @@ func tripAcquisition(f acquisitionFault, step string) error {
 func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
+			return e
+		}
+
+		if e := forgetAssessment(ctx, tx, v.episode); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `DELETE FROM media_receipts WHERE episode_id=?`, v.episode); e != nil {
 			return e
 		}
 
@@ -671,7 +704,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if stamped {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=?,final_scan=nullif(?,''),final_duration=nullif(?,0) WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, length, v.episode, v.hash)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET final_stamp=nullif(?,''),final_scan=nullif(?,''),final_duration=nullif(?,0) WHERE episode_id=? AND phase='archived' AND final_sha256=?`, fileStamp(done), scan, length, v.episode, v.hash)); e != nil {
 				return e
 			}
 		}
@@ -687,6 +720,9 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 // prevent unrelated episodes from being examined. Repair intents are routed
 // to their own recovery protocol, never treated as acquisitions.
 func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
+	if e := rebindJournals(ctx, r); e != nil {
+		return e
+	}
 	if e := recoverMediaProtection(ctx, r.catalogue); e != nil {
 		return e
 	}

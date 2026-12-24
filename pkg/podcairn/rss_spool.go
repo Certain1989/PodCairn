@@ -68,13 +68,7 @@ func (s *rssSpool) spill(n int64) error {
 	if e := s.reserve(n); e != nil {
 		return e
 	}
-	fd, e := unix.Openat(int(s.dir.Fd()), ".", unix.O_TMPFILE|unix.O_EXCL|unix.O_RDWR|unix.O_CLOEXEC, 0600)
-	var f *os.File
-	if e == nil {
-		f = os.NewFile(uintptr(fd), "rss-response")
-	} else if errors.Is(e, unix.EOPNOTSUPP) || errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS) {
-		f, e = openUnlinkedSpool(s.dir)
-	}
+	f, e := openAnonymousFile(s.dir)
 	if e != nil {
 		return e
 	}
