@@ -166,7 +166,7 @@ func copyFile(ctx context.Context, r *archiveRoots, v protectedPromotion) (item 
 		if e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END FROM episodes e WHERE e.episode_id=?`, v.episode).Scan(&title, &item.guid); e != nil {
 			return e
 		}
-		return classifyCatalogue(ctx, q, v.podcast, &meta)
+		return r.catalogue.classify(ctx, q, v.podcast, &meta)
 	})
 	if e != nil {
 		return item, "", e
@@ -185,6 +185,8 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 	if unix.Fstat(int(w.file.file.Fd()), &before) != nil {
 		return nil, errInspectionUncertain
 	}
+	ctx = r.withPictureResults(ctx, w.target.podcast)
+	defer storePictureResults(ctx, true)
 	within := func(size int64, run func(context.Context) error) error {
 		_, e := inspectMediaWithin(ctx, mediaCheckLimit(size), func(ctx context.Context) (qualifiedMedia, error) { return qualifiedMedia{}, run(ctx) })
 		return e

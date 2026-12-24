@@ -311,20 +311,12 @@ func TestCompanionFileIntentRecovery(t *testing.T) {
 				catMust(t, e)
 				catMust(t, recoverAcquisitions(ctx, r))
 				switch step {
-				case "companion-created":
-					catalogueCount(t, r.catalogue, "companion_files", 0)
-					v, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
+				case "companion-intent", "companion-created", "companion-identified", "companion-staged":
+					left, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging))
 					catMust(t, e)
-					if v.stageID.inode != "" {
-						t.Fatal("invented physical identity")
+					if len(left) != 0 {
+						t.Fatal("scratch remains", left)
 					}
-					f, e := inspectIntentFile(r.staging, v.stage)
-					catMust(t, e)
-					if f == nil || f.size != 0 {
-						t.Fatal("unknown file lost or modified")
-					}
-					f.close()
-				case "companion-intent", "companion-identified", "companion-staged":
 					catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 					catalogueCount(t, r.catalogue, "companion_files", 0)
 				default:

@@ -157,7 +157,9 @@ container publication requires the public source release to be a pre-release
 exactly when the version is one. From
 2.0.0-beta.3 on, a schema change needs a new schema version and an upgrade tested
 with an archive of the released predecessor; describe the update and the way
-back in the notes. The application
+back in the notes. After each release, let that version write its
+[sample archive](../pkg/podcairn/testdata/archives/README.md) and add it to the
+tests. The application
 reports the embedded version via `--version` and the browser footer. OCI
 metadata records both the version and exact source revision. The catalogue
 schema version is independent.

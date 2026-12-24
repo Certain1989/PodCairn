@@ -158,8 +158,8 @@ try {
     if (result.exceptionDetails) throw new Error('browser evaluation failed');
     return result.result.value;
   }
-  async function waitFor(expression, label) {
-    for (let i = 0; i < 80; i++) {
+  async function waitFor(expression, label, seconds = 8) {
+    for (let i = 0; i < 10 * seconds; i++) {
       if (eventError) throw eventError;
       try { if (await evaluate(expression)) return; } catch (err) { if (eventError) throw err; }
       await delay(100);
@@ -567,6 +567,38 @@ try {
     assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] a[href=""]') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
     await evaluate(`document.activeElement.blur(); true`);
     await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section follows after the link is left');
+    // A page in view follows for as long as it is open, here 31 hours by its
+    // clock. One that was out of view asks for nothing, and catches up at once.
+    const outdated = 'synthetic outdated status';
+    const makeOutdated = `document.querySelector('[data-view-region=backup-status]').append('${outdated}'); true`;
+    const upToDate = `!document.body.innerText.includes('${outdated}')`;
+    const view = state => `(() => {Object.defineProperty(document,'hidden',{configurable:true,value:${state==='hidden'}}); document.dispatchEvent(new Event('visibilitychange')); return true;})()`;
+    await evaluate(`(() => {const real=Date.now.bind(Date), fetching=window.fetch.bind(window); window.asked=0; window.refuse=false; Date.now=()=>real()+31*3600*1000; window.fetch=(...a)=>{window.asked++; return window.refuse?Promise.reject(new TypeError('synthetic failure')):fetching(...a);}; return true;})()`);
+    await evaluate(makeOutdated);
+    await evaluate(view('visible'));
+    await waitFor(upToDate, 'refresh after a long time in view');
+    await delay(300);
+    await evaluate(view('hidden'));
+    await evaluate(makeOutdated);
+    const askedBefore = await evaluate(`window.asked`);
+    await delay(6000);
+    assert.equal(await evaluate(`window.asked`), askedBefore, 'a page out of view asked the server');
+    await evaluate(view('visible'));
+    await waitFor(upToDate, 'refresh at once on return');
+    // Failures are shown and never end the refresh.
+    await evaluate(`window.refuse=true`);
+    for (let i = 0; i < 7; i++) { await delay(120); await evaluate(view('visible')); }
+    await waitFor(`document.querySelector('[data-live-note]').textContent.startsWith('No answer from PodCairn')`, 'failure note');
+    await evaluate(`window.refuse=false`);
+    await evaluate(makeOutdated);
+    await evaluate(view('visible'));
+    await waitFor(`${upToDate} && document.querySelector('[data-live-note]').textContent===''`, 'recovery after failures');
+    await navigate('/activity', 'Activity');
+    await settle();
+    await evaluate(`(() => {const real=Date.now.bind(Date); Date.now=()=>real()+31*3600*1000; document.querySelector('[data-activity-live]').append('${outdated}'); return true;})()`);
+    await evaluate(view('hidden'));
+    await evaluate(view('visible'));
+    await waitFor(upToDate, 'activity refresh after a long time');
     console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
   } else if (mode === 'directory') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
@@ -963,7 +995,8 @@ try {
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
   await inline('/delete');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring');
+  // The server first waits for the catalogue itself.
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring', 20);
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Deletion in progress')}`, 'deletion monitoring resumes after contention');
   await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
   await navigate('/add', 'Add podcast');

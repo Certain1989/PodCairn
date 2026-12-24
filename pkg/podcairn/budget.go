@@ -145,6 +145,19 @@ func (l *diskLedger) setDeploymentPolicy(p diskReservePolicy) error {
 	l.deferred = nil
 	return nil
 }
+
+// waitLock waits for others to finish their short look at the ledger. Two
+// reservations at the same moment do not mean that space is missing. It gives
+// up when storage does not answer another one.
+func (l *diskLedger) waitLock() bool {
+	for deadline := time.Now().Add(2 * time.Second); !l.TryLock(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+	return true
+}
+
 func reserveSharedDisk(d *os.File, n int64) (func(), error) {
 	var st unix.Stat_t
 	if unix.Fstat(int(d.Fd()), &st) != nil {
@@ -156,7 +169,7 @@ func (l *diskLedger) reserve(space diskSpace, n int64) (func(), error) {
 	return l.reserveDevice(0, space, n)
 }
 func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (func(), error) {
-	if !l.TryLock() {
+	if !l.waitLock() {
 		return nil, errBudget
 	}
 	defer l.Unlock()

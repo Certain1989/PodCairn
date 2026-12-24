@@ -573,6 +573,7 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 		}
 		r.protect(effective, item.GUID, feedGUID)
 		r.protect(effective, item.RawBlankGUID, feedGUID)
+		r.protect(effective, item.SharedGUID, feedGUID)
 		r.protect(effective, item.Enclosure.URL, feedLocator)
 		r.protect(effective, item.ITunesImage.Href, feedLocator)
 		r.protect(effective, item.MediaImage, feedLocator)

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -539,5 +540,33 @@ func TestDeletionWorkerCatalogueWaitAndCancellation(t *testing.T) {
 		} else if e != nil || !visited.Load() {
 			t.Fatal("waiting worker failed to progress", e)
 		}
+	}
+}
+
+// A search through all extras for each file of a large podcast would hold the
+// catalogue for a quarter of a minute when its deletion is confirmed.
+func TestDeletionInvariantFindsExtraByName(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	var plan []string
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+deletionClaimInvariant())
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if e = rows.Scan(&id, &parent, &unused, &step); e != nil {
+				return e
+			}
+			plan = append(plan, step)
+		}
+		return rows.Err()
+	}))
+	if !slices.ContainsFunc(plan, func(step string) bool {
+		return strings.HasPrefix(step, "SEARCH ca ") && strings.Contains(step, "asset_id=?")
+	}) {
+		t.Fatal(strings.Join(plan, "\n"))
 	}
 }

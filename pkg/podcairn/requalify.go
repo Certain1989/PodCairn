@@ -123,7 +123,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 
 func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode string) (requalification, error) {
 	report := requalification{Episode: episode, Status: "held"}
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}
@@ -138,7 +138,7 @@ func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode 
 	return report, nil
 }
 func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, job schedulerJob) error {
-	unlock, ok := tryLockPodcast(job.podcastID)
+	unlock, ok := claimPodcast(ctx, job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}
@@ -167,7 +167,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		return errAcquisitionHeld
 	}
 	// Only an unconditional newly accepted representation can authorize retry.
-	unlock, ok = tryLockPodcast(job.podcastID)
+	unlock, ok = claimPodcast(ctx, job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}
@@ -179,7 +179,11 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		}
 		return e
 	}
-	return requalifyAccepted(ctx, r, job, scope, feed)
+	accepted, e := loadAcceptedFeed(ctx, r.catalogue, job.podcastID, feed)
+	if e != nil {
+		return e
+	}
+	return requalifyAccepted(ctx, r, job, scope, accepted)
 }
 
 // A rejected capacity-limited response may qualify only an already accepted,
@@ -281,15 +285,55 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 }
 
 // The caller holds the podcast lock and has accepted a fresh 200 response.
-func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, scope feedScope, feed *RSSFeed) error {
+// acceptedFeed is an accepted snapshot in memory. Its digest and the generation
+// tell inside of a transaction whether it still is the accepted one.
+type acceptedFeed struct {
+	hash  string
+	items []RSSItem
+}
+
+func loadAcceptedFeed(ctx context.Context, c *catalogue, podcast string, feed *RSSFeed) (v acceptedFeed, e error) {
+	if _, _, v.hash, e = validatedFeedObservations(feed); e != nil {
+		return v, e
+	}
+	total := 0
+	for more := true; more; {
+		if e = c.read(ctx, func(q *sql.Conn) error {
+			rows, e := q.QueryContext(ctx, `SELECT a.raw_item FROM accepted_items a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND p.snapshot_sha256=? AND a.item_ordinal>=? ORDER BY a.item_ordinal LIMIT 500`, podcast, v.hash, len(v.items))
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			more = false
+			for rows.Next() {
+				var raw sql.RawBytes
+				if e = rows.Scan(&raw); e != nil {
+					return e
+				}
+				total += len(raw)
+				if len(v.items) >= maxSupportedFeedItems || len(raw) > maxAcceptedItem || total > maxAcceptedFeedBytes {
+					return errBudget
+				}
+				var item RSSItem
+				if json.Unmarshal(raw, &item) != nil {
+					return errCatalogue
+				}
+				v.items = append(v.items, item)
+				more = true
+			}
+			return rows.Err()
+		}); e != nil {
+			return v, e
+		}
+	}
+	return v, nil
+}
+
+func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, scope feedScope, accepted acceptedFeed) error {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	_, _, hash, e := validatedFeedObservations(feed)
-	if e != nil {
-		return e
-	}
 	t, e := loadRequalTarget(ctx, r, job.podcastID, job.episode)
-	if e != nil || t.control.hash != hash || t.control.generation < scope.generation || t.control.generation > scope.generation+1 {
+	if e != nil || t.control.hash != accepted.hash || t.control.generation < scope.generation || t.control.generation > scope.generation+1 {
 		return errAcquisitionHeld
 	}
 	scope.generation = t.control.generation
@@ -307,27 +351,8 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 		}
 		var selected matchedEpisode
 		var selectedKey string
-		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.podcastID, maxSupportedFeedItems+1)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
 		var variants []catalogueObservation
-		var n, total int
-		for rows.Next() {
-			var raw []byte
-			if e = rows.Scan(&raw); e != nil {
-				return e
-			}
-			n++
-			total += len(raw)
-			if n > maxSupportedFeedItems || len(raw) > maxAcceptedItem || total > maxAcceptedFeedBytes {
-				return errBudget
-			}
-			var item RSSItem
-			if json.Unmarshal(raw, &item) != nil {
-				return errCatalogue
-			}
+		for n, item := range accepted.items {
 			matched, ok, e := publisherTarget(ctx, tx, job.podcastID, t.m, t.guid, item, links)
 			if e != nil {
 				return e
@@ -347,16 +372,10 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			if e != nil {
 				return errAcquisitionHeld
 			}
-			variants, e = appendCatalogueObservation(variants, item, v, n-1)
+			variants, e = appendCatalogueObservation(variants, item, v, n)
 			if e != nil {
 				return errAcquisitionHeld
 			}
-		}
-		if e = rows.Err(); e != nil {
-			return e
-		}
-		if e = rows.Close(); e != nil {
-			return e
 		}
 		variants, e = reconcileAdvisoryItems(variants)
 		if e != nil || len(variants) != 1 {
@@ -367,7 +386,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			return errAcquisitionHeld
 		}
 		var count int
-		if e = tx.QueryRowContext(ctx, `SELECT observed_item_count FROM podcasts WHERE podcast_id=?`, job.podcastID).Scan(&count); e != nil || count != n {
+		if e = tx.QueryRowContext(ctx, `SELECT observed_item_count FROM podcasts WHERE podcast_id=?`, job.podcastID).Scan(&count); e != nil || count != len(accepted.items) {
 			return errAcquisitionHeld
 		}
 		f := cur.filters
@@ -513,7 +532,7 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		if m.Generation != v.Generation || m.SourceGeneration != v.Source {
 			return errAcquisitionHeld
 		}
-		if e = classifyCatalogue(ctx, q, id, &m); e != nil {
+		if e = app.Roots.catalogue.classify(ctx, q, id, &m); e != nil {
 			return e
 		}
 		var ep EpisodeEntry
@@ -639,8 +658,15 @@ func startupRequalifications(ctx context.Context, r *archiveRoots, podcast strin
 // requalifyHeld retries held episodes with a feed that was just accepted. The
 // caller holds the podcast lock. An episode that cannot be retried stays held.
 func requalifyHeld(ctx context.Context, r *archiveRoots, podcast string, scope feedScope, feed *RSSFeed, episodes []string, last uint32) error {
+	var accepted acceptedFeed
+	if len(episodes) > 0 {
+		var e error
+		if accepted, e = loadAcceptedFeed(ctx, r.catalogue, podcast, feed); e != nil {
+			return e
+		}
+	}
 	for _, episode := range episodes {
-		e := requalifyAccepted(ctx, r, schedulerJob{podcastID: podcast, episode: episode}, scope, feed)
+		e := requalifyAccepted(ctx, r, schedulerJob{podcastID: podcast, episode: episode}, scope, accepted)
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}

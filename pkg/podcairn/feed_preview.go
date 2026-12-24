@@ -163,7 +163,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
 		return
 	}
-	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+	if e = prepareFeedIdentities(ctx, nil, "", feed, true); e != nil {
 		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
 		return
 	}

@@ -48,6 +48,7 @@ func (b metadataBloom) maybe(s string) bool {
 
 type metadataIndex struct {
 	db             *sql.DB
+	parent         *metadataIndex // whose database this is, if shared
 	ctx            context.Context
 	refs           atomic.Int64
 	cleanup        runtime.Cleanup
@@ -98,6 +99,10 @@ func (i *metadataIndex) retain() bool {
 func (i *metadataIndex) release() {
 	if i.refs.Add(-1) == 0 {
 		i.cleanup.Stop()
+		if i.parent != nil {
+			i.parent.release()
+			return
+		}
 		_ = i.db.Close()
 	}
 }
@@ -310,6 +315,7 @@ func (b *metadataBuilder) finish(m *PodcastMeta) error {
 		for v := range b.secrets {
 			m.privateMetadata = append(m.privateMetadata, v)
 		}
+		m.metadataMatcher = newSecretMatcher(m.privateMetadata)
 		m.privateNoteURLs = b.urls
 		m.metadataClassified = true
 		return nil
@@ -448,6 +454,9 @@ func metadataContainsSecret(ctx context.Context, m *PodcastMeta, s string) bool 
 	}
 	if m.metadataIndex != nil {
 		return m.metadataIndex.contains(ctx, s, public)
+	}
+	if m.metadataMatcher != nil {
+		return m.metadataMatcher.contains(ctx, s, public)
 	}
 	for n, secret := range m.privateMetadata {
 		if n%256 == 0 && ctx.Err() != nil || strings.Contains(s, secret) && (public == "" || !strings.Contains(public, secret)) {

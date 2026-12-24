@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -375,5 +376,116 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 		catMust(t, e)
 		check(rest)
 		catMust(t, rest.Close())
+	}
+}
+
+// An unchanged file is asked for again after as long as it has been kept.
+func TestCompanionRefreshGrowsWithAge(t *testing.T) {
+	const day = 24 * time.Hour
+	ctx := t.Context()
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	var body []byte
+	status := http.StatusOK
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/audio.mp3" {
+			raw, e := os.ReadFile("testdata/media/plain.mp3")
+			return syntheticResponse(req, raw, "audio/mpeg"), e
+		}
+		resp := syntheticResponse(req, body, "text/plain")
+		resp.StatusCode = status
+		resp.Header.Set("ETag", `"synthetic"`)
+		return resp, nil
+	})
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	for _, step := range []struct {
+		name   string
+		age    time.Duration // of the kept file at the request
+		body   string
+		status int
+		want   time.Duration
+	}{
+		{"new", 0, "first", http.StatusOK, day},
+		{"unchanged young", time.Hour, "first", http.StatusOK, day},
+		{"unchanged", 5 * day, "first", http.StatusOK, 5 * day},
+		{"not modified", 9 * day, "", http.StatusNotModified, 9 * day},
+		{"unchanged long", 400 * day, "", http.StatusNotModified, 30 * day},
+		{"clock set back", -9 * day, "", http.StatusNotModified, day},
+		{"changed", 400 * day, "second", http.StatusOK, day},
+		{"changed back", 400 * day, "first", http.StatusOK, day},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			body, status = []byte(step.body), step.status
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0`)
+				return e
+			}))
+			var kept []string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				var list string
+				e := q.QueryRowContext(ctx, `SELECT coalesce(group_concat(asset_id),'') FROM companion_files`).Scan(&list)
+				kept = strings.FieldsFunc(list, func(c rune) bool { return c == ',' })
+				return e
+			}))
+			for _, id := range kept {
+				at := time.Now().Add(-step.age)
+				catMust(t, os.Chtimes(testCompanionPath(t, r, id), at, at))
+			}
+			before := time.Now()
+			done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+			catMust(t, e)
+			if done {
+				t.Fatal("nothing was due")
+			}
+			var next int64
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT next_at FROM companion_declarations`).Scan(&next)
+			}))
+			if got := time.UnixMilli(next).Sub(before); got < step.want || got > step.want+time.Minute {
+				t.Fatalf("asked again after %v, want %v", got, step.want)
+			}
+		})
+	}
+	if companionRefreshDelay(noteImageKind, day) < 365*day {
+		t.Fatal("note pictures are asked for again")
+	}
+}
+
+// A publisher that signs the audio address anew for every request of the feed
+// must not be asked for all pictures of the podcast after every check.
+func TestDeclarationHintIgnoresAddressParameters(t *testing.T) {
+	entry := func(change func(*RSSItem)) string {
+		item := RSSItem{Title: "Synthetic", Description: `<a href="https://links.invalid/a?b=1&c=2">link</a>?`, Enclosure: RSSEnclosure{URL: "https://media.invalid/1.mp3?token=a&expires=1", Length: "5", Type: "audio/mpeg"}}
+		alternate, e := json.Marshal([]RSSEnclosure{{URL: "https://media.invalid/1.opus?token=a&expires=1"}})
+		catMust(t, e)
+		item.AlternateJSON = string(alternate)
+		change(&item)
+		raw, e := json.Marshal(item)
+		catMust(t, e)
+		return declarationHint(raw)
+	}
+	before := entry(func(*RSSItem) {})
+	for _, tc := range []struct {
+		name   string
+		same   bool
+		change func(*RSSItem)
+	}{
+		{"signed anew", true, func(v *RSSItem) { v.Enclosure.URL = "https://media.invalid/1.mp3?token=b&expires=22" }},
+		{"alternate signed anew", true, func(v *RSSItem) {
+			v.AlternateJSON = strings.ReplaceAll(v.AlternateJSON, "token=a", "token=bcd")
+		}},
+		{"other file", false, func(v *RSSItem) { v.Enclosure.URL = "https://media.invalid/2.mp3?token=a&expires=1" }},
+		{"other length", false, func(v *RSSItem) { v.Enclosure.Length = "6" }},
+		{"other title", false, func(v *RSSItem) { v.Title += "!" }},
+		{"text behind an address", false, func(v *RSSItem) { v.Description += "more" }},
+		{"other alternate", false, func(v *RSSItem) { v.AlternateJSON = strings.Replace(v.AlternateJSON, "1.opus", "2.opus", 1) }},
+	} {
+		if same := entry(tc.change) == before; same != tc.same {
+			t.Errorf("%s: same %t", tc.name, same)
+		}
+	}
+	if raw := []byte(`{"Title":"no parameters?","URL":"https://media.invalid/1.mp3"}`); declarationHint(raw) != catalogueDigest(raw) {
+		t.Error("an entry without parameters counts as changed after an update")
 	}
 }

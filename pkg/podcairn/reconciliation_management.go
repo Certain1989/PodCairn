@@ -149,7 +149,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 		app.managementRefusal(w, r, "prospective RSS feed unavailable", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	if err = prepareBlankGUIDs(ctx, c, id, feed, false); err != nil {
+	if err = prepareFeedIdentities(ctx, c, id, feed, false); err != nil {
 		app.managementRefusal(w, r, "publisher identity ambiguous", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
@@ -314,7 +314,7 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 		app.managementRefusal(w, r, "prospective feed changed or unavailable; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(r.Context(), id)
 	if !ok {
 		app.managementRefusal(w, r, "archive busy; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
@@ -363,7 +363,7 @@ func (app *App) handleReconciliationResources(w http.ResponseWriter, r *http.Req
 		app.managementRefusal(w, r, "explicit confirmation required", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(r.Context(), id)
 	if !ok {
 		app.managementRefusal(w, r, "archive busy; retry", 409, "/podcasts/"+publicID(id)+"#settings")
 		return

@@ -120,7 +120,7 @@ func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion
 		if transfer, declared, e = storedTransfer(ctx, q, v.episode, v.hash); e != nil {
 			return e
 		}
-		return classifyCatalogue(ctx, q, v.podcast, &meta)
+		return r.catalogue.classify(ctx, q, v.podcast, &meta)
 	})
 	if e != nil {
 		return out, e
@@ -218,7 +218,9 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 		return nil, e
 	}
 	ctx, _ = withAudioScan(ctx, "")
+	ctx = r.withPictureResults(ctx, v.podcast)
 	q, e := examineProtected(ctx, r, v, f)
+	storePictureResults(ctx, true)
 	if e != nil {
 		return nil, e
 	}

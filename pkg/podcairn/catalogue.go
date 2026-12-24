@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 37
+const catalogueVersion = 38
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
@@ -37,14 +38,19 @@ var catalogueBaseline string
 //go:embed catalogue_v37.sql
 var catalogueAdditions37 string
 
-// The current schema, and the released one that is upgraded to it. A released
+//go:embed catalogue_v38.sql
+var catalogueAdditions38 string
+
+// The current schema, and the released ones that are upgraded to it. A released
 // schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
 	switch version {
 	case 36:
 		return catalogueBaseline
-	case catalogueVersion:
+	case 37:
 		return catalogueBaseline + catalogueAdditions37
+	case catalogueVersion:
+		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38
 	}
 	return ""
 }
@@ -89,6 +95,8 @@ type catalogue struct {
 	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	recoveryOnce       sync.Once
+	evidence           evidenceCache // guarded by mu
+	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
 	poisoned           chan struct{}
 }
 
@@ -242,6 +250,12 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		_ = c.Close()
 		return nil, err
 	}
+	// The check reads all pages in the order of their use. On a hard disk or a
+	// network share that takes minutes, unless the system has the file in memory.
+	// Whether this works does not matter, as the check finds what it can't read.
+	if st, err := f.Stat(); err == nil {
+		_, _ = io.CopyBuffer(io.Discard, struct{ io.Reader }{backupContextReader{ctx, io.NewSectionReader(f, 0, st.Size())}}, make([]byte, 1<<20))
+	}
 	if err := c.validate(ctx, allowPending); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -326,6 +340,7 @@ func (c *catalogue) Close() error {
 	if c.db == nil {
 		return nil
 	}
+	c.evidence.clear()
 	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
 	c.db, c.reads = nil, nil
 	return err
@@ -412,13 +427,14 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	// Archive work holds the catalogue only for short transactions. A
 	// foreground request (a management page or the redirect after a
 	// successful save) waits for the current one to finish rather than
-	// failing at once, within the same bound SQLite uses for busy locks.
+	// failing at once. A new episode of a podcast with 10,000 others takes
+	// several seconds on a small server.
 	wait, cancel := context.WithTimeout(ctx, catalogueRequestWait)
 	defer cancel()
 	return c.mu.lock(wait)
 }
 
-const catalogueRequestWait = 5 * time.Second
+const catalogueRequestWait = 12 * time.Second
 
 // Read access checks file identity and connection settings. Close all query
 // cursors before returning; do not nest a second catalogue read.
@@ -585,6 +601,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		return err
 	}
 	c.commits.Add(1)
+	c.evidence.forget(mutation)
 	// A failed commit does not prove rollback; require a fresh writer.
 	if err = tx.Commit(); err != nil {
 		c.poison()
@@ -699,7 +716,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		// Shared images belong to the show, a recording to its own episode.
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM supplement_roles r JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE /*affected*/ (d.locator!=r.locator OR d.kind!=CASE WHEN r.role IN ('image','person') THEN 'artwork' WHEN r.role='note-image' THEN 'note-image' ELSE 'audio' END OR d.episode_id IS NOT CASE WHEN r.role IN ('image','person','note-image') THEN NULL ELSE r.episode_id END))`, "r.podcast_id"))
 	checks = append(checks,
-		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_removals v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.kind!='audio' OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f WHERE f.asset_id=v.asset_id)))`, "v.asset_id"),
+		assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_removals v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.kind!='audio' AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=coalesce(a.parent_id,a.asset_id)) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f WHERE f.asset_id=v.asset_id)))`, "v.asset_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE /*affected*/ (e.phase!='archived' OR c.changes=0 AND c.state NOT IN ('observed','settled')))`, "c.episode_id"))
 	checks = append(checks, podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE /*affected*/ (d.kind!='transcript'))`, "d.podcast_id"))
 	checks = append(checks,
@@ -976,6 +993,8 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 
 func deletionClaimInvariant() string {
 	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE /*affected*/ p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
-	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
+	// The name leads to the extra directly; a search for each file would compare
+	// all files of the podcast with all its extras.
+	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.asset_id=substr(f.exact_name,11,length(f.exact_name)-16) AND ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
 	return query + ")"
 }

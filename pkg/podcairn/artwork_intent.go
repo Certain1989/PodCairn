@@ -117,11 +117,12 @@ func artworkMatches(ctx context.Context, f *intentFile, v artworkIntent, links u
 	return e == nil && h == v.hash
 }
 
-// Only the identified scratch name may be cancelled. A restored or not-yet-
-// identified file cannot be deleted by inference from its reserved name.
+// Only the identified scratch file may be cancelled, or an empty one that was
+// not identified yet. A restored file cannot be deleted by inference from its
+// reserved name.
 func cancelArtwork(ctx context.Context, r *archiveRoots, v artworkIntent, stage *intentFile) error {
 	if stage != nil {
-		if !stage.matches(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != r.permissions.fileMode(false)) || stage.size > v.size {
+		if !stage.scratch(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != r.permissions.fileMode(false)) || stage.size > v.size {
 			return errAcquisitionHeld
 		}
 		if e := unix.Unlinkat(int(r.staging.Fd()), v.name, 0); e != nil {

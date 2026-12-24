@@ -101,8 +101,7 @@ func TestCatalogueIdentityConflicts(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("collision", "A", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
 	b := a
-	b.Enclosure.URL = "https://example.invalid/b.mp3"
-	b.Title = "B"
+	b.Title = "B" // not a different episode beyond doubt, as the address is the same
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(a, b)))
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catalogueCount(t, r.catalogue, "observations", 2)

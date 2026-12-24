@@ -1,6 +1,8 @@
 package podcairn
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
@@ -46,5 +48,26 @@ func TestManagementReadWaitsForBusyCatalogue(t *testing.T) {
 	}
 	if w := request(h, protectedRequest("GET", "/backup", nil)); w.Code != 200 {
 		t.Fatalf("page did not recover: %d", w.Code)
+	}
+}
+
+// A new episode of a very large podcast is recorded in one transaction. A page
+// that was interrupted by a write reads again, and the time it waits for the
+// next long one does not count as its own.
+func TestInterruptedPageOutlastsLongWrite(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	first := true
+	n, e := captureStable(t.Context(), r.catalogue, func(ctx context.Context, s *managementCapture) (int, error) {
+		if first {
+			first = false
+			r.catalogue.mu.Lock()
+			time.AfterFunc(managementHold+time.Second, r.catalogue.mu.Unlock)
+			return 0, errManagementChanged
+		}
+		var n int
+		return n, s.read(ctx, func(q *sql.Conn) error { return q.QueryRowContext(ctx, `SELECT 1`).Scan(&n) })
+	})
+	if e != nil || n != 1 {
+		t.Fatal(n, e)
 	}
 }

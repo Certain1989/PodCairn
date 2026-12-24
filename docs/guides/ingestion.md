@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -113,6 +113,13 @@ to repair is still refused.
 **Withdrawn episodes.** When a complete reading no longer shows an episode, its
 page says when that was first noticed. Its archived files stay. Episodes that were
 already gone before schema 37 have no such date.
+
+**Episodes that share a GUID.** Some publishers give several episodes the same GUID.
+When every one of them has its own title and its own audio address, they are
+certainly different, and each is archived as an episode of its own. The first
+keeps the publisher's GUID, the others get a stable one derived from it and from
+their address. Entries that agree in title or address could be the same episode
+twice; they stay held under **Problems** as before.
 
 ### What the server said about a recording
 
@@ -253,7 +260,8 @@ Every podcast follows the general `POLL_INTERVAL` unless its settings name an
 interval of its own, from five minutes to a week. The scheduler wakes at the
 shortest interval in use and skips feeds that are not due. A changed setting,
 a changed source and a failed refresh do not wait for the interval; retry
-backoff applies as usual.
+backoff applies as usual. When a check is due while an episode of the same podcast
+is downloading, it follows right after that download.
 
 #### Feeds with a user name and password
 

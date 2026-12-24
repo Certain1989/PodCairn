@@ -1,10 +1,13 @@
 package podcairn
 
 import (
+	"bytes"
+	"compress/flate"
 	"container/list"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -281,19 +284,85 @@ type companionProof struct {
 	key           companionProofKey
 	allowed       bool
 	mime, excerpt string
+	packed        []byte // the excerpt while it is kept
 	checked       time.Time
 }
+
+// Proofs with an excerpt and those without are dropped separately: many large
+// notes must not make every picture be checked again.
 type companionProofCache struct {
-	entries   map[companionProofKey]*list.Element
-	order     list.List
-	busy      map[companionProofKey]bool
-	workers   int
-	noteBytes int
+	entries      map[companionProofKey]*list.Element
+	order, notes list.List
+	busy         map[companionProofKey]bool
+	workers      int
+	noteBytes    int
 }
 
-// Complete qualified notes may be large. Bound the total cached note bytes
-// independently of the count of proofs; never truncate a delivered note.
-const rssNoteCacheBytes = 16 << 20
+// Complete qualified notes may be large. Bound the total cached note bytes, as
+// they are kept (compressed), independently of the count of proofs; never
+// truncate a delivered note. A feed is always read from its first note to its
+// last, so it gains nothing from a cache that holds less than all of them.
+const rssNoteCacheBytes = 32 << 20
+
+func (p companionProof) pack() companionProof {
+	if p.excerpt == "" {
+		return p
+	}
+	var b bytes.Buffer
+	w, _ := flate.NewWriter(&b, flate.BestSpeed)
+	_, e := io.WriteString(w, p.excerpt)
+	if errors.Join(e, w.Close()) != nil {
+		return p
+	}
+	p.excerpt, p.packed = "", bytes.Clone(b.Bytes())
+	return p
+}
+
+func (p companionProof) unpack() (companionProof, error) {
+	if p.packed == nil {
+		return p, nil
+	}
+	b, e := io.ReadAll(flate.NewReader(bytes.NewReader(p.packed)))
+	p.excerpt, p.packed = string(b), nil
+	return p, e
+}
+
+func (p companionProof) noteBytes() int { return len(p.excerpt) + len(p.packed) }
+
+func (c *companionProofCache) list(p companionProof) *list.List {
+	if p.noteBytes() > 0 {
+		return &c.notes
+	}
+	return &c.order
+}
+
+func (c *companionProofCache) remove(entry *list.Element) {
+	p := entry.Value.(companionProof)
+	delete(c.entries, p.key)
+	c.noteBytes -= p.noteBytes()
+	c.list(p).Remove(entry)
+}
+
+func (c *companionProofCache) keep(p companionProof, limit int) {
+	if entry := c.entries[p.key]; entry != nil {
+		c.remove(entry)
+	}
+	for c.notes.Len() > 0 && c.noteBytes+p.noteBytes() > rssNoteCacheBytes {
+		c.remove(c.notes.Back())
+	}
+	for len(c.entries) >= limit {
+		oldest := c.order.Back()
+		if n := c.notes.Back(); oldest == nil || n != nil && n.Value.(companionProof).checked.Before(oldest.Value.(companionProof).checked) {
+			oldest = n
+		}
+		if oldest == nil {
+			break
+		}
+		c.remove(oldest)
+	}
+	c.entries[p.key] = c.list(p).PushFront(p)
+	c.noteBytes += p.noteBytes()
+}
 
 // Bound evidence memory independently of companion body sizes. Eviction
 // changes only proof work, not the catalogue selection or response size.
@@ -474,13 +543,11 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	if entry := c.entries[key]; entry != nil {
 		p := entry.Value.(companionProof)
 		if p.allowed || time.Since(p.checked) < time.Minute {
-			c.order.MoveToFront(entry)
+			c.list(p).MoveToFront(entry)
 			d.mu.Unlock()
-			return p, nil
+			return p.unpack()
 		}
-		delete(c.entries, key)
-		c.noteBytes -= len(p.excerpt)
-		c.order.Remove(entry)
+		c.remove(entry)
 	}
 	if c.busy[key] {
 		d.mu.Unlock()
@@ -506,7 +573,8 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				if v.f.change != key.change || v.key != physicalKey || v.hash != a.hash || v.representation != current.representation || v.episode != current.episode || v.effective != current.effective {
 					return p, errRSSProofIncomplete
 				}
-				_, p.mime, e = d.qualifyCompanionFile(work, v, nil, base)
+				_, p.mime, e = d.qualifyCompanionFile(work, v, io.Discard, base)
+				storePictureResults(work, false)
 			}
 			if work.Err() != nil {
 				return p, work.Err()
@@ -538,7 +606,17 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		var b []byte
 		var m string
 		if e == nil {
-			b, m, e = projectSmallCompanion(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
+			project := func() (e error) {
+				b, m, e = projectSmallCompanion(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
+				return e
+			}
+			if pictureKind(a.kind) {
+				m = "image/jpeg"
+				e = checkPicture(work, pictureServable, a.hash, errCover, project)
+				storePictureResults(work, false)
+			} else {
+				e = project()
+			}
 		}
 		if work.Err() != nil {
 			return p, work.Err()
@@ -558,6 +636,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return p, nil
 	}
 	finish := func(p companionProof, e error) (companionProof, error) {
+		kept := p.pack()
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(c.busy, key)
@@ -570,16 +649,8 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if !p.allowed && withheld != nil && !errors.Is(withheld, sql.ErrNoRows) {
 			d.noteWithheld(podcast, a.kind, a.role, withheld)
 		}
-		p.checked = time.Now()
-		for c.order.Len() > 0 && (len(c.entries) >= min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries) || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes) {
-			last := c.order.Back()
-			old := last.Value.(companionProof)
-			delete(c.entries, old.key)
-			c.noteBytes -= len(old.excerpt)
-			c.order.Remove(last)
-		}
-		c.entries[key] = c.order.PushFront(p)
-		c.noteBytes += len(p.excerpt)
+		kept.checked = time.Now()
+		c.keep(kept, min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries))
 		return p, nil
 	}
 	p, e := qualify(ctx, true, inline)
@@ -611,7 +682,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer releaseMetadata()
 		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
-		work, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
+		work, cancel := context.WithTimeout(samePictureResults(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)

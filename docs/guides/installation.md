@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 37).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
@@ -296,6 +296,9 @@ new-acquisition limit. The verification policy, decoder confinement, image
 structure, XML field/depth, request deadlines and authentication rules are not
 relaxed by these settings.
 
+Limits that do not fit together are refused, on the settings page as well as at the
+start. The message names every setting involved, its value and the value it needs.
+
 RSS requests must exceed streams plus long assemblies; HTTP connections must
 cover RSS and management requests together. Hash workers must not exceed
 management requests, and partial-cache entries must cover proof workers.
@@ -546,7 +549,7 @@ For scheduled backups, add a distinct pre-created private `/backup` bind mount
 
 ## Updating
 
-An archive of 2.0.0-beta.3 is upgraded at the first start of a newer version.
+An archive of 2.0.0-beta.3 or later is upgraded at the first start of a newer version.
 Podcasts may stay paused during the update.
 
 1. Pause active podcasts and wait until no download is running. This matters for
@@ -562,13 +565,16 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v36-to-v37`. If the start is interrupted or ends with an
-error, start the same version again: it continues or repeats the upgrade by itself.
+`config/backups/catalogue-v37-to-v38`. An archive of 2.0.0-beta.3 takes two steps
+and has `config/backups/catalogue-v36-to-v37` as well. If the start is interrupted or
+ends with an error, start the same version again: it continues or repeats the
+upgrade by itself.
 
-**Going back.** Whether the old version still fits depends on that directory, not on
-the log:
+**Going back.** Whether the old version still fits depends on the directory for the
+step that starts with its schema, not on the log. That is
+`catalogue-v37-to-v38` for 2.0.0-beta.4 and `catalogue-v36-to-v37` for 2.0.0-beta.3:
 
-- **`config/backups/catalogue-v36-to-v37` does not exist:** nothing was changed.
+- **The directory does not exist:** nothing was changed.
   Select the old image again and start it.
 - **It exists:** the upgrade has begun and may be complete, even if the log has no
   line `catalogue upgraded`. Do not start the old version. If the new one keeps

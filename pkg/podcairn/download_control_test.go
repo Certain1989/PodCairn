@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -219,4 +220,69 @@ func podcastLent(id string) bool {
 	podcastLocks.mu.Lock()
 	defer podcastLocks.mu.Unlock()
 	return podcastLocks.m[id].lent
+}
+
+// A server that stops in the middle of a small picture blocks nobody.
+func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
+	r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+	arriving, finish := make(chan struct{}, 1), make(chan struct{})
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		res := syntheticResponse(req, nil, "image/gif")
+		res.ContentLength = -1
+		res.Body = io.NopCloser(&gatedBody{ctx: req.Context(), raw: []byte("GIF89a......"), entered: arriving, release: finish})
+		return res, nil
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for finished := false; !finished; { // the picture is one of several extras
+			finished, _ = acquireCompanion(t.Context(), r, client, testPodcastID, newPassBudget(media))
+		}
+	}()
+	<-arriving
+	now, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	unlock, ok := waitPodcast(now, testPodcastID, podcastShared)
+	if ok {
+		unlock()
+	}
+	close(finish)
+	<-done
+	if !ok {
+		t.Fatal("reader refused")
+	}
+}
+
+// An app that loads the feed must not make a confirmed action fail, while a
+// second holder still does.
+func TestClaimWaitsForReaders(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	reader, ok := sharePodcast(ctx, testPodcastID)
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	time.AfterFunc(50*time.Millisecond, reader)
+	changed, e := changeCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) (bool, error) { return m.addRule("synthetic"), nil })
+	if catMust(t, e); !changed {
+		t.Fatal("setting not changed")
+	}
+	unlock := lockPodcast(testPodcastID)
+	start := time.Now()
+	if _, ok := claimPodcast(ctx, testPodcastID); ok || time.Since(start) > sharePodcastWait/2 {
+		t.Fatal("did not refuse at once beside another holder", ok)
+	}
+	// A deletion waits for both.
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	time.AfterFunc(50*time.Millisecond, unlock)
+	if e := beginConfirmedDeletion(ctx, r, testPodcastID, m.Generation, 0, true); errors.Is(e, errWriterBusy) {
+		t.Fatal(e)
+	}
+	reader, ok = sharePodcast(ctx, testPodcastID)
+	if !ok {
+		t.Fatal("access not given up")
+	}
+	reader()
 }

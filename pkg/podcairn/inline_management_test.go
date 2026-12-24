@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -168,17 +169,22 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	// Keep the catalogue lock held across each request to exercise the real
 	// immediate-admission failure rather than manufacturing a job state.
 	path := "/jobs/" + job.id
+	accepted := []string{"application/json", "text/html", "text/plain", "application/json"}
+	replies := make([]*httptest.ResponseRecorder, len(accepted))
+	var wait sync.WaitGroup
 	r.catalogue.mu.Lock()
-	for _, accept := range []string{"application/json", "text/html", "text/plain", "application/json"} {
+	for i, accept := range accepted {
 		req := protectedRequest("GET", path, nil)
 		req.Header.Set("Accept", accept)
-		w := request(h, req)
+		wait.Go(func() { replies[i] = request(h, req) })
+	}
+	wait.Wait()
+	r.catalogue.mu.Unlock()
+	for i, w := range replies {
 		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Deletion status unavailable") || !strings.Contains(w.Header().Get("Vary"), "Accept") || w.Header().Get("Referrer-Policy") != "no-referrer" || len(w.Result().Cookies()) != 0 {
-			r.catalogue.mu.Unlock()
-			t.Fatalf("busy status for %s: status=%d policy=%s cookies=%d", accept, w.Code, w.Header().Get("Referrer-Policy"), len(w.Result().Cookies()))
+			t.Fatalf("busy status for %s: status=%d policy=%s cookies=%d", accepted[i], w.Code, w.Header().Get("Referrer-Policy"), len(w.Result().Cookies()))
 		}
 	}
-	r.catalogue.mu.Unlock()
 	if q := inlineReply(t, inlineGet(h, path), 200); q.State != "Deletion in progress — 0 of 3 files removed" {
 		t.Fatal(q)
 	}

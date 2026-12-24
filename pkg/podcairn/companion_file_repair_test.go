@@ -220,13 +220,7 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 				})
 				if e == nil {
 					e = reconcileCompanionFileRepair(ctx, r, txn, syntheticCompanionExchange)
-					if tc.step == "companion-repair-created" {
-						if !errors.Is(e, errRepairHeld) {
-							t.Fatal("unidentified staging not held", e)
-						}
-					} else {
-						catMust(t, e)
-					}
+					catMust(t, e)
 				} else if !errors.Is(e, sql.ErrNoRows) {
 					t.Fatal(e)
 				}
@@ -236,18 +230,6 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 					}
 					catalogueCount(t, r.catalogue, "companion_file_repair_history", 0)
 					switch tc.step {
-					case "companion-repair-created":
-						v, e := loadCompanionFileRepair(ctx, r.catalogue, txn)
-						catMust(t, e)
-						if !v.held || v.stage.inode != "" {
-							t.Fatal("invented identity")
-						}
-						f, e := inspectIntentFile(r.staging, companionRepairStage(txn))
-						catMust(t, e)
-						if f == nil || f.size != 0 {
-							t.Fatal("unowned stage removed")
-						}
-						f.close()
 					case "companion-repair-preview":
 						if i == 0 {
 							v, e := loadCompanionFileRepair(ctx, r.catalogue, txn)

@@ -147,9 +147,10 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
-		work, cancel := context.WithTimeout(d.ctx, 15*time.Minute)
+		work, cancel := context.WithTimeout(samePictureResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		allowed, err := currentArchiveProof(work, &copy, item)
+		storePictureResults(work, true)
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending
@@ -163,7 +164,7 @@ func (d *rssDelivery) disclosureContext(ctx context.Context, podcast string) (ke
 	e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
 		meta, e := catalogueMeta(ctx, c, podcast)
 		if e == nil {
-			e = classifyCatalogue(ctx, c, podcast, &meta)
+			e = d.roots.catalogue.classify(ctx, c, podcast, &meta)
 		}
 		key = archiveProofContext(&meta)
 		return e
@@ -186,6 +187,13 @@ func (d *rssDelivery) sameDisclosure(ctx context.Context, podcast, key string, c
 // Hash the bounded, immutable redaction context once per feed. Never persist or
 // display this key; separate contexts cannot reuse each other's proofs.
 func archiveProofContext(meta *PodcastMeta) string {
+	if v := meta.evidence; v != nil && meta.metadataClassified && !meta.MetadataContextRestricted && !meta.MetadataHistoryUnknown && meta.descriptiveMetadata == v.descriptive {
+		return v.key()
+	}
+	return hashProofContext(meta)
+}
+
+func hashProofContext(meta *PodcastMeta) string {
 	h := sha256.New()
 	add := func(v string) {
 		var n [8]byte

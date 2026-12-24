@@ -170,7 +170,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 		return report, e
 	}
 
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}

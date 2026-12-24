@@ -136,8 +136,6 @@ func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries [
 				}))
 				want := "pending"
 				switch step {
-				case "after-raw-create", "before-raw-record-commit", "after-stage-create", "before-stage-record-commit":
-					want = "held"
 				case "after-prepared-commit":
 					want = "archived"
 				}
@@ -158,12 +156,12 @@ func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries [
 				} else if len(entries) != 1 || hash != "" {
 					t.Fatal("unprepared publication")
 				}
-				if want == "held" {
-					catalogueCount(t, rest.catalogue, "intents", 1)
-					catalogueCount(t, rest.catalogue, "staging_holds", 1)
-				} else {
-					catalogueCount(t, rest.catalogue, "intents", 0)
-					catalogueCount(t, rest.catalogue, "staging_holds", 0)
+				catalogueCount(t, rest.catalogue, "intents", 0)
+				catalogueCount(t, rest.catalogue, "staging_holds", 0)
+				left, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging))
+				catMust(t, e)
+				if len(left) != 0 {
+					t.Fatal("scratch remains", left)
 				}
 				actual, e := os.ReadFile(old)
 				catMust(t, e)
@@ -226,5 +224,44 @@ func testAcquisitionLinkCollisionAtSyscall(t *testing.T) {
 			t.Fatal("collision overwritten")
 		}
 		catMust(t, rest.Close())
+	}
+}
+
+// Only the empty file of an unfinished creation is known by its name alone.
+func TestUnidentifiedScratch(t *testing.T) {
+	dir := privateTestDir(t, filepath.Join(t.TempDir(), "staging"))
+	d, e := openAbsoluteDir(dir)
+	catMust(t, e)
+	defer d.Close()
+	for _, tc := range []struct {
+		name  string
+		setup func(path string) error
+		id    func(*intentFile) intentIdentity
+		want  bool
+	}{
+		{"empty", func(p string) error { return os.WriteFile(p, nil, 0600) }, nil, true},
+		{"with content", func(p string) error { return os.WriteFile(p, []byte("x"), 0600) }, nil, false},
+		{"other permissions", func(p string) error { return errors.Join(os.WriteFile(p, nil, 0600), os.Chmod(p, 0640)) }, nil, false},
+		{"second name", func(p string) error { return errors.Join(os.WriteFile(p, nil, 0600), os.Link(p, p+".other")) }, nil, false},
+		{"another file recorded", func(p string) error { return os.WriteFile(p, nil, 0600) }, func(f *intentFile) intentIdentity { v := f.id; v.inode += "1"; return v }, false},
+		{"recorded with content", func(p string) error { return os.WriteFile(p, []byte("x"), 0600) }, func(f *intentFile) intentIdentity { return f.id }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := foldName(tc.name)
+			catMust(t, tc.setup(filepath.Join(dir, name)))
+			f, e := inspectIntentFile(d, name)
+			catMust(t, e)
+			defer f.close()
+			var id intentIdentity
+			if tc.id != nil {
+				id = tc.id(f)
+			}
+			if f.scratch(id) != tc.want {
+				t.Fatal("not", tc.want)
+			}
+		})
+	}
+	if (*intentFile)(nil).scratch(intentIdentity{}) {
+		t.Fatal("missing file")
 	}
 }

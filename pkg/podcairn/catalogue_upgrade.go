@@ -182,6 +182,12 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 		}
 		slog.Info("catalogue upgraded", "from", 36, "to", 37)
 	}
+	if r.catalogue.version == 37 {
+		if e := upgradeCatalogue38(ctx, r); e != nil {
+			return e
+		}
+		slog.Info("catalogue upgraded", "from", 37, "to", 38)
+	}
 	if r.catalogue.version != catalogueVersion {
 		return errUpgradeSchema
 	}
@@ -192,22 +198,33 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 // makes the table of unfinished work anew for one more kind of repair. Every
 // existing row must stay the same.
 func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
-	want, e := expectedSchemaDigest(ctx, 37)
+	return upgradeKeepingRows(ctx, r, 37, catalogueAdditions37)
+}
+
+// Schema 38 only adds empty tables.
+func upgradeCatalogue38(ctx context.Context, r *archiveRoots) error {
+	return upgradeKeepingRows(ctx, r, 38, catalogueAdditions38)
+}
+
+// upgradeKeepingRows applies the additions of one schema and proves that every
+// row of every table of the version before is still the same.
+func upgradeKeepingRows(ctx context.Context, r *archiveRoots, target int, additions string) error {
+	want, e := expectedSchemaDigest(ctx, target)
 	if e != nil {
 		return e
 	}
 	var before string
-	return commitCatalogueTransition(ctx, r, 37, nil, func(tx *sql.Tx) (e error) {
-		if before, e = catalogueRowsDigest(ctx, tx, 36); e != nil {
+	return commitCatalogueTransition(ctx, r, target, nil, func(tx *sql.Tx) (e error) {
+		if before, e = catalogueRowsDigest(ctx, tx, target-1); e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, catalogueAdditions37)
+		_, e = tx.ExecContext(ctx, additions)
 		return e
 	}, func(ctx context.Context, q catalogueQuery) error {
-		if e := validateCatalogueStructure(ctx, q, r.id, false, true, 37, want); e != nil {
+		if e := validateCatalogueStructure(ctx, q, r.id, false, true, target, want); e != nil {
 			return e
 		}
-		if after, e := catalogueRowsDigest(ctx, q, 36); e != nil || after != before {
+		if after, e := catalogueRowsDigest(ctx, q, target-1); e != nil || after != before {
 			return errUpgradeSchema
 		}
 		return checkCatalogueInvariants(ctx, q)

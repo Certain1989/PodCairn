@@ -20,15 +20,15 @@ var errCover = errors.New("cover image invalid or exceeds limits")
 var coverDecode sync.Mutex
 
 func safeCover(data []byte) ([]byte, error) {
-	return safeCoverBounded(data, maxCoverBytes)
+	return safeCoverBounded(context.Background(), data, maxCoverBytes)
 }
 
-func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
-	if !coverDecode.TryLock() {
-		return nil, errBudget
+func safeCoverBounded(ctx context.Context, data []byte, inputLimit int64) ([]byte, error) {
+	if e := waitCoverDecode(ctx); e != nil {
+		return nil, e
 	}
 	defer coverDecode.Unlock()
-	return coverCopy(context.Background(), data, inputLimit)
+	return coverCopy(ctx, data, inputLimit)
 }
 
 // Pages ask for all their covers at once, but only one picture is decoded at a

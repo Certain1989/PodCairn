@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -143,6 +144,7 @@ type companionBatch struct {
 	corroborated       bool
 	preserveHistorical bool
 	artworkHistorical  map[string]bool
+	newEpisode         bool // has no earlier versions
 }
 
 func newCompanionBatch() *companionBatch {
@@ -231,6 +233,9 @@ func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companion
 			d.Kind, locator, d.MIME, d.Language, dbText(parent),
 			source, generation,
 			state, body, digest, dbText(effective), storage)
+		if e == nil && storage == "inline" && !batch.preserveHistorical && !batch.newEpisode {
+			e = dropSurplusInline(ctx, tx, id)
+		}
 	} else if e == nil {
 		// Match the exact tuple as well as its key; never adopt a colliding row.
 		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`,
@@ -252,13 +257,26 @@ func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companion
 	}
 	return nil
 }
+
+// addressQuery finds the parameters of the addresses in an entry, also in the
+// parts of it that are JSON within JSON.
+var addressQuery = regexp.MustCompile(`(https?://[^\s"'<>\\?]*\?)(?:[^\s"'<>\\]|\\+u0026)*`)
+
+// declarationHint tells whether an entry changed, which is a reason to ask for
+// its files again. Many publishers sign the audio address anew for every request
+// of the feed, so parameters do not count. A file with new parameters in its own
+// address is another declaration anyway.
+func declarationHint(entry []byte) string {
+	return catalogueDigest(addressQuery.ReplaceAll(entry, []byte("$1")))
+}
+
 func recordEpisodeCompanions(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
 
 	raw, e := json.Marshal(item)
 	if e != nil {
 		return e
 	}
-	batch.hint = catalogueDigest(raw)
+	batch.hint = declarationHint(raw)
 	batch.artworkHistorical = map[string]bool{}
 	if batch.preserveHistorical {
 		for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
@@ -388,7 +406,7 @@ func recordShowCompanions(ctx context.Context, tx feedMutationQuery, batch *comp
 	if e != nil {
 		return e
 	}
-	batch.hint = catalogueDigest(raw)
+	batch.hint = declarationHint(raw)
 	batch.artworkHistorical = map[string]bool{}
 	if batch.preserveHistorical {
 		for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
@@ -866,7 +884,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 		return fail(e)
 	}
-	return false, nil
+	return false, limitCompanionVersions(ctx, r, podcast, a.id)
 }
 
 func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base string, classified ...*PodcastMeta) ([]byte, string, error) {
@@ -916,7 +934,7 @@ func inlineCompanionContent(ctx context.Context, r *archiveRoots, podcast, id st
 			if e != nil {
 				return e
 			}
-			if e = classifyCatalogue(ctx, q, podcast, &meta); e != nil {
+			if e = r.catalogue.classify(ctx, q, podcast, &meta); e != nil {
 				return e
 			}
 		}
@@ -936,7 +954,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {
 	case "artwork", "chapter-art", noteImageKind:
-		b, e := safeCoverBounded(a.body, maxCompanionBytes)
+		b, e := safeCoverBounded(ctx, a.body, maxCompanionBytes)
 		return b, "image/jpeg", e
 	case "transcript":
 		// Timing arrows in plain subtitle formats are syntax, not markup.

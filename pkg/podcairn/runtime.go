@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -311,7 +312,10 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if e := pollCatalogue(ctx, r, client, id, expected); e != nil {
 		return e
 	}
-	return confirmAudioChanges(ctx, r.catalogue, id, time.Now())
+	if e := confirmAudioChanges(ctx, r.catalogue, id, time.Now()); e != nil {
+		return e
+	}
+	return forgetUnusedLocators(ctx, r, id, time.Now())
 }
 
 func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
@@ -322,7 +326,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	// Reconcile physical evidence before checking eligibility, including a
 	// previously unavailable folder. Never hold the podcast lock over I/O
 	// to the upstream server.
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(ctx, id)
 	if !ok {
 		return errWriterBusy
 	}
@@ -374,6 +378,19 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if episode != "" || len(held) > 0 || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
+	// A conflict about an ID may be one that this version can settle. That
+	// takes the entries of the feed, so read it in full once after a start.
+	if _, read := r.conflictsRead.Load(id); !read && sent != (FeedValidators{}) {
+		var conflict bool
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind='conflict' AND reason='identity-conflict')`, id).Scan(&conflict)
+		}); e != nil {
+			return e
+		}
+		if conflict {
+			sent = FeedValidators{}
+		}
+	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
 	defer func() {
 		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
@@ -385,7 +402,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if e != nil {
 		return e
 	}
-	unlock, ok = tryLockPodcast(id)
+	unlock, ok = claimPodcast(ctx, id)
 	if !ok {
 		return errWriterBusy
 	}
@@ -393,6 +410,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	r.conflictsRead.Store(id, true)
 	scope.effective = effective
 	scope.validators = validators
 	if feed == nil {
@@ -411,7 +429,10 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 		r.olderPagesRead.Store(id, time.Now())
 	}
 	if episode != "" {
-		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
+		var accepted acceptedFeed
+		if accepted, e = loadAcceptedFeed(ctx, r.catalogue, id, feed); e == nil {
+			e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, accepted)
+		}
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}
@@ -482,7 +503,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
-	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+	if e = prepareFeedIdentities(ctx, nil, "", feed, true); e != nil {
 		return "", e
 	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
@@ -640,7 +661,7 @@ func changeCataloguePause(ctx context.Context, r *archiveRoots, id string, pause
 }
 
 func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change func(*PodcastMeta) (bool, error)) (bool, error) {
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(ctx, id)
 	if !ok {
 		return false, errWriterBusy
 	}
@@ -832,22 +853,24 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 		return true
 	}
 	p.last, s.nativePollAfter = id, id
-	if id == s.mediaActive {
-		return p.walk.exhausted()
-	}
 	m, e := loadCatalogueMeta(s.turnContext(), r.catalogue, id)
 	if errors.Is(e, errWriterBusy) {
 		return p.walk.exhausted()
 	}
 	if e != nil || m.Deleting {
-		delete(s.mediaReady, id)
+		if id != s.mediaActive {
+			delete(s.mediaReady, id)
+		}
 		return p.walk.exhausted()
 	}
 	backedOff := s.retryBlocked(id, "feed", s.retryNow())
-	if id == s.mediaPromotes && !m.Paused && !backedOff && s.pollDue(id, &m, p.started) {
-		// After an update the sweep occupies a podcast for hours. The queued
-		// check runs between two of its recordings instead of being skipped.
-		s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+	if s.mediaUses(id) {
+		// The first download of a podcast, like the sweep after an update,
+		// occupies it for hours or days. The queued check runs between two of
+		// its recordings instead of being skipped.
+		if !m.Paused && !backedOff && s.pollDue(id, &m, p.started) {
+			s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
+		}
 		return p.walk.exhausted()
 	}
 	// Local ownership evidence is independent of permission to poll the publisher.
@@ -934,7 +957,8 @@ func (s *archiveScheduler) mediaStatus(id string) string {
 	case "resource-budget":
 		return "Deferred by resource limits"
 	case "object-capacity-limit":
-		return "Incoming object exceeds deployment capacity; review acquisition limits"
+		return "An episode is larger than the " + settingText("ACQUISITION_MAX_EPISODE_MIB", strconv.Itoa(s.app.budgets.effective().EpisodeMiB)) +
+			" that “Largest episode” in the settings allows"
 	case "incomplete-response":
 		return "Incomplete response"
 	case "outbound-policy":
@@ -1358,7 +1382,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+		if e = r.catalogue.classify(ctx, c, id, &meta); e != nil {
 			return e
 		}
 		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {

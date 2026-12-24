@@ -143,8 +143,7 @@ func TestRecoveryIdentityCurrentEvidence(t *testing.T) {
 		return q.QueryRowContext(ctx, `SELECT episode_id,ordinal FROM episodes WHERE guid=?`, a.GUID).Scan(&id, &ordinal)
 	}))
 	b := a
-	b.Title = "Contradiction"
-	b.Enclosure.URL = "https://example.invalid/b.mp3"
+	b.Title = "Contradiction" // with the same address: not certain to be another episode
 	for i := int64(1); i <= 5; i++ {
 		b.Description = fmt.Sprint(i)
 		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(i), feedWith(a, b)))

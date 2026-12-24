@@ -326,6 +326,7 @@ type RSSItem struct {
 	FallbackEnclosuresJSON   string             `xml:"-" json:",omitempty"`
 	GUID                     string             `xml:"guid"`
 	RawBlankGUID             string             `xml:"-" json:",omitempty"`
+	SharedGUID               string             `xml:"-" json:",omitempty"` // as published, if it is not unique in the feed
 	PubDate                  string             `xml:"pubDate"`
 	ITunesDuration           string             `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
 	ITunesImage              RSSITunesImage     `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`

@@ -101,13 +101,10 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
-	if render {
-		// A podcast app asks for the pictures of one note at the same time.
-		if e := waitCoverDecode(ctx); e != nil {
-			return nil, e
-		}
-	} else if !coverDecode.TryLock() {
-		return nil, errBudget
+	// Apps, pages and downloads all need pictures, but only one is decoded at
+	// a time. None of them starts over because another was first.
+	if e := waitCoverDecode(ctx); e != nil {
+		return nil, e
 	}
 	defer coverDecode.Unlock()
 	if !render {
@@ -237,12 +234,10 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	}
 	h := sha256.New()
 	// Only private staging is written until the file is published. A long
-	// recording must not keep the feed or the pages of the podcast waiting.
-	reclaim := func() {}
-	if a.kind == audioKind {
-		reclaim = lendPodcast(a.podcast)
-		defer func() { reclaim() }()
-	}
+	// recording, or a server that stops answering within a small picture, must
+	// not keep the feed or the pages of the podcast waiting.
+	reclaim := lendPodcast(a.podcast)
+	defer reclaim()
 	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, limit+1), make([]byte, 64<<10))
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())
@@ -277,6 +272,15 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	reclaim()
 	if actual, e := digestIntentFileBounded(ctx, f, companionFileCeiling(a.kind)); e != nil || actual != hash {
 		return errAcquisitionHeld
+	}
+	if pictureKind(a.kind) {
+		// The feed asks this of every picture; find out while it is at hand.
+		checked := r.withPictureResults(ctx, a.podcast)
+		_ = checkPicture(checked, pictureServable, hash, errCover, func() error {
+			_, e := largeArtwork(checked, f, true)
+			return e
+		})
+		storePictureResults(checked, true)
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
@@ -374,7 +378,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer stage.close()
 	cancel := func() error {
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxRetainedCompanionBytes+1 {
+			if !stage.scratch(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxRetainedCompanionBytes+1 {
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
@@ -517,7 +521,10 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.
-		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshDelay(kind))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
+		// A replaced file counts as new, even when the publisher returned to
+		// an older one.
+		now := time.Now()
+		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?1,next_at=CASE WHEN current_id=?1 THEN ?8 ELSE ?2 END,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?3,last_modified=?4 WHERE declaration_id=?5 AND source_generation=?6 AND generation=?7 AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?6)`, v.asset, catalogueDeadline(now.Add(companionRefreshDelay(kind, 0))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, catalogueDeadline(now.Add(companionRefreshDelay(kind, published.keptFor(now)))))
 		if e != nil {
 			return e
 		}

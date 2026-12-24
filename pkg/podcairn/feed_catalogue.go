@@ -549,7 +549,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	if !validNewLocator(scope.requested) || !validNewLocator(scope.effective) {
 		return errOutboundPolicy
 	}
-	if e := prepareBlankGUIDs(ctx, c, podcast, feed, create != nil); e != nil {
+	if e := prepareFeedIdentities(ctx, c, podcast, feed, create != nil); e != nil {
 		return e
 	}
 	groups, order, hash, e := validatedFeedObservations(feed)
@@ -569,6 +569,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
+	var carried *carriedItems
 	// Unchanged accepted snapshots can refresh validators without reallocating identities.
 	if create == nil && confirmation == nil {
 		var before feedControl
@@ -614,8 +615,13 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			})
 		}
 	}
+	if create == nil && confirmation == nil {
+		if carried, e = loadCarriedItems(ctx, c, podcast, scope); e != nil {
+			return e
+		}
+	}
 	// All subsequent identity, evidence and accepted-snapshot changes share one transaction.
-	return c.write(ctx, func(tx *sql.Tx) error {
+	e = c.write(ctx, func(tx *sql.Tx) error {
 		if create != nil {
 			if e := create(tx); e != nil {
 				return e
@@ -648,7 +654,14 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
 		}
+		audio, e := newAudioLocators(ctx, tx, podcast, feed, privacy)
+		if e != nil {
+			return e
+		}
 		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p); e != nil {
+			return e
+		}
+		if e = audio.record(ctx, tx, podcast, feed.partial, time.Now()); e != nil {
 			return e
 		}
 		f := p.filters
@@ -702,6 +715,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer writes.close()
+		if e = carried.admit(ctx, tx, podcast, p); e != nil {
+			return e
+		}
 		// Match existing identities first; collect only eligible unallocated items.
 		for _, key := range order {
 			variants := groups[key]
@@ -765,8 +781,14 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 						return e
 					}
 				}
-				if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				same, e := carried.take(m, variants[0].item)
+				if e != nil {
 					return e
+				}
+				if !same {
+					if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+						return e
+					}
 				}
 
 				// A fresh singleton must independently corroborate the immutable
@@ -861,6 +883,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 			newItems = append(newItems, variants[0])
 		}
+		if e = carried.carry(ctx, tx, podcast, p); e != nil {
+			return e
+		}
 		// Allocate new identities in stable publication-date order.
 		slices.SortStableFunc(newItems, func(a, b catalogueObservation) int {
 			ad, bd := a.ep.PubDate, b.ep.PubDate
@@ -935,7 +960,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			if e = recordAudioAlternate(ctx, writes, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
-			episodeCompanions := companionBatch{locators: companions.locators, corroborated: true}
+			episodeCompanions := companionBatch{locators: companions.locators, corroborated: true, newEpisode: true}
 			if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
@@ -944,6 +969,15 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		// Release proven records before reserving new evidence. Recount after
 		// allocation so the transaction uses net capacity rather than order.
+		shared := make(map[string]bool)
+		for _, item := range feed.Channel.Items {
+			if item.SharedGUID != "" && !shared[item.SharedGUID] {
+				shared[item.SharedGUID] = true
+				if e = clearSharedConflict(ctx, writes, podcast, item.SharedGUID); e != nil {
+					return e
+				}
+			}
+		}
 		if len(deferredEvidence) > 0 {
 			*budget = observationBudget{}
 			for _, writeEvidence := range deferredEvidence {
@@ -1018,6 +1052,10 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			unknown, p.next, len(feed.Channel.Items), max(1, feed.pages), feed.Channel.complete(), time.Now().UnixMilli(),
 			podcast, p.source, p.generation))
 	})
+	if e == nil {
+		c.recordedFeeds.Store(podcast, scope.source)
+	}
+	return e
 }
 
 // Reject a 304 without a durable accepted snapshot of the same effective
@@ -1114,6 +1152,11 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 // the existing restricted-context policy: an interrupted or incomplete
 // history remains restricted and receives no new locator records.
 func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool) error {
+	for v := range values {
+		if e := locatorUsed(ctx, tx, podcast, v); e != nil {
+			return e
+		}
+	}
 	return retainLocatorRole(ctx, tx, podcast, values, locatorRoleLocator)
 }
 

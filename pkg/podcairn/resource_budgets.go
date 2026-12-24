@@ -2,7 +2,7 @@ package podcairn
 
 import (
 	"errors"
-	"fmt"
+	"strconv"
 )
 
 // Resource budgets describe deployment capacity, not archive eligibility.
@@ -53,7 +53,7 @@ func clientResourceBudgets(client HTTPClient) resourceBudgets {
 	}
 }
 
-var errObjectCapacity = errors.New("incoming object exceeds deployment capacity; review ACQUISITION_MAX_EPISODE_MIB, ACQUISITION_MAX_ARTWORK_KIB or ACQUISITION_MAX_COMPANION_MIB")
+var errObjectCapacity = errors.New("the file is larger than the settings allow: ACQUISITION_MAX_EPISODE_MIB for an episode, ACQUISITION_MAX_ARTWORK_KIB for a picture, ACQUISITION_MAX_COMPANION_MIB for an extra")
 
 // A lowered acquisition limit defers new work, not the qualification or
 // repair of originals already admitted under the supported format ceiling.
@@ -64,7 +64,7 @@ func incomingCapacityError(limit, supported int64) error {
 	return errBodyLimit
 }
 
-var errFeedCapacity = errors.New("publisher feed exceeds deployment capacity; review FEED_MAX_BYTES or FEED_MAX_ITEMS")
+var errFeedCapacity = errors.New("the publisher feed is larger than the settings allow: FEED_MAX_BYTES for its size, FEED_MAX_ITEMS for its episodes")
 
 func (f *RSSFeed) feedLimits() resourceBudgets {
 	if f.inputBudget.FeedBytes != 0 {
@@ -144,7 +144,7 @@ func (b *resourceBudgets) fields() []resourceBudgetField {
 }
 
 func (f resourceBudgetField) invalid() error {
-	return fmt.Errorf("%s must be an integer in %d..%d", f.name, f.min, f.max)
+	return preferenceField{name: f.name, minimum: int64(f.min), maximum: int64(f.max)}.outOfRange(strconv.Itoa(*f.value))
 }
 
 func (b resourceBudgets) checked() (resourceBudgets, error) {
@@ -158,27 +158,8 @@ func (b resourceBudgets) checked() (resourceBudgets, error) {
 			return resourceBudgets{}, field.invalid()
 		}
 	}
-	if int64(b.FeedBytes)*int64(b.FeedWorkers) > 256<<20 || b.FeedItems > b.FeedBytes/32 {
-		return resourceBudgets{}, errors.New("FEED_MAX_BYTES, FEED_MAX_ITEMS and FEED_MAX_WORKERS exceed the combined feed capacity")
-	}
-	// A worst-case feed pass must leave room for at least one full
-	// acquisition turn (cover, companion and episode), including the
-	// detection byte and bounded compressed wire overhead.
-	feedWire := int64(b.FeedBytes) + 1 + (64 << 10)
-	if b.passBytes() < int64(b.PollFeeds)*feedWire+b.episodeBytes()+b.artworkBytes()+b.companionBytes()+3 || b.PassAttempts < b.PollFeeds+3 {
-		return resourceBudgets{}, errors.New("ACQUISITION_PASS_MIB and ACQUISITION_PASS_ATTEMPTS must cover POLL_PASS_FEEDS plus one acquisition turn")
-	}
-	if b.RSSPartialEntries < b.RSSProofWorkers {
-		return resourceBudgets{}, errors.New("RSS_PARTIAL_CACHE_ENTRIES must cover RSS_PROOF_WORKERS")
-	}
-	if b.RSSRequests <= b.RSSStreams+b.RSSLongAssemblies {
-		return resourceBudgets{}, errors.New("RSS_MAX_REQUESTS must exceed RSS_MAX_STREAMS plus RSS_MAX_LONG_ASSEMBLIES")
-	}
-	if b.HTTPConnections < b.RSSRequests+b.ManagementRequests {
-		return resourceBudgets{}, errors.New("HTTP_MAX_CONNECTIONS must cover RSS_MAX_REQUESTS plus MANAGEMENT_MAX_REQUESTS")
-	}
-	if b.ManagementHashWorkers > b.ManagementRequests {
-		return resourceBudgets{}, errors.New("MANAGEMENT_HASH_WORKERS must not exceed MANAGEMENT_MAX_REQUESTS")
+	if e := b.conflicts(); e != nil {
+		return resourceBudgets{}, e
 	}
 	return b, nil
 }

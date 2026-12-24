@@ -7,7 +7,13 @@
 <p id="settings-pending" role="status">{{if .Pending}}<strong>Restart required.</strong> The saved values differ from the ones PodCairn is running with.{{else}}PodCairn runs with the saved values.{{end}}</p>
 {{if eq .Section "resources"}}<dl><dt>Profile now</dt><dd>{{.ActiveProfile}}</dd><dt>Profile after a restart</dt><dd>{{.Profile}}</dd></dl>{{end}}<details class="fold"><summary>Details</summary><dl><dt>Running revision</dt><dd><code class="wrap-value">{{.ActiveRevision}}</code></dd><dt>Saved revision</dt><dd><code class="wrap-value">{{.Revision}}</code></dd></dl><p>If you remove a value from the environment, the saved one applies again, or the built-in default. Changing a setting never affects what is already archived.</p></details>
 </section>
-{{if eq .Section "storage"}}<p>PodCairn stops downloading when a disk has less free space than this. Of the two limits, the larger one counts. See <a href="/storage">Storage</a>.</p>{{end}}
+{{if eq .Section "storage"}}<p>PodCairn stops downloading when a disk has less free space than this. Of the two limits, the larger one counts. See <a href="/storage">Storage</a>.</p>
+<section class="card management-panel" aria-labelledby="versions-heading"><h2 id="versions-heading">Versions of changed extras</h2>
+<p>When a publisher changes a picture, chapters, a transcript or show notes, PodCairn stores the new version too. The first version always stays. Versions between the first and the newest ones are deleted for good when another version arrives. Audio is never deleted by this. The choice applies at once.</p>
+<form method="POST" action="{{.Path}}" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="archive" value="{{.Archive}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="overrides" value="{{.OverrideToken}}"><input type="hidden" name="action" value="versions">
+<label for="versions-keep">Keep</label><select id="versions-keep" name="keep"><option value="newest"{{if .Versions}} selected{{end}}>The first and the newest versions</option><option value="all"{{if not .Versions}} selected{{end}}>All versions</option></select>
+<label for="versions-newest">Newest versions to keep</label><input id="versions-newest" name="newest" type="number" min="1" max="1000" value="{{if .Versions}}{{.Versions}}{{else}}3{{end}}">
+<button type="submit">Save</button></form></section>{{end}}
 {{if eq .Section "general"}}<p>The admin password, addresses and certificates, folders, file owners and directory service keys are set in the container, not here.</p>{{end}}
 {{if eq .Section "resources"}}
 <section class="card management-panel"><h2>Profiles</h2><p>Standard suits most servers. Constrained does less at once, for small machines; Performance does more. They are starting points, and none of them changes your archive, the space kept free, schedules or network rules.</p>

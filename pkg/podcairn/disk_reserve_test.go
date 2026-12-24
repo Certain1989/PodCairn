@@ -4,7 +4,9 @@ import (
 	"errors"
 	"math"
 	"os"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestDeploymentDiskReservePolicy(t *testing.T) {
@@ -106,4 +108,30 @@ func TestDeploymentDiskReserveActualAdmission(t *testing.T) {
 func testDiskReserve(absolute, percent string) (diskReservePolicy, error) {
 	_, p, e := resolveLocalPreferences(preferenceValues{"DISK_RESERVE_BYTES": absolute, "DISK_RESERVE_PERCENT": percent}, nil)
 	return p.reserve, e
+}
+
+// Reservations at the same moment wait for each other instead of being taken
+// for a lack of space.
+func TestDiskReservationsAtTheSameTime(t *testing.T) {
+	var l diskLedger
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				release, e := l.reserveDevice(1, func() (int64, int64, error) {
+					time.Sleep(100 * time.Microsecond)
+					return 100 << 30, 200 << 30, nil
+				}, 1)
+				if e != nil {
+					t.Error("refused with enough space", e)
+					return
+				}
+				release()
+			}
+		})
+	}
+	wg.Wait()
+	if len(l.reserved) != 0 {
+		t.Fatal("space still reserved", l.reserved)
+	}
 }

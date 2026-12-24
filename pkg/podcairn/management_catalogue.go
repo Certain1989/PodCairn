@@ -39,7 +39,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			return e
 		}
 		if detail {
-			if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
+			if e = c.classify(ctx, conn, id, &s.meta); e != nil {
 				return e
 			}
 			s.presented = publicMeta(s.meta)
@@ -316,7 +316,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	v := PodcastDetailView{liveView: newLiveView(s.integrity.working() && !s.meta.Paused || s.integrity.Downloading > 0 || s.meta.Deleting), CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock, VerifyOff: app.scheduler != nil && app.scheduler.verifyInterval == 0}
 	v.LastPoll, v.Polled, v.Failed = app.Heartbeat.observation(id)
-	v.FeedProblem = app.Heartbeat.FeedProblem(id)
+	v.FeedProblem = app.Heartbeat.FeedProblem(id, app.budgets.effective())
 	v.Labels = s.labels
 	var hint relocationHint
 	e = app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {

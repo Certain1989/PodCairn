@@ -85,6 +85,15 @@ func (f *intentFile) close() {
 }
 func (f *intentFile) matches(id intentIdentity) bool { return f != nil && id.inode != "" && f.id == id }
 
+// scratch reports a file in staging that its unfinished intent may remove. A
+// crash directly after the creation leaves no recorded identity. The intent
+// already named the file by then, with a random name, and nothing is written
+// before the identity is recorded. So an empty one is that file, and holds
+// nothing to preserve; one with any content stays an unknown file.
+func (f *intentFile) scratch(id intentIdentity) bool {
+	return f.matches(id) || f != nil && id == (intentIdentity{}) && f.size == 0 && f.links == 1 && f.mode == 0600 && privateRegular(f.file)
+}
+
 // Bounded streaming digest, with before/after identity and metadata checks.
 // No ownership decision is based on digest alone.
 func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
@@ -196,7 +205,7 @@ func recordScratchIdentity(ctx context.Context, c *catalogue, record func(contex
 }
 
 // Record physical ownership immediately after exclusive create, before writes.
-// A crash in the gap intentionally leaves an unknown file, not a cleanup target.
+// A crash in the gap leaves an empty file, see scratch.
 func createAcquisitionStage(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
 	return createAcquisitionStageWithFault(ctx, r, id, nil)
 }
@@ -553,7 +562,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return hold("unprepared-final")
 		}
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 {
+			if !stage.scratch(v.stageID) || stage.links != 1 {
 				return hold("unknown-partial")
 			}
 			if e = tripAcquisition(fault, "before-partial-unlink"); e != nil {
@@ -791,8 +800,8 @@ func scratchPhase(v acquisitionIntent) bool {
 }
 
 // Raw scratch has its own durable physical identity. A crash between the
-// exclusive creation and the recording transaction leaves an unknown file,
-// which is deliberately held rather than unlinked.
+// exclusive creation and the recording transaction leaves an empty file, see
+// scratch.
 func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
@@ -850,7 +859,7 @@ func removeAcquisitionRawWithFault(r *archiveRoots, v acquisitionIntent, fault a
 	}
 	defer f.close()
 	if f != nil {
-		if !f.matches(v.rawID) || f.links != 1 || f.mode != 0600 {
+		if !f.scratch(v.rawID) || f.links != 1 || f.mode != 0600 {
 			return errAcquisitionHeld
 		}
 		if e = tripAcquisition(fault, "before-raw-unlink"); e != nil {
@@ -947,12 +956,12 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 			if kind == "repair" && repairDamaged(mode) && (phase == "repair_exchanged" || phase == "published_cleanup") {
 				stage = old
 			}
-			if stage.inode != "" {
+			if stage.inode != "" || phase == "acquiring" {
 				if e = put(name, stage, alt); e != nil {
 					return e
 				}
 			}
-			if raw.inode != "" {
+			if raw.inode != "" || phase == "acquiring" {
 				if e = put(id+".raw", raw, intentIdentity{}); e != nil {
 					return e
 				}
@@ -1039,7 +1048,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 			e := lookupKnown.QueryRowContext(ctx, name).Scan(&id.mount, &id.device, &id.inode, &alt.mount, &alt.device, &alt.inode)
 			if e == nil {
 				f, ie := inspectIntentFile(r.staging, name)
-				matches := ie == nil && (f.matches(id) || f.matches(alt))
+				matches := ie == nil && (f.scratch(id) || f.matches(alt))
 				f.close()
 				if errors.Is(ie, errInspectionUncertain) {
 					return nil

@@ -309,7 +309,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		return holdCompanionRepair(ctx, r, v)
 	}
 	if f != nil {
-		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || !privateRegular(f.file) {
+		if !f.scratch(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || !privateRegular(f.file) {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		h, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
@@ -328,7 +328,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		// private inode can be unlinked; no final path is involved.
 		check, e := inspectIntentFile(r.staging, name)
 		defer check.close()
-		if e != nil || !check.matches(v.stage) || check.links != 1 || !privateRegular(check.file) || check.size != f.size {
+		if e != nil || !check.scratch(v.stage) || check.links != 1 || !privateRegular(check.file) || check.size != f.size {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if actual, e := digestIntentFileBounded(ctx, check, maxRetainedCompanionBytes); e != nil || actual != h {
@@ -494,7 +494,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 		}
 		defer release()
 	}
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}

@@ -206,7 +206,7 @@ func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after
 			return e
 		}
 
-		return classifyCatalogue(ctx, conn, podcast, &j.meta)
+		return c.classify(ctx, conn, podcast, &j.meta)
 	})
 	return j, e
 }
@@ -353,6 +353,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		result = errors.Join(result, errCatalogueUncertain)
 	}()
 	ctx, _ = withAudioScan(ctx, "")
+	ctx = r.withPictureResults(ctx, j.podcast)
 	err := streamCatalogueEpisodeWithFault(ctx, r, client, j, id, fault)
 	if err == nil {
 		return nil
@@ -419,6 +420,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
 	reclaim()
+	storePictureResults(ctx, true)
 	if e != nil {
 		return e
 	}
@@ -503,8 +505,7 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 
 // Effective media locators protect later display and tag classification, not
 // acquisition authority. The intent carries a durable barrier before network
-// I/O. Distinguish no request yet, uncertain context, and proven retention;
-// only the middle state can establish genuinely missing historical evidence.
+// I/O, so nothing is published or served from a context that may still grow.
 const mediaProtectionArmed = "media-protection-armed"
 const mediaProtectionHold = "media-protection-incomplete"
 const mediaProtectionRetained = "media-protection-retained"
@@ -514,6 +515,9 @@ const mediaProtectionIncompleteSQL = `(p.held_reason IS 'ancillary-fetch' OR EXI
 func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionArmed, id, j.id, j.podcast)); e != nil {
+			return e
+		}
+		if e := locatorUsed(ctx, tx, j.podcast, j.ep.EnclosureURL); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-media-protection-begin-commit")
@@ -530,17 +534,13 @@ func advanceMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, 
 }
 
 // Called before startup reconciliation, and during restore before any restored
-// intent may be resolved. Only an active request without a retention proof
-// can have lost context. An armed request never began; a retained request has
-// already proven the complete context in a committed transaction.
+// intent may be resolved. Every destination is retained before it is followed,
+// so an interruption can only lose an address that was never requested. No
+// stored byte came from it, and the next attempt records its own destinations.
 func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bool) error {
-	if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT podcast_id,'interrupted-context' FROM podcasts WHERE held_reason='ancillary-fetch' ON CONFLICT(podcast_id) DO NOTHING; UPDATE podcasts SET held_reason=NULL WHERE held_reason='ancillary-fetch'`); e != nil {
+	if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE held_reason='ancillary-fetch'`); e != nil {
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT DISTINCT e.podcast_id,'interrupted-context' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.held_reason=? ON CONFLICT(podcast_id) DO NOTHING`, mediaProtectionHold); e != nil {
-		return e
-	}
-
 	var reason any
 	if restored {
 		reason = "restored-identity-unverified"
@@ -549,14 +549,23 @@ func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bo
 	return e
 }
 
+// Earlier versions restricted the podcast for good after an interruption. What
+// the restriction kept from qualifying is examined again without it.
+func liftInterruptedRestrictions(ctx context.Context, tx *sql.Tx) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM delivery_copies WHERE episode_id IN (SELECT e.episode_id FROM media_context_restrictions r JOIN episodes e ON e.podcast_id=r.podcast_id JOIN protected_originals pr ON pr.episode_id=e.episode_id WHERE r.reason='interrupted-context' AND pr.reason IN ('unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-disclosure')); DELETE FROM media_context_restrictions WHERE reason='interrupted-context'`)
+	return e
+}
+
 func recoverMediaProtection(ctx context.Context, c *catalogue) error {
 	var pending bool
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`) OR EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch')`).Scan(&pending)
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`) OR EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch') OR EXISTS(SELECT 1 FROM media_context_restrictions WHERE reason='interrupted-context')`).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}
-	return c.write(ctx, func(tx *sql.Tx) error { return sealInterruptedMediaProtection(ctx, tx, false) })
+	return c.write(ctx, func(tx *sql.Tx) error {
+		return errors.Join(sealInterruptedMediaProtection(ctx, tx, false), liftInterruptedRestrictions(ctx, tx))
+	})
 }
 
 func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
@@ -716,7 +725,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	}
 	// Always rebuild classification from the durable context after disarming.
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return classifyCatalogue(ctx, conn, j.podcast, &j.meta)
+		return c.classify(ctx, conn, j.podcast, &j.meta)
 	}); e != nil {
 		return nil, 0, "", mediaGeneric, e
 	}

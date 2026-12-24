@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// A podcast whose private original is being examined keeps its feed check: it
-// waits for the end of that recording instead of failing as busy or waiting for
-// the next pass. A download only delays checks that were asked for.
+// A podcast that is downloading, or whose private original is being examined,
+// keeps its feed check: it waits for the end of that recording instead of
+// failing as busy or waiting for the next pass.
 func TestFeedCheckWaitsForMediaLane(t *testing.T) {
 	for _, promotion := range []bool{false, true} {
 		app, id := nativeManagementApp(t, nativeManagementFeed)
@@ -27,13 +27,6 @@ func TestFeedCheckWaitsForMediaLane(t *testing.T) {
 		}
 		pass()
 		pass()
-		if !promotion {
-			if len(s.queue) != 0 {
-				t.Fatal("feed check queued during a download")
-			}
-			m := metaOf(t, app, id)
-			s.queueFeedCheck(id, m.Generation, m.SourceGeneration)
-		}
 		if len(s.queue) != 1 || s.queue[0].kind != "refresh" || s.queue[0].podcastID != id {
 			t.Fatal("feed check not queued once", len(s.queue))
 		}

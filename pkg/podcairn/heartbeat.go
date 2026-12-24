@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"strconv"
 	"sync"
 	"time"
 )
@@ -78,7 +79,7 @@ func (h *PollHeartbeat) Failed(slug string) bool {
 
 // FeedProblem says in a sentence what about the feed itself kept the last look
 // from succeeding, so that it is not taken for a passing network fault.
-func (h *PollHeartbeat) FeedProblem(slug string) string {
+func (h *PollHeartbeat) FeedProblem(slug string, limits resourceBudgets) string {
 	if h == nil {
 		return ""
 	}
@@ -86,7 +87,8 @@ func (h *PollHeartbeat) FeedProblem(slug string) string {
 	defer h.mu.RUnlock()
 	switch h.failed[slug] {
 	case "feed-capacity-limit":
-		return "The feed is larger than the feed limits set for PodCairn, so new episodes are not read. Raise “Largest publisher feed” or “Most episodes in one feed” in the settings."
+		return "The feed is larger than the settings allow, so new episodes are not read. Allowed are " + settingText("FEED_MAX_BYTES", strconv.Itoa(limits.FeedBytes)) +
+			" (“Largest publisher feed”) and " + groupDigits(strconv.Itoa(limits.FeedItems)) + " episodes (“Most episodes in one feed”). Raise the one that is too small in the settings."
 	case "unreadable-document":
 		return "The feed’s address did not return a podcast feed that can be read."
 	}

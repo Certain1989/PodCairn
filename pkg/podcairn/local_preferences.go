@@ -75,28 +75,30 @@ func (f preferenceField) set(raw string) error {
 			return nil
 		}
 		d, err := time.ParseDuration(raw)
-		if err != nil || int64(d) < f.minimum || int64(d) > f.maximum {
-			hint := ""
-			if f.allowOff {
-				hint = " or off"
-			}
-			return fmt.Errorf("%s must be at least %s%s", f.name, time.Duration(f.minimum), hint)
+		if err != nil {
+			return f.outOfRange("")
+		}
+		if int64(d) < f.minimum || int64(d) > f.maximum {
+			return f.outOfRange(d.String())
 		}
 		*f.duration = d
 	case f.text != nil:
 		if raw != "text" && raw != "json" {
-			return fmt.Errorf("%s must be text or json", f.name)
+			return fmt.Errorf("%s must be text or json", settingTitle(f.name))
 		}
 		*f.text = raw
 	case f.boolean != nil:
 		if raw != "true" && raw != "false" {
-			return fmt.Errorf("%s must be true or false", f.name)
+			return fmt.Errorf("%s must be true or false", settingTitle(f.name))
 		}
 		*f.boolean = raw == "true"
 	default:
 		n, err := strconv.ParseUint(raw, 10, 63)
-		if err != nil || n < uint64(f.minimum) || n > uint64(f.maximum) {
-			return fmt.Errorf("%s must be an integer in %d..%d", f.name, f.minimum, f.maximum)
+		if err != nil {
+			return f.outOfRange("")
+		}
+		if n < uint64(f.minimum) || n > uint64(f.maximum) {
+			return f.outOfRange(strconv.FormatUint(n, 10))
 		}
 		if f.budget != nil {
 			*f.budget = int(n)
@@ -165,7 +167,9 @@ func resolveLocalPreferences(saved, overrides preferenceValues) (fallback, effec
 	if err = effective.apply(overrides); err != nil {
 		return
 	}
-	_, err = effective.budgets.checked()
+	if _, err = effective.budgets.checked(); err != nil {
+		err = fmt.Errorf("together with the values set by environment variables: %w", err)
+	}
 	return
 }
 

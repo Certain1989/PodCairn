@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.4).** This documentation describes the 2.0.0 beta (schema 37; beta 3 shipped schema 36), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 3 are [upgraded at the first start](docs/guides/installation.md#updating); archives of beta 2 and earlier are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.5).** This documentation describes the 2.0.0 beta (schema 38; beta 4 shipped schema 37), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 3 are [upgraded at the first start](docs/guides/installation.md#updating); archives of beta 2 and earlier are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
@@ -37,7 +37,7 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures on the 2.0.0 beta development baseline (schema 36). Pending and incomplete states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>
@@ -59,7 +59,7 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta development base
 | Version | Start here |
 | --- | --- |
 | Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| 2.0.0 beta (pre-release) | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
+| 2.0.0 beta (pre-release) | Fresh archives, and [upgrades](docs/guides/installation.md#updating) from 2.0.0-beta.3 on; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
 
 ### Run a fresh headless archive with Docker Compose
 

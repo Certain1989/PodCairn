@@ -33,6 +33,11 @@ const (
 var declaredCompanionKinds = []string{artworkKind, chaptersKind, transcriptKind, chapterArtKind, noteImageKind, audioKind, wavPackCorrectionKind}
 var companionKinds = append([]string{notesKind}, declaredCompanionKinds...)
 
+// pictureKind says that companions of this kind are single pictures.
+func pictureKind(kind string) bool {
+	return kind == artworkKind || kind == chapterArtKind || kind == noteImageKind
+}
+
 var showArtworkRoles = []string{"rss", "itunes", "media"}
 var episodeArtworkRoles = []string{"itunes", "media"}
 
