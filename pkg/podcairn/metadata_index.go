@@ -310,6 +310,7 @@ func (b *metadataBuilder) finish(m *PodcastMeta) error {
 		for v := range b.secrets {
 			m.privateMetadata = append(m.privateMetadata, v)
 		}
+		m.metadataMatcher = newSecretMatcher(m.privateMetadata)
 		m.privateNoteURLs = b.urls
 		m.metadataClassified = true
 		return nil
@@ -448,6 +449,9 @@ func metadataContainsSecret(ctx context.Context, m *PodcastMeta, s string) bool 
 	}
 	if m.metadataIndex != nil {
 		return m.metadataIndex.contains(ctx, s, public)
+	}
+	if m.metadataMatcher != nil {
+		return m.metadataMatcher.contains(ctx, s, public)
 	}
 	for n, secret := range m.privateMetadata {
 		if n%256 == 0 && ctx.Err() != nil || strings.Contains(s, secret) && (public == "" || !strings.Contains(public, secret)) {

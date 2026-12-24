@@ -115,6 +115,7 @@ func visitMetadataSecretForms(secret string, add func(string) bool) bool {
 // rendered episode. Never retain an incomplete context after a bound is hit.
 func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.privateMetadata = nil
+	meta.metadataMatcher = nil
 	meta.metadataIndex = nil
 	meta.privateNoteURLs = nil
 	meta.metadataClassified = false
@@ -197,6 +198,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	for v := range seen {
 		meta.privateMetadata = append(meta.privateMetadata, v)
 	}
+	meta.metadataMatcher = newSecretMatcher(meta.privateMetadata)
 	meta.privateNoteURLs = noteURLs
 	meta.metadataClassified = true
 }

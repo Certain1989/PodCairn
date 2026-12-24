@@ -67,6 +67,7 @@ type PodcastMeta struct {
 	descriptiveMetadata bool            // native default; legacy remains conservative
 	privateNoteURLs     map[string]bool // known source URL host/path; never serialized
 	privateMetadata     []string        // small, ephemeral redaction context
+	metadataMatcher     *secretMatcher  // finds privateMetadata; nil for a few values
 	metadataIndex       *metadataIndex  // immutable disk-backed context for large native histories
 	metadataClassified  bool
 	metadataAttempted   bool
