@@ -1082,8 +1082,15 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 func beginDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int) error {
 	return beginConfirmedDeletion(ctx, r, id, generation, owned, false)
 }
+
+const deletionWait = 5 * time.Minute
+
 func beginConfirmedDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int, retire bool, companionCount ...int) error {
-	unlock, ok := tryLockPodcast(id)
+	// The confirmed work has its own worker, so it can wait for apps that load
+	// the feed and for the end of a download.
+	wait, cancel := context.WithTimeout(ctx, deletionWait)
+	defer cancel()
+	unlock, ok := waitPodcast(wait, id, podcastExclusive)
 	if !ok {
 		return errWriterBusy
 	}

@@ -314,7 +314,7 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 		app.managementRefusal(w, r, "prospective feed changed or unavailable; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(r.Context(), id)
 	if !ok {
 		app.managementRefusal(w, r, "archive busy; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
@@ -363,7 +363,7 @@ func (app *App) handleReconciliationResources(w http.ResponseWriter, r *http.Req
 		app.managementRefusal(w, r, "explicit confirmation required", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(r.Context(), id)
 	if !ok {
 		app.managementRefusal(w, r, "archive busy; retry", 409, "/podcasts/"+publicID(id)+"#settings")
 		return

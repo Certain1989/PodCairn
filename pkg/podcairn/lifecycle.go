@@ -61,7 +61,7 @@ func (app *App) handleStop(w http.ResponseWriter, r *http.Request) {
 		// Show the settled state when the download ends promptly.
 		wait, cancel := context.WithTimeout(r.Context(), stopWait)
 		defer cancel()
-		if unlock, ok := waitPodcast(wait, id, true); ok {
+		if unlock, ok := waitPodcast(wait, id, podcastExclusive); ok {
 			unlock()
 		}
 		slog.Info("download stopped by the operator", "podcast", publicID(id))
@@ -87,7 +87,7 @@ func (app *App) handleResubscribe(w http.ResponseWriter, r *http.Request) {
 // and permits removing a never-acquired test subscription without disturbing
 // archive ownership or modifying the immutable-owned-claim triggers.
 func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, generation uint64) error {
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(ctx, id)
 	if !ok {
 		return errWriterBusy
 	}

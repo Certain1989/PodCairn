@@ -123,7 +123,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 
 func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode string) (requalification, error) {
 	report := requalification{Episode: episode, Status: "held"}
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}
@@ -138,7 +138,7 @@ func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode 
 	return report, nil
 }
 func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, job schedulerJob) error {
-	unlock, ok := tryLockPodcast(job.podcastID)
+	unlock, ok := claimPodcast(ctx, job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}
@@ -167,7 +167,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		return errAcquisitionHeld
 	}
 	// Only an unconditional newly accepted representation can authorize retry.
-	unlock, ok = tryLockPodcast(job.podcastID)
+	unlock, ok = claimPodcast(ctx, job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}

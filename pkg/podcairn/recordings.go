@@ -181,7 +181,7 @@ func (app *App) handleRemoveRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), sharePodcastWait)
-	unlock, ok := waitPodcast(ctx, id, true)
+	unlock, ok := waitPodcast(ctx, id, podcastExclusive)
 	cancel()
 	e := errWriterBusy
 	if ok {

@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -241,7 +242,7 @@ func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
 	<-arriving
 	now, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	unlock, ok := waitPodcast(now, testPodcastID, false)
+	unlock, ok := waitPodcast(now, testPodcastID, podcastShared)
 	if ok {
 		unlock()
 	}
@@ -250,4 +251,38 @@ func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
 	if !ok {
 		t.Fatal("reader refused")
 	}
+}
+
+// An app that loads the feed must not make a confirmed action fail, while a
+// second holder still does.
+func TestClaimWaitsForReaders(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	reader, ok := sharePodcast(ctx, testPodcastID)
+	if !ok {
+		t.Fatal("reader refused")
+	}
+	time.AfterFunc(50*time.Millisecond, reader)
+	changed, e := changeCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) (bool, error) { return m.addRule("synthetic"), nil })
+	if catMust(t, e); !changed {
+		t.Fatal("setting not changed")
+	}
+	unlock := lockPodcast(testPodcastID)
+	start := time.Now()
+	if _, ok := claimPodcast(ctx, testPodcastID); ok || time.Since(start) > sharePodcastWait/2 {
+		t.Fatal("did not refuse at once beside another holder", ok)
+	}
+	// A deletion waits for both.
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	time.AfterFunc(50*time.Millisecond, unlock)
+	if e := beginConfirmedDeletion(ctx, r, testPodcastID, m.Generation, 0, true); errors.Is(e, errWriterBusy) {
+		t.Fatal(e)
+	}
+	reader, ok = sharePodcast(ctx, testPodcastID)
+	if !ok {
+		t.Fatal("access not given up")
+	}
+	reader()
 }

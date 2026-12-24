@@ -326,7 +326,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	// Reconcile physical evidence before checking eligibility, including a
 	// previously unavailable folder. Never hold the podcast lock over I/O
 	// to the upstream server.
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(ctx, id)
 	if !ok {
 		return errWriterBusy
 	}
@@ -402,7 +402,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if e != nil {
 		return e
 	}
-	unlock, ok = tryLockPodcast(id)
+	unlock, ok = claimPodcast(ctx, id)
 	if !ok {
 		return errWriterBusy
 	}
@@ -661,7 +661,7 @@ func changeCataloguePause(ctx context.Context, r *archiveRoots, id string, pause
 }
 
 func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change func(*PodcastMeta) (bool, error)) (bool, error) {
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok := claimPodcast(ctx, id)
 	if !ok {
 		return false, errWriterBusy
 	}

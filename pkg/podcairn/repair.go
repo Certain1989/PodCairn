@@ -359,7 +359,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		return report, recordArchiveDiskError(ctx, r, e)
 	}
 	defer configRelease()
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}
@@ -855,7 +855,7 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 		return e
 	}
 	defer configRelease()
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return errWriterBusy
 	}
@@ -1060,7 +1060,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 	}
 	switch req.Action {
 	case "repair-plan":
-		unlock, ok := tryLockPodcast(podcast)
+		unlock, ok := claimPodcast(ctx, podcast)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}
@@ -1090,7 +1090,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		}
 		return repairReport{Episode: req.Episode, Status: status, Transaction: req.Transaction, Mode: mode}, nil
 	case "repair-cancel":
-		unlock, ok := tryLockPodcast(podcast)
+		unlock, ok := claimPodcast(ctx, podcast)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}

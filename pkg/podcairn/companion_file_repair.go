@@ -494,7 +494,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 		}
 		defer release()
 	}
-	unlock, ok := tryLockPodcast(podcast)
+	unlock, ok := claimPodcast(ctx, podcast)
 	if !ok {
 		return report, errWriterBusy
 	}

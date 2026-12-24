@@ -96,7 +96,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 	root := r.configuration.RepairBackupDir // operator only, never request input
 	switch job.kind {
 	case "repair-plan":
-		unlock, ok := tryLockPodcast(job.podcastID)
+		unlock, ok := claimPodcast(ctx, job.podcastID)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}
@@ -123,7 +123,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		}
 		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source}, nil
 	case "repair-cancel":
-		unlock, ok := tryLockPodcast(job.podcastID)
+		unlock, ok := claimPodcast(ctx, job.podcastID)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}

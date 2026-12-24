@@ -161,7 +161,7 @@ func (l *podcastLock) signal() {
 // it. The returned function ignores every call after the first, so a repeated
 // release cannot end another holder's access.
 func lockPodcast(id string) func() {
-	unlock, _ := waitPodcast(context.Background(), id, true)
+	unlock, _ := waitPodcast(context.Background(), id, podcastExclusive)
 	return unlock
 }
 
@@ -169,7 +169,16 @@ func lockPodcast(id string) func() {
 func tryLockPodcast(id string) (func(), bool) {
 	done, cancel := context.WithCancel(context.Background())
 	cancel()
-	return waitPodcast(done, id, true)
+	return waitPodcast(done, id, podcastExclusive)
+}
+
+// claimPodcast takes exclusive access for an action that somebody confirmed or
+// for a feed that is already fetched. It waits a moment for readers, because an
+// app that loads the feed must not make it fail, but not for another holder.
+func claimPodcast(ctx context.Context, id string) (func(), bool) {
+	ctx, cancel := context.WithTimeout(ctx, sharePodcastWait)
+	defer cancel()
+	return waitPodcast(ctx, id, podcastClaim)
 }
 
 // sharePodcastWait bounds how long a request waits for a short exclusive step,
@@ -180,15 +189,24 @@ const sharePodcastWait = 10 * time.Second
 func sharePodcast(ctx context.Context, id string) (func(), bool) {
 	ctx, cancel := context.WithTimeout(ctx, sharePodcastWait)
 	defer cancel()
-	return waitPodcast(ctx, id, false)
+	return waitPodcast(ctx, id, podcastShared)
 }
 
-func waitPodcast(ctx context.Context, id string, exclusive bool) (func(), bool) {
+type podcastAccess int
+
+const (
+	podcastShared podcastAccess = iota
+	podcastExclusive
+	podcastClaim // exclusive, but refused at once if there is another holder
+)
+
+func waitPodcast(ctx context.Context, id string, access podcastAccess) (func(), bool) {
+	exclusive := access != podcastShared
 	podcastLocks.mu.Lock()
 	defer podcastLocks.mu.Unlock()
 	l := podcastLockEntry(id)
 	for l.held && (exclusive || !l.lent) || exclusive && l.readers != 0 {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || access == podcastClaim && l.held {
 			l.leave(id)
 			return nil, false
 		}
