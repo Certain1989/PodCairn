@@ -472,8 +472,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	var allowed bool
+	proofCtx := d.roots.withPictureResults(checkCtx, p[2])
+	defer storePictureResults(proofCtx, true)
 	proofErr := d.awaitEvidence(checkCtx, func() (e error) {
-		allowed, e = d.archiveProof(checkCtx, f, item)
+		allowed, e = d.archiveProof(proofCtx, f, item)
 		return e
 	})
 	done()
@@ -1183,6 +1185,8 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 	private := &privateOriginals{}
 	defer private.close()
 
+	ctx = d.roots.withPictureResults(ctx, podcast)
+	defer storePictureResults(ctx, true)
 	base := cred.base(d.origin, podcast)
 	title := podcastLabel(&meta)
 	if titleWithheld(&meta) && d.limiter.logDue(podcast+"/title", 24*time.Hour) {
@@ -1314,6 +1318,7 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 			}
 			if e == nil {
 				allowed, proofErr := d.archiveProof(ctx, f, item)
+				storePictureResults(ctx, false)
 				if proofErr != nil {
 					if errors.Is(proofErr, errRSSProofIncomplete) {
 						d.noteLongFeed(podcast)

@@ -190,7 +190,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if e != nil || closeErr != nil || resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
 		return false, errBodyRead
 	}
-	data, e = safeCoverBounded(data, limit)
+	data, e = safeCoverBounded(ctx, data, limit)
 	if e != nil {
 		return false, e
 	}

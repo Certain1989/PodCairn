@@ -250,10 +250,6 @@ func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) 
 	if int64(len(data)) > maxCoverBytes {
 		return errMediaPicture
 	}
-	if !coverDecode.TryLock() {
-		return errBudget
-	}
-	defer coverDecode.Unlock()
 	cfg, kind, e := image.DecodeConfig(bytes.NewReader(data))
 	if e != nil || mime != "image/"+kind || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || w != 0 && cfg.Width != w || h != 0 && cfg.Height != h {
 		return errMediaPicture
@@ -264,11 +260,17 @@ func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) 
 	}
 	p.pixels += pixels
 	p.pictures++
-	im, actual, e := image.Decode(bytes.NewReader(data))
-	if e != nil || actual != kind || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
-		return errMediaPicture
-	}
-	return p.ctx.Err()
+	return checkPicture(p.ctx, pictureWhole, catalogueDigest(data), errMediaPicture, func() error {
+		if e := waitCoverDecode(p.ctx); e != nil {
+			return e
+		}
+		defer coverDecode.Unlock()
+		im, actual, e := image.Decode(bytes.NewReader(data))
+		if e != nil || actual != kind || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
+			return errMediaPicture
+		}
+		return p.ctx.Err()
+	})
 }
 
 // Unknown ancillary chunks are not safe merely because an image decoder

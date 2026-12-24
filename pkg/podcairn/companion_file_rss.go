@@ -239,6 +239,8 @@ func (v companionFilePresentation) transformed() bool {
 	return v.f.size > maxCompanionBytes && (v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0)))
 }
 
+// qualifyCompanionFile checks one companion file and returns or writes what an
+// app receives. With io.Discard as dst only the result of the check is wanted.
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
 		if errors.Is(e, errRSSDigestMismatch) {
@@ -249,9 +251,16 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	var data []byte
 	mime := "text/plain; charset=utf-8"
 	var e error
-	if v.kind == "artwork" || v.kind == "chapter-art" || v.kind == noteImageKind {
-		data, e = largeArtwork(ctx, v.f, true)
+	if pictureKind(v.kind) {
 		mime = "image/jpeg"
+		if dst == io.Discard {
+			e = checkPicture(ctx, pictureServable, v.hash, errCover, func() error {
+				_, e := largeArtwork(ctx, v.f, true)
+				return e
+			})
+		} else {
+			data, e = largeArtwork(ctx, v.f, true)
+		}
 	} else if v.f.size <= maxCompanionBytes {
 		var original []byte
 		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})

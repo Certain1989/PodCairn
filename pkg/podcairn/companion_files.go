@@ -101,13 +101,10 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
-	if render {
-		// A podcast app asks for the pictures of one note at the same time.
-		if e := waitCoverDecode(ctx); e != nil {
-			return nil, e
-		}
-	} else if !coverDecode.TryLock() {
-		return nil, errBudget
+	// Apps, pages and downloads all need pictures, but only one is decoded at
+	// a time. None of them starts over because another was first.
+	if e := waitCoverDecode(ctx); e != nil {
+		return nil, e
 	}
 	defer coverDecode.Unlock()
 	if !render {
@@ -277,6 +274,15 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	reclaim()
 	if actual, e := digestIntentFileBounded(ctx, f, companionFileCeiling(a.kind)); e != nil || actual != hash {
 		return errAcquisitionHeld
+	}
+	if pictureKind(a.kind) {
+		// The feed asks this of every picture; find out while it is at hand.
+		checked := r.withPictureResults(ctx, a.podcast)
+		_ = checkPicture(checked, pictureServable, hash, errCover, func() error {
+			_, e := largeArtwork(checked, f, true)
+			return e
+		})
+		storePictureResults(checked, true)
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e

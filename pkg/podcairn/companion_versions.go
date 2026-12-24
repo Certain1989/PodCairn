@@ -213,6 +213,8 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 	var declaration string
 	var id string
 	var previous string
+	ctx = r.withPictureResults(ctx, podcast)
+	defer storePictureResults(ctx, false)
 	for {
 		var body []byte
 		var hash, storage string
@@ -245,7 +247,10 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 					f, ce := inspectIntentFile(d, companionFilename(id))
 					d.Close()
 					if ce == nil && v.hash == hash && exactCompanionFile(ctx, f, v.size, v.hash) {
-						_, ce = largeArtwork(ctx, f, true)
+						ce = checkPicture(ctx, pictureServable, hash, errCover, func() error {
+							_, e := largeArtwork(ctx, f, true)
+							return e
+						})
 						f.close()
 						if ce == nil {
 							return id, nil
@@ -262,7 +267,10 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			}
 		}
 		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
-			if _, e = safeCoverBounded(body, maxCompanionBytes); e == nil {
+			if e = checkPicture(ctx, pictureServable, hash, errCover, func() error {
+				_, e := safeCoverBounded(ctx, body, maxCompanionBytes)
+				return e
+			}); e == nil {
 				return id, nil
 			} else if !errors.Is(e, errCover) {
 				return "", e

@@ -130,7 +130,7 @@ func TestLargeCoversAreKeptAndReduced(t *testing.T) {
 		catMust(t, png.Encode(&b, image.NewGray(image.Rect(0, 0, w, h))))
 		return b.Bytes()
 	}
-	b, e := safeCoverBounded(encode(5000, 2500), maxArtworkInputBytes)
+	b, e := safeCoverBounded(t.Context(), encode(5000, 2500), maxArtworkInputBytes)
 	catMust(t, e)
 	if im, e := jpeg.DecodeConfig(bytes.NewReader(b)); e != nil || im.Width != 3000 || im.Height != 1500 {
 		t.Fatal(im, e)

@@ -45,7 +45,8 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 	}); e != nil {
 		return v, e
 	}
-	ctx, scan := withAudioScan(ctx, "")
+	ctx, scan := withAudioScan(r.withPictureResults(ctx, podcast), "")
+	defer storePictureResults(ctx, true)
 	inspect := func(work context.Context) (qualifiedMedia, error) {
 		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
 	}

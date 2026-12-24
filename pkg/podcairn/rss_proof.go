@@ -147,9 +147,10 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
-		work, cancel := context.WithTimeout(d.ctx, 15*time.Minute)
+		work, cancel := context.WithTimeout(samePictureResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		allowed, err := currentArchiveProof(work, &copy, item)
+		storePictureResults(work, true)
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending

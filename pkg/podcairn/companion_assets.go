@@ -936,7 +936,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {
 	case "artwork", "chapter-art", noteImageKind:
-		b, e := safeCoverBounded(a.body, maxCompanionBytes)
+		b, e := safeCoverBounded(ctx, a.body, maxCompanionBytes)
 		return b, "image/jpeg", e
 	case "transcript":
 		// Timing arrows in plain subtitle formats are syntax, not markup.

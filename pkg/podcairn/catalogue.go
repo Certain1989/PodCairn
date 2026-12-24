@@ -25,7 +25,7 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 37
+const catalogueVersion = 38
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
@@ -37,14 +37,19 @@ var catalogueBaseline string
 //go:embed catalogue_v37.sql
 var catalogueAdditions37 string
 
-// The current schema, and the released one that is upgraded to it. A released
+//go:embed catalogue_v38.sql
+var catalogueAdditions38 string
+
+// The current schema, and the released ones that are upgraded to it. A released
 // schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
 	switch version {
 	case 36:
 		return catalogueBaseline
-	case catalogueVersion:
+	case 37:
 		return catalogueBaseline + catalogueAdditions37
+	case catalogueVersion:
+		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38
 	}
 	return ""
 }

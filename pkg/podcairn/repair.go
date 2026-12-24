@@ -546,7 +546,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		if requestedMode == repairDefective {
 			job.reserved = "" // recognise any format, and compare it below
 		}
+		ctx := r.withPictureResults(ctx, podcast)
 		qualified, qualErr := qualifyCatalogueMedia(ctx, f, raw, rawSize, declared, job, fault)
+		storePictureResults(ctx, true)
 		e = qualErr
 		if e != nil {
 			return report, e

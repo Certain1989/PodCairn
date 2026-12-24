@@ -353,6 +353,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		result = errors.Join(result, errCatalogueUncertain)
 	}()
 	ctx, _ = withAudioScan(ctx, "")
+	ctx = r.withPictureResults(ctx, j.podcast)
 	err := streamCatalogueEpisodeWithFault(ctx, r, client, j, id, fault)
 	if err == nil {
 		return nil
@@ -419,6 +420,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
 	reclaim()
+	storePictureResults(ctx, true)
 	if e != nil {
 		return e
 	}
