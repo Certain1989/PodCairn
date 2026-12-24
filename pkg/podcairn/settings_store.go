@@ -452,7 +452,7 @@ func validateSettingsPatch(current settingsRecord, expected string, patch map[st
 			return nil, localPreferences{}, errors.New("unknown preference field")
 		}
 		if _, locked := overrides[name]; locked {
-			return nil, localPreferences{}, fmt.Errorf("%s is locked by the environment", name)
+			return nil, localPreferences{}, lockedSetting(name)
 		}
 		if value == nil {
 			delete(next, name)

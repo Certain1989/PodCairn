@@ -104,7 +104,7 @@ func presetPatch(name string, record settingsRecord, overrides preferenceValues)
 		value := strconv.Itoa(*f.value)
 		if _, locked := overrides[f.name]; locked {
 			if active[f.name] != value {
-				return nil, fmt.Errorf("%s is locked at a value incompatible with this preset", f.name)
+				return nil, fmt.Errorf("%s is set to %s by an environment variable, but this profile needs %s", settingTitle(f.name), settingText(f.name, active[f.name]), settingText(f.name, value))
 			}
 			continue
 		}
@@ -268,7 +268,7 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 			value, supplied := form["value."+label.name]
 			if _, locked := overrides[label.name]; locked {
 				if present || supplied {
-					return nil, fmt.Errorf("%s is locked by the environment", label.name)
+					return nil, lockedSetting(label.name)
 				}
 				continue
 			}
@@ -282,7 +282,7 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 				if base, ok := sizeSettingBase[label.name]; ok {
 					exact, err := parseSizeSetting(v, base)
 					if err != nil {
-						return nil, fmt.Errorf("%s: %w", label.name, err)
+						return nil, fmt.Errorf("%s: %w", settingTitle(label.name), err)
 					}
 					v = exact
 				}
@@ -382,7 +382,7 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 				msg = "Settings save not confirmed; inspect local settings before retrying"
 			}
 			// Only the canonical parser's fixed error vocabulary is safe to show.
-			if strings.ContainsAny(msg, "\r\n") || len(msg) > 256 {
+			if strings.ContainsAny(msg, "\r\n") || len(msg) > 4096 {
 				msg = "Settings save not confirmed"
 			}
 			app.managementRefusal(w, r, msg, status, path)

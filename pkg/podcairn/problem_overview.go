@@ -324,7 +324,7 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 	p.Meta, p.id = publicMeta(m), id
 	p.State = subscriptionState(m)
 	p.LastPoll, p.Polled, p.Failed = app.Heartbeat.observation(id)
-	p.FeedProblem = app.Heartbeat.FeedProblem(id)
+	p.FeedProblem = app.Heartbeat.FeedProblem(id, app.budgets.effective())
 	p.NextActionKind, p.NextAction = problemActionProjection(p.Integrity, m.Deleting, m.Paused, m.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
 	for _, k := range problemCategories {
 		n := p.count(k.Key)

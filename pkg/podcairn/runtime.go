@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -956,7 +957,8 @@ func (s *archiveScheduler) mediaStatus(id string) string {
 	case "resource-budget":
 		return "Deferred by resource limits"
 	case "object-capacity-limit":
-		return "Incoming object exceeds deployment capacity; review acquisition limits"
+		return "An episode is larger than the " + settingText("ACQUISITION_MAX_EPISODE_MIB", strconv.Itoa(s.app.budgets.effective().EpisodeMiB)) +
+			" that “Largest episode” in the settings allows"
 	case "incomplete-response":
 		return "Incomplete response"
 	case "outbound-policy":

@@ -163,16 +163,16 @@ func TestOversizedFeedIsExplained(t *testing.T) {
 		t.Fatal("oversized feed read")
 	}
 	h.Fail("p", failureReason(e))
-	if !h.Failed("p") || !strings.Contains(h.FeedProblem("p"), "larger than the feed limits") {
-		t.Fatal(failureReason(e), h.FeedProblem("p"))
+	if !h.Failed("p") || !strings.Contains(h.FeedProblem("p", budget), "Allowed are 1 MiB (“Largest publisher feed”) and 100,000 episodes") {
+		t.Fatal(failureReason(e), h.FeedProblem("p", budget))
 	}
 	_, e = ParseFeed([]byte("<html>moved</html>"))
 	h.Fail("p", failureReason(e))
-	if !strings.Contains(h.FeedProblem("p"), "did not return a podcast feed") {
+	if !strings.Contains(h.FeedProblem("p", budget), "did not return a podcast feed") {
 		t.Fatal(failureReason(e))
 	}
 	h.Fail("p", "http-status")
-	if !h.Failed("p") || h.FeedProblem("p") != "" {
+	if !h.Failed("p") || h.FeedProblem("p", budget) != "" {
 		t.Fatal("passing fault explained as the feed's own")
 	}
 }
