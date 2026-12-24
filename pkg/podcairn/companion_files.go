@@ -523,7 +523,10 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.
-		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshDelay(kind))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
+		// A replaced file counts as new, even when the publisher returned to
+		// an older one.
+		now := time.Now()
+		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?1,next_at=CASE WHEN current_id=?1 THEN ?8 ELSE ?2 END,retry_at=0,failed_at=NULL,failures=0,failure_state='none',etag=?3,last_modified=?4 WHERE declaration_id=?5 AND source_generation=?6 AND generation=?7 AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?6)`, v.asset, catalogueDeadline(now.Add(companionRefreshDelay(kind, 0))), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, catalogueDeadline(now.Add(companionRefreshDelay(kind, published.keptFor(now)))))
 		if e != nil {
 			return e
 		}

@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -252,13 +253,26 @@ func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companion
 	}
 	return nil
 }
+
+// addressQuery finds the parameters of the addresses in an entry, also in the
+// parts of it that are JSON within JSON.
+var addressQuery = regexp.MustCompile(`(https?://[^\s"'<>\\?]*\?)(?:[^\s"'<>\\]|\\+u0026)*`)
+
+// declarationHint tells whether an entry changed, which is a reason to ask for
+// its files again. Many publishers sign the audio address anew for every request
+// of the feed, so parameters do not count. A file with new parameters in its own
+// address is another declaration anyway.
+func declarationHint(entry []byte) string {
+	return catalogueDigest(addressQuery.ReplaceAll(entry, []byte("$1")))
+}
+
 func recordEpisodeCompanions(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
 
 	raw, e := json.Marshal(item)
 	if e != nil {
 		return e
 	}
-	batch.hint = catalogueDigest(raw)
+	batch.hint = declarationHint(raw)
 	batch.artworkHistorical = map[string]bool{}
 	if batch.preserveHistorical {
 		for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
@@ -388,7 +402,7 @@ func recordShowCompanions(ctx context.Context, tx feedMutationQuery, batch *comp
 	if e != nil {
 		return e
 	}
-	batch.hint = catalogueDigest(raw)
+	batch.hint = declarationHint(raw)
 	batch.artworkHistorical = map[string]bool{}
 	if batch.preserveHistorical {
 		for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {

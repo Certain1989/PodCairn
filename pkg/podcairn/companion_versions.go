@@ -10,17 +10,34 @@ import (
 )
 
 // A fresh accepted observation may bring a correction before the periodic
-// refresh is due. Unchanged declarations are rechecked at most daily; a failed
-// refresh retains the old version and its independent retry delay.
-const companionRefreshInterval = 24 * time.Hour
+// refresh is due. An unchanged file is asked for again after as long as it has
+// been kept: new files are the ones that get corrected, and asking for every
+// file of a large archive every day would only burden the publisher's server.
+// A failed refresh retains the old version and its independent retry delay.
+const (
+	companionRefreshInterval = 24 * time.Hour
+	companionRefreshLongest  = 30 * 24 * time.Hour
+)
 
-// The pictures of old show notes do not change. Asking for each of them every
-// day would only burden the publisher's server.
-func companionRefreshDelay(kind string) time.Duration {
+// The pictures of old show notes do not change.
+func companionRefreshDelay(kind string, kept time.Duration) time.Duration {
 	if kind == noteImageKind {
 		return 100 * 365 * 24 * time.Hour
 	}
-	return companionRefreshInterval
+	return min(max(kept, companionRefreshInterval), companionRefreshLongest)
+}
+
+// A retained file is written once, so its modification time says since when it
+// has been kept. Without a usable time the file counts as new.
+func (f *intentFile) keptFor(now time.Time) time.Duration {
+	if f == nil {
+		return 0
+	}
+	s, e := f.file.Stat()
+	if e != nil {
+		return 0
+	}
+	return now.Sub(s.ModTime())
 }
 
 func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key string, a companionAsset, hint string, migration ...bool) error {
@@ -158,6 +175,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	}
 	fileBacked := false
 	var baseline companionFileClaim
+	var kept time.Duration
 
 	v, e := companionClaim(ctx, c, a.podcast, a.current)
 	if e == nil {
@@ -176,6 +194,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if !exactCompanionFile(ctx, f, v.size, v.hash) {
 			return errAcquisitionHeld
 		}
+		kept = f.keptFor(time.Now())
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
@@ -203,7 +222,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshDelay(a.kind))), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshDelay(a.kind, kept))), a.id, a.source, a.generation, a.current))
 	})
 }
 
