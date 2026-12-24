@@ -48,7 +48,7 @@
   openTarget();
   const feedback = document.getElementById('management-feedback');
   if (!feedback || !window.fetch || !window.AbortController) return;
-  const maxJobs = 200, maxWatchMs = 30 * 60 * 1000;
+  const maxJobs = 200, maxFollowMs = 24 * 60 * 60 * 1000;
   const jobs = new Map(), dirty = new WeakSet();
   let submitting = false, polling = false, timer = 0, refreshNeeded = false, revision = 0;
   const pagePath = location.pathname;
@@ -208,8 +208,8 @@
     } finally { if (item.cancel) item.cancel.disabled = false; }
   }
   async function pollJob(item) {
-    // A whole podcast can take hours to verify.
-    if (Date.now() - item.started > (item.kind === 'verify' ? 24 : 1) * maxWatchMs) {
+    // Work can wait for a long download, and a podcast take hours to verify.
+    if (Date.now() - item.started > maxFollowMs) {
       stopMonitoring(item, `${item.label}: no longer followed here. See the job details.`, true);
       return;
     }
@@ -311,13 +311,9 @@
   });
   // Repair remains a dedicated decision page. Refresh its read-only report
   // while preparing; never replace an already actionable approval form.
-  const repairDeadline = Date.now() + maxWatchMs;
   async function repairTick() {
     const result = document.querySelector('[data-repair-result]');
     if (!result || !['queued','running'].includes(result.dataset.state)) return;
-    if (Date.now() > repairDeadline) {
-      finishNote(notice(''), 'This repair is no longer followed here. Use Refresh to continue.', true); return;
-    }
     if (!document.hidden) {
       try {
         const fresh = await send(pageView, {headers: html}, true);
@@ -329,16 +325,19 @@
     setTimeout(repairTick, 3000);
   }
   if (document.querySelector('[data-repair-result]')) setTimeout(repairTick, 3000);
-  // Activity polling is bounded, read-only and independent of catalogue scans.
-  const activityDeadline = Date.now() + maxWatchMs;
+  // Live sections follow the server for as long as the page is in view, and
+  // ask for nothing while it is not. Nothing stops them for good: after a
+  // failure they try again, less often the longer it lasts.
+  const retryWait = (wait, failures) => failures ? Math.min(Math.max(wait, 5000) * 2 ** (failures - 1), 60000) : wait;
+  const noAnswer = 'No answer from PodCairn; showing the last known state and trying again.';
+  let activityFailures = 0, activityTimer = 0, activityBusy = false;
   async function activityTick() {
+    activityTimer = 0;
     const region = document.querySelector('[data-activity-live]');
     const status = document.getElementById('activity-poll-status');
-    if (!region || !status) return;
-    if (Date.now() > activityDeadline) {
-      status.textContent = 'No longer updating. Reload to continue.'; return;
-    }
-    if (!document.hidden && !region.contains(document.activeElement)) {
+    if (!region || !status || document.hidden) return;
+    if (!region.contains(document.activeElement)) {
+      activityBusy = true;
       try {
         const fresh = await send('/activity/live', {headers: html});
         const next = fresh.querySelector('[data-activity-live]');
@@ -346,15 +345,19 @@
         if (!region.contains(document.activeElement)) {
           region.replaceWith(document.importNode(next, true));
           localTimes();
-          status.textContent = 'Running work updates by itself. Reload for the numbers per podcast.';
         }
+        activityFailures = 0;
+        status.textContent = 'Running work updates by itself. Reload for the numbers per podcast.';
       } catch {
-        status.textContent = 'No answer; showing the last known state.';
-      }
+        activityFailures++;
+        status.textContent = noAnswer;
+      } finally { activityBusy = false; }
     }
-    setTimeout(activityTick, 5000);
+    scheduleActivity();
   }
-  if (document.querySelector('[data-activity-live]')) setTimeout(activityTick, 5000);
+  function scheduleActivity() {
+    if (!activityTimer && !document.hidden && document.querySelector('[data-activity-live]')) activityTimer = setTimeout(activityTick, retryWait(5000, activityFailures));
+  }
 
   // Status sections marked by the server follow running work on their own.
   // They hold no fields to fill in; a section is left alone while anyone
@@ -362,10 +365,10 @@
   // same sections show their time and a refresh link.
   const live = () => [...document.querySelectorAll('[data-view-region][data-live]')];
   const pace = () => Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
-  let liveUntil = Date.now() + maxWatchMs, liveFailures = 0, liveTimer = 0, liveBusy = false;
+  let liveFailures = 0, liveTimer = 0, liveBusy = false;
   const comparable = region => {
     const copy = region.cloneNode(true);
-    for (const node of copy.querySelectorAll('[data-observed]')) node.textContent = '';
+    for (const node of copy.querySelectorAll('[data-observed], [data-live-note]')) node.textContent = '';
     for (const node of copy.querySelectorAll('time')) { node.textContent = ''; node.removeAttribute('title'); }
     for (const d of copy.querySelectorAll('details')) d.removeAttribute('open');
     return copy.innerHTML;
@@ -381,12 +384,13 @@
   }
   async function liveTick() {
     liveTimer = 0;
-    if (Date.now() > liveUntil) { liveStatus('Automatic refresh paused.'); return; }
-    if (!document.hidden && !submitting && !polling && !refreshNeeded) {
+    if (document.hidden) return;
+    if (!submitting && !polling && !refreshNeeded) {
       liveBusy = true;
       const seen = revision;
       try {
         const fresh = await send(pageView, {headers: html}, true);
+        if (liveFailures) liveStatus('');
         liveFailures = 0;
         for (const old of submitting || seen !== revision ? [] : live()) {
           const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
@@ -398,27 +402,29 @@
           } else replaceRegion(old, next);
         }
       } catch {
-        if (++liveFailures >= 5) { liveStatus('Automatic refresh stopped; reload the page to continue.'); return; }
+        liveFailures++;
+        liveStatus(noAnswer);
       } finally { liveBusy = false; }
     }
     scheduleLive();
   }
   function scheduleLive() {
     const wait = pace();
-    if (!liveTimer && Number.isFinite(wait)) liveTimer = setTimeout(liveTick, wait * (1 + liveFailures));
+    if (!liveTimer && !document.hidden && Number.isFinite(wait)) liveTimer = setTimeout(liveTick, retryWait(wait, liveFailures));
   }
-  // Show the current state at once when the page comes back into view.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden || liveBusy || !liveTimer) return;
-    clearTimeout(liveTimer); liveTick();
-  });
-  // Watching is bounded unless someone still uses the page.
-  for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, () => {
-    const paused = Date.now() > liveUntil;
-    liveUntil = Date.now() + maxWatchMs;
-    if (paused) { liveStatus(''); scheduleLive(); }
-  }, {passive: true});
+  // Show the current state at once when the page comes back into view, or
+  // the network does.
+  function catchUp() {
+    if (document.hidden) return;
+    localTimes();
+    if (!liveBusy && live().length) { clearTimeout(liveTimer); liveTick(); }
+    if (!activityBusy && document.querySelector('[data-activity-live]')) { clearTimeout(activityTimer); activityTick(); }
+  }
+  document.addEventListener('visibilitychange', catchUp);
+  addEventListener('online', catchUp);
+  addEventListener('pageshow', event => { if (event.persisted) catchUp(); });
   scheduleLive();
+  scheduleActivity();
 })();
 
 /* Copy only after an explicit user action. The displayed value remains

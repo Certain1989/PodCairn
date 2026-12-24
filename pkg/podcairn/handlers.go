@@ -31,6 +31,7 @@ type App struct {
 	choices         feedChoices
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
+	pageWaiters     atomic.Int32
 	filterPreviews  filterPreviewStore
 	reconciliations reconciliationStore
 	activity        acquisitionActivity
@@ -166,20 +167,55 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 // server with a very large archive needs more than the ordinary response time.
 const expensivePageTime = 30 * time.Second
 
+// Pages opened together, such as the tabs of a restored browser window, take
+// turns. The wait and the number of those waiting are limited.
+const (
+	expensivePageWait    = 15 * time.Second
+	expensivePageWaiters = 8
+)
+
+// admitPage gives the caller the only slot for expensive pages, or false.
+func (app *App) admitPage(ctx context.Context) bool {
+	if app.pageBusy.CompareAndSwap(false, true) {
+		return true
+	}
+	if app.pageWaiters.Add(1) > expensivePageWaiters {
+		app.pageWaiters.Add(-1)
+		return false
+	}
+	defer app.pageWaiters.Add(-1)
+	limit := time.NewTimer(expensivePageWait)
+	defer limit.Stop()
+	turn := time.NewTicker(20 * time.Millisecond)
+	defer turn.Stop()
+	for {
+		select {
+		case <-turn.C:
+			if app.pageBusy.CompareAndSwap(false, true) {
+				return true
+			}
+		case <-limit.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 // At most one expensive page/index/export operation, independent of the
 // authentication slots, lightweight controls and image admission.
 func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !app.pageBusy.CompareAndSwap(false, true) {
+		// The page is sent after it is complete, so the time to send it follows.
+		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(expensivePageWait + expensivePageTime + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			app.unavailablePage(w, r, "archive unavailable")
+			return
+		}
+		if !app.admitPage(r.Context()) {
 			http.Error(w, "archive view busy; retry", 429)
 			return
 		}
 		defer app.pageBusy.Store(false)
-		// The page is sent after it is complete, so the time to send it follows.
-		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(expensivePageTime + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			app.unavailablePage(w, r, "archive unavailable")
-			return
-		}
 		ctx, cancel := context.WithTimeout(r.Context(), expensivePageTime)
 		defer cancel()
 		next(w, r.WithContext(ctx))
@@ -194,11 +230,6 @@ func (app *App) expensiveExport(next http.HandlerFunc) http.HandlerFunc {
 		if !app.requireBoundCatalogue(w) {
 			return
 		}
-		if !app.pageBusy.CompareAndSwap(false, true) {
-			http.Error(w, "archive view busy; retry", 429)
-			return
-		}
-		defer app.pageBusy.Store(false)
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		if app.rss != nil {
@@ -210,6 +241,11 @@ func (app *App) expensiveExport(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "complete OPML unavailable", 503)
 			return
 		}
+		if !app.admitPage(ctx) {
+			http.Error(w, "archive view busy; retry", 429)
+			return
+		}
+		defer app.pageBusy.Store(false)
 		// The same idle-bounded writer used for complete native RSS responses
 		// bounds transmission (including errors); assembly has sent no bytes.
 		next(&opmlStreamWriter{rssStreamWriter{ResponseWriter: w, controller: rc, ctx: ctx}}, r.WithContext(ctx))

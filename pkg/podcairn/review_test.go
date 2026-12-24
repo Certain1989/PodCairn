@@ -232,7 +232,7 @@ func TestNearCapNativePressureAndAdmission(t *testing.T) {
 		t.Fatal("auth preflight")
 	}
 	// Hold one real near-limit page admission while other authenticated routes
-	// compete. Busy pages return promptly; static assets and control stay alive.
+	// compete. They take turns; static assets and control stay alive meanwhile.
 	entered, release := make(chan struct{}), make(chan struct{})
 	busy := g.middleware(http.HandlerFunc(app.expensivePage(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; app.catalogueHomePage(w, r) })))
 	done := make(chan int, 1)
@@ -241,8 +241,8 @@ func TestNearCapNativePressureAndAdmission(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 429 {
-				t.Error("parallel expensive page admitted")
+			if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 {
+				t.Error("page opened at the same time refused", w.Code)
 			}
 		})
 	}
@@ -254,8 +254,25 @@ func TestNearCapNativePressureAndAdmission(t *testing.T) {
 	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", sessionFor(t, g), currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 {
 		t.Fatal("control blocked by page")
 	}
-	wg.Wait()
+	// More than a few do not queue up, and one that is given up leaves.
+	waited := make(chan struct{})
+	for app.pageWaiters.Load() < 4 {
+		time.Sleep(time.Millisecond)
+	}
+	app.pageWaiters.Add(expensivePageWaiters - 4)
+	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 429 {
+		t.Error("too many waiting pages", w.Code)
+	}
+	app.pageWaiters.Add(4 - expensivePageWaiters)
+	gone, leave := context.WithCancel(t.Context())
+	go func() { defer close(waited); app.admitPage(gone) }()
+	leave()
+	<-waited
 	close(release)
+	wg.Wait()
+	if app.pageWaiters.Load() != 0 {
+		t.Error("someone still waits")
+	}
 	if code := <-done; code != 200 {
 		t.Fatalf("near-cap page failed: %d", code)
 	}
