@@ -98,7 +98,7 @@ one exception: some publishers sign their audio addresses anew at every check. A
 audio address is forgotten two days after another one replaced it, if PodCairn
 never requested it and no stored text or file contains it. Addresses recorded
 before schema 38 and every address that was ever used are kept for good.
- Large disclosure contexts use a bounded-memory, anonymous private
+Large disclosure contexts use a bounded-memory, anonymous private
 disk-backed index. Durable incomplete-history restrictions remain in force;
 a failed qualification cannot authorize disclosure. Rebuilding the reusable
 index takes time and scratch space. The native management overview and OPML

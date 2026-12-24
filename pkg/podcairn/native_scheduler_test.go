@@ -271,8 +271,20 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 				complete++
 			}
 		}
-		if complete < i+1 {
-			t.Fatalf("queued verification starved: %d completed after %d turns", complete, i+1)
+		// The poll pass may have queued the check of a podcast that was
+		// receiving media before these jobs. That one coordinator turn has
+		// two feed requests and no verification.
+		checks := 0
+		s.mu.Lock()
+		for jobID, info := range s.navigation {
+			if info.kind == "Feed refresh" && s.status[jobID] != "queued" {
+				checks++
+			}
+		}
+		s.mu.Unlock()
+		turns := i + 1 - checks
+		if checks > 1 || complete < turns-checks {
+			t.Fatalf("queued verification starved: %d completed after %d turns with %d queued feed checks", complete, turns, checks)
 		}
 		if !s.hasQueued() {
 			t.Fatal("sustained queue fixture exhausted")
@@ -288,11 +300,11 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			// alone precedes the final intent cleanup and worker completion.
 			joined := len(s.active) == 1
 			s.mu.Unlock()
-			if err == nil && n >= i+1 && joined {
+			if err == nil && n >= turns && joined {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("media continuation starved: %d episodes after %d turns (%v)", n, i+1, err)
+				t.Fatalf("media continuation starved: %d episodes after %d turns (%v)", n, turns, err)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}

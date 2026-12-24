@@ -146,7 +146,7 @@ func sampleDownload(t *testing.T, r *archiveRoots, client HTTPClient, id string)
 func TestWriteReleasedArchive(t *testing.T) {
 	target := os.Getenv("PODCAIRN_WRITE_SAMPLE_ARCHIVE")
 	if target == "" {
-		t.Skip("PODCAIRN_WRITE_SAMPLE_ARCHIVE names the file to write")
+		t.Skip("opt-in sample archive of a release")
 	}
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
@@ -261,7 +261,9 @@ func unpackReleasedArchive(t *testing.T, release string) (config, media, backup 
 	config, media, backup = filepath.Join(root, "config"), filepath.Join(root, "media"), filepath.Join(root, "backup")
 	db, e := sql.Open("sqlite", filepath.Join(config, catalogueName))
 	catMust(t, e)
-	_, e = db.Exec(`UPDATE archive SET owner_uid=?,owner_gid=?`, os.Geteuid(), os.Getegid())
+	var guard string
+	catMust(t, db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='immutable_archive_permissions'`).Scan(&guard))
+	_, e = db.Exec(`DROP TRIGGER immutable_archive_permissions; UPDATE archive SET owner_uid=?,owner_gid=?; `+guard, os.Geteuid(), os.Getegid())
 	catMust(t, errors.Join(e, db.Close()))
 	return config, media, backup
 }
