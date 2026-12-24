@@ -96,7 +96,9 @@
       if (options.method || options.headers?.Accept !== 'text/html' || url.pathname !== location.pathname || url.search !== location.search || url.search.length > 8193) throw Error('Invalid management view');
     } else if (url.search) throw Error('Invalid management address');
     const controller = new AbortController();
-    const deadline = setTimeout(() => controller.abort(), 12000);
+    // The server gives every answer up after 22 seconds. Giving up earlier here
+    // would report a change as not confirmed that only had to wait.
+    const deadline = setTimeout(() => controller.abort(), 25000);
     try {
       const response = await fetch(url.pathname + (view ? url.search : ''), {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error',

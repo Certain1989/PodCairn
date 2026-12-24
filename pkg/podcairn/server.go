@@ -229,7 +229,7 @@ func run(cfg Config, initIfEmpty bool) error {
 			return startupError("management listener", errManagementConfig)
 		}
 		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, budgets.HTTPConnections)}
-		srv = &http.Server{Handler: app.readableErrors(gate.middleware(app.routes())), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
+		srv = &http.Server{Handler: app.readableErrors(gate.middleware(app.routes())), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: catalogueRequestWait + 10*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
 	}
 	var proxyDone chan struct{}
 	if gate != nil && gate.proxyHost != nil {

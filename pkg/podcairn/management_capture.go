@@ -67,9 +67,12 @@ func captureStable[T any](ctx context.Context, c *catalogue, view func(context.C
 	if !errors.Is(e, errManagementChanged) {
 		return v, e
 	}
-	hold, cancel := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), managementHold)
+	queued, cancel := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), expensivePageTime)
 	defer cancel()
-	result := c.read(hold, func(q *sql.Conn) error {
+	result := c.read(queued, func(q *sql.Conn) error {
+		// The time spent waiting for a long write is not the writers' loss.
+		hold, cancel := context.WithTimeout(queued, managementHold)
+		defer cancel()
 		v, e = view(hold, &managementCapture{c: c, held: q})
 		return e
 	})

@@ -158,8 +158,8 @@ try {
     if (result.exceptionDetails) throw new Error('browser evaluation failed');
     return result.result.value;
   }
-  async function waitFor(expression, label) {
-    for (let i = 0; i < 80; i++) {
+  async function waitFor(expression, label, seconds = 8) {
+    for (let i = 0; i < 10 * seconds; i++) {
       if (eventError) throw eventError;
       try { if (await evaluate(expression)) return; } catch (err) { if (eventError) throw err; }
       await delay(100);
@@ -995,7 +995,8 @@ try {
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
   await inline('/delete');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring');
+  // The server first waits for the catalogue itself.
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring', 20);
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Deletion in progress')}`, 'deletion monitoring resumes after contention');
   await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
   await navigate('/add', 'Add podcast');

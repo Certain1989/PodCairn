@@ -679,9 +679,9 @@ receiver is authorized to receive them. External liveness, storage and backup
 monitoring remain necessary, including when PodCairn cannot access its catalogue.
 Expired or stale management previews provide a themed refusal and safe return
 navigation; they do not automatically repeat or authorize an action. Browser
-management pages wait up to five seconds for catalogue access while background
-work writes; if it stays busy, a themed **temporarily unavailable** page (HTTP
-503 with `Retry-After: 5`) is shown. A view that changes while it is being read
+management pages wait up to 30 seconds and actions up to 12 seconds for
+catalogue access while background work writes; if it stays busy, a themed
+**temporarily unavailable** page (HTTP 503 with `Retry-After: 5`) is shown. A view that changes while it is being read
 is read once more in one piece, during which background writes wait for at most
 five seconds. If that does not succeed either, a themed notice says that the
 page can't be shown at the moment, with a link to the same view.

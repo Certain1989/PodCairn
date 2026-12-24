@@ -259,11 +259,11 @@ func TestNearCapNativePressureAndAdmission(t *testing.T) {
 	for app.pageWaiters.Load() < 4 {
 		time.Sleep(time.Millisecond)
 	}
-	app.pageWaiters.Add(expensivePageWaiters - 4)
+	app.pageWaiters.Add(app.expensivePageWaiters() - 4)
 	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 429 {
 		t.Error("too many waiting pages", w.Code)
 	}
-	app.pageWaiters.Add(4 - expensivePageWaiters)
+	app.pageWaiters.Add(4 - app.expensivePageWaiters())
 	gone, leave := context.WithCancel(t.Context())
 	go func() { defer close(waited); app.admitPage(gone) }()
 	leave()

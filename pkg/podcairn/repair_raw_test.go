@@ -36,7 +36,7 @@ func TestRepairRawRemovalContention(t *testing.T) {
 		return previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, fault)
 	}
 	client := repairFixtureClient(t, item.Enclosure.URL, raw)
-	// A lock held beyond the five-second worker admission retry produces an
+	// A lock held beyond the wait for the catalogue produces an
 	// actual errWriterBusy after unlink. Live cleanup has its own deadline.
 	// Ensure that the mutex is eventually released even on a test failure.
 	occupy := func(duration time.Duration) {
@@ -54,7 +54,7 @@ func TestRepairRawRemovalContention(t *testing.T) {
 	}
 	if _, e := preview(ctx, client, func(step string) error {
 		if step == "after-raw-unlink" {
-			occupy(6 * time.Second)
+			occupy(catalogueRequestWait + time.Second)
 		}
 		return nil
 	}); !errors.Is(e, errWriterBusy) {

@@ -169,17 +169,19 @@ const expensivePageTime = 30 * time.Second
 
 // Pages opened together, such as the tabs of a restored browser window, take
 // turns. The wait and the number of those waiting are limited.
-const (
-	expensivePageWait    = 15 * time.Second
-	expensivePageWaiters = 8
-)
+const expensivePageWait = 15 * time.Second
+
+// expensivePageWaiters leaves a quarter of the requests for everything else.
+func (app *App) expensivePageWaiters() int32 {
+	return int32(max(1, app.budgets.effective().ManagementRequests*3/4-1))
+}
 
 // admitPage gives the caller the only slot for expensive pages, or false.
 func (app *App) admitPage(ctx context.Context) bool {
 	if app.pageBusy.CompareAndSwap(false, true) {
 		return true
 	}
-	if app.pageWaiters.Add(1) > expensivePageWaiters {
+	if app.pageWaiters.Add(1) > app.expensivePageWaiters() {
 		app.pageWaiters.Add(-1)
 		return false
 	}
@@ -216,7 +218,8 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		defer app.pageBusy.Store(false)
-		ctx, cancel := context.WithTimeout(r.Context(), expensivePageTime)
+		// Within that time the page waits for whoever holds the catalogue.
+		ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), catalogueQueuedContext{}, true), expensivePageTime)
 		defer cancel()
 		next(w, r.WithContext(ctx))
 	}
