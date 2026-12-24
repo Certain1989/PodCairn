@@ -94,6 +94,7 @@ type catalogue struct {
 	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	recoveryOnce       sync.Once
+	recordedFeeds      sync.Map // podcast to the source whose items this process recorded in full
 	poisoned           chan struct{}
 }
 

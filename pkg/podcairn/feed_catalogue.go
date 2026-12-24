@@ -569,6 +569,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
+	var carried *carriedItems
 	// Unchanged accepted snapshots can refresh validators without reallocating identities.
 	if create == nil && confirmation == nil {
 		var before feedControl
@@ -614,8 +615,13 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			})
 		}
 	}
+	if create == nil && confirmation == nil {
+		if carried, e = loadCarriedItems(ctx, c, podcast, scope); e != nil {
+			return e
+		}
+	}
 	// All subsequent identity, evidence and accepted-snapshot changes share one transaction.
-	return c.write(ctx, func(tx *sql.Tx) error {
+	e = c.write(ctx, func(tx *sql.Tx) error {
 		if create != nil {
 			if e := create(tx); e != nil {
 				return e
@@ -702,6 +708,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer writes.close()
+		if e = carried.admit(ctx, tx, podcast, p); e != nil {
+			return e
+		}
 		// Match existing identities first; collect only eligible unallocated items.
 		for _, key := range order {
 			variants := groups[key]
@@ -765,8 +774,14 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 						return e
 					}
 				}
-				if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				same, e := carried.take(m, variants[0].item)
+				if e != nil {
 					return e
+				}
+				if !same {
+					if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+						return e
+					}
 				}
 
 				// A fresh singleton must independently corroborate the immutable
@@ -860,6 +875,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				continue
 			}
 			newItems = append(newItems, variants[0])
+		}
+		if e = carried.carry(ctx, tx, podcast, p); e != nil {
+			return e
 		}
 		// Allocate new identities in stable publication-date order.
 		slices.SortStableFunc(newItems, func(a, b catalogueObservation) int {
@@ -1018,6 +1036,10 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			unknown, p.next, len(feed.Channel.Items), max(1, feed.pages), feed.Channel.complete(), time.Now().UnixMilli(),
 			podcast, p.source, p.generation))
 	})
+	if e == nil {
+		c.recordedFeeds.Store(podcast, scope.source)
+	}
+	return e
 }
 
 // Reject a 304 without a durable accepted snapshot of the same effective
