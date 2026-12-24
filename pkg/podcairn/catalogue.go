@@ -993,6 +993,8 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 
 func deletionClaimInvariant() string {
 	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE /*affected*/ p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
-	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
+	// The name leads to the extra directly; a search for each file would compare
+	// all files of the podcast with all its extras.
+	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.asset_id=substr(f.exact_name,11,length(f.exact_name)-16) AND ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
 	return query + ")"
 }
