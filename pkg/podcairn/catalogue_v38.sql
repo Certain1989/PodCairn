@@ -30,4 +30,11 @@ CREATE TABLE superseded_locators (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX superseded_locators_since ON superseded_locators(podcast_id,since);
 
+-- How many versions of a changed extra stay beside the first one; 0 stands for
+-- all. Without a row the built-in number applies. Audio is not limited by it.
+CREATE TABLE companion_version_policy (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    newest INTEGER NOT NULL CHECK(newest BETWEEN 0 AND 1000)
+) STRICT;
+
 PRAGMA user_version=38;

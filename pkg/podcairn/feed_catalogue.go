@@ -935,7 +935,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			if e = recordAudioAlternate(ctx, writes, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
-			episodeCompanions := companionBatch{locators: companions.locators, corroborated: true}
+			episodeCompanions := companionBatch{locators: companions.locators, corroborated: true, newEpisode: true}
 			if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}

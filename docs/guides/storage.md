@@ -378,7 +378,7 @@ declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
 companion work retries separately
 from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
-within the same accepted source generation. Retained external declarations are rechecked while still declared, first after a day and then after as long as the file has been unchanged, at the latest after 30 days, or at once on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated witness-count ceiling). A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
+within the same accepted source generation. Retained external declarations are rechecked while still declared, first after a day and then after as long as the file has been unchanged, at the latest after 30 days, or at once on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version (see [Versions of changed extras](#versions-of-changed-extras)); exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated witness-count ceiling). A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
 integrity status.
 Recognizable external chapter JSON is retained with explicitly declared chapter
 images even if its timeline cannot be qualified for delivery. Mixed XML markup
@@ -430,3 +430,21 @@ repair/deletion/staging holds, paused/retired archives and unavailable identitie
 remain held. No archived bytes are replaced. Headless equivalents are
 `requalify-plan` and `requalify` with `archive`, `episode` and `confirm: true`
 for the latter. A requeue is not a promise of acquisition success.
+
+### Versions of changed extras
+
+When a publisher changes a picture, a chapter file, a transcript or show notes
+under the same address or in the same place of the feed, the new version is
+stored next to the old one. The first version always stays, together with the
+newest three others. The number can be changed under **Settings → Storage**
+(1 to 1000), or all versions can be kept.
+
+Surplus versions are deleted for good when another version of the same file
+arrives; neither saving the setting nor an upgrade deletes anything. A stored
+file is only deleted if its bytes still match the archived digest, and never
+while it is the current version, serves as a fallback for a cover, or a repair,
+download or deletion of that podcast is unfinished. The pictures of a chapter
+file go together with the version of the chapters they belong to.
+
+Audio is not affected, whatever the setting: neither episodes nor additional
+recordings nor WavPack correction files.

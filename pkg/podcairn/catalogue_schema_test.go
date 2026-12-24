@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "56bc12fa006251badfe0d9781fbe0a142f33f96bae5f564daeda74914c422add"
+	const want = "d83b915d2694baabfc79d50d7741048ebfe295b00301d4b9cf8d51065ff41bb3"
 	ctx := t.Context()
 	// A released schema never changes: archives of 2.0.0-beta.3 and -beta.4
 	// have these.

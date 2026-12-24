@@ -150,13 +150,15 @@ func finishRecordingRemoval(ctx context.Context, r *archiveRoots, podcast, asset
 	})
 }
 
-// recoverRecordingRemovals continues journaled removals after an interruption.
+// recoverRecordingRemovals continues journaled removals after an interruption,
+// those of additional recordings and those of surplus versions of extras.
 func recoverRecordingRemovals(ctx context.Context, r *archiveRoots) (result error) {
-	cursor := ""
+	// The pictures of a chapter file go before the chapter file itself.
+	order, cursor := -1, ""
 	for {
 		var podcast, asset string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT podcast_id,asset_id FROM companion_removals WHERE asset_id>? ORDER BY asset_id LIMIT 1`, cursor).Scan(&podcast, &asset)
+			return q.QueryRowContext(ctx, `SELECT v.podcast_id,v.asset_id,a.parent_id IS NULL FROM companion_removals v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE (a.parent_id IS NULL,v.asset_id)>(?,?) ORDER BY 3,2 LIMIT 1`, order, cursor).Scan(&podcast, &asset, &order)
 		})
 		if errors.Is(e, sql.ErrNoRows) {
 			return result

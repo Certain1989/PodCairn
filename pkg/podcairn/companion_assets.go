@@ -144,6 +144,7 @@ type companionBatch struct {
 	corroborated       bool
 	preserveHistorical bool
 	artworkHistorical  map[string]bool
+	newEpisode         bool // has no earlier versions
 }
 
 func newCompanionBatch() *companionBatch {
@@ -232,6 +233,9 @@ func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companion
 			d.Kind, locator, d.MIME, d.Language, dbText(parent),
 			source, generation,
 			state, body, digest, dbText(effective), storage)
+		if e == nil && storage == "inline" && !batch.preserveHistorical && !batch.newEpisode {
+			e = dropSurplusInline(ctx, tx, id)
+		}
 	} else if e == nil {
 		// Match the exact tuple as well as its key; never adopt a colliding row.
 		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`,
@@ -880,7 +884,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 		return fail(e)
 	}
-	return false, nil
+	return false, limitCompanionVersions(ctx, r, podcast, a.id)
 }
 
 func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base string, classified ...*PodcastMeta) ([]byte, string, error) {

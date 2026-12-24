@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,7 @@ type settingsFieldView struct {
 type settingsPage struct {
 	CSRF, Archive, Revision, ActiveRevision, OverrideToken, Section, Path, Title, Profile, ActiveProfile, Preset, PresetError string
 	Pending                                                                                                                   bool
+	Versions                                                                                                                  int
 	Fields                                                                                                                    []settingsFieldView
 }
 
@@ -297,6 +299,37 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 	}
 }
 
+// saveVersionLimit takes effect at once: it belongs to the archive, not to the
+// preferences that are read at the start.
+func (app *App) saveVersionLimit(w http.ResponseWriter, r *http.Request, path string) {
+	allowed := map[string]bool{"csrf": true, "archive": true, "revision": true, "action": true, "overrides": true, "keep": true, "newest": true}
+	for name, values := range r.PostForm {
+		if !allowed[name] || len(values) != 1 {
+			app.managementRefusal(w, r, "Unexpected or duplicate settings field", 400, path)
+			return
+		}
+	}
+	newest := 0
+	switch r.PostForm.Get("keep") {
+	case "all":
+	case "newest":
+		n, e := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("newest")))
+		if e != nil || n < 1 || n > maxCompanionVersions {
+			app.managementRefusal(w, r, fmt.Sprintf("“Newest versions to keep” must be a whole number from 1 to %d", maxCompanionVersions), 400, path)
+			return
+		}
+		newest = n
+	default:
+		app.managementRefusal(w, r, "Choose which versions to keep", 400, path)
+		return
+	}
+	if e := saveCompanionVersionPolicy(r.Context(), app.Roots.catalogue, newest); e != nil {
+		app.managementRefusal(w, r, "Saving was not confirmed; reload this page to see the current value", 503, path)
+		return
+	}
+	http.Redirect(w, r, path, 303)
+}
+
 func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	section, _ := settingsSection(path)
@@ -331,6 +364,10 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 			app.managementRefusal(w, r, "Settings changed; reload before saving", 409, path)
 			return
 		}
+		if section == "storage" && r.PostForm.Get("action") == "versions" {
+			app.saveVersionLimit(w, r, path)
+			return
+		}
 		patch, e := settingsPatch(r.PostForm, section, record, cfg.preferenceOverrides)
 		if e == nil {
 			_, e = app.Roots.settings.save(r.Context(), record.revision, patch, cfg.preferenceOverrides)
@@ -358,6 +395,15 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
 		return
+	}
+	if section == "storage" {
+		if err = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) (e error) {
+			v.Versions, e = readCompanionVersionPolicy(r.Context(), q)
+			return e
+		}); err != nil {
+			app.managementRefusal(w, r, "Settings unavailable", 503, path)
+			return
+		}
 	}
 	v.CSRF = csrfToken(r)
 	app.render(w, r, "settings.html", v)
