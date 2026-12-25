@@ -16,6 +16,7 @@ initialize over existing data or attempt an implicit conversion. Preserve both r
 
 | I want to… | Read |
 |---|---|
+| Get started on one page | [Quickstart](guides/quickstart.md) |
 | Installation and configuration | [Installation](guides/installation.md) |
 | Change schedules, capacity or disk reserves | [Deployment configuration](guides/installation.md#deployment-configuration) · [Resource budgets](guides/installation.md#deployment-resource-budgets) |
 | Management authentication and network policy | [Authentication](guides/authentication.md) |

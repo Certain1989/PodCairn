@@ -1,0 +1,115 @@
+# Quickstart
+
+[Project overview](../../README.md) · [Operator guide](../operator-guide.md)
+
+From an empty directory to your first podcast in your podcast app. This is the
+recommended setup only; every choice left out here is in the [installation guide](installation.md).
+
+**2.0.0 beta.** For a new archive only. For an existing one, see [Updating](installation.md#updating).
+
+## You need
+
+- A Linux server (amd64 or arm64) with Docker Compose and a local ext4 or XFS disk.
+- A domain name that points to it, with ports 80 and 443 reachable from the internet.
+  Podcast apps need HTTPS, and Caddy obtains the certificate through these ports.
+
+Already running a reverse proxy? Use the
+[example without Caddy](installation.md#https-management-with-docker-compose) for steps 2 and 3.
+
+## 1. Create the directories
+
+In a new directory on the disk that will hold the recordings:
+
+```sh
+mkdir config media
+sudo chown 12345:12345 config media
+sudo chmod 700 config media
+```
+
+PodCairn runs as user 12345. No account with that number has to exist, but the choice
+is fixed at the first start.
+
+## 2. Create two files
+
+`.env`, with your own domain and a password of at least 12 characters:
+
+```sh
+PODCAIRN_DOMAIN=podcasts.example.com
+PODCAIRN_PASSWORD='choose-a-long-password'
+```
+
+`compose.yaml`, unchanged:
+
+```yaml
+services:
+  podcairn:
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.6
+    user: "12345:12345"
+    command: ["--init-if-empty"] # first start only, see step 3
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    volumes:
+      - ./config:/config
+      - ./media:/media
+    environment:
+      MANAGEMENT_MODE: basic
+      LISTEN_ADDR: 0.0.0.0:8080
+      PUBLIC_ORIGIN: https://${PODCAIRN_DOMAIN:?}
+      AUTH_USER: admin
+      AUTH_PASSWORD: ${PODCAIRN_PASSWORD:?}
+      TRUSTED_PROXY_HOST: caddy
+
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from ${PODCAIRN_DOMAIN:?} --to podcairn:8080
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy:/data
+
+volumes:
+  caddy:
+```
+
+## 3. Start
+
+```sh
+chmod 600 .env
+docker compose up -d
+docker compose logs podcairn
+```
+
+The log says `archive worker started`.
+
+Open `https://` and your domain, and sign in as `admin` with your password.
+
+Then delete the `command:` line of `podcairn` from `compose.yaml` and run
+`docker compose up -d` again. From now on PodCairn refuses to start if the archive is
+missing, for example because a disk isn't mounted, instead of creating a new one.
+
+## 4. Add a podcast
+
+Open **Add podcast**, paste the feed address and press **Add podcast**. PodCairn starts
+downloading and looks for new episodes every hour.
+
+## 5. Listen
+
+1. Once: **Settings → Private RSS → Turn on**.
+2. On the page of the podcast: **Private RSS → Turn on for this podcast**.
+3. Press **Create login**. The password is shown only once.
+4. In your podcast app, add the **Feed address** from the same page and enter that
+   username and password. If the app can't ask for them, create a login of the kind
+   **Private address** instead and add that address.
+
+The feed lists what is archived so far and grows as more episodes arrive.
+
+## Next
+
+- **Back up `config` and `media` together**, while PodCairn is stopped:
+  [Backup and restore](backup-and-restore.md)
+- [Update to a new version](installation.md#updating)
+- [Get told about problems](../operator-guide.md#administrator-notifications)
+- [Everything else](../operator-guide.md#choose-a-task)

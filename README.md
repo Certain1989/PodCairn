@@ -54,6 +54,8 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and inc
 
 ## Quick start
 
+**New here? The one-page [Quickstart](docs/guides/quickstart.md) leads from an empty directory to the first podcast in your app.** The sections below cover the other ways to run PodCairn.
+
 ### Choose the correct version
 
 | Version | Start here |
@@ -124,6 +126,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 | Task | Guide |
 | --- | --- |
+| Get started on one page | [Quickstart](docs/guides/quickstart.md) |
 | Install or configure | [Installation](docs/guides/installation.md) · [Resource budgets](docs/guides/installation.md#deployment-resource-budgets) |
 | Authenticate, use OIDC or authorize private HTTPS | [Authentication](docs/guides/authentication.md) |
 | Subscribe, understand compatibility or reconcile a changed feed | [Ingestion](docs/guides/ingestion.md) |
