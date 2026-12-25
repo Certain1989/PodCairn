@@ -44,7 +44,7 @@ function send(method, params = {}, sessionId) {
   const id = ++sequence;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 10000);
-    pending.set(id, {resolve, reject, timer});
+    pending.set(id, {method, resolve, reject, timer});
     try { socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }
     catch { failPending(new Error(`CDP send failed: ${method}`)); }
   });
@@ -57,7 +57,10 @@ function receive(event) {
       const entry = pending.get(msg.id);
       if (!entry) return;
       pending.delete(msg.id); clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new Error(`CDP command rejected (${msg.error.code})`)); else entry.resolve(msg.result);
+      // The page may cancel its own request, for example by leaving, while the
+      // answer to its interception is on the way. There is nothing left to answer.
+      const cancelled = entry.method.startsWith('Fetch.') && msg.error?.message === 'Invalid InterceptionId.';
+      if (msg.error && !cancelled) entry.reject(new Error(`CDP command rejected: ${entry.method} (${msg.error.code}) ${String(msg.error.message).slice(0, 200)}`)); else entry.resolve(msg.result);
     } else {
       const listener = listeners.get(msg.method);
       if (listener) Promise.resolve(listener(msg.params, msg.sessionId)).catch(failPending);
@@ -563,6 +566,9 @@ try {
     await page('Emulation.setScriptExecutionDisabled',{value:false});
     await navigate('/settings/backups', 'Backups');
     await settle();
+    // Requests that the page cancels at any moment must not disturb the test.
+    await evaluate(`(() => {for (let i=0; i<20; i++) {const c=new AbortController(); fetch('/static/style.css?'+i,{signal:c.signal}).catch(()=>{}); setTimeout(()=>c.abort(),i%4);} return true;})()`);
+    await delay(500);
     const observed = await evaluate(`(() => {window.sameDocument=true; const zone=document.querySelector('#backup-zone'); zone.focus(); zone.value='Europe/Unfinis'; zone.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#move-archive').open=true; return document.querySelector('[data-view-region=backup-status] [data-observed] time').dateTime;})()`);
     await evaluate(`fetch('/settings/backups',{method:'POST',body:new URLSearchParams({csrf:document.querySelector('input[name=csrf]').value,action:'now',confirm:'yes'})}).then(r => r.ok)`);
     await delay(1100);
