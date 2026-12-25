@@ -110,8 +110,8 @@ downloading and looks for new episodes every hour.
 Some apps also work with the kind that has a username and password. AntennaPod loads no
 artwork that way; see [tested apps](private-rss.md#what-your-podcast-app-needs).
 
-If a large podcast fails to load the first time, [try again](private-rss.md#what-your-podcast-app-needs):
-PodCairn checks every file before it lists it, and continues where it stopped.
+For a large podcast, wait until its *Private RSS* page says that the feed for apps is
+[ready](private-rss.md#when-a-feed-is-ready).
 
 The feed lists what is archived so far and grows as more episodes arrive.
 

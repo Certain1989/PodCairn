@@ -37,10 +37,10 @@ Tested apps:
 AntennaPod sends the login only for the feed and the audio, not for pictures, so PodCairn refuses
 those. Chapters can be missing too while an episode is streamed. Use a private address there.
 
-**The first load of a large podcast can take longer than an app waits**, with either kind of access.
-AntennaPod gives up after 30 seconds. Try again: finished checks are kept, so each attempt gets
-further. Or open the feed address in a browser first and wait until it appears. This can happen
-again after PodCairn was restarted or updated.
+**Load a large podcast when its feed is ready.** After you turn on private RSS, PodCairn checks
+every file once in the background. The podcast's *Private RSS* page shows how far it is. An app
+that asks earlier may give up, AntennaPod for example after 30 seconds; try again when the page
+says *Ready*. See [when a feed is ready](#when-a-feed-is-ready).
 
 ### Choose a credential type
 

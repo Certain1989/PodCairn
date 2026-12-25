@@ -347,7 +347,7 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.7
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.8
 ```
 
 To fix the exact bytes, use the digest instead of the tag; the
@@ -381,7 +381,7 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.7
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.8
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -497,7 +497,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.7
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.8
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
