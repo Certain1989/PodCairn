@@ -31,10 +31,11 @@ var (
 // explainReplacement turns such an answer into a finished report: the search
 // was done and changed nothing. Any other error remains one.
 func explainReplacement(c *catalogue, report *repairReport, e error) error {
-	if e == nil || report.Mode != repairDefective || c.recoveryRequired() {
+	if e == nil || c.recoveryRequired() || report.Mode != repairDefective && report.Status != "upstream-unavailable" {
 		return e
 	}
 	switch {
+	case report.Status == "upstream-unavailable" && report.Note != "":
 	case errors.Is(e, errReplacementSame):
 		report.Status, report.Note = "same-file", "The publisher still offers exactly the same file."
 	case errors.Is(e, errReplacementFormat):
@@ -45,8 +46,6 @@ func explainReplacement(c *catalogue, report *repairReport, e error) error {
 		report.Status, report.Note = "not-healthy", "The publisher’s current file did not pass every check either, so it can’t replace the stored one."
 	case errors.Is(e, errRepairUnsupported):
 		report.Note = "The media folder’s file system can’t exchange two files safely. That needs ext4 or XFS."
-	case report.Status == "upstream-unavailable":
-		report.Note = "The podcast’s current feed offers no audio that clearly belongs to this episode."
 	case report.Status == "missing" || report.Status == "mismatch":
 		report.Note = "The stored file is missing, or it is no longer the one that was archived. Repair that first."
 	case report.Status == "healthy":

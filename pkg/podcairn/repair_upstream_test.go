@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -319,3 +320,33 @@ func TestCopiedReplacementRetainsDamagedOriginal(t *testing.T) {
 
 // Older normalized archives retain exact reconstruction, while explicit
 // replacement approval records the unchanged publisher original as baseline.
+
+// A refused repair from the publisher says what to do, and is not shown as an
+// interrupted change of the archive.
+func TestUpstreamRepairNamesReason(t *testing.T) {
+	ctx := t.Context()
+	r, _, episode, _, raw, _, item := upstreamRepairFixture(t)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: repairFixtureClient(t, item.Enclosure.URL, raw)}
+	job := schedulerJob{kind: "repair-plan", podcastID: testPodcastID, episode: episode, repair: repairJobSpec{authority: browserRepairAuthority("synthetic"), mode: "missing-exact", source: "upstream"}}
+	for _, step := range []struct {
+		change func() error
+		status string
+		note   string
+	}{
+		{func() error { return nil }, "upstream-candidate-eligible", ""},
+		{func() error {
+			return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec(`UPDATE episodes SET availability='absent'`)
+				return e
+			})
+		}, "upstream-unavailable", "no audio that clearly belongs"},
+		{func() error { _, e := setCataloguePause(ctx, r, testPodcastID, true, nil); return e }, "upstream-unavailable", "This podcast is paused"},
+		{func() error { _, e := setCataloguePause(ctx, r, testPodcastID, false, nil); return e }, "upstream-unavailable", "Look for new episodes"},
+	} {
+		catMust(t, step.change())
+		report, e := executeRepairJob(ctx, app, job)
+		if e != nil || report.Status != step.status || !strings.Contains(report.Note, step.note) || step.note != "" && !strings.HasSuffix(report.Note, "Nothing was changed.") {
+			t.Fatal(report.Status, report.Note, e)
+		}
+	}
+}
