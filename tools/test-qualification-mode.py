@@ -1,4 +1,6 @@
 """Exercise the classifier against actual disposable Git histories."""
+import copy
+import json
 import os
 from pathlib import Path
 import runpy
@@ -111,6 +113,57 @@ class QualificationMode(unittest.TestCase):
         self.git("reset", "--hard", self.base)
         self.write(".github/workflows/validate.yaml", "changed\n")
         self.assertEqual(self.workflow_mode("pull_request", self.base, self.commit()), "mode=full")
+
+    def test_advisory_fingerprints_only(self):
+        name = "tools/build-runtime-review.json"
+        first, second = "GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"
+        record = {"reviewed": "2026-01-01T00:00:00+00:00", "branches": {"runc": "1.5"},
+                  "vendors": {"synthetic/one": {"rationale": "unused", "advisories": {first: "1" * 64}},
+                              "synthetic/two": {"rationale": "unused", "advisories": {}}}}
+        self.write(name, json.dumps(record, indent=1))
+        base = self.commit()
+
+        def changed(edit, raw=None):
+            self.git("reset", "--hard", base)
+            value = copy.deepcopy(record)
+            edit(value)
+            self.write(name, json.dumps(value, indent=1) if raw is None else raw)
+            return self.commit()
+
+        def entries(value):
+            return value["vendors"]["synthetic/one"]["advisories"]
+        accepted = (lambda v: entries(v).update({first: "2" * 64}), lambda v: entries(v).update({second: "3" * 64}),
+                    lambda v: entries(v).clear())
+        for edit in accepted:
+            head = changed(edit)
+            self.assertEqual(classify("pull_request", base, head), "advisory")
+            self.assertEqual(self.workflow_mode("pull_request", base, head), "mode=advisory")
+            for event in ("push", "schedule", "workflow_dispatch"):
+                self.assertEqual(classify(event, base, head), "full")
+        self.assertEqual(self.workflow_mode("push", base, head), "mode=full")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.workflow_mode("pull_request", base, head, HEAD_REPOSITORY="someone/PodCairn")
+        for edit in (lambda v: v.update(reviewed="2026-02-01T00:00:00+00:00"),
+                     lambda v: (entries(v).clear(), v["branches"].update(runc="1.6")),
+                     lambda v: v["vendors"].pop("synthetic/two"),
+                     lambda v: v["vendors"].update({"synthetic/three": {"rationale": "unused", "advisories": {}}}),
+                     lambda v: v["vendors"]["synthetic/one"].update(rationale="other"),
+                     lambda v: v["vendors"]["synthetic/one"].pop("advisories"),
+                     lambda v: entries(v).update({"CVE-2026-1": "1" * 64}),
+                     lambda v: entries(v).update({second: "short"}), lambda v: entries(v).update({second: 1}),
+                     lambda v: v["vendors"]["synthetic/one"].update(advisories=[])):
+            self.assertEqual(classify("pull_request", base, changed(edit)), "full")
+        for raw in ("not JSON", "[]", json.dumps(record),
+                    json.dumps(record).replace('"1.5"', '"1.5", "runc": "1.5"').replace("1" * 64, "2" * 64)):
+            self.assertEqual(classify("pull_request", base, changed(lambda v: None, raw)), "full")
+        # Together with any other change, or as another kind of file, it is not.
+        for other in ("README.md", "main.go"):
+            changed(accepted[0])
+            self.write(other, "after\n")
+            self.assertEqual(classify("pull_request", base, self.commit()), "full")
+        changed(accepted[0])
+        Path(name).chmod(0o755)
+        self.assertEqual(classify("pull_request", base, self.commit()), "full")
 
     def test_mixed_and_unknown(self):
         for name in ("main.go", "THIRD_PARTY_NOTICES.md", "docs/releases/v1.0.0.md",

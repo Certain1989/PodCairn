@@ -79,6 +79,9 @@ jobs:
               python3 -B tools/check-documentation.py
               echo 'Documentation-only change; not application or release qualification'
               ;;
+            advisory)
+              test "$EVENT" = pull_request
+              ;&
             full)
               # Native qualification needs same-repository artifacts and evidence;
               # stop a fork pull request here rather than after both native builds.
@@ -86,7 +89,11 @@ jobs:
                 echo 'Pull requests from forks cannot be qualified here; push the branch to this repository.' >&2
                 exit 1
               fi
-              echo 'Existing event-specific application qualification required'
+              if [[ "$mode" == advisory ]]; then
+                echo 'Reviewed advisory fingerprints only; not application or release qualification'
+              else
+                echo 'Existing event-specific application qualification required'
+              fi
               ;;
             *) exit 1 ;;
           esac
@@ -288,7 +295,7 @@ jobs:
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
     needs: classify
-    if: needs.classify.outputs.mode == 'full' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha)
+    if: (needs.classify.outputs.mode == 'full' || needs.classify.outputs.mode == 'advisory') && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -423,12 +430,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          QUALIFICATION_MODE: ${{ needs.classify.outputs.mode }}
         run: |
           # Ordinary changes hold on unreviewed advisories; scheduled and
           # dispatched runs (and release preparation) also sweep content
-          # drift and review expiry.
+          # drift and review expiry. So does a change of the fingerprints
+          # themselves: each one must match what the vendor publishes now.
           mode=()
-          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == push ]]; then mode=(--ordinary); fi
+          if [[ "$QUALIFICATION_MODE" == full && ( $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == push ) ]]; then mode=(--ordinary); fi
           python3 -B tools/native-role-advisories.py "${mode[@]}" "$REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             "$RUNNER_TEMP/build-runtime-advisories.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -708,6 +717,14 @@ jobs:
             test "$SOURCE_RESULT/$SOURCE_SECURITY_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
             test "$WEEKLY_RESULT" = skipped
             echo 'Documentation-only acceptance; not full application or release qualification'
+            exit 0
+          fi
+          if [[ "$QUALIFICATION_MODE" == advisory ]]; then
+            test "$SECURITY_ONLY" = false
+            test "$GITHUB_EVENT_NAME" = pull_request
+            test "$SOURCE_SECURITY_RESULT/$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$DEEP_RESULT" = success/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
+            test "$WEEKLY_RESULT" = skipped
+            echo 'Advisory fingerprints match the vendors; not full application or release qualification'
             exit 0
           fi
           test "$QUALIFICATION_MODE" = full
