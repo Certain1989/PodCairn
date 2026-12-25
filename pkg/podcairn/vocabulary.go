@@ -81,6 +81,8 @@ func catalogueVocabulary() []catalogueWords {
 		{table: "catalogue_backup_policy", column: "scheduled_result", words: catalogueBackupResults},
 		{table: "notification_settings", column: "failure", words: notificationFailures},
 		{table: "notification_settings", column: "test_result", words: notificationTestResults},
+		{table: "acknowledged_problems", column: "kind", anchor: "podcast_id", domain: podcastDomain, words: problemKinds, since: 39},
+		{table: "server_answers", column: "kind", anchor: "podcast_id", domain: podcastDomain, words: answerKinds, since: 39},
 		{table: "notification_incidents", column: "rule", words: archiveNotificationRules, where: "podcast_id IS NULL"},
 		{table: "notification_incidents", column: "rule", words: podcastNotificationRules, where: "podcast_id IS NOT NULL"},
 	}

@@ -188,6 +188,12 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 		}
 		slog.Info("catalogue upgraded", "from", 37, "to", 38)
 	}
+	if r.catalogue.version == 38 {
+		if e := upgradeCatalogue39(ctx, r); e != nil {
+			return e
+		}
+		slog.Info("catalogue upgraded", "from", 38, "to", 39)
+	}
 	if r.catalogue.version != catalogueVersion {
 		return errUpgradeSchema
 	}
@@ -204,6 +210,11 @@ func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
 // Schema 38 only adds empty tables.
 func upgradeCatalogue38(ctx context.Context, r *archiveRoots) error {
 	return upgradeKeepingRows(ctx, r, 38, catalogueAdditions38)
+}
+
+// Schema 39 only adds empty tables.
+func upgradeCatalogue39(ctx context.Context, r *archiveRoots) error {
+	return upgradeKeepingRows(ctx, r, 39, catalogueAdditions39)
 }
 
 // upgradeKeepingRows applies the additions of one schema and proves that every

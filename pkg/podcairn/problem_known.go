@@ -1,0 +1,322 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// knownCounts says how much of a podcast's recorded state was acknowledged.
+type knownCounts struct {
+	Total                                                                            int
+	Missing, Damaged, Unreadable, Ambiguous, Held, Episodes, Cover, CoverFetch, Feed int
+	Extras, ExtraFiles, Identity, Publisher, Unknown, Repairs, openRepairs           int
+}
+
+func (v *knownProblems) counts() (k knownCounts) {
+	if v == nil {
+		return k
+	}
+	for _, i := range v.items {
+		if i.Acknowledged.IsZero() {
+			if i.Kind == problemRepair {
+				k.openRepairs++
+			}
+			continue
+		}
+		k.Total++
+		switch i.Kind {
+		case problemFeed:
+			k.Feed++
+		case problemCover:
+			k.CoverFetch++
+		case problemEpisode:
+			k.Episodes++
+		case problemHeld:
+			k.Held++
+		case problemFile:
+			switch i.Cause {
+			case "missing":
+				k.Missing++
+			case "mismatch":
+				k.Damaged++
+			case "unreadable":
+				k.Unreadable++
+			default:
+				k.Ambiguous++
+			}
+		case problemCoverFile:
+			k.Cover++
+		case problemExtra:
+			k.Extras++
+		case problemExtraFile:
+			k.ExtraFiles++
+		case problemIdentity:
+			k.Identity++
+		case problemPublisher:
+			k.Publisher++
+		case problemUnknown:
+			k.Unknown++
+		case problemRepair:
+			k.Repairs++
+		}
+	}
+	return k
+}
+
+// open is the status without what was acknowledged. Health stays as it is:
+// acknowledging a problem does not make an archive complete.
+func (a archiveStatus) open() archiveStatus {
+	k := a.Known
+	if k.Total == 0 {
+		return a
+	}
+	for _, v := range []struct {
+		count *int
+		known int
+	}{{&a.Missing, k.Missing}, {&a.Damaged, k.Damaged}, {&a.Unreadable, k.Unreadable}, {&a.Ambiguous, k.Ambiguous}, {&a.Held, k.Held}, {&a.Pending, k.Episodes},
+		{&a.CompanionDamaged, k.ExtraFiles}, {&a.CompanionIncomplete, k.ExtraFiles + k.Extras}, {&a.Conflicts, k.Identity}, {&a.UnknownPaths, k.Unknown}} {
+		*v.count = max(0, *v.count-v.known)
+	}
+	if k.Cover > 0 {
+		a.CoverStatus = ""
+	}
+	if k.Repairs > 0 {
+		// A held repair that waits for approval counts as both.
+		a.IntentHeld, a.Preview = k.openRepairs, 0
+	}
+	return a
+}
+
+// matchesProblem narrows a kind to one sentence of the Problems page.
+func (i problemItem) matchesProblem(kind, cause string) bool {
+	if i.Kind != kind || i.Cause == causeUnknown {
+		return false
+	}
+	if (kind == problemEpisode || kind == problemExtra) && i.rule == "" {
+		return false // only the latest of a few attempts failed so far
+	}
+	return cause == "" || i.Cause == cause || cause == "ambiguous" && i.Cause == "unstable"
+}
+
+func openProblems(items []problemItem, kind, cause string) (out []problemItem) {
+	for _, i := range items {
+		if i.Acknowledged.IsZero() && i.matchesProblem(kind, cause) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// problemsSeen identifies the exact problems that a page offered.
+func problemsSeen(items []problemItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	parts := make([]string, len(items))
+	for n, i := range items {
+		parts[n] = i.Subject + "\x00" + i.Cause
+	}
+	slices.Sort(parts)
+	return catalogueDigest([]byte(strings.Join(parts, "\x01")))
+}
+
+var errProblemsChanged = errors.New("problems changed since they were shown")
+
+// setAcknowledged records or withdraws the operator's acknowledgement, and
+// brings the lasting problems in line within the same transaction, so that the
+// banner, the menu and the next notification agree at once.
+func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time) error {
+	if !slices.Contains(problemKinds, kind) {
+		return errSettings
+	}
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if undo {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=?`, id, kind); e != nil {
+				return e
+			}
+		} else {
+			known := &knownProblems{}
+			acknowledged, e := readAcknowledgements(ctx, tx, id)
+			if e != nil {
+				return e
+			}
+			if known.items, e = readProblemItems(ctx, tx, id, now); e != nil {
+				return e
+			}
+			matchAcknowledgements(known, acknowledged)
+			items := openProblems(known.items, kind, cause)
+			if len(items) == 0 || seen != problemsSeen(items) {
+				return errProblemsChanged
+			}
+			for _, i := range items {
+				if _, e = tx.ExecContext(ctx, `INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET cause=excluded.cause,acknowledged_at=excluded.acknowledged_at`, id, i.Kind, i.Subject, i.Cause, now.UnixMilli()); e != nil {
+					return e
+				}
+			}
+		}
+		s, e := readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		return observePodcastNotifications(ctx, tx, s, id, now)
+	})
+}
+
+// handleKnownProblem serves the buttons Acknowledge and Undo.
+func (app *App) handleKnownProblem(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	back, action := "/problems#"+publicID(id), field(r, "action")
+	if action != "acknowledge" && action != "undo" {
+		app.managementRefusal(w, r, "invalid problem", http.StatusBadRequest, back)
+		return
+	}
+	switch e := setAcknowledged(r.Context(), app.Roots.catalogue, id, field(r, "kind"), field(r, "cause"), field(r, "seen"), action == "undo", time.Now()); {
+	case errors.Is(e, errSettings):
+		app.managementRefusal(w, r, "invalid problem", http.StatusBadRequest, back)
+	case errors.Is(e, errProblemsChanged):
+		app.managementRefusal(w, r, "This problem has changed since the page was shown, so nothing was acknowledged. Look at it again.", http.StatusConflict, back)
+	case errors.Is(e, errWriterBusy):
+		app.managementRefusal(w, r, "PodCairn is busy with this podcast right now, so nothing was changed. Try again in a moment.", http.StatusConflict, back)
+	case e != nil:
+		app.managementRefusal(w, r, "the change was not confirmed", http.StatusInternalServerError, back)
+	default:
+		actionSaved(w, r, back)
+	}
+}
+
+// answerText says what stands in the way of a download, as precisely as it is
+// known. it is the thing that was asked for.
+func answerText(cause string, status int, it string) string {
+	server := "The publisher’s server "
+	switch cause {
+	case causeRefused:
+		return fmt.Sprintf(server+"refuses access to %s (HTTP %d).", it, status)
+	case causeGone:
+		return fmt.Sprintf(server+"says that %s doesn’t exist (HTTP %d).", it, status)
+	case causeServer:
+		if status == http.StatusTooManyRequests {
+			return server + "asks for fewer requests (HTTP 429)."
+		}
+		return fmt.Sprintf(server+"reports a fault of its own (HTTP %d).", status)
+	case causeBlocked:
+		return "PodCairn may not use the address of " + it + ": it is not encrypted, or it is not a public one."
+	case causeFailing:
+		return "The connection failed, or the answer was not usable."
+	}
+	if status != 0 {
+		return fmt.Sprintf(server+"does not deliver %s (HTTP %d).", it, status)
+	}
+	return ""
+}
+
+// commonAnswer is empty when the causes differ.
+func commonAnswer(items []problemItem, it string) string {
+	if len(items) == 0 || slices.ContainsFunc(items, func(i problemItem) bool { return i.Cause != items[0].Cause || i.status != items[0].status }) {
+		return ""
+	}
+	return answerText(items[0].Cause, items[0].status, it)
+}
+
+// describeKnown is one sentence per kind of acknowledged problem.
+func (p *problemArchive) describeKnown() (out []problemSentence) {
+	page := "/podcasts/" + p.Meta.Slug
+	for _, kind := range problemKinds {
+		var items []problemItem
+		var last time.Time
+		for _, i := range p.items {
+			if i.Kind == kind && !i.Acknowledged.IsZero() {
+				items = append(items, i)
+				if i.Acknowledged.After(last) {
+					last = i.Acknowledged
+				}
+			}
+		}
+		if len(items) == 0 {
+			continue
+		}
+		n, answer := len(items), ""
+		var text string
+		switch kind {
+		case problemFeed:
+			text, answer = "The feed can’t be read.", commonAnswer(items, "it")
+		case problemCover:
+			text, answer = "The cover can’t be downloaded.", commonAnswer(items, "it")
+		case problemEpisode:
+			if text, answer = counted(n, "episode can’t be downloaded.", "episodes can’t be downloaded."), commonAnswer(items, "them"); n == 1 {
+				answer = commonAnswer(items, "it")
+			}
+		case problemHeld:
+			text = counted(n, "episode is held back.", "episodes are held back.")
+		case problemFile:
+			text = counted(n, "episode file is damaged, missing or unclear.", "episode files are damaged, missing or unclear.")
+		case problemCoverFile:
+			text = "The cover image is damaged or missing."
+		case problemExtra:
+			if text, answer = counted(n, "extra can’t be downloaded.", "extras can’t be downloaded."), commonAnswer(items, "them"); n == 1 {
+				answer = commonAnswer(items, "it")
+			}
+		case problemExtraFile:
+			text = counted(n, "extra file is damaged or missing.", "extra files are damaged or missing.")
+		case problemIdentity:
+			text = counted(n, "episode identity is unclear.", "episode identities are unclear.")
+		case problemPublisher:
+			text = "The feed doesn’t fully match the archive."
+		case problemUnknown:
+			text = counted(n, "file is unknown.", "files are unknown.")
+		case problemRepair:
+			text = counted(n, "repair waits for you.", "repairs wait for you.")
+		}
+		s := problemSentence{Known: true, Kind: kind, Text: text, Detail: answer, At: recordedTime(last, "")}
+		if n == 1 && items[0].Episode != "" {
+			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
+			if title := p.titles[items[0].Episode]; title != "" {
+				if s.Text = "“" + title + "”: " + s.Text; kind == problemEpisode {
+					s.Text = "“" + title + "” can’t be downloaded."
+				}
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// readProblemTitles names the episodes of kinds with a single problem.
+func readProblemTitles(ctx context.Context, q *sql.Conn, m *PodcastMeta, items []problemItem) (map[string]string, error) {
+	type group struct {
+		kind  string
+		known bool
+	}
+	single := map[group][]string{}
+	for _, i := range items {
+		if i.Episode != "" && (i.rule != "" || !i.Acknowledged.IsZero()) {
+			key := group{i.Kind, !i.Acknowledged.IsZero()}
+			if len(single[key]) < 2 {
+				single[key] = append(single[key], i.Episode)
+			}
+		}
+	}
+	titles := map[string]string{}
+	for _, episodes := range single {
+		if len(episodes) != 1 || titles[episodes[0]] != "" {
+			continue
+		}
+		var title string
+		if e := q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+` FROM episodes e WHERE e.episode_id=?`, episodes[0]).Scan(&title); e != nil {
+			return nil, e
+		}
+		titles[episodes[0]] = episodeLabel(m, &EpisodeEntry{Title: title})
+	}
+	return titles, nil
+}

@@ -31,6 +31,10 @@ func TestManagementReadWaitsForBusyCatalogue(t *testing.T) {
 		t.Fatalf("page failed during a short catalogue transaction: %d", w.Code)
 	}
 	<-released
+	if c.requestWait != catalogueRequestWait {
+		t.Fatalf("requests wait %s", c.requestWait)
+	}
+	c.requestWait = time.Second
 	c.mu.Lock()
 	start := time.Now()
 	w := request(h, protectedRequest("GET", "/backup", nil))
@@ -43,7 +47,7 @@ func TestManagementReadWaitsForBusyCatalogue(t *testing.T) {
 	if !strings.Contains(body, "Management temporarily unavailable") || !strings.Contains(body, "retry shortly") || !strings.Contains(body, `href="/backup"`) || !strings.Contains(body, `<nav`) {
 		t.Fatal("busy catalogue did not render the themed recovery page")
 	}
-	if waited < catalogueRequestWait || waited > catalogueRequestWait+3*time.Second {
+	if waited < c.requestWait || waited > c.requestWait+3*time.Second {
 		t.Fatalf("unbounded or missing wait: %s", waited)
 	}
 	if w := request(h, protectedRequest("GET", "/backup", nil)); w.Code != 200 {

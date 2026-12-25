@@ -2,7 +2,8 @@
 
 This guide applies to the selected source revision, not necessarily a published
 release. Use a clean checkout and disposable synthetic archives. The development
-baseline uses schema 37 and upgrades archives of schema 36, not earlier ones.
+baseline uses schema 39 and upgrades archives of schemas 36, 37 and 38, not earlier
+ones.
 
 ## Prerequisites
 

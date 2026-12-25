@@ -25,6 +25,7 @@ type schedulerJob struct {
 	strictMetadata, plainHTTP             bool
 	audioFormat, folder                   string
 	login                                 *feedLogin
+	full                                  bool // read the whole feed, even if it has not changed
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
 	verify                                *verificationRun
@@ -63,7 +64,7 @@ func (j schedulerJob) key() string {
 		}
 		return fmt.Sprintf("add:%t:%t:%s:%s:%s:%s", j.strictMetadata, j.plainHTTP, j.audioFormat, login, j.folder, j.locator)
 	}
-	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
+	return fmt.Sprintf("refresh:%s:%d:%d:%t", j.podcastID, j.generation, j.sourceGeneration, j.full)
 }
 
 func (j schedulerJob) options() subscriptionOptions {
@@ -89,6 +90,7 @@ type archiveScheduler struct {
 	active                                  map[string]context.CancelFunc
 	wake                                    chan struct{}
 	verifyInterval, pollInterval            time.Duration
+	freshnessMeasured                       time.Time     // by the coordinator, or before it starts
 	pollEvery                               time.Duration // coordinator-owned time between passes
 	pollReview                              atomic.Bool   // a podcast's interval changed
 	polled                                  map[string]polledFeed
@@ -223,6 +225,9 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 			}
 			if job.kind == "verify" {
 				info.kind = "Verification"
+			}
+			if job.full {
+				info.back += "/leaving"
 			}
 		}
 		if job.kind == "delete" {

@@ -199,6 +199,7 @@ func TestRSSFeedDescriptorExhaustion(t *testing.T) {
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
 	d := newRSSDelivery(ctx, r, g.server.URL)
+	d.feedPatience = time.Second // the length of the wait is not the subject
 	item, e := d.episode(ctx, testPodcastID, j.id)
 	catMust(t, e)
 	dir, e := openChildDir(r.media, j.folder)

@@ -40,7 +40,7 @@ The mandatory `source-security` job runs independently of the media-dependent
 
 Go tests run in two phases. Tests that need no decoder and most race shards
 start at once, without the decoder. The application tests listed in
-`tools/decoder-tests.txt` run afterwards in `source-decoder` and the remaining
+`tools/decoder-tests.txt` run afterwards in the two parts of `source-decoder` and the remaining
 race shards, and the real browser forms run beside them in `browser-forms`,
 all against the exact qualified native decoder. The early
 phase refuses a test decoder in its environment, so an unlisted test that needs
@@ -112,15 +112,22 @@ required checks. Do not automatically merge or float dependency versions.
 Use synthetic data exclusively in tests and public reports.
 
 Validate classifies the complete exact-base-to-head Git tree diff on PRs and
-main pushes. The lightweight route is a bounded documentation exception:
+main pushes. The lightweight routes are bounded exceptions:
 
 | Change | Qualification |
 |---|---|
 | Existing regular root README, AGENTS, DEVELOPMENT, operator or maintenance guide content | Documentation |
 | Add, edit, delete or rename a regular lowercase slug `.md` in `docs/guides/` | Documentation |
 | Add, edit, delete or rename a regular lowercase slug `.png` in `docs/screenshots/` | Documentation |
+| Only the recorded advisory fingerprints in `tools/build-runtime-review.json`, on a pull request | Advisory |
 | Entry-point deletion, unknown paths, symlinks, executable files, mode/type changes, mixed deltas or uncertain history | Full |
 | Release notes, bundled licence/notice inputs, runtime/build/test files or qualification tools | Full |
+
+The advisory route runs `source-security`, including all tool tests and the Go
+and FFmpeg advisory checks, and requires every recorded fingerprint to match what
+the vendors publish at that moment. It neither builds nor tests the application,
+which such a change can't affect. The push to `main` that follows is qualified in
+full.
 
 The guide and screenshot namespaces are flat and excluded from production build
 inputs. Licence, notice, copyright, attribution and copying filenames are reserved;

@@ -26,7 +26,7 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 38
+const catalogueVersion = 39
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
@@ -41,6 +41,9 @@ var catalogueAdditions37 string
 //go:embed catalogue_v38.sql
 var catalogueAdditions38 string
 
+//go:embed catalogue_v39.sql
+var catalogueAdditions39 string
+
 // The current schema, and the released ones that are upgraded to it. A released
 // schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
@@ -49,8 +52,10 @@ func catalogueSchemaSQL(version int) string {
 		return catalogueBaseline
 	case 37:
 		return catalogueBaseline + catalogueAdditions37
-	case catalogueVersion:
+	case 38:
 		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38
+	case catalogueVersion:
+		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38 + catalogueAdditions39
 	}
 	return ""
 }
@@ -91,12 +96,16 @@ type catalogue struct {
 	file               *os.File      // retain the exact opened catalogue inode
 	archiveID          string
 	version            int
-	schemaCookie       int64 // validated schema, guarded by mu
-	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
+	fresh              atomic.Int64 // how long an observation is fresh; zero stands for the shortest time
+	schemaCookie       int64        // validated schema, guarded by mu
+	scopeDisabled      bool         // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
+	requestWait        time.Duration // catalogueRequestWait
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
 	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
+	fullReads          sync.Map      // podcast, its last complete read of the feed in this process, a fullRead
+	factsRead          sync.Map      // podcast whose publisher facts are complete, or were read in full by this process
 	poisoned           chan struct{}
 }
 
@@ -245,7 +254,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	// Opening SQLite and parsing the schema costs more than most reads.
 	// Every use still checks the file identity and all connection settings.
 	reads.SetMaxIdleConns(1)
-	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -429,7 +438,7 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	// successful save) waits for the current one to finish rather than
 	// failing at once. A new episode of a podcast with 10,000 others takes
 	// several seconds on a small server.
-	wait, cancel := context.WithTimeout(ctx, catalogueRequestWait)
+	wait, cancel := context.WithTimeout(ctx, c.requestWait)
 	defer cancel()
 	return c.mu.lock(wait)
 }

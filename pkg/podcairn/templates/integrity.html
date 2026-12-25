@@ -30,5 +30,5 @@
   {{if .CleanupPending}}<dt>Clean-ups unfinished</dt><dd>{{.CleanupPending}}</dd>{{end}}
   <dt>Oldest verification</dt><dd>{{formatObservationTime .OldestKnownObservation}}</dd>
 </dl>
-<p class="observation-note">Recorded the last time PodCairn looked, not a live scan of the disk. Verified means within the last 7 days.</p></div>
+<p class="observation-note">Recorded the last time PodCairn looked, not a live scan of the disk. Verified means within the last {{.FreshDays}} days{{if gt .FreshDays 7}}: this archive is so large that one full round of the scheduled verification takes that long{{end}}.</p></div>
 {{end}}

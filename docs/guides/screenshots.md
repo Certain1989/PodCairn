@@ -22,6 +22,10 @@ These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta.
 
 [![Dark comparison of a feed with the archive, with counts and confirmation](../screenshots/reconciliation.png)](../screenshots/reconciliation.png)
 
+### Ready to leave?
+
+[![Dark check of whether a podcast can be left, with one episode still missing](../screenshots/ready-to-leave.png)](../screenshots/ready-to-leave.png)
+
 ### Activity
 
 [![Light activity page with running work and started actions](../screenshots/activity.png)](../screenshots/activity.png)
@@ -70,7 +74,7 @@ These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta.
 
 ### Problems
 
-[![Dark problems page with a missing file and its repair actions](../screenshots/current-problems.png)](../screenshots/current-problems.png)
+[![Dark problems page with a missing file, its repair actions and an acknowledged problem](../screenshots/current-problems.png)](../screenshots/current-problems.png)
 
 ### Test notification and lasting problems
 

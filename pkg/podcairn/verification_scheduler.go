@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -412,4 +413,43 @@ func advanceScheduledVerificationCursor(ctx context.Context, tx *sql.Tx, c verif
 		return errSettings
 	}
 	return e
+}
+
+// maxVerificationFreshness limits how long an observation can stay fresh. An
+// archive whose round takes longer needs larger limits, and says so by files
+// that are due for verification.
+const maxVerificationFreshness = 90 * 24 * time.Hour
+
+// freshnessFor is how old the last check of a file may be before it counts as
+// due. A pass reads a limited amount, so one round through a large archive
+// takes longer than the shortest time, and files that merely wait for their
+// turn are not overdue. A pass ends when either limit is reached; adding both
+// up, and a quarter, also covers passes that end early.
+func freshnessFor(bytes, objects int64, interval time.Duration, budget verificationPassBudget) time.Duration {
+	if interval <= 0 || budget.bytes <= 0 || budget.objects <= 0 {
+		return verificationFreshness
+	}
+	passes := 1 + 1.25*(float64(bytes)/float64(budget.bytes)+float64(objects)/float64(budget.objects))
+	const day = 24 * time.Hour
+	days := math.Ceil(passes * float64(interval) / float64(day))
+	return max(verificationFreshness, time.Duration(min(days, float64(maxVerificationFreshness/day)))*day)
+}
+
+func (c *catalogue) freshness() time.Duration {
+	return max(verificationFreshness, time.Duration(c.fresh.Load()))
+}
+
+// measureFreshness adapts to the size of the archive, at the start and with
+// the scheduled verification, but not at every page.
+func (s *archiveScheduler) measureFreshness(ctx context.Context) error {
+	c := s.app.Roots.catalogue
+	var bytes, objects int64
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT coalesce(sum(size),0),count(*) FROM (SELECT coalesce(final_size,0) AS size FROM episodes WHERE phase='archived' UNION ALL SELECT size FROM artwork_evidence UNION ALL SELECT coalesce(f.size,0) FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.state='retained')`).Scan(&bytes, &objects)
+	}); e != nil {
+		return e
+	}
+	c.fresh.Store(int64(freshnessFor(bytes, objects, s.verifyInterval, s.effectiveVerificationBudget())))
+	s.freshnessMeasured = time.Now()
+	return nil
 }

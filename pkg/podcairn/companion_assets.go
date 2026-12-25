@@ -724,9 +724,10 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return sql.ErrNoRows
 		}
 		filters := p.filters
-		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY a.kind='` + audioKind + `',a.kind='` + noteImageKind + `',CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
+		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` AND NOT ` + refusedTodaySQL("?2", problemExtra, "a.declaration_id", "?5", "?6", "?1") + ` ORDER BY a.kind='` + audioKind + `',a.kind='` + noteImageKind + `',CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
 
-		rows, e := q.QueryContext(ctx, query, time.Now().UnixMilli(), podcast, p.source, p.generation)
+		limit, day, now := accessLimits(time.Now())
+		rows, e := q.QueryContext(ctx, query, now, podcast, p.source, p.generation, limit, day)
 		if e != nil {
 			return e
 		}
@@ -789,6 +790,13 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 				return e
 			}
 			if notificationActualFailure(err) {
+				var fresh bool
+				if e := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM companion_assets WHERE asset_id=?1 AND state='pending' AND failures>0) AND NOT EXISTS(SELECT 1 FROM companion_declarations WHERE declaration_id=?1 AND failures>0)`, a.id).Scan(&fresh); e != nil {
+					return e
+				}
+				if e := recordServerAnswer(ctx, tx, podcast, problemExtra, a.id, err, fresh, time.Now()); e != nil {
+					return e
+				}
 				now := time.Now().UnixMilli()
 				query := `UPDATE companion_assets SET failed_at=CASE WHEN failure_state='stale' OR failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failure_state='stale' OR failed_at>? THEN 1 ELSE min(failures+1,2) END,failure_state=? WHERE asset_id=? AND state='pending' AND generation=?`
 				if a.current != "" {

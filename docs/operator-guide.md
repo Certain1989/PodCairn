@@ -3,10 +3,10 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 38), a pre-release for testing, not the published v1.0.0 release. For
+schema 39), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
-Archives of beta 3 (schema 36) and beta 4 (schema 37) are [upgraded at the first
+Archives of beta 3, beta 4 and beta 5 (schemas 36 to 38) are [upgraded at the first
 start](guides/installation.md#updating); earlier formats are not admitted. Do not
 initialize over existing data or attempt an implicit conversion. Preserve both roots and their backups.
 
@@ -334,6 +334,36 @@ Each podcast is read at one moment, but not all of them at the same one, so the
 page also loads while downloads and checks keep changing the catalogue.
 Neither **Problems** nor **Episodes** scans or hashes the filesystem.
 
+### Acknowledge a problem
+
+Some problems stay, for example an episode whose file the publisher no longer has.
+**Acknowledge** keeps such a problem on the page, under **Acknowledged**, but it no
+longer counts beside **Problems**, on the podcast list or for notifications, so that a
+new and more serious one stands out. It covers exactly what the page showed: these
+episodes or files, with this cause. Another episode, or another cause for the same
+one, is raised again. If something changed since the page was shown, nothing is acknowledged
+and you see the current state first. **Undo** takes it back. When a problem is
+solved, its acknowledgement ends, so it is raised again if it returns.
+
+Acknowledging changes nothing else: PodCairn keeps trying, verifies as before, and
+the podcast does not count as completely archived. Decisions that wait for you, held
+podcasts and interrupted deletions can't be acknowledged.
+
+### Ready to leave?
+
+Before you give up a subscription, open **Ready to leave?** in the settings of the
+podcast and press **Check now**. PodCairn reads the whole feed once more, even if it has not
+changed, and compares it with the archive. It says **Everything is here** only if a read
+within the last hour proves it: every episode that the feed lists is archived and
+verified, and so are the cover and the extras. Otherwise it lists what is
+missing or uncertain, such as episodes that are not downloaded yet, are held back,
+damaged or due for verification, or a page of the feed that failed. Episodes that your
+filters skip are listed separately.
+
+The check knows only what the feed lists. Many feeds list just their newest episodes.
+The page therefore shows how many episodes the feed lists and from which date on;
+compare that with what you know about the podcast.
+
 Open an **episode** to inspect its local identity, recorded audio and digest
 provenance, acquisition and verification states, publisher description and
 associated assets. **Original file** says what the last recorded check found,
@@ -538,7 +568,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue schema 38. Schemas 36 and 37 are
+Fresh archives use catalogue schema 39. Schemas 36, 37 and 38 are
 [upgraded at the first start](guides/installation.md#updating): PodCairn first
 writes a verified copy of the old catalogue, then changes it in one transaction
 under both exclusive archive locks, and keeps the change only if every existing

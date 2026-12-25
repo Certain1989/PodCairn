@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
@@ -75,7 +75,7 @@ DDL before any supported forward transition; no backup-supplied SQL runs.
 Future releases must retain each admitted source schema and its complete table
 inventory, verify a private pre-transition database copy, and validate the
 exact destination schema and preserved records before committing. Schemas 36
-and 37 upgrade to schema 38 this way, also when an older backup is restored. Keep this entire bundle private.
+to 38 upgrade to schema 39 this way, also when an older backup is restored. Keep this entire bundle private.
 
 The sibling `backup-health/v1` report is separate from the sealed bundle and
 is bound to the exact bundle manifest digest and logical catalogue digest. It

@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// Only observations made in the previous seven days qualify as fresh.
-// Acquisition-time digest provenance is retained even when unchecked/stale.
+// An observation is fresh for seven days, or for as long as a full round of the
+// scheduled verification needs, see freshnessFor. Acquisition-time digest
+// provenance is retained even when unchecked/stale.
 const verificationFreshness = 7 * 24 * time.Hour
 
 type archiveStatus struct {
@@ -20,6 +21,8 @@ type archiveStatus struct {
 	Choices, ChangedAudio                                                                                                                          int // replaced audio and restored credentials to decide on
 	Bytes                                                                                                                                          int64
 	LastVerification, OldestKnownObservation                                                                                                       time.Time
+	Known                                                                                                                                          knownCounts   // acknowledged by the operator, and still counted above
+	Fresh                                                                                                                                          time.Duration // how old an observation may be
 	Health, CoverStatus                                                                                                                            string
 }
 
@@ -42,9 +45,9 @@ func integrityBucket() string {
 
 const integrityFrom = ` FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE e.podcast_id=?`
 
-func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.Time, privacyHeld bool) (archiveStatus, error) {
-	var a archiveStatus
-	cutoff := catalogueDeadline(now.Add(-verificationFreshness))
+func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.Time, privacyHeld bool, fresh time.Duration) (archiveStatus, error) {
+	a := archiveStatus{Fresh: fresh}
+	cutoff := catalogueDeadline(now.Add(-fresh))
 	until := now.UnixMilli()
 	var last, audioOldest, companionOldest, coverOldest sql.NullInt64
 	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0),max(checked_at),min(CASE WHEN owned AND checked_at<=? THEN checked_at END),
@@ -113,6 +116,11 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	a.LastVerification = catalogueTime(last)
+	known, e := readKnownProblems(ctx, conn, id, now)
+	if e != nil {
+		return a, e
+	}
+	a.Known = known.counts()
 	if e = conn.QueryRowContext(ctx, `SELECT count(*),(SELECT count(*) FROM audio_changes INDEXED BY audio_change_open WHERE podcast_id=?1 AND state='open') FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?1`, id).Scan(&a.Choices, &a.ChangedAudio); e != nil {
 		return a, e
 	}
@@ -218,6 +226,9 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	}
 	return a, nil
 }
+
+// FreshDays is the age in days from which a verification is due again.
+func (a archiveStatus) FreshDays() int { return int(a.Fresh / (24 * time.Hour)) }
 
 // working reports recorded work that changes the status without the owner.
 func (s *archiveStatus) working() bool {

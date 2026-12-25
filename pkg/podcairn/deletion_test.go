@@ -498,6 +498,7 @@ func TestDeletionBatchRechecksPreparedEvidence(t *testing.T) {
 func TestDeletionWorkerCatalogueWaitAndCancellation(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
+	c.requestWait = time.Second // the length of the wait is not the subject
 	for _, cancelled := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), catalogueQueuedContext{}, true))
 		c.mu.Lock()

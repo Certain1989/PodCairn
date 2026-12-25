@@ -41,6 +41,11 @@ func (s *archiveScheduler) executeScheduledVerification(ctx context.Context) (ve
 	var w verificationWindowResult
 	r := s.app.Roots
 	now := time.Now()
+	if time.Since(s.freshnessMeasured) > time.Hour {
+		if err := s.measureFreshness(ctx); err != nil {
+			return w, err
+		}
+	}
 	before, err := readVerificationWindow(ctx, r.catalogue)
 	if err != nil {
 		return w, err

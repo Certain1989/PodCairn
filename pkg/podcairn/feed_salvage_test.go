@@ -256,7 +256,7 @@ func TestDamagedFeedEntryKeepsEpisodes(t *testing.T) {
 			if e := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM episodes WHERE availability='present'),(SELECT count(*) FROM episodes WHERE availability='absent'),etag FROM podcasts WHERE podcast_id=?`, testPodcastID).Scan(&p, &a, &etag); e != nil {
 				return e
 			}
-			s, e := readArchiveStatus(ctx, q, testPodcastID, time.Now(), false)
+			s, e := readArchiveStatus(ctx, q, testPodcastID, time.Now(), false, verificationFreshness)
 			if e != nil {
 				return e
 			}

@@ -330,6 +330,10 @@ type RSSItem struct {
 	PubDate                  string             `xml:"pubDate"`
 	ITunesDuration           string             `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
 	ITunesImage              RSSITunesImage     `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
+
+	// Whether the feed calls the ID an address: only just read, so not part
+	// of the stored item, of its digest or of any comparison.
+	guidPermalink string
 }
 
 type RSSEnclosure struct {
@@ -626,6 +630,11 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e := decodeIdentityField(d, t, &item.GUID, identityFields); e != nil {
 					return e
 				}
+				for _, a := range t.Attr {
+					if a.Name.Space == "" && a.Name.Local == "isPermaLink" {
+						item.guidPermalink = declaredPermalink(a.Value)
+					}
+				}
 				continue
 			case t.Name.Space == "" && t.Name.Local == "pubDate":
 				if e := decodeIdentityField(d, t, &item.PubDate, identityFields); e != nil {
@@ -655,6 +664,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 		case xml.EndElement:
 			// Finalize publisher evidence before selecting the usable audio locator.
 			var e error
+			if item.guidPermalink == "" {
+				item.guidPermalink = permalinkAbsent
+			}
 			item.MediaImage = mediaArt.value()
 			item.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
 			if e != nil {

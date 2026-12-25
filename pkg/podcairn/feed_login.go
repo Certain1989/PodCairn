@@ -101,6 +101,10 @@ func loadFeedLogin(ctx context.Context, q catalogueQuery, podcast string) (*feed
 // storeFeedLogin replaces or, with nil, removes the login. The evidence of an
 // earlier login stays, like that of an earlier feed address.
 func storeFeedLogin(ctx context.Context, tx *sql.Tx, podcast string, login *feedLogin) error {
+	// What the server refused so far says nothing about the new access.
+	if _, e := tx.ExecContext(ctx, `DELETE FROM server_answers WHERE podcast_id=?`, podcast); e != nil {
+		return e
+	}
 	if _, e := tx.ExecContext(ctx, `DELETE FROM feed_credentials WHERE podcast_id=?`, podcast); e != nil || login == nil {
 		return e
 	}

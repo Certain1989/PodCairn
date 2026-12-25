@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"syscall"
 	"time"
@@ -35,16 +36,38 @@ func recordSubscriptionFailure(ctx context.Context, c *catalogue, id, rule strin
 		return errNotificationConfig
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
+		var fresh bool
+		if e := tx.QueryRowContext(ctx, `SELECT CASE ? WHEN 'feed' THEN feed_failures ELSE cover_failures END=0 FROM podcasts WHERE podcast_id=? AND source_generation=? AND generation=? AND paused=0`, rule, id, source, generation).Scan(&fresh); errors.Is(e, sql.ErrNoRows) {
+			return nil
+		} else if e != nil {
+			return e
+		}
+		if e := recordServerAnswer(ctx, tx, id, rule, "", cause, fresh, now); e != nil {
+			return e
+		}
 		_, e := tx.ExecContext(ctx, query, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), notificationFailureState(cause), id, source, generation)
 		return e
 	})
 }
 func recordEpisodeNotificationFailure(ctx context.Context, c *catalogue, j catalogueJob, cause error, now time.Time) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
+		var fresh bool
+		if e := tx.QueryRowContext(ctx, `SELECT e.acquisition_failures=0 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='pending' AND p.source_generation=? AND p.generation=? AND p.paused=0`, j.id, j.podcast, j.source, j.generation).Scan(&fresh); errors.Is(e, sql.ErrNoRows) {
+			return nil
+		} else if e != nil {
+			return e
+		}
+		if e := recordServerAnswer(ctx, tx, j.podcast, problemEpisode, j.id, cause, fresh, now); e != nil {
+			return e
+		}
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failed_at=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at IS NULL OR acquisition_failed_at>? THEN ? ELSE acquisition_failed_at END,acquisition_failures=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at>? THEN 1 ELSE min(acquisition_failures+1,2) END,acquisition_failure_state=? WHERE episode_id=? AND podcast_id=? AND phase='pending' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0)`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), notificationFailureState(cause), j.id, j.podcast, j.source, j.generation)
 		return e
 	})
 }
+
+// failingEpisodeSQL holds for a waiting episode whose download fails for good
+// or for long; ?2 is the time of the latest first failure that counts as long.
+var failingEpisodeSQL = `p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + ` AND (e.acquisition_failure_state='blocked' OR (e.acquisition_failure_state='retry' AND e.acquisition_failures>=2 AND e.acquisition_failed_at<=?2))`
 
 // One bounded scope per reconciliation transaction. Counts are sparse
 // indexed source evidence. Durable retry counts remain evidence after their
@@ -66,7 +89,14 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 	if e != nil {
 		return e
 	}
+	known, e := readKnownProblems(ctx, q, id, now)
+	if e != nil {
+		return e
+	}
 	observe := func(rule string, o notificationObservation) error {
+		if rule != "repair" || !deleting && (held == "" || held == "ancillary-fetch") {
+			o = known.remaining(rule, o)
+		}
 		return apply(id, rule, o)
 	}
 	if paused || retired || deleting {
@@ -124,7 +154,7 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 		// Count sparse failure records. Pending old-source or unaccepted work is
 		// uncertain, not recovery. An explicit selection skip suppresses that work.
 		var failedMedia, skippedMedia, activeMedia int64
-		e = q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(e.phase='skipped'),0),coalesce(sum(e.phase='pending' AND p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND e.locator_source_generation=p.source_generation AND `+locatorEligibilitySQL("e", "p")+` AND (e.acquisition_failure_state='blocked' OR (e.acquisition_failure_state='retry' AND e.acquisition_failures>=2 AND e.acquisition_failed_at<=?2))),0) FROM episodes e INDEXED BY notification_media_failure JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.podcast_id=?1 AND e.acquisition_failures>0`, id, now.Add(-notificationSustained).UnixMilli()).Scan(&failedMedia, &skippedMedia, &activeMedia)
+		e = q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(e.phase='skipped'),0),coalesce(sum(e.phase='pending' AND `+failingEpisodeSQL+`),0) FROM episodes e INDEXED BY notification_media_failure JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.podcast_id=?1 AND e.acquisition_failures>0`, id, now.Add(-notificationSustained).UnixMilli()).Scan(&failedMedia, &skippedMedia, &activeMedia)
 		if e != nil {
 			return e
 		}
@@ -194,35 +224,51 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 // Use the same current-parent and selection predicates as the acquisition
 // worker. Only sparse failed declarations are walked, never healthy history.
 func companionNotificationCounts(ctx context.Context, q catalogueQuery, id string, now time.Time) (failed, active, skipped int64, err error) {
-	const columns = `coalesce(a.episode_id,''),coalesce(e.phase,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.source_generation=p.source_generation AND a.migration_deferred=0 AND `
+	rows, err := failingCompanions(ctx, q, id, now)
+	for _, v := range rows {
+		failed++
+		if v.skipped {
+			skipped++
+		} else if v.active {
+			active++
+		}
+	}
+	return
+}
+
+// failingCompanion is an extra whose last download failed; active says that it
+// fails for good or for long.
+type failingCompanion struct {
+	id, episode, state string
+	active, skipped    bool
+}
+
+func failingCompanions(ctx context.Context, q catalogueQuery, id string, now time.Time) ([]failingCompanion, error) {
+	const columns = `a.declaration_id,%s.failure_state,coalesce(a.episode_id,''),coalesce(e.phase,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.source_generation=p.source_generation AND a.migration_deferred=0 AND `
 	const joins = ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id `
-	query := `SELECT ` + columns + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NULL AND (ca.failure_state='blocked' OR (ca.failure_state='retry' AND ca.failures>=2 AND ca.failed_at<=?2)),0) FROM companion_assets ca INDEXED BY notification_companion_failure JOIN companion_declarations a ON a.declaration_id=ca.asset_id ` + joins + ` WHERE ca.podcast_id=?1 AND ca.failures>0 AND ca.state='pending' AND ca.kind!='note-image' UNION ALL SELECT ` + columns + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NOT NULL AND ` + companionRefreshAuthoritySQL() + ` AND (a.failure_state='blocked' OR (a.failure_state='retry' AND a.failures>=2 AND a.failed_at<=?2)),0) FROM companion_declarations a INDEXED BY notification_companion_refresh ` + joins + ` WHERE a.podcast_id=?1 AND a.failures>0 AND a.kind!='note-image'`
+	query := `SELECT ` + fmt.Sprintf(columns, "ca") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NULL AND (ca.failure_state='blocked' OR (ca.failure_state='retry' AND ca.failures>=2 AND ca.failed_at<=?2)),0) FROM companion_assets ca INDEXED BY notification_companion_failure JOIN companion_declarations a ON a.declaration_id=ca.asset_id ` + joins + ` WHERE ca.podcast_id=?1 AND ca.failures>0 AND ca.state='pending' AND ca.kind!='note-image' UNION ALL SELECT ` + fmt.Sprintf(columns, "a") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NOT NULL AND ` + companionRefreshAuthoritySQL() + ` AND (a.failure_state='blocked' OR (a.failure_state='retry' AND a.failures>=2 AND a.failed_at<=?2)),0) FROM companion_declarations a INDEXED BY notification_companion_refresh ` + joins + ` WHERE a.podcast_id=?1 AND a.failures>0 AND a.kind!='note-image'`
 	filters, err := loadCatalogueFilters(ctx, q, id)
 	if err != nil {
-		return 0, 0, 0, err
+		return nil, err
 	}
 	patterns := CompileSkipPatterns(filters.SkipPatterns)
 	rows, err := q.QueryContext(ctx, query, id, now.Add(-notificationSustained).UnixMilli())
 	if err != nil {
-		return 0, 0, 0, err
+		return nil, err
 	}
+	var found []failingCompanion
 	defer rows.Close()
 	for rows.Next() {
-		var episode, phase, title, description string
+		var v failingCompanion
+		var phase, title, description string
 		var pub publicationDate
-		var eligible bool
-		if err = rows.Scan(&episode, &phase, &title, &description, &pub.ms, &pub.subms, &eligible); err != nil {
-			return
+		if err = rows.Scan(&v.id, &v.state, &v.episode, &phase, &title, &description, &pub.ms, &pub.subms, &v.active); err != nil {
+			return nil, err
 		}
-		failed++
-		if episode != "" && (phase == "skipped" || excludedByAcquisitionFilters(patterns, filters.DownloadAfter, title, description, pub.Time())) {
-			skipped++
-		} else if eligible {
-			active++
-		}
+		v.skipped = v.episode != "" && (phase == "skipped" || excludedByAcquisitionFilters(patterns, filters.DownloadAfter, title, description, pub.Time()))
+		found = append(found, v)
 	}
-	err = rows.Err()
-	return
+	return found, rows.Err()
 }
 
 // Retain the last denied allocation requirement for each logical root, not
