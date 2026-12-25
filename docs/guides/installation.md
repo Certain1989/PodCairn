@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
@@ -555,8 +555,19 @@ Podcasts may stay paused during the update.
 1. Pause active podcasts and wait until no download is running. This matters for
    2.0.0-beta.3, which can't continue an interrupted download in a new container.
 2. Stop the container and wait until it has ended: `docker compose stop podcairn`.
-3. Copy the complete config directory while the container is stopped, for example
-   `sudo cp -a config config-before-update`.
+3. Copy config and media together while the container is stopped, with ownership,
+   permissions and links, to a disk that is not part of the archive. Then compare the
+   copy; the second command reads every file and must print nothing:
+
+   ```sh
+   sudo rsync -aHAX config media /mnt/backup/podcairn-before-update/
+   sudo rsync -aHAXnci --delete config media /mnt/backup/podcairn-before-update/
+   ```
+
+   Create the target directory first, and use your own paths. Leave out `AX` if the
+   target can't store access lists and extended attributes. If there is no space for the
+   recordings, copy at least the config directory; it only helps together with the
+   media directory as it is now, see below.
 4. Select the new image in the Compose file, then run
    `docker compose pull podcairn` and `docker compose up -d podcairn`.
 5. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
@@ -565,14 +576,15 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v37-to-v38`. An archive of 2.0.0-beta.3 takes two steps
-and has `config/backups/catalogue-v36-to-v37` as well. If the start is interrupted or
-ends with an error, start the same version again: it continues or repeats the
+`config/backups/catalogue-v38-to-v39`. Archives of 2.0.0-beta.4 and beta.3 take two
+and three steps and also have `catalogue-v37-to-v38` and `catalogue-v36-to-v37`. If the
+start is interrupted or ends with an error, start the same version again: it continues or repeats the
 upgrade by itself.
 
 **Going back.** Whether the old version still fits depends on the directory for the
 step that starts with its schema, not on the log. That is
-`catalogue-v37-to-v38` for 2.0.0-beta.4 and `catalogue-v36-to-v37` for 2.0.0-beta.3:
+`catalogue-v38-to-v39` for 2.0.0-beta.5, `catalogue-v37-to-v38` for 2.0.0-beta.4 and
+`catalogue-v36-to-v37` for 2.0.0-beta.3:
 
 - **The directory does not exist:** nothing was changed.
   Select the old image again and start it.
@@ -580,8 +592,11 @@ step that starts with its schema, not on the log. That is
   line `catalogue upgraded`. Do not start the old version. If the new one keeps
   failing, stop it, leave both directories as they are and look for the cause.
 
-The copy of the config directory from step 3 only fits together with the media
-directory of the same moment, for example from a snapshot of both that was taken
-while the container was stopped. The new version moves recordings and stores new ones,
+With the complete copy from step 3 you can always go back: stop the container, move both
+directories aside, copy both back with the same options and start the old image. What was
+archived since then is only in the directories you moved aside.
+
+A copy of the config directory only fits together with the media
+directory of the same moment. The new version moves recordings and stores new ones,
 and an older catalogue does not know about that. So do not restore the config copy on
 its own. Never start two versions on the same archive.

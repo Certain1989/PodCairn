@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -130,6 +130,15 @@ servers replace files and disappear. They are private, never part of the RSS fee
 and exist for files downloaded with schema 37 or later. PodCairn also records what
 proves that the file is complete. The episode page shows the date of receipt, the file
 date and the type.
+
+### What a feed entry declares
+
+For every episode the catalogue also keeps the audio type that the feed declares and
+whether it marks the GUID as a permanent link (`isPermaLink`), or does not say so.
+Both follow the feed, stay when the episode leaves it, and decide nothing: the
+downloaded file is judged by its content. For episodes recorded before schema 39
+the type is taken from the stored feed, and the first check after the update
+reads the feed in full once to complete them.
 
 ### Relative locators and identity
 

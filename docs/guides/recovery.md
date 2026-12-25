@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 38).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -62,7 +62,8 @@ means the bytes matched the recorded SHA-256 and size at the time of a stable
 read; it does not establish upstream correctness or decodability. Missing,
 damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
 are distinct from ownership. Pages show the recorded size, not a live disk scan.
-Fresh means checked within the past seven days. Verification never repairs or
+Fresh means checked within the past seven days, or within the time that one full
+round needs in a [large archive](#schedule-and-run-checks). Verification never repairs or
 registers a new baseline. Offline verification does not run inventory or
 interrupted publication recovery, and refuses to open a catalogue with a
 remaining SQLite journal. Use normal writer startup for reconciliation.
@@ -110,11 +111,17 @@ opaque archive ID and optional episode ID from `show`. A
 completed check can report degraded health;
 its result distinguishes coverage from observed audio, cover, and companion outcomes.
 
-The defaults read at most 56 GiB and 3,584 files in the seven days that count
-as fresh. For a larger archive raise the byte limit, shorten the interval or
-accept that older checks are shown as stale: that is a statement about age, not
-damage. Divide the archive size by the bytes per pass for the number of
-passes one round takes. Media and source locators are not exposed.
+A check counts as fresh for seven days. The defaults read at most 56 GiB and
+3,584 files in that time, so in a larger archive files merely wait for their turn.
+There, a check stays fresh for as long as one full round of the scheduled
+verification needs, with a quarter on top, but never longer than 90 days. PodCairn
+works that out from the size of the archive and the limits above, and the pages
+name the number of days. With the defaults it is about 8 weeks for 200 GiB in
+10,000 files. A file that is older than that is really overdue. For a
+shorter round raise the limits or shorten the interval. If scheduled
+verification is off, or one round would take longer than 90 days, files become due
+for verification: that is a statement about age, not damage. Media and
+source locators are not exposed.
 
 The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
@@ -310,6 +317,17 @@ loading the entire retry registry into memory. Ordinary scheduler refresh can
 requalify one eligible never-published held episode per subscription every 15 minutes,
 if the current checks have not decided about its audio yet. An answer without
 recognizable audio is asked for again after a day and then less and less often.
+
+#### Access that has ended
+
+If a publisher's server refuses a feed with HTTP 401 or 403 for three days without a
+single success, PodCairn asks for it only once a day, and as rarely for covers,
+recordings and extras of that podcast that were refused too. **Problems** then says
+**Access may have ended**. Pause the podcast there, or enter its new address or login.
+PodCairn never pauses, unsubscribes or deletes by itself, archived recordings stay
+in your private RSS, and **Try now** asks at once. The first success, another
+answer, a new address or a new login brings back the ordinary interval.
+
 User pause, filtering, retirement and explicit archive actions remain separate
 from operational recovery. Restore copies with changed physical identities,
 unknown files and genuinely contradictory evidence still need investigation.
