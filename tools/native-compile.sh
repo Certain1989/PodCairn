@@ -3,7 +3,7 @@
 # Run only as the nonroot process in the native read-only build container.
 set -euo pipefail
 umask 077
-export LC_ALL=C HOME=/work TMPDIR=/work/tmp BUILD_JOBS=2
+export LC_ALL=C HOME=/work TMPDIR=/work/tmp BUILD_JOBS=4
 export GOENV=off GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local
 export CGO_ENABLED=0 GOOS=linux GOPROXY=off GOMODCACHE=/modules GOCACHE=/work/go-cache
 [[ $# -ge 2 && "$(id -u):$(id -g)" == 65534:65534 ]]

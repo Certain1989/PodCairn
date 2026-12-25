@@ -57,7 +57,7 @@ for field in CapEff CapPrm CapBnd CapAmb; do grep -Eq "^$field:[[:space:]]+0+$" 
 [ "$(cat /sys/fs/cgroup/memory.max)" = 10737418240 ]
 [ "$(cat /sys/fs/cgroup/memory.swap.max)" = 0 ]
 [ "$(cat /sys/fs/cgroup/pids.max)" = 256 ]
-[ "$(cat /sys/fs/cgroup/cpu.max)" = '200000 100000' ]
+[ "$(cat /sys/fs/cgroup/cpu.max)" = '400000 100000' ]
 [ "$(cat /proc/1/comm)" = bash ]
 [ "$(stat -f -c %T /work)" = tmpfs ]
 read -r block blocks inodes < <(stat -f -c '%S %b %c' /work)
@@ -92,7 +92,7 @@ def check(value, image, inputs, command, open_files, *, started):
             and h['Privileged'] is False and h['ReadonlyRootfs'] is True
             and h['CapDrop'] == ['ALL'] and not h.get('CapAdd')
             and h['SecurityOpt'] in (['no-new-privileges'], ['no-new-privileges:true'])
-            and h['Memory'] == h['MemorySwap'] == MEMORY and h['NanoCpus'] == 2_000_000_000
+            and h['Memory'] == h['MemorySwap'] == MEMORY and h['NanoCpus'] == 4_000_000_000
             and h['ShmSize'] == 16*MIB and h['PidsLimit'] == 256 and h['Tmpfs'] == SCRATCH
             and h['LogConfig']['Type'] == 'none'
             and not any(h.get(k) for k in ('PidMode', 'UTSMode', 'UsernsMode', 'Devices', 'DeviceRequests',
@@ -122,7 +122,7 @@ def compile_outputs(runtime, arch, image, stage, inputs, destination, evidence):
             '--platform', 'linux/'+arch, '--pull', 'never', '--network', 'none', '--ipc', 'private',
             '--read-only', '--user', '65534:65534', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '10g',
-            '--memory-swap', '10g', '--cpus', '2', '--shm-size', '16m', '--log-driver', 'none',
+            '--memory-swap', '10g', '--cpus', '4', '--shm-size', '16m', '--log-driver', 'none',
             '--ulimit', 'fsize=268435456:268435456', '--ulimit', 'core=0:0', '--ulimit', f'nofile={open_files}:{open_files}',
             '--workdir', '/work', '--env', ROOT['PATH_ENV'], '--entrypoint', '/bin/bash']
     for path, options in SCRATCH.items():
