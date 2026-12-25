@@ -18,5 +18,10 @@ for package in "${packages[@]}"; do
   [[ -n "$candidate" && "$candidate" != '(none)' ]]
   versions+=("$package=$candidate")
 done
+# Leave a very slow mirror connection and continue on a new one; packages that
+# already arrived are kept. The installation itself is never interrupted.
+for attempt in 1 2; do
+  if sudo timeout 180s apt-get "${options[@]}" install -y --download-only --no-install-recommends "${versions[@]}"; then break; fi
+done
 sudo apt-get "${options[@]}" install -y --no-install-recommends "${versions[@]}"
 dpkg-query -W "${packages[@]}"

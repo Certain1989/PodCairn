@@ -86,7 +86,7 @@ func TestOPMLPagedSnapshotRejectsChangedEvidence(t *testing.T) {
 func TestOPMLPagedSnapshotSchedulerAdmission(t *testing.T) {
 	// The fixture writes and parses over 21 MiB under race instrumentation.
 	// This is a test-only guard, not an export admission deadline.
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience(90*time.Second))
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	const count = 1000
@@ -264,7 +264,7 @@ func TestOPMLWriteObservation(t *testing.T) {
 // many capture sections, and stream the output proof instead of retaining a
 // second full document in memory.
 func TestOPMLPagedSnapshotMaintenanceWrites(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience(90*time.Second))
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	const count = 400
@@ -326,7 +326,7 @@ func TestOPMLPagedSnapshotMaintenanceWrites(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			// Bound each mode independently, including its quiet reference.
 			// This is a fixture guard, not an export deadline.
-			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), patience(90*time.Second))
 			defer cancel()
 			quiet := export(ctx, mode.origin)
 			catMust(t, quiet.err)

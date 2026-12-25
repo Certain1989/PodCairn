@@ -97,6 +97,20 @@ unset PODCAIRN_TEST_DECODER
 go test -count=1 -skip "$(python3 -B tools/race-shard.py --selector decoder)" ./...
 ```
 
+A test that waits for something must also pass on a slow machine. Wait for the
+event, not for a fixed time, and put the limit of the wait through `patience`:
+it leaves ordinary builds alone and allows more time under the race detector. Before
+pushing a new or changed test with such a limit, run it as a non-root user with
+the race detector on a deliberately overloaded machine, about two copies per
+CPU core:
+
+```bash
+go test -race -c -o /tmp/podcairn-race.test ./pkg/podcairn
+cd pkg/podcairn
+seq $((2 * $(nproc))) | xargs -P 0 -I{} /tmp/podcairn-race.test \
+  -test.run '^TestNewOrChanged$' -test.count=1 -test.timeout=8m
+```
+
 ```bash
 task check          # Format, lint, check toolchain pins and run ordinary Go tests (not full CI)
 task test           # Run ordinary Go tests (no cache)

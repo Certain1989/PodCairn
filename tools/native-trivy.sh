@@ -23,13 +23,18 @@ mkdir "$output"
 work=$(mktemp -d "$RUNNER_TEMP/native-trivy.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 curl --disable -fsSL --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 268435456 \
+    --retry 2 --retry-delay 5 --retry-all-errors \
     "https://github.com/aquasecurity/trivy/releases/download/$version/trivy_${version#v}_$asset.tar.gz" -o "$work/trivy.tar.gz"
 printf '%s  %s\n' "$expected" "$work/trivy.tar.gz" | sha256sum -c -
 tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
 trivy=$work/trivy
 export TRIVY_CACHE_DIR=$work/cache
 test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$image"
-timeout 180s "$trivy" image --db-repository mirror.gcr.io/aquasec/trivy-db:2 --download-db-only
+for attempt in 1 2 3; do
+    if timeout 180s "$trivy" image --db-repository mirror.gcr.io/aquasec/trivy-db:2 --download-db-only; then break; fi
+    [[ $attempt != 3 ]]
+    sleep 5
+done
 python3 -B tools/trivy_evidence.py snapshot "$TRIVY_CACHE_DIR/db" "$work/db-before.json"
 timeout 120s "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs \
     --format json --output "$output/runtime-vulns.json" "$tag"

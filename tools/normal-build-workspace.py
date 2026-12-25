@@ -460,9 +460,9 @@ class LocalRuntime:
         require(match and tuple(map(int, match.groups())) >= (1, 13, 3), 'unsupported image transport')
         # Fixed origin only; transport runs before the workspace and receives
         # no credentials. Require the original manifest and blob identities.
-        self.command(['/usr/bin/skopeo', 'copy', '--preserve-digests', '--src-no-creds',
+        self.command(['/usr/bin/skopeo', 'copy', '--retry-times', '2', '--preserve-digests', '--src-no-creds',
                       '--override-os', 'linux', '--override-arch', arch, 'docker://' + BASE + '@' + expected,
-                      'dir:' + str(dest)], timeout=240, limit=LIMIT)
+                      'dir:' + str(dest)], timeout=480, limit=LIMIT)
         archive = self.work / 'base.tar'
         # Preserve the immutable public manifest for exact descriptor diagnosis,
         # including a failure before any image is loaded.

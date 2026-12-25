@@ -414,7 +414,7 @@ func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
 func TestNativeLargeDeletionKeepsPolling(t *testing.T) {
 	const count = 1001
 	r, media := rssScaleArchive(t, count, 0)
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience(90*time.Second))
 	defer cancel()
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)

@@ -415,7 +415,7 @@ func TestNativeCoordinatorProcessesStaleRSSHintThroughMediaLane(t *testing.T) {
 		defer close(done)
 		s.runNative(time.Hour, 10*time.Millisecond)
 	}()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(patience(5 * time.Second))
 	for s.rssHints.len() != 0 {
 		select {
 		case <-deadline:
