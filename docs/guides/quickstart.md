@@ -45,7 +45,7 @@ PODCAIRN_PASSWORD='choose-a-long-password'
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.6
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.7
     user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped

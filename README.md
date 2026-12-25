@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.6).** This documentation describes the 2.0.0 beta (schema 39; beta 5 shipped schema 38), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 3, beta 4 and beta 5 are [upgraded at the first start](docs/guides/installation.md#updating); archives of beta 2 and earlier are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.7).** This documentation describes the 2.0.0 beta (schema 39, like beta 6; beta 5 shipped schema 38), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 5 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 and beta 4 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
@@ -61,7 +61,7 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and inc
 | Version | Start here |
 | --- | --- |
 | Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| 2.0.0 beta (pre-release) | Fresh archives, and [upgrades](docs/guides/installation.md#updating) from 2.0.0-beta.3 on; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
+| 2.0.0 beta (pre-release) | Fresh archives, and [upgrades](docs/guides/installation.md#updating) from 2.0.0-beta.5 on; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
 
 ### Run a fresh headless archive with Docker Compose
 
