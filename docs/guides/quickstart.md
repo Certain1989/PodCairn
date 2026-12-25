@@ -104,10 +104,11 @@ downloading and looks for new episodes every hour.
 
 1. Once: **Settings → Private RSS → Turn on**.
 2. On the page of the podcast: **Private RSS → Turn on for this podcast**.
-3. Press **Create login**. The password is shown only once.
-4. In your podcast app, add the **Feed address** from the same page and enter that
-   username and password. If the app can't ask for them, create a login of the kind
-   **Private address** instead and add that address.
+3. Choose the kind **Private address**, press **Create login** and add the address to your podcast
+   app. It is shown only once. Treat it like a password: whoever has it can load this podcast.
+
+Some apps also work with the kind that has a username and password. AntennaPod loads no
+artwork that way; see [tested apps](private-rss.md#what-your-podcast-app-needs).
 
 If a large podcast fails to load the first time, [try again](private-rss.md#what-your-podcast-app-needs):
 PodCairn checks every file before it lists it, and continues where it stopped.
