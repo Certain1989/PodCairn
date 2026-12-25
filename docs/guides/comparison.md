@@ -1,0 +1,45 @@
+# Comparison with similar projects
+
+[Project overview](../../README.md) · [Quickstart](quickstart.md)
+
+As of December 2026, from the documentation and source code of each project. They change;
+corrections are welcome.
+
+**In short:** PodCairn keeps what a publisher released, unchanged, for as long as you want, and hands
+it to the podcast app you already use. If you want to listen in the browser, share one server
+with a family or sync your progress, Audiobookshelf or PodFetch fit better.
+
+| | PodCairn | [Podstash](https://github.com/lucasroesler/podstash) | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | [PodFetch](https://github.com/SamTV12345/PodFetch) | [Podgrab](https://github.com/akhilrex/podgrab) |
+| --- | --- | --- | --- | --- | --- |
+| Made for | Keeping podcasts | Keeping podcasts, simply | Audiobooks and podcasts | Listening to podcasts | Downloading podcasts |
+| Built-in player | No | No | Yes, also its own mobile apps | Yes, also its own Android app | Yes |
+| Users and synced progress | One administrator, no progress | No | Yes | Yes | No users; episodes can be marked as played |
+| Downloaded audio | Kept byte for byte | New tags and cover written into MP3 files | New tags written, audio not re-encoded | New tags written; optional conversion and volume adjustment | Kept as received |
+| Automatic deletion of old episodes | Never | No | Optional | Optional | No |
+| Feed for other podcast apps | Login or private address per podcast and app | Open to anyone who reaches the server | Per podcast on request; no login, the address is enough | With a key per user in the address when sign-in is on | Open, or with the password of the server |
+| Where its state is kept | SQLite | JSON files | SQLite | SQLite or PostgreSQL | SQLite |
+| License | MIT | MIT | GPL-3.0 | Apache-2.0 | GPL-3.0 |
+| Last change (as of December 2026) | December 2026, in beta | August 2026 | December 2026 | December 2026 | July 2022, apart from one dependency update |
+
+## What is different from Podstash
+
+PodCairn began as a fork of [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash).
+Both archive podcasts without a player, run as one Go program and keep readable file names. Since
+then most of it has been rewritten:
+
+- **Files stay as published.** Podstash writes title, show, description and cover into each MP3. PodCairn
+  keeps the original bytes, records their checksum and checks them again later.
+- **Downloads are examined.** Every downloaded recording is decoded completely once. Damaged or
+  cut-off files are reported instead of passing as complete.
+- **More than the audio.** Show notes and the images in them, chapters, transcripts and the artwork of
+  each episode are archived where the publisher offers them.
+- **Changes by the publisher.** If a feed moves or gets new episode IDs, PodCairn shows what
+  changed and asks before it assigns anything. Episodes that disappear from the feed stay archived.
+- **Sign-in is required.** The web interface and every feed need a login or a private address, and
+  HTTPS. Podstash has no sign-in of its own and leaves that to your network or proxy.
+- **SQLite instead of JSON files.** It comes with backups, restore, notifications about
+  problems and upgrades between versions.
+
+Podstash is the better choice if you want something much smaller, with one directory and plain JSON
+files. An existing Podstash directory can't be imported into PodCairn; add
+the feeds again, for example with an [OPML export](../operator-guide.md#opml).

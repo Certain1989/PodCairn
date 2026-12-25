@@ -17,6 +17,31 @@ and create its credentials.
 Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
 be used for the same archive, with separate grants per client.
 
+### What your podcast app needs
+
+- It can subscribe by entering a feed address, not only by searching a directory.
+- It asks for a username and password and sends them for episodes and images too. If it
+  doesn't, use a private address instead.
+- It loads feeds from your device. A service that loads them with its own servers must be able to reach
+  PodCairn from the internet, and then holds your login or private address.
+
+Subscribe to one podcast and play one episode before you rely on an app.
+
+Tested apps:
+
+| App | Version | Login | Private address |
+| --- | --- | --- | --- |
+| [AntennaPod](https://antennapod.org) (Android) | 3.13.0 | Feed, notes and playback work, artwork is missing | Works, recommended |
+| [Music Assistant](https://www.music-assistant.io) server, provider for podcast feeds | 2.11.2 | Not possible, it only takes an address | Works |
+
+AntennaPod sends the login only for the feed and the audio, not for pictures, so PodCairn refuses
+those. Chapters can be missing too while an episode is streamed. Use a private address there.
+
+**The first load of a large podcast can take longer than an app waits**, with either kind of access.
+AntennaPod gives up after 30 seconds. Try again: finished checks are kept, so each attempt gets
+further. Or open the feed address in a browser first and wait until it appears. This can happen
+again after PodCairn was restarted or updated.
+
 ### Choose a credential type
 
 For Basic Auth, use the displayed HTTPS feed address and supply the username
@@ -32,8 +57,8 @@ resources from that feed carry the same scoped capability. A dedicated path
 segment avoids query-parameter merging and ambiguous authentication; it is
 not protection against URL logging. Anyone possessing
 such an address can read the corresponding archive, not other archives or
-management. Prefer Basic Auth when the client supports it to avoid credentials
-in request URLs. Do not copy private URLs into messages, shared client exports,
+management. Prefer Basic Auth when the client sends it for every request, pictures
+included, to avoid credentials in request URLs. Do not copy private URLs into messages, shared client exports,
 logs or other untrusted services. Clients may retain or sync URLs and history;
 PodCairn cannot control their handling of the secret.
 
