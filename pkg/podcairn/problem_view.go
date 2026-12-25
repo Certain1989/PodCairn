@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"html/template"
 	"slices"
 	"strings"
@@ -17,6 +18,12 @@ type problemSentence struct {
 	Since        template.HTML
 	Link, Next   string
 	Verify, Feed bool // offer to verify the podcast or to read its feed again
+	Pause        bool // offer to pause the podcast
+
+	// What the operator can acknowledge here, or has acknowledged at At.
+	Kind, Cause, Seen string
+	Known             bool
+	At                template.HTML
 }
 
 // The waiting group follows the group that needs the owner. Its cursor has a
@@ -90,7 +97,8 @@ func (p *problemArchive) incident(rule string) *notificationIncidentView {
 // describe turns the recorded counts into sentences, those that need the
 // owner first. The counts themselves stay in Issues.
 func (p *problemArchive) describe() {
-	a, page := &p.Integrity, "/podcasts/"+p.Meta.Slug
+	open := p.Integrity.open()
+	a, page := &open, "/podcasts/"+p.Meta.Slug
 	var out []problemSentence
 	link := func(key string) string {
 		for _, issue := range p.Issues {
@@ -108,38 +116,45 @@ func (p *problemArchive) describe() {
 	}
 	if p.BrokenID != "" {
 		text := "“" + p.BrokenTitle + "” is damaged."
-		detail := "The file on disk no longer matches what was archived."
+		detail, cause := "The file on disk no longer matches what was archived.", "mismatch"
 		switch {
 		case a.Missing > 0:
+			cause = "missing"
 			text, detail = "The file of “"+p.BrokenTitle+"” is missing.", "It was archived, but it is no longer in the podcast’s folder."
 		case a.Unreadable > 0:
+			cause = "unreadable"
 			text, detail = "The file of “"+p.BrokenTitle+"” can’t be read.", "The disk or its permissions refused the last verification."
 		}
-		out = append(out, problemSentence{Owner: true, Text: text, Detail: detail + " PodCairn never replaces a file on its own.", Link: page + "/repair/" + p.BrokenID, Next: "Repair…", Verify: true})
+		out = append(out, problemSentence{Owner: true, Text: text, Detail: detail + " PodCairn never replaces a file on its own.", Link: page + "/repair/" + p.BrokenID, Next: "Repair…", Verify: true, Kind: problemFile, Cause: cause})
 	} else {
-		add(a.Damaged, problemSentence{Owner: true, Detail: "The files on disk no longer match what was archived. PodCairn never replaces a file on its own.", Link: link("damaged"), Next: "Show episodes", Verify: true}, "episode is damaged.", "episodes are damaged.")
-		add(a.Missing, problemSentence{Owner: true, Detail: "They were archived, but are no longer in the podcast’s folder. PodCairn never replaces a file on its own.", Link: link("missing"), Next: "Show episodes", Verify: true}, "episode file is missing.", "episode files are missing.")
-		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification.", Link: link("unreadable"), Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
+		add(a.Damaged, problemSentence{Owner: true, Detail: "The files on disk no longer match what was archived. PodCairn never replaces a file on its own.", Link: link("damaged"), Kind: problemFile, Cause: "mismatch", Next: "Show episodes", Verify: true}, "episode is damaged.", "episodes are damaged.")
+		add(a.Missing, problemSentence{Owner: true, Detail: "They were archived, but are no longer in the podcast’s folder. PodCairn never replaces a file on its own.", Link: link("missing"), Kind: problemFile, Cause: "missing", Next: "Show episodes", Verify: true}, "episode file is missing.", "episode files are missing.")
+		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification.", Link: link("unreadable"), Kind: problemFile, Cause: "unreadable", Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
 	}
-	add(a.Ambiguous, problemSentence{Owner: true, Detail: "Something else changed or replaced the file while PodCairn looked at it, so its state is open.", Link: link("ambiguous"), Next: "Show episodes", Verify: true}, "episode file is unclear.", "episode files are unclear.")
+	add(a.Ambiguous, problemSentence{Owner: true, Detail: "Something else changed or replaced the file while PodCairn looked at it, so its state is open.", Link: link("ambiguous"), Kind: problemFile, Cause: "ambiguous", Next: "Show episodes", Verify: true}, "episode file is unclear.", "episode files are unclear.")
 	if a.coverFault() {
-		out = append(out, problemSentence{Owner: true, Text: "The cover image is damaged or missing.", Detail: "The episodes are not affected.", Link: page, Next: "Open podcast", Verify: true})
+		out = append(out, problemSentence{Owner: true, Text: "The cover image is damaged or missing.", Detail: "The episodes are not affected.", Link: page, Next: "Open podcast", Verify: true, Kind: problemCoverFile})
 	}
-	add(a.CompanionDamaged, problemSentence{Owner: true, Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately.", Link: link("companion-damaged"), Next: "Show extras", Verify: true}, "extra file is damaged or missing.", "extra files are damaged or missing.")
+	add(a.CompanionDamaged, problemSentence{Owner: true, Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately.", Link: link("companion-damaged"), Kind: problemExtraFile, Next: "Show extras", Verify: true}, "extra file is damaged or missing.", "extra files are damaged or missing.")
 	add(a.ChangedAudio, problemSentence{Owner: true, Detail: "Your archived originals are safe and nothing was downloaded. You can keep the new versions as well.", Link: page + "#choices", Next: "Decide"}, "episode has new audio from the publisher.", "episodes have new audio from the publisher.")
 	add(a.Choices-a.ChangedAudio, problemSentence{Owner: true, Detail: "They came back with a restored backup and don’t work until you approve them.", Link: page + "/distribution", Next: "Review logins"}, "RSS login waits for your approval.", "RSS logins wait for your approval.")
-	add(a.Held, problemSentence{Owner: true, Detail: "PodCairn could not establish that archiving them is safe, so it did not go ahead.", Link: link("held"), Next: "See why"}, "episode is held back.", "episodes are held back.")
+	add(a.Held, problemSentence{Owner: true, Detail: "PodCairn could not establish that archiving them is safe, so it did not go ahead.", Link: link("held"), Kind: problemHeld, Next: "See why"}, "episode is held back.", "episodes are held back.")
 	if a.DamagedEntries > 0 {
 		out = append(out, problemSentence{Text: "The feed contains damaged entries.", Detail: "They were left out; all other episodes are archived as usual. Only the publisher can repair them. PodCairn tries again at every check and does not mark missing episodes as withdrawn meanwhile.", Link: link("conflict"), Next: "Show details"})
 	}
-	add(a.Conflicts-a.DamagedEntries, problemSentence{Owner: true, Detail: "The feed describes episodes in a way that fits more than one recording. Nothing was replaced.", Link: link("conflict"), Next: "Show details"}, "episode identity is unclear.", "episode identities are unclear.")
-	add(a.UnknownPaths, problemSentence{Owner: true, Detail: "They are in the podcast’s folder but were not put there by PodCairn. It leaves them alone.", Link: link("unknown"), Next: "Show details"}, "file is unknown.", "files are unknown.")
-	add(a.IntentHeld+a.Preview, problemSentence{Owner: true, Detail: "An interrupted or prepared repair needs a look before it goes on.", Link: link("recovery"), Next: "Show details"}, "repair waits for you.", "repairs wait for you.")
+	add(a.Conflicts-a.DamagedEntries, problemSentence{Owner: true, Detail: "The feed describes episodes in a way that fits more than one recording. Nothing was replaced.", Link: link("conflict"), Kind: problemIdentity, Next: "Show details"}, "episode identity is unclear.", "episode identities are unclear.")
+	add(a.UnknownPaths, problemSentence{Owner: true, Detail: "They are in the podcast’s folder but were not put there by PodCairn. It leaves them alone.", Link: link("unknown"), Kind: problemUnknown, Next: "Show details"}, "file is unknown.", "files are unknown.")
+	add(a.IntentHeld+a.Preview, problemSentence{Owner: true, Detail: "An interrupted or prepared repair needs a look before it goes on.", Link: link("recovery"), Kind: problemRepair, Next: "Show details"}, "repair waits for you.", "repairs wait for you.")
 
-	if p.FeedProblem != "" {
-		out = append(out, problemSentence{Owner: true, Text: "The feed can’t be read.", Detail: p.FeedProblem + " Archived episodes are not affected.", Link: page + "#feed-address", Next: "Open podcast", Feed: true})
+	feedAnswer := commonAnswer(openProblems(p.items, problemFeed, ""), "the feed")
+	if p.Integrity.Known.Feed > 0 {
+		// Listed below, among what was acknowledged.
+	} else if p.AccessEnded && !p.Meta.Paused && !p.Meta.Retired {
+		out = append(out, problemSentence{Owner: true, Text: "Access may have ended.", Since: recordedTime(p.AccessRefusedSince, ""), Detail: feedAnswer + " PodCairn asks only once a day now and deletes nothing: archived episodes and your private RSS stay. Pause the podcast, or enter its new address or login.", Link: page + "#feed-address", Next: "Change address", Feed: true, Pause: true, Kind: problemFeed})
+	} else if p.FeedProblem != "" {
+		out = append(out, problemSentence{Owner: true, Kind: problemFeed, Text: "The feed can’t be read.", Detail: p.FeedProblem + " Archived episodes are not affected.", Link: page + "#feed-address", Next: "Open podcast", Feed: true})
 	} else if feed := p.incident("feed"); feed != nil {
-		out = append(out, problemSentence{Owner: true, Text: "The feed can’t be reached.", Since: recordedTime(feed.First, ""), Detail: "PodCairn keeps trying. Archived episodes are not affected. If the podcast has moved, enter its new address.", Link: page + "#feed-address", Next: "Change address", Feed: true})
+		out = append(out, problemSentence{Owner: true, Text: "The feed can’t be reached.", Since: recordedTime(feed.First, ""), Kind: problemFeed, Detail: strings.TrimSpace(feedAnswer + " PodCairn keeps trying. Archived episodes are not affected. If the podcast has moved, enter its new address."), Link: page + "#feed-address", Next: "Change address", Feed: true})
 	} else if p.Failed || p.FeedRetry {
 		out = append(out, problemSentence{Text: "The last look at the feed failed.", Detail: "PodCairn tries again by itself.", Feed: true})
 	}
@@ -147,17 +162,17 @@ func (p *problemArchive) describe() {
 	explained := map[string]bool{
 		"feed": true, decisionRule: true,
 		"integrity": a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.CompanionDamaged > 0 || a.coverFault(),
-		"media":     a.Held > 0, "identity": a.Conflicts > a.DamagedEntries,
+		"media":     a.Held > 0 && !p.failing(problemEpisode), "identity": (a.Conflicts > a.DamagedEntries || a.Held > 0) && !p.failing(problemPublisher),
 		"repair": a.IntentHeld+a.Preview > 0,
 	}
 	for _, v := range p.NotificationIncidents {
 		if !explained[v.Rule] {
-			out = append(out, problemSentence{Owner: true, Text: v.Label + ".", Since: recordedTime(v.First, ""), Detail: incidentAdvice[v.Rule], Link: page, Next: "Open podcast"})
+			out = append(out, p.describeIncident(v, page))
 		}
 	}
 
 	add(a.Unchecked, problemSentence{Detail: "The next verification takes care of it.", Verify: true}, "episode is waiting to be verified for the first time.", "episodes are waiting to be verified for the first time.")
-	add(a.Stale, problemSentence{Detail: "Their last verification is more than 7 days old. The next one takes care of it.", Verify: true}, "episode is due for verification.", "episodes are due for verification.")
+	add(a.Stale, problemSentence{Detail: fmt.Sprintf("Their last verification is more than %d days old. The next one takes care of it.", a.FreshDays()), Verify: true}, "episode is due for verification.", "episodes are due for verification.")
 	if a.Unchecked+a.Stale == 0 {
 		add(a.CompanionUnchecked+a.CompanionStale, problemSentence{Detail: "The next verification takes care of it.", Link: link("companion-unchecked"), Verify: true}, "extra is waiting to be verified.", "extras are waiting to be verified.")
 	}
@@ -167,18 +182,71 @@ func (p *problemArchive) describe() {
 	if p.OtherRetry {
 		out = append(out, problemSentence{Text: "A download from another server failed.", Detail: "PodCairn tries again by itself."})
 	}
+	if p.Integrity.Known.Total > 0 && p.items == nil {
+		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems.", Detail: "You know about these."}) // read without names
+	}
+	out = append(out, p.describeKnown()...)
 	if len(out) == 0 {
 		out = append(out, problemSentence{Owner: true, Text: "The recorded state of this podcast needs a look.", Detail: "Some of its stored details could not be confirmed.", Link: page, Next: "Open podcast", Verify: true})
 	}
-	slices.SortStableFunc(out, func(x, y problemSentence) int {
-		if x.Owner == y.Owner {
+	rank := func(s problemSentence) int {
+		if s.Owner {
 			return 0
-		} else if x.Owner {
-			return -1
+		} else if s.Known {
+			return 2
 		}
 		return 1
-	})
+	}
+	slices.SortStableFunc(out, func(x, y problemSentence) int { return rank(x) - rank(y) })
+	for i, s := range out {
+		if s.Owner && s.Kind != "" {
+			out[i].Seen = problemsSeen(openProblems(p.items, s.Kind, s.Cause))
+		}
+	}
 	p.Sentences, p.NeedsOwner = out, out[0].Owner
+}
+
+// failing reports an open problem of a kind that has no count of its own.
+func (p *problemArchive) failing(kind string) bool {
+	return len(openProblems(p.items, kind, "")) > 0
+}
+
+// incidentKinds are the single problems behind an incident that no other
+// sentence explains.
+var incidentKinds = map[string]string{"media": problemEpisode, "identity": problemPublisher, "cover": problemCover, "companion": problemExtra}
+
+func (p *problemArchive) describeIncident(v notificationIncidentView, page string) problemSentence {
+	s := problemSentence{Owner: true, Text: v.Label + ".", Since: recordedTime(v.First, ""), Detail: incidentAdvice[v.Rule], Link: page, Next: "Open podcast", Kind: incidentKinds[v.Rule]}
+	items := openProblems(p.items, s.Kind, "")
+	if len(items) == 0 {
+		return s
+	}
+	many := len(items) > 1
+	it := map[bool]string{false: "it", true: "them"}[many]
+	switch s.Kind {
+	case problemEpisode:
+		s.Text = counted(len(items), "episode can’t be downloaded.", "episodes can’t be downloaded.")
+		s.Link, s.Next = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link(), "Show episodes"
+		if !many {
+			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
+			if title := p.titles[items[0].Episode]; title != "" {
+				s.Text = "“" + title + "” can’t be downloaded."
+			}
+		}
+	case problemExtra:
+		s.Text = counted(len(items), "extra can’t be downloaded.", "extras can’t be downloaded.")
+		s.Link, s.Next = problemDetailLink(p.Meta.Slug, "incomplete", 0), "Show extras"
+	case problemCover:
+		s.Text = "The cover can’t be downloaded."
+	default:
+		return s
+	}
+	answer := commonAnswer(items, it)
+	if answer == "" && len(items) > 1 {
+		answer = "The reasons differ; each one is shown with its episode."
+	}
+	s.Detail = strings.TrimSpace(answer + " " + s.Detail)
+	return s
 }
 
 // incidentLabels name the lasting problems on pages; receivers get the
@@ -236,4 +304,17 @@ func (v problemOverview) Continued() bool { return v.continued }
 func (v problemOverview) Quiet() bool {
 	return v.Total > 0 && v.Affected == 0 && v.Issue == "" && v.Label == "" && len(v.NotificationIncidents) == 0 && !v.NotificationUnavailable &&
 		!v.RestoreReview.Pending && !v.RestoreReview.Uncertain && v.UnknownStaging == 0 && !v.RootIncomplete && !v.StagingIncomplete
+}
+
+// ByItself and Acknowledged split the podcasts that don't need the owner:
+// those where only acknowledged problems are left stand on their own.
+func (v problemOverview) ByItself() []problemArchive     { return v.waitingWhere(false) }
+func (v problemOverview) Acknowledged() []problemArchive { return v.waitingWhere(true) }
+func (v problemOverview) waitingWhere(known bool) (out []problemArchive) {
+	for _, p := range v.Waiting {
+		if p.Sentences[0].Known == known {
+			out = append(out, p)
+		}
+	}
+	return out
 }

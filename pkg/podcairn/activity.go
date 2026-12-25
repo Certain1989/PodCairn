@@ -348,7 +348,7 @@ func captureActivityOverview(ctx context.Context, s *managementCapture, app *App
 			row.State = "held"
 		}
 		e = s.read(ctx, func(q *sql.Conn) error {
-			cutoff := catalogueDeadline(v.Observed.Add(-verificationFreshness))
+			cutoff := catalogueDeadline(v.Observed.Add(-app.Roots.catalogue.freshness()))
 			until := v.Observed.UnixMilli()
 			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket()+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
 				return e

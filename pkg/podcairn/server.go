@@ -212,6 +212,9 @@ func run(cfg Config, initIfEmpty bool) error {
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
 	app.scheduler.verifyPassBudget = verificationPassBudget{bytes: cfg.activePreferences.verifyBytes, objects: cfg.activePreferences.verifyObjects, duration: cfg.activePreferences.verifyDuration}
+	if err := app.scheduler.measureFreshness(ctx); err != nil {
+		return startupError("archive size", err)
+	}
 	app.notifications = newNotificationWorker(ctx, app)
 	// The local opt-in is restart-applied; receiver eligibility is checked
 	// against the current catalogue revision when admitting and dispatching.
@@ -345,6 +348,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/problems", app.handleKnownProblem)
 	mux.HandleFunc("POST /podcasts/{slug}/stop", app.handleStop)
 	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/plain-http", app.handlePlainHTTP)

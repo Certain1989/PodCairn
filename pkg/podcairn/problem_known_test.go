@@ -1,0 +1,314 @@
+package podcairn
+
+import (
+	"database/sql"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// knownProblemArchive has three waiting episodes in one podcast.
+func knownProblemArchive(t *testing.T) (*App, string, []string) {
+	t.Helper()
+	var items strings.Builder
+	for i := 1; i <= 3; i++ {
+		fmt.Fprintf(&items, `<item><guid>g%d</guid><title>Episode %d</title><enclosure url="https://example.invalid/%[1]d.mp3" type="audio/mpeg"/></item>`, i, i)
+	}
+	app, id := nativeManagementApp(t, `<rss><channel><title>Synthetic</title>`+items.String()+`</channel></rss>`)
+	var episodes []string
+	catMust(t, app.Roots.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `SELECT episode_id FROM episodes ORDER BY guid`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e = rows.Scan(&id); e != nil {
+				return e
+			}
+			episodes = append(episodes, id)
+		}
+		return rows.Err()
+	}))
+	if len(episodes) != 3 {
+		t.Fatal("episodes", len(episodes))
+	}
+	return app, id, episodes
+}
+
+func failEpisode(t *testing.T, c *catalogue, podcast, episode string, status int, now time.Time) {
+	t.Helper()
+	m, e := loadCatalogueMeta(t.Context(), c, podcast)
+	catMust(t, e)
+	catMust(t, recordEpisodeNotificationFailure(t.Context(), c, catalogueJob{id: episode, podcast: podcast, source: int64(m.SourceGeneration), generation: int64(m.Generation)}, &mediaHTTPFailure{status: status}, now))
+}
+
+func podcastItems(t *testing.T, c *catalogue, podcast string, now time.Time) []problemItem {
+	t.Helper()
+	v := &knownProblems{}
+	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+		known, e := readAcknowledgements(t.Context(), q, podcast)
+		if e != nil {
+			return e
+		}
+		if v.items, e = readProblemItems(t.Context(), q, podcast, now); e == nil {
+			matchAcknowledgements(v, known)
+		}
+		return e
+	}))
+	return v.items
+}
+
+func acknowledge(t *testing.T, c *catalogue, podcast, kind, cause string, now time.Time) {
+	t.Helper()
+	seen := problemsSeen(openProblems(podcastItems(t, c, podcast, now), kind, cause))
+	catMust(t, setAcknowledged(t.Context(), c, podcast, kind, cause, seen, false, now))
+}
+
+// observeProblems does what the worker does every few minutes.
+func observeProblems(t *testing.T, c *catalogue, podcast string, now time.Time) {
+	t.Helper()
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
+		s, e := readNotificationSettings(t.Context(), tx)
+		if e != nil {
+			return e
+		}
+		return observePodcastNotifications(t.Context(), tx, s, podcast, now)
+	}))
+}
+
+func pruneRecords(t *testing.T, c *catalogue, podcast string, now time.Time) {
+	t.Helper()
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := pruneProblemRecords(t.Context(), tx, tx, podcast, now)
+		return e
+	}))
+}
+
+// An acknowledgement covers exactly what was shown: another episode, another
+// cause, or the same problem after it was solved all come up again.
+func TestAcknowledgeCoversExactlyWhatWasShown(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	start := time.Now().Add(-6 * time.Hour)
+	now := time.Now()
+	check := func(what string, want notificationObservation) {
+		t.Helper()
+		if got := notificationEvidenceForTest(t, c, id, "media", now); got != want {
+			t.Fatalf("%s: got %+v want %+v", what, got, want)
+		}
+	}
+	twice := func(episode string, status int) {
+		failEpisode(t, c, id, episode, status, start)
+		failEpisode(t, c, id, episode, status, start.Add(time.Hour))
+	}
+	twice(episodes[0], 404)
+	check("one missing episode", notificationImpaired(1, 1))
+	acknowledge(t, c, id, problemEpisode, "", now)
+	check("acknowledged", notificationSuppressed)
+	failEpisode(t, c, id, episodes[0], 410, now)
+	check("the same answer in other words", notificationSuppressed)
+	twice(episodes[1], 404)
+	check("a second episode", notificationImpaired(1, 1))
+
+	// The cause changes: the file exists, but access is refused.
+	failEpisode(t, c, id, episodes[0], 403, now)
+	check("another cause", notificationImpaired(1, 2))
+	pruneRecords(t, c, id, now)
+	catalogueCount(t, c, "acknowledged_problems", 0)
+
+	acknowledge(t, c, id, problemEpisode, "", now)
+	catalogueCount(t, c, "acknowledged_problems", 2)
+	check("both", notificationSuppressed)
+	// While it is tried again, an episode is neither held nor failing.
+	set := func(query string, args ...any) {
+		t.Helper()
+		catMust(t, c.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(query, args...); return e }))
+	}
+	set(`UPDATE episodes SET acquisition_failures=0,acquisition_failed_at=NULL,acquisition_failure_state='none' WHERE episode_id=?`, episodes[1])
+	pruneRecords(t, c, id, now)
+	catalogueCount(t, c, "acknowledged_problems", 2)
+	set(`UPDATE episodes SET phase='skipped' WHERE episode_id=?`, episodes[1])
+	pruneRecords(t, c, id, now)
+	catalogueCount(t, c, "acknowledged_problems", 1)
+	catalogueCount(t, c, "server_answers", 1)
+
+	// Undo raises it at once.
+	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, "", "", true, now))
+	check("undone", notificationImpaired(1, 1))
+	catMust(t, c.fullIntegrity(t.Context()))
+}
+
+// Every item that raises an incident is counted by the rule itself, too.
+func TestProblemItemsAgreeWithEvidence(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	now := time.Now()
+	for i, status := range []int{404, 403} {
+		failEpisode(t, c, id, episodes[i], status, now.Add(-3*time.Hour))
+		failEpisode(t, c, id, episodes[i], status, now.Add(-2*time.Hour))
+	}
+	m, e := loadCatalogueMeta(t.Context(), c, id)
+	catMust(t, e)
+	catMust(t, recordSubscriptionFailure(t.Context(), c, id, "feed", int64(m.SourceGeneration), int64(m.Generation), &mediaHTTPFailure{status: 401}, now))
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET phase='held',error_code='unqualified-media' WHERE episode_id=?`, episodes[2])
+		return e
+	}))
+	raised := map[string]int64{}
+	for _, item := range podcastItems(t, c, id, now) {
+		if item.rule != "" {
+			raised[item.rule]++
+		}
+	}
+	if len(raised) != 2 {
+		t.Fatal("raised", raised)
+	}
+	for rule, n := range raised {
+		if got := notificationEvidenceForTest(t, c, id, rule, now); got.state != "active" || got.count != n {
+			t.Fatalf("%s: %d items, evidence %+v", rule, n, got)
+		}
+	}
+}
+
+func TestAcknowledgeOnTheProblemsPage(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	now := time.Now()
+	fail := func(episode string) {
+		failEpisode(t, c, id, episode, 404, now.Add(-3*time.Hour))
+		failEpisode(t, c, id, episode, 404, now.Add(-2*time.Hour))
+		observeProblems(t, c, id, now)
+	}
+	fail(episodes[0])
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	s := sessionFor(t, g)
+	page := func(path string) string {
+		t.Helper()
+		w := testDocument(t, h, s, path)
+		if w.Code != http.StatusOK {
+			t.Fatal(path, w.Code)
+		}
+		return w.Body.String()
+	}
+	hidden := func(body, action string) url.Values {
+		t.Helper()
+		_, form, ok := strings.Cut(body, `name="action" value="`+action+`"`)
+		if !ok {
+			t.Fatal("no form to", action)
+		}
+		form, _, _ = strings.Cut(form, "</form>")
+		v := url.Values{"action": {action}}
+		for _, m := range regexp.MustCompile(`name="(\w+)" value="([^"]*)"`).FindAllStringSubmatch(form, -1) {
+			v.Set(m[1], m[2])
+		}
+		return v
+	}
+	path := "/podcasts/" + publicID(id) + "/problems"
+	body := page("/problems")
+	for _, want := range []string{"“Episode 1” can’t be downloaded.", "HTTP 404", "Needs you"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in %s", want, body)
+		}
+	}
+	form := hidden(body, "acknowledge")
+	fail(episodes[1]) // after the page was shown
+	if w := request(h, postRequest(path, s, form)); w.Code != http.StatusConflict {
+		t.Fatal("changed problem acknowledged", w.Code)
+	}
+	if w := request(h, postRequest(path, testSession{s.cookie, "wrong"}, form)); w.Code != http.StatusForbidden {
+		t.Fatal("CSRF", w.Code)
+	}
+	for _, bad := range []url.Values{{"action": {"acknowledge"}, "kind": {"other"}}, {"action": {"ignore"}, "kind": {"episode"}}} {
+		if w := request(h, postRequest(path, s, bad)); w.Code != http.StatusBadRequest {
+			t.Fatal("invalid form accepted", w.Code)
+		}
+	}
+	catalogueCount(t, c, "acknowledged_problems", 0)
+	if !strings.Contains(page("/"), "does not solve itself") {
+		t.Fatal("no banner before")
+	}
+	body = page("/problems")
+	if w := request(h, postRequest(path, s, hidden(body, "acknowledge"))); w.Code != http.StatusSeeOther {
+		t.Fatal("not acknowledged", w.Code, w.Body.String())
+	}
+	body = page("/problems")
+	if strings.Contains(body, `id="needs-you"`) || !strings.Contains(body, `id="acknowledged"`) || !strings.Contains(body, "2 episodes can’t be downloaded.") {
+		t.Fatal("still needs the operator", body)
+	}
+	if strings.Contains(page("/"), "does not solve itself") {
+		t.Fatal("banner stays")
+	}
+	if w := request(h, postRequest(path, s, hidden(body, "undo"))); w.Code != http.StatusSeeOther {
+		t.Fatal("not undone", w.Code)
+	}
+	if !strings.Contains(page("/problems"), `id="needs-you"`) || !strings.Contains(page("/"), "does not solve itself") {
+		t.Fatal("undo does not bring it back")
+	}
+}
+
+// A subscription that ran out is asked once a day, not at every check, and
+// nothing is paused or deleted.
+func TestEndedAccessIsAskedOnceADay(t *testing.T) {
+	ctx := t.Context()
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	start := time.Now().Add(-10 * 24 * time.Hour)
+	m, e := loadCatalogueMeta(ctx, c, id)
+	catMust(t, e)
+	fail := func(cause error, at time.Time) {
+		t.Helper()
+		catMust(t, recordSubscriptionFailure(ctx, c, id, "feed", int64(m.SourceGeneration), int64(m.Generation), cause, at))
+	}
+	waits := func(kind string, at time.Time, want bool) {
+		t.Helper()
+		if got, e := refusedToday(ctx, c, id, kind, at); e != nil || got != want {
+			t.Fatalf("%s after %s: waits=%v, want %v (%v)", kind, at.Sub(start), got, want, e)
+		}
+	}
+	refused := &mediaHTTPFailure{status: http.StatusForbidden}
+	fail(refused, start)
+	waits(problemFeed, start.Add(time.Hour), false)
+	fail(&mediaHTTPFailure{status: http.StatusUnauthorized}, start.Add(71*time.Hour))
+	waits(problemFeed, start.Add(71*time.Hour+time.Minute), false) // not three days yet
+	fail(refused, start.Add(73*time.Hour))
+	waits(problemFeed, start.Add(74*time.Hour), true)
+	waits(problemFeed, start.Add(97*time.Hour), false) // a day later
+	waits(problemFeed, start.Add(72*time.Hour), false) // the clock was set back
+	waits(problemCover, start.Add(74*time.Hour), false)
+
+	// An episode that was refused waits as well; the others are still tried.
+	now := time.Now()
+	fail(refused, now.Add(-time.Hour))
+	failEpisode(t, c, id, episodes[0], 403, now.Add(-time.Hour))
+	j, e := selectCatalogueJob(ctx, c, id, 0, false)
+	catMust(t, e)
+	if j.id == "" || j.id == episodes[0] {
+		t.Fatal("refused episode is asked again", j.id)
+	}
+	observeProblems(t, c, id, now)
+	p, e := readProblemOverview(ctx, app, "", "")
+	catMust(t, e)
+	if len(p.Owner) != 1 || p.Owner[0].Sentences[0].Text != "Access may have ended." || !p.Owner[0].Sentences[0].Pause || !strings.Contains(p.Owner[0].Sentences[0].Detail, "HTTP 403") {
+		t.Fatalf("problems: %+v", p.Owner)
+	}
+	after, e := loadCatalogueMeta(ctx, c, id)
+	catMust(t, e)
+	if after.Paused || after.Retired {
+		t.Fatal("paused by itself")
+	}
+
+	// Another answer, or a new address, starts over.
+	fail(&mediaHTTPFailure{status: http.StatusBadGateway}, now)
+	waits(problemFeed, now, false)
+	fail(refused, now)
+	waits(problemFeed, now, false)
+	catMust(t, rotateCatalogueSource(ctx, c, id, "https://example.invalid/new"))
+	catalogueCount(t, c, "server_answers", 0)
+}

@@ -89,6 +89,7 @@ type archiveScheduler struct {
 	active                                  map[string]context.CancelFunc
 	wake                                    chan struct{}
 	verifyInterval, pollInterval            time.Duration
+	freshnessMeasured                       time.Time     // by the coordinator, or before it starts
 	pollEvery                               time.Duration // coordinator-owned time between passes
 	pollReview                              atomic.Bool   // a podcast's interval changed
 	polled                                  map[string]polledFeed

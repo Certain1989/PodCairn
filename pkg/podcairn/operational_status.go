@@ -212,7 +212,7 @@ func readOperationalRecorded(ctx context.Context, r *archiveRoots, now time.Time
 	v := &operationalRecorded{RootInventoryPartial: r.rootInventoryIncomplete.Load(), StageInventoryPartial: r.stagingInventoryIncomplete.Load()}
 	var oldest sql.NullInt64
 	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging, &oldest)
+		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-r.catalogue.freshness())), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging, &oldest)
 	}); e != nil {
 		return nil
 	}

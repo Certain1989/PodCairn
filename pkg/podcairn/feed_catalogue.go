@@ -573,7 +573,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	// Unchanged accepted snapshots can refresh validators without reallocating identities.
 	if create == nil && confirmation == nil {
 		var before feedControl
-		var limited, scanned bool
+		var limited, scanned, incomplete bool
 		var oldHint relocationHint
 		e = c.read(ctx, func(conn *sql.Conn) error {
 			var e error
@@ -586,6 +586,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				return e
 			}
 			scanned, e = companionScanComplete(ctx, conn, podcast)
+			if _, read := c.factsRead.Load(podcast); e == nil && !read {
+				incomplete, e = feedFactsMissing(ctx, conn, podcast)
+			}
 			if e == nil {
 				oldHint, e = currentRelocationHint(ctx, conn, podcast, before)
 			}
@@ -597,7 +600,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if !before.current(scope) {
 			return errAcquisitionHeld
 		}
-		if scanned && !limited && before.accepted(scope) && before.hash == hash {
+		if scanned && !limited && !incomplete && before.accepted(scope) && before.hash == hash {
 			if e = reconcileQuietIdentity(ctx, c, podcast, scope, groups); e != nil {
 				return e
 			}
@@ -718,6 +721,10 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = carried.admit(ctx, tx, podcast, p); e != nil {
 			return e
 		}
+		facts, e := loadFeedFacts(ctx, tx, podcast)
+		if e != nil {
+			return e
+		}
 		// Match existing identities first; collect only eligible unallocated items.
 		for _, key := range order {
 			variants := groups[key]
@@ -753,6 +760,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 						return e
 					}
 					continue
+				}
+				if e = facts.record(ctx, writes, m.id, declaredFacts(variants[0].item)); e != nil {
+					return e
 				}
 				// Update the advisory observation, never the acquired byte identity,
 				// only when the exact accepted identity is independently corroborated.
@@ -957,6 +967,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				return e
 			}
 
+			if e = facts.record(ctx, writes, id, declaredFacts(v.item)); e != nil {
+				return e
+			}
 			if e = recordAudioAlternate(ctx, writes, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
@@ -1054,6 +1067,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	})
 	if e == nil {
 		c.recordedFeeds.Store(podcast, scope.source)
+		c.factsRead.Store(podcast, true)
 	}
 	return e
 }
@@ -1132,6 +1146,9 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 		return e
 	}
 	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `DELETE FROM server_answers WHERE podcast_id=?`, podcast); e != nil {
 		return e
 	}
 	if feedOrigin(p.locator) != feedOrigin(locator) {

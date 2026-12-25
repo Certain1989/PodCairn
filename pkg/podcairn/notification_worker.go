@@ -107,6 +107,11 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 		if e != nil {
 			return e
 		}
+		if scope != "" {
+			if changed, e = pruneProblemRecords(ctx, q, nil, scope, now); e != nil {
+				return e
+			}
+		}
 		return read(q, func(scope, rule string, o notificationObservation) error {
 			v, e := projectNotification(ctx, q, nil, s, scope, rule, o, now)
 			changed = changed || v
@@ -119,6 +124,11 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 		s, e := readNotificationSettings(ctx, tx)
 		if e != nil {
 			return e
+		}
+		if scope != "" {
+			if _, e = pruneProblemRecords(ctx, tx, tx, scope, now); e != nil {
+				return e
+			}
 		}
 		return read(tx, func(scope, rule string, o notificationObservation) error {
 			return observeNotification(ctx, tx, s, scope, rule, o, now)

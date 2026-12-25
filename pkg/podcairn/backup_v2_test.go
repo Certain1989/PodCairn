@@ -198,7 +198,7 @@ func TestBackupHealthReportPreservesFaithfulDegradedCopy(t *testing.T) {
 	var status archiveStatus
 	catMust(t, restored.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
-		status, e = readArchiveStatus(ctx, q, testPodcastID, time.Now(), false)
+		status, e = readArchiveStatus(ctx, q, testPodcastID, time.Now(), false, verificationFreshness)
 		return e
 	}))
 	if status.Missing != 1 {

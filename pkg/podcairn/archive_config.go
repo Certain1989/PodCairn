@@ -87,6 +87,9 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 		return nil, cfg, e
 	}
 	cfg = r.configuration
+	if r.catalogue.version != catalogueVersion {
+		InitLogger(cfg.LogFormat) // the upgrade is the first thing that is logged
+	}
 	e = upgradeLockedCatalogue(ctx, r)
 	if e != nil {
 		_ = r.Close()

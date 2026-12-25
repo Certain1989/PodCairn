@@ -89,7 +89,7 @@ func TestArchiveStatusCompanionObservationCounts(t *testing.T) {
 			id   string
 			want [4]int
 		}{{testPodcastID, [4]int{4, 2, 4, 4}}, {other, [4]int{0, 0, 1, 0}}, {"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [4]int{0, 0, 0, 0}}} {
-			a, e := readArchiveStatus(ctx, q, v.id, now, false)
+			a, e := readArchiveStatus(ctx, q, v.id, now, false, verificationFreshness)
 			if e != nil {
 				return e
 			}
@@ -142,7 +142,7 @@ func TestArchiveStatusOwnedCoverFreshness(t *testing.T) {
 	check := func(status, health string, problems int) {
 		t.Helper()
 		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			a, err := readArchiveStatus(ctx, q, testPodcastID, now, false)
+			a, err := readArchiveStatus(ctx, q, testPodcastID, now, false, verificationFreshness)
 			if err != nil {
 				return err
 			}

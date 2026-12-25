@@ -378,6 +378,23 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	if episode != "" || len(held) > 0 || p.FeedPages > 1 && r.olderPagesDue(id, time.Now()) {
 		sent = FeedValidators{}
 	}
+	if _, read := r.catalogue.factsRead.Load(id); !read {
+		if e = fillFeedFacts(ctx, r.catalogue, id); e != nil && !errors.Is(e, errManagementChanged) {
+			return e
+		}
+		var missing bool
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) (e error) {
+			missing, e = feedFactsMissing(ctx, q, id)
+			return e
+		}); e != nil {
+			return e
+		}
+		if missing {
+			sent = FeedValidators{}
+		} else {
+			r.catalogue.factsRead.Store(id, true)
+		}
+	}
 	// A conflict about an ID may be one that this version can settle. That
 	// takes the entries of the feed, so read it in full once after a start.
 	if _, read := r.conflictsRead.Load(id); !read && sent != (FeedValidators{}) {
@@ -864,6 +881,13 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 		return p.walk.exhausted()
 	}
 	backedOff := s.retryBlocked(id, "feed", s.retryNow())
+	if !backedOff {
+		if refused, e := refusedToday(s.turnContext(), r.catalogue, id, problemFeed, s.retryNow()); e != nil {
+			slog.Warn("feed access state unavailable", "reason", failureReason(e), "podcast", publicID(id))
+		} else {
+			backedOff = refused
+		}
+	}
 	if s.mediaUses(id) {
 		// The first download of a podcast, like the sweep after an update,
 		// occupies it for hours or days. The queued check runs between two of
@@ -1109,6 +1133,10 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		return
 	}
 	// Cover work may be deferred independently of episode audio.
+	if !v.coverDone {
+		refused, e := refusedToday(ctx, r.catalogue, id, problemCover, s.retryNow())
+		v.coverDone = e == nil && refused
+	}
 	if !v.coverDone && !s.retryBlockedContext(ctx, id, "cover", s.retryNow()) {
 		done, err := s.acquireCover(ctx, id, w.budget)
 		v.coverDone = done

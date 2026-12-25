@@ -64,6 +64,8 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 	if a == nil {
 		return statusLine{Kind: "wait", Text: "Status not available"}
 	}
+	open := a.open()
+	a, feedFailed = &open, feedFailed && a.Known.Feed == 0
 	switch broken := a.Missing + a.Damaged + a.Unreadable; {
 	case broken > 0 && broken == a.Missing:
 		return statusLine{"bad", counted(broken, "episode file is missing", "episode files are missing"), episodes("Missing"), "See the problem"}
@@ -99,6 +101,8 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 		return statusLine{Kind: "busy", Text: "Finishing a repair"}
 	case a.CompanionPending > 0:
 		return statusLine{Kind: "busy", Text: "Fetching extras"}
+	case a.Known.Total > 0:
+		return statusLine{Kind: "wait", Text: "Archived, with " + counted(a.Known.Total, "acknowledged problem", "acknowledged problems")}
 	case a.CompanionIncomplete > 0:
 		return statusLine{Kind: "wait", Text: "Archived, some extras are missing"}
 	case a.Health == "Healthy":
@@ -256,10 +260,10 @@ func (v *HomeData) summarize() {
 	covers := 0
 	for _, list := range [][]PodcastView{v.Podcasts, v.Retired} {
 		for _, p := range list {
-			a := p.Integrity
-			if a == nil {
+			if p.Integrity == nil {
 				return
 			}
+			a := p.Integrity.open()
 			sum.Owned += a.Owned
 			sum.Bytes += a.Bytes
 			sum.Missing += a.Missing

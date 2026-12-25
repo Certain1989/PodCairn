@@ -26,7 +26,7 @@ func TestCompanionVerificationAndRecovery(t *testing.T) {
 		var a archiveStatus
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			var e error
-			a, e = readArchiveStatus(ctx, q, testPodcastID, time.Now(), false)
+			a, e = readArchiveStatus(ctx, q, testPodcastID, time.Now(), false, verificationFreshness)
 			return e
 		}))
 		return a

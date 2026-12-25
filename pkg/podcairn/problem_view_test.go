@@ -92,6 +92,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		"conflict":            func(p *problemArchive) { p.Integrity.Conflicts = 1 },
 		"unknown":             func(p *problemArchive) { p.Integrity.UnknownPaths = 1 },
 		"recovery":            func(p *problemArchive) { p.Integrity.RepairPending = 1 },
+		"acknowledged":        func(p *problemArchive) { p.Integrity.Known.Total = 1 },
 		"refresh":             func(p *problemArchive) { p.Failed = true },
 		"upstream":            func(p *problemArchive) { p.OtherRetry = true },
 		"actionable": func(p *problemArchive) {
@@ -99,7 +100,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		},
 	}
 	// Work that PodCairn repeats by itself does not ask for the owner.
-	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream"}
+	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream", "acknowledged"}
 	for _, k := range problemCategories {
 		if k.Key == "degraded" {
 			continue // only repeats the other categories

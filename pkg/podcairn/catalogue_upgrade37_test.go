@@ -21,7 +21,7 @@ func asReleased36(t *testing.T, r *archiveRoots) {
 	want, e := expectedSchemaDigest(ctx, 36)
 	catMust(t, e)
 	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`DROP TABLE companion_version_policy; DROP TABLE unused_locators; DROP TABLE picture_checks; DROP TABLE delivery_copies; DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; DROP TABLE repair_alternate_sources; DROP TABLE intents; PRAGMA user_version=36`); e != nil {
+		if _, e := tx.Exec(`DROP TABLE publisher_item_facts; DROP TABLE server_answers; DROP TABLE acknowledged_problems; DROP TABLE companion_version_policy; DROP TABLE unused_locators; DROP TABLE picture_checks; DROP TABLE delivery_copies; DROP TABLE feed_absences; DROP TABLE media_receipts; DROP TABLE media_findings; DROP TABLE media_assessments; DROP TRIGGER immutable_deletion_file; DROP TRIGGER immutable_deletion_intent; DROP TABLE repair_alternate_sources; DROP TABLE intents; PRAGMA user_version=36`); e != nil {
 			return e
 		}
 		for _, name := range []string{"immutable_deletion_file", "immutable_deletion_intent"} {

@@ -450,3 +450,37 @@ func TestScheduledVerificationRepresentativeProfiles(t *testing.T) {
 		})
 	}
 }
+
+// Files that wait for their turn in a large archive are not overdue, but a
+// round that would take longer than allowed still shows.
+func TestFreshnessFollowsTheArchive(t *testing.T) {
+	const day = 24 * time.Hour
+	budget := verificationPassBudget{bytes: defaultVerifyBytes, objects: defaultVerifyObjects, duration: verificationPassDuration}
+	for _, v := range []struct {
+		name           string
+		bytes, objects int64
+		interval       time.Duration
+		want           time.Duration
+	}{
+		{"empty", 0, 0, day, 7 * day},
+		{"small", 20 << 30, 500, day, 7 * day},
+		{"checks turned off", 1 << 50, 1 << 30, 0, 7 * day},
+		{"large", 80 * budget.bytes / 4, 20 * int64(budget.objects), day, 51 * day},
+		{"large, checked twice a day", 80 * budget.bytes / 4, 20 * int64(budget.objects), day / 2, 26 * day},
+		{"too large for the limits", 1 << 60, 1, day, 90 * day},
+	} {
+		if got := freshnessFor(v.bytes, v.objects, v.interval, budget); got != v.want {
+			t.Errorf("%s: %v days, want %v", v.name, got/day, v.want/day)
+		}
+	}
+	app := browserDocumentApp(t)
+	c := app.Roots.catalogue
+	if c.freshness() != verificationFreshness {
+		t.Fatal("unmeasured", c.freshness())
+	}
+	app.scheduler.verifyInterval = 10 * day
+	catMust(t, app.scheduler.measureFreshness(t.Context()))
+	if c.freshness() != 10*day {
+		t.Fatal("measured", c.freshness()/day)
+	}
+}

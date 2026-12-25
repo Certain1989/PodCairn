@@ -50,7 +50,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			}
 		}
 		now := time.Now().UTC()
-		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted))
+		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted), c.freshness())
 		if e != nil {
 			return e
 		}
@@ -72,7 +72,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id AND ` + undeliveredOriginalSQL + `),'')`
 
 		query := `SELECT e.episode_id,` + publisherDisplayTitleSQL + `,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
-		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
+		args := []any{catalogueDeadline(now.Add(-s.integrity.Fresh)), now.UnixMilli(), id}
 		const order = ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id`
 		var last string
 		readPage := func(predicate, ordering string, bounds ...any) error {

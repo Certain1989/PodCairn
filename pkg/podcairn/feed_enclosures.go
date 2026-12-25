@@ -179,7 +179,7 @@ func reconcileAdvisoryItems(vs []catalogueObservation) ([]catalogueObservation, 
 	}
 	withoutAdvisory := func(item RSSItem) RSSItem {
 		item.Enclosure.Length, item.Enclosure.Type = "", ""
-		item.StandardEnclosuresJSON = ""
+		item.StandardEnclosuresJSON, item.guidPermalink = "", ""
 		return item
 	}
 	key := withoutAdvisory(base)
@@ -226,7 +226,10 @@ func reconcileAdvisoryItems(vs []catalogueObservation) ([]catalogueObservation, 
 // requalification. Apply advisory consensus only after the complete group is
 // known, never incrementally dropping a contradictory witness.
 func appendCatalogueObservation(vs []catalogueObservation, item RSSItem, ep EpisodeEntry, position int) ([]catalogueObservation, error) {
-	if slices.ContainsFunc(vs, func(v catalogueObservation) bool { return v.item == item }) {
+	if slices.ContainsFunc(vs, func(v catalogueObservation) bool {
+		v.item.guidPermalink = item.guidPermalink
+		return v.item == item
+	}) {
 		return vs, nil
 	}
 	if len(vs) >= 8 {

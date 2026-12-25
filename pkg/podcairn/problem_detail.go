@@ -107,7 +107,7 @@ func captureProblemDetail(ctx context.Context, capture *managementCapture, app *
 		return v, e
 	}
 	v.Meta = p.Meta
-	args := []any{id, catalogueDeadline(v.Observed.Add(-verificationFreshness)), v.Observed.UnixMilli()}
+	args := []any{id, catalogueDeadline(v.Observed.Add(-p.Integrity.Fresh)), v.Observed.UnixMilli()}
 	// The CTE binds consistent parameter positions for every branch.
 	base := `WITH bounds AS (SELECT ?1,?2,?3), detail AS (` + query + `) `
 	e = capture.read(ctx, func(q *sql.Conn) error {

@@ -128,7 +128,7 @@ func TestNoteImagesInPrivateFeed(t *testing.T) {
 		if role == locatorRoleLocator {
 			t.Error("the address of a published picture became private")
 		}
-		a, e := readArchiveStatus(ctx, q, id, time.Now(), false)
+		a, e := readArchiveStatus(ctx, q, id, time.Now(), false, verificationFreshness)
 		if a.CompanionPending != 0 || a.NoteImagesMissing != 1 {
 			t.Errorf("status %+v", a)
 		}

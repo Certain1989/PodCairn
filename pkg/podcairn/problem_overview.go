@@ -36,6 +36,7 @@ var problemCategories = []problemCategory{
 	{"refresh", "Feed can’t be reached", "podcasts", ""},
 	{"upstream", "Other downloads being retried", "podcasts", ""},
 	{"actionable", "Lasting problems", "problems", ""},
+	{"acknowledged", "Acknowledged", "problems", ""},
 }
 
 type problemCounter struct {
@@ -57,6 +58,10 @@ type problemArchive struct {
 	NeedsOwner                            bool
 	BrokenID, BrokenTitle                 string // the one episode with a file problem, if exactly one
 	id                                    string
+	AccessEnded                           bool // the server has refused the feed for days
+	AccessRefusedSince                    time.Time
+	items                                 []problemItem     // read together with the names
+	titles                                map[string]string // of episodes that are the only one of their kind
 }
 type problemOverview struct {
 	CSRF, Issue, Next, First, Label           string
@@ -79,6 +84,8 @@ func (p problemArchive) count(key string) int {
 	switch key {
 	case "actionable":
 		return len(p.NotificationIncidents)
+	case "acknowledged":
+		return a.Known.Total
 	case "degraded":
 		if a.Health == "Degraded" {
 			return 1
@@ -299,7 +306,7 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 				return e
 			}
 		}
-		p.Integrity, e = readArchiveStatus(ctx, q, id, now, m.Invalid || (m.MetadataHistoryUnknown && !m.MetadataContextRestricted))
+		p.Integrity, e = readArchiveStatus(ctx, q, id, now, m.Invalid || (m.MetadataHistoryUnknown && !m.MetadataContextRestricted), app.Roots.catalogue.freshness())
 		if e != nil {
 			return e
 		}
@@ -310,10 +317,13 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		if retry > 0 {
 			p.RetryUntil = time.UnixMilli(retry).UTC()
 		}
-		if p.Integrity.Missing+p.Integrity.Damaged+p.Integrity.Unreadable == 1 {
+		if open := p.Integrity.open(); open.Missing+open.Damaged+open.Unreadable == 1 {
 			if p.BrokenID, p.BrokenTitle, e = readBrokenEpisode(ctx, q, &m, id); e != nil {
 				return e
 			}
+		}
+		if e = p.readItems(ctx, q, &m, id, now, names); e != nil {
+			return e
 		}
 		p.NotificationIncidents, _, e = readNotificationViews(ctx, q, id, false)
 		return e
@@ -340,6 +350,31 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
 	}
 	return p, nil
+}
+
+// readItems reads the single problems behind the counts. The list of all
+// podcasts needs only the state of the access.
+func (p *problemArchive) readItems(ctx context.Context, q *sql.Conn, m *PodcastMeta, id string, now time.Time, names bool) error {
+	limit, _, at := accessLimits(now)
+	var since sql.NullInt64
+	if e := q.QueryRowContext(ctx, `SELECT `+endedAccessSQL("?1", "?2", "?3")+`,(SELECT first_at FROM server_answers WHERE podcast_id=?1 AND kind='feed' AND subject='')`, id, limit, at).Scan(&p.AccessEnded, &since); e != nil || !names {
+		return e
+	}
+	p.AccessRefusedSince = catalogueTime(since)
+	acknowledged, e := readAcknowledgements(ctx, q, id)
+	if e != nil {
+		return e
+	}
+	known := knownProblems{}
+	if known.items, e = readProblemItems(ctx, q, id, now); e != nil {
+		return e
+	}
+	matchAcknowledgements(&known, acknowledged)
+	if p.items = known.items; p.items == nil {
+		p.items = []problemItem{}
+	}
+	p.titles, e = readProblemTitles(ctx, q, m, p.items)
+	return e
 }
 
 // problemNextAction is a presentation-only projection of already checked
