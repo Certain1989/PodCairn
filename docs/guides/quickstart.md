@@ -13,6 +13,9 @@ recommended setup only; every choice left out here is in the [installation guide
 - A domain name that points to it, with ports 80 and 443 reachable from the internet.
   Podcast apps need HTTPS, and Caddy obtains the certificate through these ports.
 
+No open ports, only at home or over a VPN? Use the `caddy` part from
+[At home or over a VPN](home-network.md) in step 2.
+
 Already running a reverse proxy? Use the
 [example without Caddy](installation.md#https-management-with-docker-compose) for steps 2 and 3.
 

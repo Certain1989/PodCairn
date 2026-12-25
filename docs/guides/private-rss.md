@@ -17,6 +17,16 @@ and create its credentials.
 Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
 be used for the same archive, with separate grants per client.
 
+### What your podcast app needs
+
+- It can subscribe by entering a feed address, not only by searching a directory.
+- It asks for a username and password and sends them for episodes and images too. If it
+  doesn't, use a private address instead.
+- It loads feeds from your device. A service that loads them with its own servers must be able to reach
+  PodCairn from the internet, and then holds your login or private address.
+
+Subscribe to one podcast and play one episode before you rely on an app.
+
 ### Choose a credential type
 
 For Basic Auth, use the displayed HTTPS feed address and supply the username

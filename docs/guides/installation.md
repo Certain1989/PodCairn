@@ -344,18 +344,15 @@ management operation; repeat operations to process larger selections.
 
 ## Docker
 
-Build from the selected source checkout on the matching native Linux
-amd64 or arm64 target; the decoder build is native, not cross-compiled or
-emulated. The local task fetches and verifies the pinned signed FFmpeg inputs,
-then builds and qualifies the decoder and application image together:
+Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-task docker:build
-image="podcairn:local-$(git rev-parse HEAD)"
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.7
 ```
 
-The task refuses to overwrite an existing local image tag. It does not publish
-the native decoder build artifact or use a host FFmpeg executable. Use the supplied non-root UID,
+To fix the exact bytes, use the digest instead of the tag; the
+[release page](https://github.com/Certain1989/PodCairn/releases) names it. To build the image
+yourself, see [Development](../../DEVELOPMENT.md#build-and-run). Use a non-root UID, a
 read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the
 [chosen user](#before-the-first-start):
@@ -378,14 +375,13 @@ publishers and sets no process limit of its own, so this is the only one.
 
 For an explicitly approved fresh archive, the optional startup argument also
 works in Compose. Create both empty directories first, as described in
-[Before the first start](#before-the-first-start). Build the image above, then set `PODCAIRN_IMAGE="podcairn:local-$(git rev-parse HEAD)"` in the Compose command environment. The following headless
-example uses that verified local image. For a published
-image substitute its verified immutable registry digest.
+[Before the first start](#before-the-first-start). The following example is headless, so it
+opens no web interface.
 
 ```yaml
 services:
   podcairn:
-    image: ${PODCAIRN_IMAGE:?build and select the verified local image}
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.7
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -501,7 +497,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ${PODCAIRN_IMAGE:?build and select the verified local image}
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.7
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped

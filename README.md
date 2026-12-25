@@ -21,6 +21,25 @@ PodCairn keeps successfully archived podcasts on **your own storage**, independe
 
 It is an **archive writer, not a player**. Use your preferred compatible podcast client. PodCairn requires no external database server or scheduler.
 
+## Quick start
+
+**[Follow the one-page Quickstart](docs/guides/quickstart.md)**, from an empty directory to the first podcast in your app:
+
+1. Create two directories and copy a short `compose.yaml`.
+2. Run `docker compose up -d`. The image is ready to use; nothing has to be compiled.
+3. Sign in, paste a feed address, and subscribe to the archived podcast in your podcast app.
+
+You need a Linux server (amd64 or arm64) with Docker Compose and a local ext4 or XFS disk, plus HTTPS, in one of these ways:
+
+| Your situation | Use |
+| --- | --- |
+| A domain, and ports 80 and 443 can be open | [Quickstart](docs/guides/quickstart.md) |
+| Only at home or over a VPN, no open ports | Quickstart with the certificate from [At home or over a VPN](docs/guides/home-network.md) |
+| A reverse proxy already runs | Quickstart with the [example without Caddy](docs/guides/installation.md#https-management-with-docker-compose) |
+| No web interface, only archiving | [Headless Compose example](docs/guides/installation.md#docker-compose) |
+
+To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
+
 ## What it does
 
 | | Capability |
@@ -52,44 +71,11 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and inc
 
 [**Full screenshot gallery**](docs/guides/screenshots.md) — catalogue, subscription details, pagination, activity, storage, backups, private RSS, trusted networks, directory lookup and resource settings.
 
-## Quick start
+## How it compares
 
-**New here? The one-page [Quickstart](docs/guides/quickstart.md) leads from an empty directory to the first podcast in your app.** The sections below cover the other ways to run PodCairn.
+PodCairn keeps what a publisher released, unchanged, and leaves listening to your podcast app. If you want a player in the browser, several users or synced progress, [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or [PodFetch](https://github.com/SamTV12345/PodFetch) fit better.
 
-### Choose the correct version
-
-| Version | Start here |
-| --- | --- |
-| Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| 2.0.0 beta (pre-release) | Fresh archives, and [upgrades](docs/guides/installation.md#updating) from 2.0.0-beta.5 on; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Beta notes and release status](docs/releases/README.md) |
-
-### Run a fresh headless archive with Docker Compose
-
-Use Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs, local ext4 or XFS, and working filesystem locks. Build on the native target architecture from your selected development checkout. The checked local builder fetches the pinned signed FFmpeg inputs, builds the native decoder and application image in one qualification run, and refuses to overwrite an existing image tag. See [decoder build instructions](tools/decoder/README.md#local-development):
-
-```sh
-task docker:build
-```
-
-This builds `podcairn:local-<full-source-revision>` on the matching native architecture. `task docker:init` and `task docker:run` keep development archive data under `${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev`, outside the build context.
-
-In a separate new deployment directory, prepare two distinct, empty bind-mount roots for the user the Compose example runs as. The user and the sharing mode are fixed at the first start; see [Before the first start](docs/guides/installation.md#before-the-first-start):
-
-```sh
-test ! -e config && test ! -L config && \
-test ! -e media && test ! -L media && \
-sudo install -d -o 12345 -g 12345 -m 0700 config media
-```
-
-Copy the [headless Compose example](docs/guides/installation.md#docker-compose), check the actual host mounts, then run `docker compose up -d`. Remove the initialization command after successful provisioning for strict subsequent startup. Use one exclusive writer per archive.
-
-### Enable browser management and private RSS
-
-Follow the [HTTPS management Compose example](docs/guides/installation.md#https-management-with-docker-compose) for a trusted reverse proxy, or the [authentication guide](docs/guides/authentication.md) for native TLS and OIDC. Do not publish an unauthenticated backend port. Headless mode opens no listener.
-
-Open your authenticated HTTPS origin, add feeds, and enable [private RSS](docs/guides/private-rss.md) for selected archives if desired. Check your actual client's feed and resource authentication before relying on delivery.
-
-Use [Settings](docs/guides/installation.md#deployment-configuration) to adjust polling, verification, resource budgets and storage reserves. Saved local preferences take effect on the next normal restart; explicitly supplied environment variables override and lock their corresponding preferences. Backup schedules, notification destinations, network trust and RSS grants are separate catalogue policies.
+[**Comparison**](docs/guides/comparison.md) with Audiobookshelf, PodFetch, Podgrab and Podstash, including [what is different from Podstash](docs/guides/comparison.md#what-is-different-from-podstash), the project PodCairn is based on.
 
 ## How your archive is stored
 
@@ -127,6 +113,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 | Task | Guide |
 | --- | --- |
 | Get started on one page | [Quickstart](docs/guides/quickstart.md) |
+| Use it at home or over a VPN, without open ports | [At home or over a VPN](docs/guides/home-network.md) |
 | Install or configure | [Installation](docs/guides/installation.md) · [Resource budgets](docs/guides/installation.md#deployment-resource-budgets) |
 | Authenticate, use OIDC or authorize private HTTPS | [Authentication](docs/guides/authentication.md) |
 | Subscribe, understand compatibility or reconcile a changed feed | [Ingestion](docs/guides/ingestion.md) |
@@ -135,6 +122,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 | Back up or restore | [Backup and restore](docs/guides/backup-and-restore.md) |
 | Verify or repair | [Recovery](docs/guides/recovery.md) |
 | Serve archived episodes | [Private RSS](docs/guides/private-rss.md) |
+| Compare with similar projects | [Comparison](docs/guides/comparison.md) |
 
 ## Development, maintenance and licensing
 
