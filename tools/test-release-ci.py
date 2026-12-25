@@ -302,7 +302,7 @@ class Admission(unittest.TestCase):
         self.assertIn("  source-check:\n    needs: classify\n", workflow)
         self.assertIn("  source-decoder:\n    needs: [classify, qualification]\n", workflow)
         self.assertIn("  browser-forms:\n    needs: [classify, qualification]\n", workflow)
-        self.assertIn("timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || (matrix.shard == 1 || matrix.shard == 5 || matrix.shard == 6) && 16 || 12 }}", workflow)
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn(f"part: {list(range(race.DECODER_PARTS))}\n", workflow)
@@ -405,6 +405,31 @@ class Admission(unittest.TestCase):
         self.assertLess(native.index("ci-retention"), native.index("Upload admitted native outputs"))
         self.assertIn("ci-recipient", native)
 
+    def test_read_only_requests_are_repeated(self):
+        fail, stall = subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 30)
+        with patch.object(p.time, "sleep") as pause:
+            with patch.object(p.subprocess, "check_output", side_effect=[fail, stall, '{"id": 1}']) as remote:
+                self.assertEqual(p.api("actions/runs/1"), {"id": 1})
+            self.assertEqual((remote.call_count, pause.call_count), (3, 2))
+            with patch.object(p.subprocess, "check_output", side_effect=[fail] * 4) as remote, \
+                    self.assertRaises(subprocess.CalledProcessError):
+                p.api("actions/runs/1")
+            self.assertEqual(remote.call_count, 3)
+            # Only the transfer is repeated, never a wrong answer.
+            with patch.object(p.subprocess, "check_output", return_value="not JSON") as remote, self.assertRaises(ValueError):
+                p.api("actions/runs/1")
+            self.assertEqual(remote.call_count, 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                gh = Path(tmp) / "gh"
+                gh.write_text("""#!/bin/sh
+if [ -e "$COUNT" ]; then printf whole; else : > "$COUNT"; printf 'a broken longer answer'; exit 1; fi
+""")
+                gh.chmod(0o700)
+                target = Path(tmp) / "artifact.zip"
+                with patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ["PATH"], "COUNT": str(Path(tmp) / "count")}):
+                    p.download_artifact({"id": 1, "size_in_bytes": 1024}, target)
+                self.assertEqual(target.read_bytes(), b"whole")
+
     def test_media_package_provisioning(self):
         # Exercise the actual shell helper without network access or privileges.
         with tempfile.TemporaryDirectory() as tmp:
@@ -442,12 +467,16 @@ if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
                 options = ["-o", "Acquire::Retries=2", "-o", "Acquire::http::Timeout=60", "-o", "Acquire::https::Timeout=60"]
                 self.assertEqual(calls, [["sudo", "apt-get", *options, "-o", "APT::Update::Error-Mode=any", "update", "-qq"],
                                         *[["apt-cache", "policy", pkg] for pkg in packages],
+                                        ["sudo", "timeout", "180s", "apt-get", *options, "install", "-y", "--download-only", "--no-install-recommends",
+                                         *[pkg + "=1.2.3-1" for pkg in packages]],
                                         ["sudo", "apt-get", *options, "install", "-y", "--no-install-recommends", *[pkg + "=1.2.3-1" for pkg in packages]],
                                         ["dpkg-query", "-W", *packages]])
             for extra in ({"FAIL_COMMAND": "update"}, {"MISSING": "flac"}, {"FAIL_COMMAND": "install"}):
                 code, calls = run("full", **extra)
                 self.assertNotEqual(code, 0)
                 self.assertFalse(any(c[0] == "dpkg-query" for c in calls))
+                # A stalled package download is left twice before the last try.
+                self.assertEqual(sum("--download-only" in c for c in calls), 2 if extra == {"FAIL_COMMAND": "install"} else 0)
                 if extra != {"FAIL_COMMAND": "install"}:
                     self.assertFalse(any("install" in c for c in calls))
             self.assertEqual(run("unknown"), (1, []))
