@@ -119,6 +119,8 @@ func failureCategory(cause error) string {
 		category = "durable state uncertain; recovery required"
 	case errors.Is(cause, errCatalogueNewer):
 		category = "this database was created by a newer PodCairn version; start that version or a later one, nothing was changed"
+	case errors.Is(cause, errCatalogueSkipped):
+		category = "this database was created by an earlier version; start 2.0.0-beta.6 once with this archive, then this version. Nothing was changed"
 	case errors.Is(cause, errCatalogueOlder):
 		category = "this database was created by an earlier version whose format is no longer supported; nothing was changed"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):

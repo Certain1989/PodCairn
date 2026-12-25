@@ -52,7 +52,7 @@ a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v36. These three identities
+kind `v4`, and the first supported source schema is v38. These three identities
 are independent. The separately versioned SQLite local settings store is format 3. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
@@ -72,10 +72,11 @@ Acquisition scheduling is native.
 Earlier provisional bundles and unknown/newer versions are
 not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
-Future releases must retain each admitted source schema and its complete table
+A release must retain each source schema that it admits and its complete table
 inventory, verify a private pre-transition database copy, and validate the
-exact destination schema and preserved records before committing. Schemas 36
-to 38 upgrade to schema 39 this way, also when an older backup is restored. Keep this entire bundle private.
+exact destination schema and preserved records before committing. Schema
+38 upgrades to schema 39 this way, also when an older backup is restored. For a backup of
+an earlier schema, see [older archives](installation.md#older-archives). Keep this entire bundle private.
 
 The sibling `backup-health/v1` report is separate from the sealed bundle and
 is bound to the exact bundle manifest digest and logical catalogue digest. It

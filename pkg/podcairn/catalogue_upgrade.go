@@ -166,7 +166,7 @@ func catalogueRowsDigest(ctx context.Context, q catalogueQuery, version int) (st
 	return hex.EncodeToString(h.Sum(nil)), e
 }
 
-// upgradeLockedCatalogue brings a released schema up to date, under both writer
+// upgradeLockedCatalogue brings the previous released schema up to date, under both writer
 // locks and before the catalogue is used. A refused step leaves the old schema
 // in place. An error alone does not prove that, nor does the missing log line:
 // the change can be stored although its confirmation fails. The old release is
@@ -175,18 +175,6 @@ func catalogueRowsDigest(ctx context.Context, q catalogueQuery, version int) (st
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	if ctx.Err() != nil || r.catalogue == nil {
 		return errUpgradeSchema
-	}
-	if r.catalogue.version == 36 {
-		if e := upgradeCatalogue37(ctx, r); e != nil {
-			return e
-		}
-		slog.Info("catalogue upgraded", "from", 36, "to", 37)
-	}
-	if r.catalogue.version == 37 {
-		if e := upgradeCatalogue38(ctx, r); e != nil {
-			return e
-		}
-		slog.Info("catalogue upgraded", "from", 37, "to", 38)
 	}
 	if r.catalogue.version == 38 {
 		if e := upgradeCatalogue39(ctx, r); e != nil {
@@ -198,18 +186,6 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 		return errUpgradeSchema
 	}
 	return nil
-}
-
-// Schema 37 adds empty tables, lets two triggers accept a new mount, and
-// makes the table of unfinished work anew for one more kind of repair. Every
-// existing row must stay the same.
-func upgradeCatalogue37(ctx context.Context, r *archiveRoots) error {
-	return upgradeKeepingRows(ctx, r, 37, catalogueAdditions37)
-}
-
-// Schema 38 only adds empty tables.
-func upgradeCatalogue38(ctx context.Context, r *archiveRoots) error {
-	return upgradeKeepingRows(ctx, r, 38, catalogueAdditions38)
 }
 
 // Schema 39 only adds empty tables.
@@ -250,7 +226,7 @@ func upgradeKeepingRows(ctx context.Context, r *archiveRoots, target int, additi
 // Foreign keys stay on. A change that rebuilds a referenced table must not
 // drop it here: even with deferred foreign keys, DROP TABLE deletes the rows
 // that reference it through ON DELETE CASCADE. Set those aside and drop their
-// table first, as schema 37 does. Adding columns or tables is safe.
+// table first, as catalogue_v37.sql does. Adding columns or tables is safe.
 func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
 	c := r.catalogue
 	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {

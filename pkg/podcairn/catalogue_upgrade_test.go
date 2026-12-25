@@ -112,7 +112,7 @@ func TestRestartUnknownScratchScoped(t *testing.T) {
 // synthetic files test refusal before SQLite opens or replays their journal.
 func TestCatalogueUnsupportedVersionRefused(t *testing.T) {
 	ctx := t.Context()
-	for _, version := range []int{0, 2, 17, 18, 19, 20, 21, 27, catalogueVersion + 1} {
+	for _, version := range []int{0, 2, 17, 18, 19, 20, 21, 27, 36, 37, catalogueVersion + 1} {
 		for _, journal := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/journal=%t", version, journal), func(t *testing.T) {
 				cfg, _, _, media := currentStartupFixture(t)
@@ -142,6 +142,9 @@ func TestCatalogueUnsupportedVersionRefused(t *testing.T) {
 					}
 					if category := failureCategory(e); strings.Contains(category, "newer") != (version > catalogueVersion) || strings.Contains(category, "earlier version") != (version > 0 && version < catalogueVersion) {
 						t.Fatalf("unclear refusal: %s", category)
+					}
+					if category := failureCategory(e); strings.Contains(category, "start 2.0.0-beta.6 once") != (version == 36 || version == 37) {
+						t.Fatalf("wrong way out: %s", category)
 					}
 					assertUpgradeBytes(t, path, before)
 					assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))

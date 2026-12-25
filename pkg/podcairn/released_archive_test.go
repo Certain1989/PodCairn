@@ -20,13 +20,13 @@ import (
 )
 
 // Archives that released versions really wrote, see testdata/archives/README.md.
-// Every later version must open each of them without losing anything.
+// This version must open each of them without losing anything.
 var releasedArchives = []struct {
 	release string
 	schema  int
 }{
-	{"v2.0.0-beta.4", 37},
 	{"v2.0.0-beta.5", 38},
+	{"v2.0.0-beta.6", 39},
 }
 
 const (

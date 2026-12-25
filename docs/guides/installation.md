@@ -549,11 +549,12 @@ For scheduled backups, add a distinct pre-created private `/backup` bind mount
 
 ## Updating
 
-An archive of 2.0.0-beta.3 or later is upgraded at the first start of a newer version.
+An archive of 2.0.0-beta.5 is upgraded at the first start; one of 2.0.0-beta.6 already has
+the current schema. Archives of earlier betas need a [version in between](#older-archives).
 Podcasts may stay paused during the update.
 
-1. Pause active podcasts and wait until no download is running. This matters for
-   2.0.0-beta.3, which can't continue an interrupted download in a new container.
+1. Pause active podcasts and wait until no download is running, if you don't want to repeat
+   an interrupted one.
 2. Stop the container and wait until it has ended: `docker compose stop podcairn`.
 3. Copy config and media together while the container is stopped, with ownership,
    permissions and links, to a disk that is not part of the archive. Then compare the
@@ -576,15 +577,13 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v38-to-v39`. Archives of 2.0.0-beta.4 and beta.3 take two
-and three steps and also have `catalogue-v37-to-v38` and `catalogue-v36-to-v37`. If the
-start is interrupted or ends with an error, start the same version again: it continues or repeats the
-upgrade by itself.
+`config/backups/catalogue-v38-to-v39`. If the start is
+interrupted or ends with an error, start the same version again: it continues or
+repeats the upgrade by itself.
 
-**Going back.** Whether the old version still fits depends on the directory for the
-step that starts with its schema, not on the log. That is
-`catalogue-v38-to-v39` for 2.0.0-beta.5, `catalogue-v37-to-v38` for 2.0.0-beta.4 and
-`catalogue-v36-to-v37` for 2.0.0-beta.3:
+**Going back.** 2.0.0-beta.6 uses the same schema, so you can start its image again.
+Whether 2.0.0-beta.5 still fits depends on the directory
+`config/backups/catalogue-v38-to-v39`, not on the log:
 
 - **The directory does not exist:** nothing was changed.
   Select the old image again and start it.
@@ -600,3 +599,21 @@ A copy of the config directory only fits together with the media
 directory of the same moment. The new version moves recordings and stores new ones,
 and an older catalogue does not know about that. So do not restore the config copy on
 its own. Never start two versions on the same archive.
+
+### Older archives
+
+A release upgrades archives only from a limited number of earlier database schemas, not
+from every one there has ever been. The same applies to restoring a backup:
+
+| Release | Opens directly |
+| --- | --- |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.7 therefore opens archives of beta 5, beta 6 and beta 7. |
+| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
+
+An older archive is refused and nothing in it is changed. The message names the release to
+start once in between; its image stays available. For an archive of 2.0.0-beta.3 or
+2.0.0-beta.4 that is 2.0.0-beta.6: copy both directories as described above, start
+`ghcr.io/certain1989/podcairn:2.0.0-beta.6` once with the archive, wait for
+`catalogue upgraded` with the new schema 39 in its log, stop it, then start the current
+version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and
+earlier can't be upgraded.
