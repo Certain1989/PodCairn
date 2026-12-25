@@ -41,15 +41,17 @@ def run(*args, timeout=120):
 
 def fetch(url, dest, limit, *, ca=None):
     # Only official, fixed HTTPS URLs. Bound individual transfers and redirects;
-    # no fallback to another mirror, protocol or trust root.
+    # no fallback to another mirror, protocol or trust root. A failed transfer is
+    # repeated from the start; the caller checks the content.
     require(url.startswith(SNAPSHOT) or url in {timestamp_url(a) for a in SUITES.values()},
             'unexpected snapshot origin')
     args = ['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
             '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
-            '--connect-timeout', '15', '--max-time', '60', '--max-filesize', str(limit)]
+            '--connect-timeout', '15', '--max-time', '60', '--max-filesize', str(limit),
+            '--retry', '2', '--retry-delay', '5', '--retry-all-errors']
     if ca is not None:
         args += ['--cacert', str(ca)]
-    subprocess.run([*args, '--output', str(dest), url], check=True, timeout=65)
+    subprocess.run([*args, '--output', str(dest), url], check=True, timeout=200)
     require(0 < dest.stat().st_size <= limit, 'snapshot response size outside limit')
     return dest.read_bytes()
 

@@ -17,6 +17,7 @@ import zipfile
 import stat
 import runpy
 import tempfile
+import time
 
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
@@ -86,15 +87,34 @@ def context(env, revision):
             and env.get("GITHUB_RUN_ATTEMPT") == "1", "release requires an original owner dispatch on exact main")
 
 
+def repeated(read, pause=5):
+    """Repeat a read-only request that failed or stalled, at most twice.
+
+    Only the transfer is repeated. Callers check the content afterwards, and a
+    wrong answer is never asked for again.
+    """
+    for attempt in range(3):
+        try:
+            return read(attempt)
+        except subprocess.SubprocessError:
+            if attempt == 2:
+                raise
+            time.sleep(pause)
+
+
+def read_api(args, timeout):
+    return json.loads(repeated(lambda _: subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", *args], timeout=timeout)))
+
+
 def api(path, repo=REPO):
     # gh handles authenticated API redirects; no signed download URL is logged.
-    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}"], timeout=30))
+    return read_api([f"repos/{repo}/{path}"], timeout=30)
 
 
 def paginated(path, field, repo=REPO):
     # The API's total_count describes the full collection, not the current page.
-    pages = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
-                                                f"repos/{repo}/{path}"], timeout=60))
+    pages = read_api(["--paginate", "--slurp", f"repos/{repo}/{path}"], timeout=60)
     require(isinstance(pages, list) and pages, "missing paginated API response")
     total = pages[0]["total_count"]
     require(type(total) is int and 0 <= total <= 1000 and all(p["total_count"] == total for p in pages),
@@ -307,8 +327,13 @@ def download_artifact(metadata, path):
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
     route = f"repos/{REPO}/actions/artifacts/{metadata['id']}/zip"
     with path.open('xb') as out, tempfile.TemporaryFile() as err:
-        subprocess.run(['gh', 'api', '--hostname', 'github.com', route], stdin=subprocess.DEVNULL,
-                       stdout=out, stderr=err, check=True, timeout=300, preexec_fn=bounds)
+        def read(attempt):
+            out.seek(0)
+            out.truncate()
+            # A stalled transfer gives way early; the last one may take longer.
+            subprocess.run(['gh', 'api', '--hostname', 'github.com', route], stdin=subprocess.DEVNULL,
+                           stdout=out, stderr=err, check=True, timeout=(120, 120, 300)[attempt], preexec_fn=bounds)
+        repeated(read)
 
 
 def exact_artifact(items, revision, run, name, cap, target, inventory):

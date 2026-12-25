@@ -9,6 +9,7 @@ upstream edits are swept there rather than blocking unrelated changes.
 """
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import os
 import json
 from pathlib import Path
@@ -97,10 +98,16 @@ def fetch_page(url, *, attempts, pause, api, opener):
                 require(response.geturl() == url, 'unexpected vendor advisory redirect')
                 following = next_page(response.headers.get('Link', ''), url, api)
                 data = response.read(LIMIT+1)
+                if len(data) <= LIMIT and response.length:  # a bounded read does not report a cut
+                    raise http.client.IncompleteRead(data, response.length)
             break
         except urllib.error.HTTPError as exc:
             if 300 <= exc.code < 400 or attempt + 1 == attempts or exc.code not in (403, 429, 500, 502, 503, 504):
                 raise SystemExit(f'Build runtime advisory acquisition failed (HTTP {exc.code})') from None
+            time.sleep(pause)
+        except (OSError, http.client.HTTPException):  # no connection, a stalled or a broken transfer
+            if attempt + 1 == attempts:
+                raise SystemExit('Build runtime advisory acquisition failed (connection)') from None
             time.sleep(pause)
     require(len(data) <= LIMIT, 'oversize vendor advisory source')
     return json.loads(data), following

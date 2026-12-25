@@ -42,6 +42,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.server.name == 'origin' and self.path.startswith('/repos/broken/'):
+            # Fewer bytes than announced: the first time, or every time.
+            whole = len(SEEN) > 1 and 'broken/once' in self.path
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'[]' if whole else b'[')
         elif self.server.name == 'origin' and self.path.startswith('/repos/limited/'):
             self.send_response(429)
             self.end_headers()
@@ -85,6 +92,14 @@ class Fetch(unittest.TestCase):
     def test_rate_limit_retries_once_then_fails_closed(self):
         with self.assertRaisesRegex(SystemExit, r'HTTP 429'):
             A['fetch']('limited/name', api=API, pause=0)
+        self.assertEqual(len(SEEN), 2)
+
+    def test_broken_transfer_retries_once_then_fails_closed(self):
+        self.assertEqual(A['fetch']('broken/once', api=API, pause=0), [])
+        self.assertEqual(len(SEEN), 2)
+        SEEN.clear()
+        with self.assertRaisesRegex(SystemExit, 'connection'):
+            A['fetch']('broken/always', api=API, pause=0)
         self.assertEqual(len(SEEN), 2)
 
     def test_follows_every_page(self):

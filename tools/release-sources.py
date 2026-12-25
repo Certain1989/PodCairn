@@ -183,9 +183,10 @@ def ci_retention(arch, artifact_id=None, *, recipient=None):
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
     native.handoff.context(revision, run, attempt)
+    read_api = runpy.run_path(str(HERE/'prepare-release.py'))['read_api']
+
     def fetch():
-        return json.loads(subprocess.check_output(['gh', 'api', '--hostname', 'github.com',
-            f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30))
+        return read_api([f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30)
 
     await_ci_retention(fetch, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,),
                        artifact_id, recipient=recipient)
