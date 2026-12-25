@@ -99,12 +99,14 @@ func catalogueLogicalTables(version int) []string {
 		"admin_label_assignments",
 		"notification_settings",
 		"notification_incidents",
-	}
-	if version >= 37 {
-		tables = append(tables, "media_assessments", "media_findings", "media_receipts", "feed_absences", "delivery_copies")
-	}
-	if version >= 38 {
-		tables = append(tables, "picture_checks", "unused_locators", "companion_version_policy")
+		"media_assessments",
+		"media_findings",
+		"media_receipts",
+		"feed_absences",
+		"delivery_copies",
+		"picture_checks",
+		"unused_locators",
+		"companion_version_policy",
 	}
 	if version >= 39 {
 		tables = append(tables, "acknowledged_problems", "server_answers", "publisher_item_facts")

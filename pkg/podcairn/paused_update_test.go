@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// An archive of beta 3 is updated while its podcast is paused. Privately kept
+// An archive of beta 5 is updated while its podcast is paused. Privately kept
 // originals move to the podcast folder without a download and without a check
 // of the feed. Resume then fetches the held episode at once, although the next
 // regular check is an hour away.
@@ -44,7 +44,7 @@ func updateWhilePaused(t *testing.T, moved int) {
 		return e
 	}))
 	catalogueCount(t, r.catalogue, "protected_originals", 2)
-	asReleased36(t, r)
+	asReleased38(t, r)
 	catMust(t, r.Close())
 
 	r, _, e := openStartupArchive(ctx, cfg, false, false)

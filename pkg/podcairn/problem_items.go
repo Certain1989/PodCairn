@@ -41,7 +41,8 @@ type problemItem struct {
 	Episode              string
 	rule                 string
 	status               int       // the server's last answer, if there was one
-	Acknowledged         time.Time // zero unless the operator acknowledged exactly this
+	extra                string    // what kind of extra it is
+	Acknowledged         time.Time // zero unless the operator acknowledged this
 }
 
 // Causes derived from an answer of the publisher's server.
@@ -218,10 +219,10 @@ func readProblemItems(ctx context.Context, q catalogueQuery, id string, now time
 		return nil, e
 	}
 	for _, v := range extras {
-		if v.skipped {
+		if v.skipped || v.settled {
 			continue
 		}
-		item := problemItem{Kind: problemExtra, Subject: v.id, Cause: v.state, Episode: v.episode}
+		item := problemItem{Kind: problemExtra, Subject: v.id, Cause: v.state, Episode: v.episode, extra: v.kind}
 		if v.active {
 			item.rule = "companion"
 		}
@@ -285,23 +286,51 @@ func readAcknowledgements(ctx context.Context, q catalogueQuery, id string) ([]p
 	return found, rows.Err()
 }
 
-// matchAcknowledgements marks the items that were acknowledged with the same
-// cause. An item whose cause is not known at the moment keeps its mark.
+// covers reports whether an acknowledgement of one cause holds for the present
+// one as well. A server that fails answers differently from one attempt to the
+// next, and the thing stays unavailable all the same. Only refused access and an
+// address that PodCairn may not use are news, because the operator can act on
+// them. A cause that is not known at the moment changes nothing.
+func (a problemItem) covers(cause string) bool {
+	if a.Cause == cause || cause == causeUnknown {
+		return true
+	}
+	return slices.Contains(answerKinds, a.Kind) && cause != causeRefused && cause != causeBlocked
+}
+
+// matchAcknowledgements marks the items that were acknowledged.
 func matchAcknowledgements(v *knownProblems, acknowledged []problemItem) {
 	index := make(map[[2]string]int, len(v.items))
 	for i, item := range v.items {
 		index[[2]string{item.Kind, item.Subject}] = i
 	}
+	extras := map[[2]string][]problemItem{}
 	for _, a := range acknowledged {
 		i, ok := index[[2]string{a.Kind, a.Subject}]
-		if ok && (v.items[i].Cause == a.Cause || v.items[i].Cause == causeUnknown) {
+		if ok && a.covers(v.items[i].Cause) {
 			v.items[i].Acknowledged = a.Acknowledged
+			if a.Kind == problemExtra {
+				key := [2]string{v.items[i].Episode, v.items[i].extra}
+				extras[key] = append(extras[key], a)
+			}
 			continue
 		}
 		if ok {
 			a.rule = "changed"
 		}
 		v.stale = append(v.stale, a)
+	}
+	// Some feeds give an extra a new address at every check, and each address
+	// is an item of its own. The same extra of the same episode stays known.
+	for i, item := range v.items {
+		if item.Kind != problemExtra || !item.Acknowledged.IsZero() {
+			continue
+		}
+		for _, a := range extras[[2]string{item.Episode, item.extra}] {
+			if a.covers(item.Cause) {
+				v.items[i].Acknowledged = a.Acknowledged
+			}
+		}
 	}
 }
 

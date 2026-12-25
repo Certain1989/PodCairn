@@ -15,7 +15,7 @@ import (
 // decoding any, also right after a restart.
 func TestPicturesDecodedOnceNative(t *testing.T) {
 	ctx := t.Context()
-	config, media, _ := unpackReleasedArchive(t, "v2.0.0-beta.4")
+	config, media, _ := unpackReleasedArchive(t, "v2.0.0-beta.5")
 	cfg := remapConfig(config, media, "shared")
 	open := func() (*archiveRoots, *rssTestGateway) {
 		r, _, e := openStartupArchive(ctx, cfg, false, false)
@@ -23,13 +23,14 @@ func TestPicturesDecodedOnceNative(t *testing.T) {
 		return r, newRSSNativeTLS(t, r)
 	}
 	r, g := open()
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM picture_checks`); return e }))
 	var id string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM podcasts WHERE source_url=?`, sampleFeed).Scan(&id)
 	}))
 	credential := g.action(t, "/podcasts/"+publicID(id)+"/distribution", "create", "", http.StatusOK)
 	first := g.feed(t, id, credential, 5)
-	// The sample came without results, so this feed had to find them out.
+	// The archive had no results, so this feed had to find them out.
 	results := func(use string) (n int) {
 		t.Helper()
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

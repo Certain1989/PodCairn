@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import {readFile, mkdir, lstat, writeFile} from 'node:fs/promises';
 import {join, isAbsolute} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {pressEveryButton} from './browser-buttons.mjs';
 
 const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
 const WebSocket = globalThis.WebSocket ?? createRequire(import.meta.url)('undici').WebSocket;
@@ -138,7 +139,12 @@ try {
     const sources = [detail.url, ...(detail.stackTrace?.callFrames || []).map(frame => frame.url)];
     if (sources.includes(origin + '/static/management.js')) throw new Error('uncaught management script exception');
   });
+  // Nothing in the interface may ask for what its own page policy refuses.
+  listeners.set('Log.entryAdded', ({entry}) => {
+    if (entry.source === 'security') throw new Error(`refused by the page policy: ${entry.text.slice(0,300)}`);
+  });
   await page('Runtime.enable');
+  await page('Log.enable');
   await page('Network.enable');
   await page('Fetch.enable', {handleAuthRequests: true});
   listeners.set('Browser.downloadWillBegin', event => {
@@ -226,7 +232,10 @@ try {
     await writeFile(join(captureDir,'captions.json'),JSON.stringify(captions,null,2)+'\n',{mode:0o600});
   }
   await viewport(1440);
-  if (mode === 'oidc') {
+  if (mode === 'buttons') {
+    await pressEveryButton({origin, opml, places: JSON.parse(detail), page, send, evaluate, waitFor, listeners});
+    console.log('Real browser: every button of every page pressed.');
+  } else if (mode === 'oidc') {
     // Native links/forms only. Browser owns the cross-site flow and cookies.
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/', 'PodCairn');
@@ -425,6 +434,8 @@ try {
     }
     await settle();
     assert(await evaluate(`!document.querySelector('input[name=action][value=test]')`),'unconfigured test admitted');
+    // The page policy admits no picture from the stylesheet, so a tick must be a shape.
+    assert(await evaluate(`(() => {const box=document.querySelector('input[name=enabled]'), was=box.checked; box.checked=true; const tick=getComputedStyle(box,'::after'); const drawn=tick.maskImage==='none' && tick.clipPath.startsWith('polygon'); box.checked=was; return drawn;})()`),'checked box shows no tick');
     await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; f.elements.provider.value='gotify'; f.elements.endpoint.value='https://notify.example.invalid/message'; f.elements.credential.value='replace'; f.elements.token.value='synthetic-browser-notification'; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
     await waitFor(`document.readyState==='complete' && document.querySelector('input[name=action][value=test]') && document.querySelector('#notification-token').value===''`,'saved test destination');
     assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'saved token reflected');
@@ -1044,6 +1055,15 @@ try {
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
   await navigate('/problems', 'Problems');
   assert(await evaluate(`document.querySelector('[aria-label="Filter by kind"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
+  // Press the buttons as a reader does; the script sends the forms.
+  const problemButton = action => `document.querySelector('form[action$="/problems"]:has(input[name=action][value=${action}]) button')`;
+  assert(await evaluate(`${problemButton('acknowledge')}!==null && document.querySelector('#acknowledged')===null`), 'problem fixture must start open');
+  await settle();
+  await evaluate(`${problemButton('acknowledge')}.click(); true`);
+  await waitFor(`location.pathname==='/problems' && ${feedbackText('saved')} && document.querySelector('#acknowledged')!==null && ${problemButton('undo')}!==null && ${problemButton('acknowledge')}===null`, 'problem acknowledged in place');
+  await settle();
+  await evaluate(`${problemButton('undo')}.click(); true`);
+  await waitFor(`location.pathname==='/problems' && document.querySelector('#acknowledged')===null && ${problemButton('acknowledge')}!==null`, 'acknowledgement undone in place');
   if (captureDir) { await viewport(1440); await capture('Current problems 1440'); await viewport(375); }
   await navigate('/activity', 'Activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow activity layout');

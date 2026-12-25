@@ -270,13 +270,14 @@ func TestNotificationCompanionProducer(t *testing.T) {
 	acquire(true)
 	check(notificationImpaired(1, 1))
 	// A later snapshot that withdraws the declaration does not prove a
-	// successful refresh of its still-retained previous representation.
+	// successful refresh of its still-retained previous representation, but
+	// nothing is missing either: the reminder ends without a recovery message.
 	f, e := ParseFeed([]byte(`<rss><channel><title>Example</title><item><title>Episode</title><guid>synthetic-episode</guid><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`))
 	catMust(t, e)
 	m, e := loadCatalogueMeta(ctx, c, testPodcastID)
 	catMust(t, e)
 	catMust(t, mergeCatalogueFeed(ctx, c, testPodcastID, testCatalogueFeedScope(int64(m.Generation)), f))
-	check(notificationUnknown)
+	check(notificationSuppressed)
 	catMust(t, c.fullIntegrity(ctx))
 }
 

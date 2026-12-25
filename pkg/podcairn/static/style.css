@@ -373,6 +373,9 @@ progress.idle::-webkit-progress-value { background: var(--muted-foreground); } p
 
 /* Read out, but not shown. */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Drawn ticks and dots, for the same reason as the folds below. */
+input:is([type=checkbox],[type=radio]):checked::after { mask: none; clip-path: circle(25%); }
+input[type=checkbox]:checked::after { clip-path: polygon(77.5% 19.2%, 37.5% 59.2%, 22.5% 44.2%, 10.8% 55.8%, 37.5% 82.5%, 89.2% 30.8%); }
 /* A gradient arrow, for the same reason as the folds below. */
 select:not([multiple]) { background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: right 1.1rem center, right .8rem center; background-size: .3rem .3rem; background-repeat: no-repeat; padding-inline-end: 2rem; }
 .app-main p + .card, .app-main .spaced-form { margin-bottom: 1rem; }

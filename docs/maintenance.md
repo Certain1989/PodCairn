@@ -166,7 +166,18 @@ exactly when the version is one. From
 with an archive of the released predecessor; describe the update and the way
 back in the notes. After each release, let that version write its
 [sample archive](../pkg/podcairn/testdata/archives/README.md) and add it to the
-tests. The application
+tests.
+
+An upgrade does not lead through every schema there has ever been:
+
+- **2.0.0 betas** open archives and backups of the current and the previous schema.
+- **From 2.0.0 on**, a release opens every schema that was current in a stable release
+  during the last 12 months, and always at least the previous one.
+- **An older archive** is refused unchanged, and the refusal names the release to start
+  once in between. The images and sources of releases stay available for that.
+
+Remove the upgrade steps, tests and sample archives of a schema together once it is no
+longer covered, and say so in the notes. The application
 reports the embedded version via `--version` and the browser footer. OCI
 metadata records both the version and exact source revision. The catalogue
 schema version is independent.

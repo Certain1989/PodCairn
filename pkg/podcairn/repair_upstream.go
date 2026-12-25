@@ -169,6 +169,22 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 	return j, reference, err
 }
 
+// upstreamRepairNote says why the publisher's audio of an episode can't be used:
+// only a feed that was read since the last change of the podcast proves it.
+func upstreamRepairNote(ctx context.Context, c *catalogue, podcast string) string {
+	var paused, current bool
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT paused,coalesce(accepted_source_generation=source_generation AND accepted_generation=generation,0) FROM podcasts WHERE podcast_id=?`, podcast).Scan(&paused, &current)
+	})
+	switch {
+	case e != nil || current:
+		return "The podcast’s current feed offers no audio that clearly belongs to this episode."
+	case paused:
+		return "This podcast is paused, so PodCairn does not know what the publisher offers now. Resume the podcast, wait until its feed was read, then try again."
+	}
+	return "The feed was not read since this podcast was last changed. Press “Look for new episodes” on its page, wait until that is done, then try again."
+}
+
 func planRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode, source string, qualify exchangeQualification) (repairReport, error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
@@ -202,7 +218,7 @@ func planRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mo
 		report.Observed, report.ObservedSize = old.hash, &old.size
 	}
 	if _, _, e = loadUpstreamRepairJob(ctx, r.catalogue, podcast, episode); e != nil {
-		report.Status = "upstream-unavailable"
+		report.Status, report.Note = "upstream-unavailable", upstreamRepairNote(ctx, r.catalogue, podcast)
 		return report, e
 	}
 	// A current accepted locator is not a promise the upstream bytes still exist.

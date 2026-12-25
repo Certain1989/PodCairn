@@ -6,8 +6,9 @@
 schema 39), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
-Archives of beta 3, beta 4 and beta 5 (schemas 36 to 38) are [upgraded at the first
-start](guides/installation.md#updating); earlier formats are not admitted. Do not
+Archives of beta 5 (schema 38) are [upgraded at the first
+start](guides/installation.md#updating); those of beta 3 and beta 4 need [one start with
+beta 6](guides/installation.md#older-archives) first, and earlier formats are not admitted. Do not
 initialize over existing data or attempt an implicit conversion. Preserve both roots and their backups.
 
 [Project overview and attribution](../README.md#development-maintenance-and-licensing).
@@ -342,7 +343,11 @@ Some problems stay, for example an episode whose file the publisher no longer ha
 longer counts beside **Problems**, on the podcast list or for notifications, so that a
 new and more serious one stands out. It covers exactly what the page showed: these
 episodes or files, with this cause. Another episode, or another cause for the same
-one, is raised again. If something changed since the page was shown, nothing is acknowledged
+one, is raised again. A download that keeps failing stays acknowledged even if the server
+answers each attempt differently; only refused access, or an address that PodCairn may
+not use, is raised again. For extras, it covers the same kind of extra of the same episode,
+because some feeds change the addresses at every check. If something changed since the
+page was shown, nothing is acknowledged
 and you see the current state first. **Undo** takes it back. When a problem is
 solved, its acknowledgement ends, so it is raised again if it returns.
 
@@ -569,8 +574,9 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue schema 39. Schemas 36, 37 and 38 are
-[upgraded at the first start](guides/installation.md#updating): PodCairn first
+Fresh archives use catalogue schema 39. The previous schema 38 is
+[upgraded at the first start](guides/installation.md#updating); which schemas a release
+covers is a [fixed rule](guides/installation.md#older-archives). PodCairn first
 writes a verified copy of the old catalogue, then changes it in one transaction
 under both exclusive archive locks, and keeps the change only if every existing
 record is still the same. Startup refuses all other schemas, older or newer, rather

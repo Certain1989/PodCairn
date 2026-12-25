@@ -44,15 +44,11 @@ var catalogueAdditions38 string
 //go:embed catalogue_v39.sql
 var catalogueAdditions39 string
 
-// The current schema, and the released ones that are upgraded to it. A released
-// schema is frozen; later ones add to it.
+// The current schema, and the previous one, which is upgraded to it. Older ones
+// need a release in between. A released schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 36:
-		return catalogueBaseline
-	case 37:
-		return catalogueBaseline + catalogueAdditions37
-	case 38:
+	case catalogueVersion - 1:
 		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38
 	case catalogueVersion:
 		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38 + catalogueAdditions39
@@ -73,6 +69,7 @@ var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
 	errCatalogueNewer     = fmt.Errorf("%w: created by a newer PodCairn", errCatalogue)
 	errCatalogueOlder     = fmt.Errorf("%w: created by an unsupported earlier PodCairn", errCatalogue)
+	errCatalogueSkipped   = fmt.Errorf("%w: a release in between must open it first", errCatalogueOlder)
 	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
 	errRepairUnsupported  = errors.New("repair intent requires supported recovery; held")
 )
@@ -280,6 +277,9 @@ func catalogueVersionError(version int) error {
 		return nil
 	case version > catalogueVersion:
 		return errCatalogueNewer
+	case version == 36 || version == 37:
+		// Released, and upgraded by 2.0.0-beta.6.
+		return errCatalogueSkipped
 	case version > 0:
 		return errCatalogueOlder
 	}

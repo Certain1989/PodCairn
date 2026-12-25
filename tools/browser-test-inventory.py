@@ -16,6 +16,7 @@ FAMILIES = {
     "TestRealBrowserReconciliation": 120,
     "TestRealBrowserNotifications": 75,
     "TestRealBrowserSettings": 90,
+    "TestRealBrowserEveryButton": 200,
 }
 
 
