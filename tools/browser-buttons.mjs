@@ -192,17 +192,18 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await press('episode remove: Remove this version');
 
   // Problems, repairs and held episodes.
-  const problem = name => `:is(article,section,li,tr):has(form[action^="${at(name)}/"])`;
+  // The podcasts are listed in no fixed order, so each press names its own.
+  const problem = name => `section.issue:has(h3 a[href="${at(name)}"])`;
   await open('/problems');
   await press('problems verify: Verify files', {within: problem('backup')});
   await open('/problems');
   await press('problems problems: Acknowledge', {within: problem('backup')});
   await open('/problems');
-  await press('problems problems: Undo');
+  await press('problems problems: Undo', {within: problem('backup')});
   await open('/problems');
-  await press('problems refresh: Try now');
+  await press('problems refresh: Try now', {within: problem('ended')});
   await open('/problems');
-  await press('problems pause: Pause');
+  await press('problems pause: Pause', {within: problem('ended')});
   await open(`/problems?archive=${at('stalled').split('/').pop()}&issue=incomplete`);
   await press('problem_detail verify: Verify files');
   await open('/activity');
