@@ -277,8 +277,12 @@
     if (submitting) { finishNote(notice(''), 'Another change is still being saved. Try again in a moment.', true); return; }
     const submitter = event.submitter;
     const data = new FormData(form, submitter || undefined);
-    const url = new URL(form.action);
-    if (url.origin !== location.origin || url.search || url.hash) return;
+    // Not form.action: a field named "action" takes its place there.
+    const url = new URL(form.getAttribute('action'), location.href);
+    if (url.origin !== location.origin || url.search || url.hash) {
+      finishNote(notice(''), 'This action could not be sent. Reload the page and try again.', true);
+      return;
+    }
     const path = url.pathname;
     const subject = form.closest('article')?.querySelector('h2, h3')?.textContent?.trim() || form.closest('tr')?.firstElementChild?.textContent?.trim();
     const label = [submitter?.textContent?.trim() || 'Change', subject].filter(Boolean).join(' — ');

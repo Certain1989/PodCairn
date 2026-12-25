@@ -203,7 +203,7 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 29 {
+	if posts.Load() != 31 {
 		t.Fatalf("unexpected browser posts=%d", posts.Load())
 	}
 	if !contendedCover.Load() {

@@ -133,7 +133,6 @@ type AddData struct {
 	PreviewAvailable                         bool
 	CSRF, Error, Success                     string
 	Jobs                                     []string
-	Cancellable                              bool
 }
 
 // Management routes use the persisted opaque subscription identity, not a

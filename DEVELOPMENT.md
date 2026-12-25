@@ -2,7 +2,7 @@
 
 This guide applies to the selected source revision, not necessarily a published
 release. Use a clean checkout and disposable synthetic archives. The development
-baseline uses schema 39 and upgrades archives of schemas 36, 37 and 38, not earlier
+baseline uses schema 39 and upgrades archives of the previous schema 38, not earlier
 ones.
 
 ## Prerequisites
@@ -195,6 +195,15 @@ module graph on native Linux amd64 and arm64. They exercise the same embedded
 SQLite and password-hashing dependencies used by the application, using the
 application's locked versions and authenticated checksums.
 All database paths and credentials in these tests are disposable fixtures.
+
+## Buttons and forms
+
+`TestRealBrowserEveryButton` presses every button of every template in Chromium and
+checks that its request was sent and accepted, or its value copied. A new button makes it fail until
+`tools/browser-buttons.mjs` presses it. The browser tests also fail on a script error and on
+anything that the content security policy blocks.
+`TestFormFieldsLeaveScriptProperties` runs with the ordinary Go tests: it refuses a field
+named like a form property that `static/management.js` reads.
 
 ## Private visual verification
 
