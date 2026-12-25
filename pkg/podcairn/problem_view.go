@@ -183,7 +183,7 @@ func (p *problemArchive) describe() {
 		out = append(out, problemSentence{Text: "A download from another server failed.", Detail: "PodCairn tries again by itself."})
 	}
 	if p.Integrity.Known.Total > 0 && p.items == nil {
-		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems.", Detail: "You know about these."}) // read without names
+		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems."}) // read without names
 	}
 	out = append(out, p.describeKnown()...)
 	if len(out) == 0 {

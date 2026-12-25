@@ -113,7 +113,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 				t.Fatal("category does not count its own evidence")
 			}
 			p.describe()
-			if len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" {
+			if len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" && !p.Sentences[0].Known {
 				t.Fatalf("sentences: %+v", p.Sentences)
 			}
 			if want := !slices.Contains(waiting, k.Key); p.NeedsOwner != want {

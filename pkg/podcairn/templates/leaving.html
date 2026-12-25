@@ -4,20 +4,20 @@
 <h1>Ready to leave?</h1>
 <p>Use this before a subscription ends. PodCairn reads the feed once more and compares everything it lists with your archive.</p>
 <div data-view-region="leaving">
-{{if .CanCheck}}<div class="archive-actions"><form data-inline method="POST" action="{{$path}}/leaving"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit"{{if .Complete}} data-variant="secondary"{{end}}>{{if .Read.IsZero}}Check now{{else}}Check again{{end}}</button></form></div>
-{{else}}<p class="observation-note">This podcast is {{if .Meta.Retired}}unsubscribed{{else if .Meta.Deleting}}being deleted{{else}}paused{{end}}, so its feed can’t be read. {{if not .Meta.Deleting}}Resume it on its page to check it.{{end}}</p>{{end}}
 <section class="card management-panel{{if not .Complete}} attention-panel{{end}}" aria-labelledby="leaving-result">
 {{if .Complete}}<h2 id="leaving-result">{{if .Skipped}}Everything is here, except what your filters skip{{else}}Everything is here{{end}}</h2>
 <p>All {{counted .Listed "episode" "episodes"}} that the feed listed at the last read {{if .Skipped}}and that your filters allow {{end}}are archived and were intact at their last verification, with the extras the feed names.</p>
 <p>You can end the subscription with the publisher. Then pause the podcast here: your archive and your private RSS stay.</p>
 {{else if .OnlyDue}}<h2 id="leaving-result">Everything is here, but not all of it is verified</h2>
 {{else if and .Missing (not (index .Missing 0).Due)}}<h2 id="leaving-result">Not everything is here yet</h2>{{with .Unproven}}<p>{{.}}</p>{{end}}
-{{else}}<h2 id="leaving-result">Not confirmed</h2><p>{{.Unproven}}{{if and .CanCheck (not .FailedSince)}} Press the button above.{{end}}</p>{{end}}
+{{else}}<h2 id="leaving-result">Not confirmed</h2><p>{{.Unproven}}{{if and .CanCheck (not .FailedSince)}} Press Check {{if .Read.IsZero}}now{{else}}again{{end}}.{{end}}</p>{{end}}
 <dl>
 <dt>The feed lists</dt><dd>{{counted .Listed "episode" "episodes"}}{{if not .Oldest.IsZero}}, {{formatDate .Oldest}} to {{formatDate .Newest}}{{end}}{{if .WithoutAny}}, and {{counted .WithoutAny "entry" "entries"}} without audio{{end}}</dd>
 <dt>Archived here</dt><dd>{{counted .Archived "episode" "episodes"}}{{if .Older}}, {{.Older}} of them no longer in the feed{{end}}</dd>
 <dt>Whole feed read</dt><dd>{{if .Read.IsZero}}not for this check{{else}}{{formatTime .Read}}{{end}}</dd>
-</dl></section>
+</dl>
+{{if .CanCheck}}<div class="archive-actions"><form data-inline method="POST" action="{{$path}}/leaving"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit"{{if .Complete}} data-variant="secondary"{{end}}>{{if .Read.IsZero}}Check now{{else}}Check again{{end}}</button></form></div>
+{{else}}<p class="observation-note">This podcast is {{if .Meta.Retired}}unsubscribed{{else if .Meta.Deleting}}being deleted{{else}}paused{{end}}, so its feed can’t be read. {{if not .Meta.Deleting}}Resume it on its page to check it.{{end}}</p>{{end}}</section>
 {{if .Missing}}<section aria-labelledby="leaving-missing"><h2 id="leaving-missing">What is missing or uncertain</h2>
 {{range .Missing}}{{template "leaving-group" (leaving $.CSRF $path .)}}{{end}}</section>{{end}}
 {{if .Skipped}}<section aria-labelledby="leaving-skipped"><h2 id="leaving-skipped">Left out on purpose</h2>

@@ -145,7 +145,9 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 			return g, e
 		}
 		g.Rows = found.Rows[:min(len(found.Rows), leavingRows)]
-		g.More, g.Link, g.Next = max(0, n-len(g.Rows)), f.link(), "Show all"
+		if g.More = n - len(g.Rows); g.More > 0 {
+			g.Link, g.Next = f.link(), "Show all"
+		}
 		return g, nil
 	}
 
@@ -154,11 +156,14 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 	}
 	waiting := "Leave the podcast active until they are downloaded, then look here again."
 	if failing := problemsOf(p.items, problemEpisode); len(failing) > 0 {
-		it := "them"
+		it, tried := "them", counted(len(failing), "download failed so far.", "downloads failed so far.")
 		if len(failing) == 1 {
 			it = "it"
 		}
-		waiting = strings.TrimSpace(counted(len(failing), "of them failed so far.", "of them failed so far.") + " " + commonAnswer(failing, it) + " " + waiting)
+		if len(failing) == a.Pending && failing[0].Cause == causeGone && commonAnswer(failing, it) != "" {
+			waiting = "Unless the publisher offers " + it + " again, PodCairn can’t archive " + it + "."
+		}
+		waiting = strings.Join(strings.Fields(tried+" "+commonAnswer(failing, it)+" "+waiting), " ")
 	}
 	for _, group := range []struct {
 		n         int

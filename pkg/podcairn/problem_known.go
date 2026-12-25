@@ -278,11 +278,13 @@ func (p *problemArchive) describeKnown() (out []problemSentence) {
 		case problemRepair:
 			text = counted(n, "repair waits for you.", "repairs wait for you.")
 		}
-		s := problemSentence{Known: true, Kind: kind, Text: text, Detail: strings.TrimSpace(answer + " Acknowledged. PodCairn reminds you again when it changes or another one is added."), Since: "", At: recordedTime(last, "")}
+		s := problemSentence{Known: true, Kind: kind, Text: text, Detail: answer, At: recordedTime(last, "")}
 		if n == 1 && items[0].Episode != "" {
 			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
 			if title := p.titles[items[0].Episode]; title != "" {
-				s.Text = "“" + title + "”: " + s.Text
+				if s.Text = "“" + title + "”: " + s.Text; kind == problemEpisode {
+					s.Text = "“" + title + "” can’t be downloaded."
+				}
 			}
 		}
 		out = append(out, s)
