@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -185,5 +186,69 @@ func TestFilterPreviewLargeCatalogue(t *testing.T) {
 	t.Logf("preview of %d episodes in %s", v.Counts.Total, time.Since(start))
 	if v.Counts.Total != 32769 || v.Counts.After != 32768 || len(v.Rows) != filterExamplePage || v.Next == "" {
 		t.Fatal(v.Counts, len(v.Rows), v.Next)
+	}
+}
+
+// Episodes that arrive meanwhile don't refuse a preview, and every number in it
+// belongs to the same moment. A changed setting does refuse it.
+func TestFilterPreviewWhileEpisodesArrive(t *testing.T) {
+	ctx := t.Context()
+	c := browserDocumentApp(t).Roots.catalogue
+	add := func(from, to int) {
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT ?2 UNION ALL SELECT i+1 FROM seq WHERE i<?3) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?1,1767225600000,'guid',printf('synthetic-%d',i),'Bonus','Bonus','ordinary',1767312000000,'pending',i,'present' FROM seq`, testPodcastID, from, to)
+			return e
+		}))
+	}
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE podcasts SET next_ordinal=100000 WHERE podcast_id=?`, testPodcastID)
+		return e
+	}))
+	add(3, 3000)
+	proposal := filterProposal{podcast: testPodcastID, patterns: []string{"Bonus"}}
+	m, e := loadCatalogueMeta(ctx, c, testPodcastID)
+	catMust(t, e)
+	proposal.generation = m.Generation
+
+	stop, stopped := make(chan struct{}), make(chan int, 1)
+	go func() {
+		n := 3001
+		for {
+			select {
+			case <-stop:
+				stopped <- n - 3001
+				return
+			default:
+				_ = c.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(printf('%032x',?1),?2,1767225600000,'guid',printf('synthetic-%d',?1),'Bonus','Bonus','ordinary',1767312000000,'pending',?1,'present')`, n, testPodcastID)
+					if e == nil {
+						n++
+					}
+					return e
+				})
+			}
+		}
+	}()
+	var failed error
+	for range 5 {
+		v, e := readFilterPreview(ctx, c, proposal, "")
+		if e != nil {
+			failed = e
+			break
+		}
+		if n := v.Counts; n.Total < 2998 || n.After != n.NewlyExcluded || n.After != n.NotRetainedExcluded {
+			failed = fmt.Errorf("mixed counts: %+v", n)
+			break
+		}
+	}
+	close(stop)
+	if arrived := <-stopped; arrived == 0 {
+		t.Fatal("no episode arrived during the previews")
+	}
+	catMust(t, failed)
+
+	proposal.generation++
+	if _, e := readFilterPreview(ctx, c, proposal, ""); !errors.Is(e, errPreviewChanged) {
+		t.Fatalf("changed settings: %v", e)
 	}
 }
