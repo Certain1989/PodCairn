@@ -349,6 +349,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/problems", app.handleKnownProblem)
+	mux.HandleFunc("GET /podcasts/{slug}/leaving", app.expensivePage(app.handleLeaving))
+	mux.HandleFunc("POST /podcasts/{slug}/leaving", app.handleLeavingCheck)
 	mux.HandleFunc("POST /podcasts/{slug}/stop", app.handleStop)
 	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/plain-http", app.handlePlainHTTP)

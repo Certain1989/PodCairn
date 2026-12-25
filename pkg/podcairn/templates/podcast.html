@@ -172,6 +172,10 @@
 </div></details>
 </section>
 {{if .Integrity}}<section data-view-region="subscription">
+{{if not .Meta.Retired}}<details id="leaving"><summary>Ready to leave?<span>Compare feed and archive</span></summary><div>
+  <p>Before a subscription ends, check whether everything the feed lists is archived.</p>
+  <p><a class="action-link" href="{{$path}}/leaving">Open the check</a></p>
+</div></details>{{end}}
 {{if .Meta.Retired}}<details id="subscription" open><summary>Unsubscribed<span>Files stay</span></summary><div>
   <p>PodCairn no longer looks for new episodes. Everything that is archived stays.</p>
   <form data-inline method="POST" action="{{$path}}/resubscribe">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Subscribe again</button></form>

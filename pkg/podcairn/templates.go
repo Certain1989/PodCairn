@@ -28,9 +28,10 @@ var templateFuncs = template.FuncMap{
 		return "1 " + one
 	},
 	"words": words, "jobWords": jobWords,
-	"card":  func(page HomeData, podcast PodcastView) podcastCard { return podcastCard{page, podcast} },
-	"guard": func(csrf string, m PodcastMeta) changeGuard { return changeGuard{csrf, m} },
-	"issue": func(csrf string, podcast problemArchive) problemCard { return problemCard{csrf, podcast} },
+	"card":    func(page HomeData, podcast PodcastView) podcastCard { return podcastCard{page, podcast} },
+	"guard":   func(csrf string, m PodcastMeta) changeGuard { return changeGuard{csrf, m} },
+	"leaving": func(csrf, path string, group leavingGroup) leavingCard { return leavingCard{csrf, path, group} },
+	"issue":   func(csrf string, podcast problemArchive) problemCard { return problemCard{csrf, podcast} },
 	"formatDateValue": func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -86,11 +87,11 @@ func embeddedPageStyles() template.CSS {
 func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	css := embeddedPageStyles()
 	oidcEnabled := len(oidcMode) > 0 && oidcMode[0]
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "backup.html", "network.html", "activity.html", "labels.html", "bulk.html", "reconciliation.html", "management_refusal.html", "notifications.html", "settings.html", "backup_policy.html", "podcast_distribution.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "backup.html", "network.html", "activity.html", "labels.html", "leaving.html", "bulk.html", "reconciliation.html", "management_refusal.html", "notifications.html", "settings.html", "backup_policy.html", "podcast_distribution.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "settings", "notifications.html": "settings", "settings.html": "settings", "bulk.html": "podcasts", "reconciliation.html": "podcasts", "labels.html": "podcasts", "add.html": "podcasts", "distribution.html": "settings", "backup_policy.html": "settings", "podcast_distribution.html": "podcasts"}[page]
+		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "settings", "notifications.html": "settings", "settings.html": "settings", "bulk.html": "podcasts", "reconciliation.html": "podcasts", "labels.html": "podcasts", "leaving.html": "podcasts", "add.html": "podcasts", "distribution.html": "settings", "backup_policy.html": "settings", "podcast_distribution.html": "podcasts"}[page]
 		measure := "workspace"
 		switch page {
 		case "backup_policy.html", "podcast_distribution.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "network.html", "labels.html", "management_refusal.html", "notifications.html", "settings.html":

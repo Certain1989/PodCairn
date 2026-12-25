@@ -201,7 +201,7 @@ func TestCatalogueQueryPlansAtScale(t *testing.T) {
 		"/", "/subscriptions/after/" + publicID(fmt.Sprintf("d%031x", podcasts-1)), "/labels", "/bulk",
 		"/explorer", "/explorer?q=synthetic+episode+7&sort=title", "/explorer?q=episode", "/problems", "/storage", "/activity", "/activity/live",
 		"/settings/backups", "/settings/notifications", "/settings/resources", "/settings/storage", "/settings/distribution",
-		show, show + "/episodes/after/" + fmt.Sprintf("%032x", 5), show + "/episode/" + fmt.Sprintf("%032x", 5), show + "/distribution", show + "/labels", show + "/filters",
+		show, show + "/episodes/after/" + fmt.Sprintf("%032x", 5), show + "/episode/" + fmt.Sprintf("%032x", 5), show + "/distribution", show + "/labels", show + "/filters", show + "/leaving",
 		"/podcasts/" + publicID(fmt.Sprintf("d%031x", 2)), "/status.json", "/healthz", "/readyz",
 	} {
 		step("GET "+path, func() {

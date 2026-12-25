@@ -302,6 +302,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 		if field(r, "from") == "home" {
 			back = "/"
 		}
+		if jobs[0].full {
+			back += "/leaving"
+		}
 		kind := "Feed refresh"
 		if jobs[0].kind == "verify" {
 			kind = "Verification"

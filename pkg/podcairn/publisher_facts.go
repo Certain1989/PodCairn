@@ -85,11 +85,50 @@ func fillFeedFacts(ctx context.Context, c *catalogue, podcast string) error {
 	}); e != nil || !missing {
 		return e
 	}
-	type stored struct{ guid, locator, enclosureType string }
-	var items []stored
+	items, e := loadAcceptedItems(ctx, c, podcast)
+	if e != nil {
+		return e
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return c.write(ctx, func(tx *sql.Tx) error {
+		facts, e := loadFeedFacts(ctx, tx, podcast)
+		if e != nil {
+			return e
+		}
+		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		defer writes.close()
+		episodes, e := listedEpisodes(ctx, tx, podcast)
+		if e != nil {
+			return e
+		}
+		for _, item := range items {
+			id := episodes[item.key]
+			if _, ok := facts.known[id]; ok || id == "" {
+				continue
+			}
+			if e = facts.record(ctx, writes, id, itemFacts{enclosureType: item.enclosureType}); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+}
+
+// acceptedItem is one entry of the stored feed. Its key names the episode it
+// belongs to: the ID, or the address of the audio if there is none.
+type acceptedItem struct {
+	key           [2]string
+	audio         bool
+	enclosureType string
+}
+
+// loadAcceptedItems reads the stored feed in pages.
+func loadAcceptedItems(ctx context.Context, c *catalogue, podcast string) (items []acceptedItem, e error) {
 	var generation int64
 	for last, more := int64(-1), true; more; {
-		if e := c.read(ctx, func(q *sql.Conn) error {
+		if e = c.read(ctx, func(q *sql.Conn) error {
 			var now int64
 			if e := q.QueryRowContext(ctx, `SELECT coalesce(accepted_generation,-1) FROM podcasts WHERE podcast_id=?`, podcast).Scan(&now); e != nil {
 				return e
@@ -112,61 +151,40 @@ func fillFeedFacts(ctx context.Context, c *catalogue, podcast string) error {
 				if json.Unmarshal(raw, &item) != nil {
 					return errCatalogue
 				}
-				items = append(items, stored{item.GUID, item.Enclosure.URL, declaredFacts(item).enclosureType})
+				v := acceptedItem{key: [2]string{item.GUID, ""}, audio: item.Enclosure.URL != "", enclosureType: declaredFacts(item).enclosureType}
+				if item.GUID == "" {
+					v.key[1] = item.Enclosure.URL
+				}
+				items = append(items, v)
 				more = true
 			}
 			return rows.Err()
 		}); e != nil {
-			return e
+			return nil, e
 		}
 	}
-	if len(items) == 0 {
-		return nil
+	return items, nil
+}
+
+// listedEpisodes are the episodes that the feed lists, by the key of the entry.
+func listedEpisodes(ctx context.Context, q catalogueQuery, podcast string) (map[[2]string]string, error) {
+	rows, e := q.QueryContext(ctx, `SELECT episode_id,coalesce(guid,''),coalesce(current_locator,''),coalesce(exact_locator,'') FROM episodes WHERE podcast_id=? AND availability='present'`, podcast)
+	if e != nil {
+		return nil, e
 	}
-	return c.write(ctx, func(tx *sql.Tx) error {
-		facts, e := loadFeedFacts(ctx, tx, podcast)
-		if e != nil {
-			return e
+	defer rows.Close()
+	episodes := map[[2]string]string{}
+	for rows.Next() {
+		var id, guid, current, first string
+		if e = rows.Scan(&id, &guid, &current, &first); e != nil {
+			return nil, e
 		}
-		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
-		defer writes.close()
-		rows, e := tx.QueryContext(ctx, `SELECT episode_id,identity_kind,coalesce(guid,''),coalesce(current_locator,exact_locator,'') FROM episodes WHERE podcast_id=? AND availability='present'`, podcast)
-		if e != nil {
-			return e
+		if guid != "" {
+			episodes[[2]string{guid, ""}] = id
+			continue
 		}
-		defer rows.Close()
-		episodes := map[[2]string]string{}
-		for rows.Next() {
-			var id, kind, guid, locator string
-			if e = rows.Scan(&id, &kind, &guid, &locator); e != nil {
-				return e
-			}
-			if kind != "guid" {
-				guid = ""
-			} else {
-				locator = ""
-			}
-			episodes[[2]string{guid, locator}] = id
-		}
-		if e = rows.Err(); e != nil {
-			return e
-		}
-		if e = rows.Close(); e != nil {
-			return e
-		}
-		for _, item := range items {
-			key := [2]string{item.guid, ""}
-			if item.guid == "" {
-				key[1] = item.locator
-			}
-			id := episodes[key]
-			if _, ok := facts.known[id]; ok || id == "" {
-				continue
-			}
-			if e = facts.record(ctx, writes, id, itemFacts{enclosureType: item.enclosureType}); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
+		episodes[[2]string{"", first}] = id
+		episodes[[2]string{"", current}] = id
+	}
+	return episodes, rows.Err()
 }

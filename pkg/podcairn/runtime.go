@@ -408,6 +408,9 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 			sent = FeedValidators{}
 		}
 	}
+	if expected != nil && expected.full {
+		sent = FeedValidators{}
+	}
 	// Failure evidence begins only at an actual fetch, not at local admission.
 	defer func() {
 		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
@@ -442,6 +445,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 		}
 		return e
 	}
+	r.catalogue.fullReads.Store(id, fullRead{time.Now().UTC(), p.SourceGeneration, feed.partial})
 	if feed.pages > 1 && !feed.partial {
 		r.olderPagesRead.Store(id, time.Now())
 	}
