@@ -493,9 +493,9 @@ jobs:
     needs: [classify, race-compile]
     if: ${{ !cancelled() && needs.race-compile.result == 'success' && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' }}
     runs-on: ubuntu-24.04
-    # The dedicated scale tests have 15m, 12m and 15m test-process budgets
+    # The dedicated scale tests have 12m or 15m test-process budgets
     # plus artifact/setup headroom. Other jobs stay 12m.
-    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}
+    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || (matrix.shard == 1 || matrix.shard == 5 || matrix.shard == 6) && 16 || 12 }}
     strategy:
       fail-fast: false
       # At most 20 jobs run at a time. Leave room for the ordinary tests and
@@ -533,9 +533,9 @@ jobs:
     needs: [classify, race-compile, qualification]
     if: ${{ !cancelled() && needs.race-compile.result == 'success' && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' }}
     runs-on: ubuntu-24.04
-    # The dedicated scale tests have 15m, 12m and 15m test-process budgets
+    # The dedicated scale tests have 12m or 15m test-process budgets
     # plus artifact/setup headroom. Other jobs stay 12m.
-    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}
+    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || (matrix.shard == 1 || matrix.shard == 5 || matrix.shard == 6) && 16 || 12 }}
     strategy:
       fail-fast: false
       matrix:

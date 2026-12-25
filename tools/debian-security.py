@@ -68,8 +68,9 @@ def fetch(destination):
     try:
         subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error',
                         '--proto', '=https', '--connect-timeout', '15', '--max-time', '180',
+                        '--retry', '2', '--retry-delay', '5', '--retry-all-errors',
                         '--max-filesize', str(LIMIT), '--output', str(raw), URL],
-                       check=True, timeout=190)
+                       check=True, timeout=560)
         data = read(raw, LIMIT)
         tracker = decode(data)
         # An empty/error response or a small subset must not masquerade as the

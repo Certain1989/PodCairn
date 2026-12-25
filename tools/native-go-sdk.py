@@ -74,16 +74,17 @@ def acquire(destination, arch):
     version, _ = locked_sdk(arch)
     with tempfile.TemporaryDirectory(prefix='podcairn-go-sdk-', dir=destination.parent) as temp:
         archive = Path(temp)/'sdk.tar.gz'
-        with archive.open('xb') as out:
-            def bounds():
-                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-                resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_ARCHIVE, MAX_ARCHIVE))
-            subprocess.run(['/usr/bin/curl', '--disable', '--silent', '--fail', '--location',
-                            '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
-                            '--connect-timeout', '15', '--max-time', '180', '--max-filesize', str(MAX_ARCHIVE),
-                            f'https://go.dev/dl/{version}.linux-{arch}.tar.gz'],
-                           env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
-                           stdout=out, stderr=subprocess.DEVNULL, check=True, timeout=185, preexec_fn=bounds)
+        def bounds():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_ARCHIVE, MAX_ARCHIVE))
+        # A failed transfer is repeated from the start; stage checks the digest.
+        subprocess.run(['/usr/bin/curl', '--disable', '--silent', '--fail', '--location',
+                        '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
+                        '--retry', '2', '--retry-delay', '5', '--retry-all-errors',
+                        '--connect-timeout', '15', '--max-time', '180', '--max-filesize', str(MAX_ARCHIVE),
+                        '--output', str(archive), f'https://go.dev/dl/{version}.linux-{arch}.tar.gz'],
+                       env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=560, preexec_fn=bounds)
         return stage(archive, destination, arch)
 
 

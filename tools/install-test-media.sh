@@ -13,7 +13,11 @@ xaac_tree=731b98d7336d5863e27f784eba03af29fa8669e4
 xaac_src="$1/xaac-source"
 xaac_build="$1/xaac-build"
 git init -q "$xaac_src"
-git -C "$xaac_src" fetch -q --depth=1 https://github.com/ittiam-systems/libxaac.git "$xaac_commit"
+for attempt in 1 2 3; do
+  if timeout 120s git -C "$xaac_src" fetch -q --depth=1 https://github.com/ittiam-systems/libxaac.git "$xaac_commit"; then break; fi
+  [[ $attempt != 3 ]]
+  sleep 5
+done
 git -C "$xaac_src" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
 test "$(git -C "$xaac_src" rev-parse HEAD)" = "$xaac_commit"
 test "$(git -C "$xaac_src" rev-parse HEAD^{tree})" = "$xaac_tree"

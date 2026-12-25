@@ -100,7 +100,11 @@ func TestCombinedNativePressure(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer unblock()
-	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	checked := fixtureCheckedClient(ctx, srv)
+	// The feed answers only after every page below, so its limit must be as patient.
+	answer := &checked.http.Transport.(*http.Transport).ResponseHeaderTimeout
+	*answer = patience(*answer)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: checked, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
@@ -119,7 +123,7 @@ func TestCombinedNativePressure(t *testing.T) {
 	defer func() { unblock(); cancel(); <-pollDone }()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience(5 * time.Second)):
 		t.Fatal("poll not active")
 	}
 	var wg sync.WaitGroup
@@ -133,7 +137,7 @@ func TestCombinedNativePressure(t *testing.T) {
 			}
 		})
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(patience(2 * time.Second))
 	for len(g.hashSlots) != 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -141,7 +145,7 @@ func TestCombinedNativePressure(t *testing.T) {
 		t.Fatal("both hash slots were not occupied")
 	}
 	wg.Go(func() {
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(patience(5 * time.Second))
 		for {
 			w := request(h, protectedRequest("GET", "/podcasts/"+publicID(viewID), nil))
 			if w.Code == 200 && strings.Contains(w.Body.String(), "Recording") {
@@ -157,7 +161,7 @@ func TestCombinedNativePressure(t *testing.T) {
 		}
 	})
 	wg.Go(func() {
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(patience(5 * time.Second))
 		for {
 			w := request(h, protectedRequest("GET", "/podcasts/"+publicID(viewID)+"/cover.jpg", nil))
 			if w.Code == 200 && w.Header().Get("Content-Type") == "image/jpeg" {
@@ -174,7 +178,7 @@ func TestCombinedNativePressure(t *testing.T) {
 	unblock()
 	select {
 	case <-pollDone:
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience(15 * time.Second)):
 		t.Fatal("poll failed to finish")
 	}
 	if _, ok := app.Heartbeat.LastPolled(pollID); !ok || app.Heartbeat.Failed(pollID) {
@@ -259,13 +263,13 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience(5 * time.Second)):
 			t.Error("scheduler did not join")
 		}
 	}()
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience(3 * time.Second)):
 		t.Fatal("poll not active")
 	}
 	// Both queued operations overlap a live blocked refresh; the same source
@@ -288,15 +292,15 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		t.Fatalf("overlapping jobs not coalesced: %d", queued)
 	}
 	start := time.Now()
-	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 || time.Since(start) > 2*time.Second {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 || time.Since(start) > patience(2*time.Second) {
 		t.Fatalf("pause not prompt: %d", w.Code)
 	}
 	select {
 	case <-cancelled:
-	case <-time.After(3 * time.Second):
+	case <-time.After(patience(3 * time.Second)):
 		t.Fatal("active poll not cancelled")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(patience(5 * time.Second))
 	for {
 		app.scheduler.mu.Lock()
 		count := len(app.scheduler.keys)
@@ -314,7 +318,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience(5 * time.Second)):
 		t.Fatal("scheduler did not join")
 	}
 	ctx = t.Context()

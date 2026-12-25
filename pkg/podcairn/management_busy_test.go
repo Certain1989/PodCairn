@@ -16,7 +16,12 @@ func TestManagementPagesDuringConstantWrites(t *testing.T) {
 	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
-	const episodes = 2700
+	// The application gives a page a fixed time. Under the race detector the full
+	// size nearly uses it up, so only ordinary builds prove that size.
+	episodes := 2700
+	if raceBuild {
+		episodes = 1200
+	}
 	label := "cccccccccccccccccccccccccccccccc"
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=? WHERE podcast_id=?`, episodes+10, testPodcastID); e != nil {
@@ -89,7 +94,7 @@ func TestManagementPagesDuringConstantWrites(t *testing.T) {
 	d := <-done
 	catMust(t, d.err)
 	t.Logf("%d writes, longest %v", d.n, d.longest)
-	if d.longest > managementHold {
+	if d.longest > patience(managementHold) {
 		t.Error("writer waited too long", d.longest)
 	}
 }

@@ -29,13 +29,16 @@ ISOLATED = (
     # shard budgets on slow native runners. Run each alone within 8m.
     ("TestPublisherReconciliationScale1000", "8m"),
     ("TestNativeSubscriptionRegistryBeyondHistoricalLimit", "8m"),
+    # Measured up to 385s and 342s of the general 8m.
+    ("TestFeedBudgetAtomicAdmission", "12m"),
+    ("TestEvidenceCacheFollowsCatalogue", "12m"),
 )
 # The general shards are weighted from observed native race durations.
 # At 24 general shards the estimated loads were already above the 480s
 # process deadline (507–509s); an explorer fixture took 268s against a
 # 140s estimate and exhausted its shard. Rebalance the measured outliers
 # and reserve headroom for runner variance, without changing test limits.
-GENERAL_SHARDS = 32
+GENERAL_SHARDS = 30
 SHARD_COUNT = GENERAL_SHARDS + len(ISOLATED)
 
 
@@ -50,8 +53,8 @@ def load_names(path):
 # starts without it while the native build runs. An unlisted test that needs
 # the decoder fails in that early phase; every listed name must exist.
 DECODER_PACKAGE = "github.com/Certain1989/PodCairn/pkg/podcairn"
-# Split the 32 general shards by measured load: about 500s estimated each.
-INDEPENDENT_GENERAL = 22
+# Split the 30 general shards by measured load: about 500s estimated each.
+INDEPENDENT_GENERAL = 20
 
 
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")

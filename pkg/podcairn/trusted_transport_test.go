@@ -287,7 +287,7 @@ func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
 }
 
 func TestTrustedNetworkRevokedDuringResolution(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience(5*time.Second))
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
