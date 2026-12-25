@@ -27,6 +27,13 @@ be used for the same archive, with separate grants per client.
 
 Subscribe to one podcast and play one episode before you rely on an app.
 
+Tested apps:
+
+| App | Version | Login | Private address |
+| --- | --- | --- | --- |
+| [AntennaPod](https://antennapod.org) (Android) | 3.13.0 | Not tested | Works |
+| [Music Assistant](https://www.music-assistant.io) server, provider for podcast feeds | 2.11.2 | Not possible, it only takes an address | Works |
+
 ### Choose a credential type
 
 For Basic Auth, use the displayed HTTPS feed address and supply the username
