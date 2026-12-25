@@ -67,20 +67,27 @@ func captureStable[T any](ctx context.Context, c *catalogue, view func(context.C
 	if !errors.Is(e, errManagementChanged) {
 		return v, e
 	}
-	queued, cancel := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), expensivePageTime)
-	defer cancel()
-	result := c.read(queued, func(q *sql.Conn) error {
-		// The time spent waiting for a long write is not the writers' loss.
-		hold, cancel := context.WithTimeout(queued, managementHold)
-		defer cancel()
+	e = c.readHeld(ctx, func(hold context.Context, q *sql.Conn) error {
 		v, e = view(hold, &managementCapture{c: c, held: q})
 		return e
 	})
-	if result != nil {
+	if e != nil {
 		var none T
-		return none, result
+		return none, e
 	}
 	return v, nil
+}
+
+// readHeld runs a read of several parts in one piece while writers wait.
+func (c *catalogue) readHeld(ctx context.Context, view func(context.Context, *sql.Conn) error) error {
+	queued, cancel := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), expensivePageTime)
+	defer cancel()
+	return c.read(queued, func(q *sql.Conn) error {
+		// The time spent waiting for a long write is not the writers' loss.
+		hold, cancel := context.WithTimeout(queued, managementHold)
+		defer cancel()
+		return view(hold, q)
+	})
 }
 
 func (s *managementCapture) check(ctx context.Context) error {

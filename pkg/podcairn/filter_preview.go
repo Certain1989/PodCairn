@@ -240,20 +240,46 @@ func beginFilterPreviewRead(ctx context.Context, c *catalogue) (metadataPageRead
 	return read, release
 }
 
+// readFilterPreview shows what a proposal changes. While feeds are checked and
+// episodes arrive, a write can interrupt the capture. It is then read once more
+// in one piece, like the other management pages. A changed setting still
+// refuses the preview.
+func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, after string) (filterPreviewView, error) {
+	if after != "" && !validRootBinding(after) {
+		return filterPreviewView{}, errSettings
+	}
+	v, e := func() (filterPreviewView, error) {
+		read, release := beginFilterPreviewRead(ctx, c)
+		defer release()
+		return captureFilterPreview(ctx, read, p, after)
+	}()
+	if !errors.Is(e, errPreviewChanged) {
+		return v, e
+	}
+	e = c.readHeld(ctx, func(hold context.Context, q *sql.Conn) error {
+		v, e = captureFilterPreview(hold, func(fn func(*sql.Conn) error) error {
+			if e := hold.Err(); e != nil {
+				return e
+			}
+			return fn(q)
+		}, p, after)
+		return e
+	})
+	if e != nil {
+		return filterPreviewView{}, e
+	}
+	return v, nil
+}
+
 // A read is divided into small cursor pages. Use the existing disclosure
 // epoch: verification/retry/timestamp-only writes do not affect the fields
 // selected here; all other writes (including trigger/FK actions) invalidate
 // the view. Build the private evidence index outside catalogue admission.
 // No page or count is returned on a changed or incomplete capture.
-func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, after string) (filterPreviewView, error) {
+func captureFilterPreview(ctx context.Context, read metadataPageReader, p filterProposal, after string) (filterPreviewView, error) {
 	var v filterPreviewView
-	if after != "" && !validRootBinding(after) {
-		return v, errSettings
-	}
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	read, release := beginFilterPreviewRead(ctx, c)
-	defer release()
 	m, e := capturePagedMetadata(ctx, p.podcast, read, func(m PodcastMeta) error {
 		if m.Generation != p.generation || m.Deleting {
 			return errPreviewChanged
