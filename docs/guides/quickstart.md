@@ -26,8 +26,10 @@ sudo chown 12345:12345 config media
 sudo chmod 700 config media
 ```
 
-PodCairn runs as user 12345. No account with that number has to exist, but the choice
-is fixed at the first start.
+**The user is your choice**, and it is fixed at the first start. `12345:12345` is a number
+nothing else uses, which keeps other programs away from the archive; no such account has
+to exist. To open the files directly, use your own user instead, often `1000:1000`
+(`id` shows it). Use the same numbers here and in the `user:` line in step 2.
 
 ## 2. Create two files
 
@@ -38,13 +40,13 @@ PODCAIRN_DOMAIN=podcasts.example.com
 PODCAIRN_PASSWORD='choose-a-long-password'
 ```
 
-`compose.yaml`, unchanged:
+`compose.yaml`; adjust `user:` if you chose another user:
 
 ```yaml
 services:
   podcairn:
     image: ghcr.io/certain1989/podcairn:2.0.0-beta.6
-    user: "12345:12345"
+    user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped
     read_only: true
@@ -58,7 +60,7 @@ services:
       MANAGEMENT_MODE: basic
       LISTEN_ADDR: 0.0.0.0:8080
       PUBLIC_ORIGIN: https://${PODCAIRN_DOMAIN:?}
-      AUTH_USER: admin
+      AUTH_USER: admin # your sign-in name, freely chosen
       AUTH_PASSWORD: ${PODCAIRN_PASSWORD:?}
       TRUSTED_PROXY_HOST: caddy
 
@@ -84,7 +86,7 @@ docker compose logs podcairn
 
 The log says `archive worker started`.
 
-Open `https://` and your domain, and sign in as `admin` with your password.
+Open `https://` and your domain, and sign in with that name and your password.
 
 Then delete the `command:` line of `podcairn` from `compose.yaml` and run
 `docker compose up -d` again. From now on PodCairn refuses to start if the archive is
