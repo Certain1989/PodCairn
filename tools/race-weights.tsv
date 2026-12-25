@@ -10,6 +10,7 @@ TestAMRNative	2
 TestASFVideoNotAudio	2
 TestASFWindowsMediaEncoderForms	2
 TestAcceptedFeedDigestCompatibility	2
+TestAcknowledgementOutlastsRetries	190
 TestAcquisitionCancellationDuringScratchOwnership	11
 TestAcquisitionFilterPreviewDocuments	5
 TestAcquisitionForeignEqualBytesHeld	9
