@@ -53,6 +53,7 @@ func TestOperationalBackupStatusRequiresEvidence(t *testing.T) {
 func TestManagementCoverCatalogueContention(t *testing.T) {
 	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
+	r.catalogue.requestWait = time.Second // the length of the wait is not the subject
 	var count atomic.Int32
 	count.Store(1)
 	var reject atomic.Bool

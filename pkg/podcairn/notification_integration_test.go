@@ -57,6 +57,7 @@ func TestNotificationManagementAndExplicitTest(t *testing.T) {
 	ctx := t.Context()
 	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	c := app.Roots.catalogue
+	c.requestWait = time.Second // the length of the wait is not the subject
 	app.notifications = newNotificationWorker(ctx, app)
 	app.notifications.ready.Store(true)
 	g := testGate(t, app)

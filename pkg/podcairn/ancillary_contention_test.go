@@ -74,6 +74,7 @@ func TestAncillaryProtectionCompletionContention(t *testing.T) {
 func TestProtectionCompletionAdmissionBound(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
+	c.requestWait = time.Second // the length of the wait is not the subject
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ordinary := t.Context()

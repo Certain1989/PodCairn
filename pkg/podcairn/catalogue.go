@@ -94,6 +94,7 @@ type catalogue struct {
 	schemaCookie       int64 // validated schema, guarded by mu
 	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
+	requestWait        time.Duration // catalogueRequestWait
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
 	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
@@ -245,7 +246,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	// Opening SQLite and parsing the schema costs more than most reads.
 	// Every use still checks the file identity and all connection settings.
 	reads.SetMaxIdleConns(1)
-	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -429,7 +430,7 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	// successful save) waits for the current one to finish rather than
 	// failing at once. A new episode of a podcast with 10,000 others takes
 	// several seconds on a small server.
-	wait, cancel := context.WithTimeout(ctx, catalogueRequestWait)
+	wait, cancel := context.WithTimeout(ctx, c.requestWait)
 	defer cancel()
 	return c.mu.lock(wait)
 }

@@ -19,6 +19,7 @@ func TestUnresolvedAcquisitionRequiresRestart(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
+			r.catalogue.requestWait = time.Second // the length of the wait is not the subject
 			raw := nativeIngestFixture(t, r, media, 1)
 			old := filepath.Join(media, "Example", "retained.mp3")
 			prior, e := os.Stat(old)

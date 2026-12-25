@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func inlinePost(h http.Handler, path string, session testSession, v url.Values) *httptest.ResponseRecorder {
@@ -100,6 +101,7 @@ func TestInlineManagementResponses(t *testing.T) {
 func TestDirectDeletionConfirmation(t *testing.T) {
 	ctx := t.Context()
 	r, _, media, id, _ := deletionFixture(t)
+	r.catalogue.requestWait = time.Second // the length of the wait is not the subject
 	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, false) }))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
