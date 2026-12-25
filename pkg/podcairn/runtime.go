@@ -1302,7 +1302,9 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 		s.mediaPromotes = w.promotion.podcast
 	}
 	results := s.mediaResults
+	s.mediaWorking.Store(true)
 	go func() {
+		defer s.mediaWorking.Store(false)
 		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
 		done()
 		results <- v

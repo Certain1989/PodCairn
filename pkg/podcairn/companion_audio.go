@@ -118,6 +118,11 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	if e != nil {
 		return item, false, e
 	}
+	checks := feedChecksOf(ctx)
+	if checks.unopened(item) {
+		return item, true, nil
+	}
+	start := time.Now()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
 	if errors.Is(e, errInspectionUncertain) || ctx.Err() != nil {
 		return item, false, errors.Join(e, ctx.Err())
@@ -137,5 +142,7 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 		return item, false, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
+	storeFileResults(ctx, false)
+	checks.looked(id, start, f)
 	return item, allowed, e
 }

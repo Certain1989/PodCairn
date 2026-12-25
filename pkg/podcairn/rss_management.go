@@ -24,6 +24,7 @@ type rssManagementView struct {
 	CreatedID, CreatedUser, CreatedPassword, CreatedLabel, CreatedURL     string
 	ConfirmAction, ConfirmGrant, ConfirmLabel, ConfirmEpoch, Confirmation string
 	ConfirmKind, ConfirmLogin, SuggestedLogin                             string
+	Feed                                                                  *feedReadiness
 }
 
 // Labels are optional nonsecret operator text, not an identity or authorization
@@ -129,7 +130,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 						_, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO rss_global(singleton,activation_id) VALUES(1,?)`, nonce)
 						return e
 					case "disable":
-						return exactlyOne(tx.ExecContext(ctx, `DELETE FROM rss_global WHERE activation_id=?`, epoch))
+						return errors.Join(deleteDeliveryChecks(ctx, tx), exactlyOne(tx.ExecContext(ctx, `DELETE FROM rss_global WHERE activation_id=?`, epoch)))
 					default:
 						return errAcquisitionHeld
 					}
@@ -189,6 +190,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 				app.managementRefusal(w, r, reason, status, v.Action)
 				return
 			}
+			if action == "enable" && id != "" {
+				app.rss.prepare(id)
+			} else if action == "enable" {
+				app.rss.prepareAll()
+			}
 			if v.CreatedPassword == "" {
 				http.Redirect(w, r, v.Action, http.StatusSeeOther)
 				return
@@ -215,6 +221,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	}
 	page := "distribution.html"
 	if id != "" {
+		if v.Enabled && v.Global && !v.Restricted {
+			if feed, e := app.rss.feedReadiness(r.Context(), id); e == nil && feed.Episodes > 0 {
+				v.Feed = &feed
+			}
+		}
 		page = "podcast_distribution.html"
 	}
 	app.render(w, r, page, v)

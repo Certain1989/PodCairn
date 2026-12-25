@@ -214,3 +214,15 @@ func checkPicture(ctx context.Context, use pictureUse, hash string, unfit error,
 	v.note(hash)
 	return e
 }
+
+// knownPicture reports whether the bytes with this digest are known to be fit.
+func knownPicture(ctx context.Context, use pictureUse, hash string) bool {
+	v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults)
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	known := v.known[hash][use]
+	return known.Valid && known.Bool
+}

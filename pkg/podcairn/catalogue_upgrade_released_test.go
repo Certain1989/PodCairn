@@ -12,42 +12,42 @@ import (
 	"time"
 )
 
-// asReleased38 turns an archive into the one that 2.0.0-beta.5 would have
+// asReleased39 turns an archive into the one that 2.0.0-beta.7 would have
 // written. The exact released schema is checked, not assumed.
-func asReleased38(t *testing.T, r *archiveRoots) {
+func asReleased39(t *testing.T, r *archiveRoots) {
 	t.Helper()
 	ctx := t.Context()
-	want, e := expectedSchemaDigest(ctx, 38)
+	want, e := expectedSchemaDigest(ctx, 39)
 	catMust(t, e)
 	catMust(t, r.catalogue.writeValidated(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`DROP TABLE publisher_item_facts; DROP TABLE server_answers; DROP TABLE acknowledged_problems; PRAGMA user_version=38`)
+		_, e := tx.Exec(`DROP TABLE delivery_checks; PRAGMA user_version=39`)
 		return e
 	}, func(ctx context.Context, q catalogueQuery) error {
-		return validateCatalogueStructure(ctx, q, r.id, false, true, 38, want)
+		return validateCatalogueStructure(ctx, q, r.id, false, true, 39, want)
 	}))
-	r.catalogue.version = 38
+	r.catalogue.version = 39
 	catMust(t, r.catalogue.validate(ctx, false))
 }
 
-func rows38(t *testing.T, r *archiveRoots) []byte {
+func rows39(t *testing.T, r *archiveRoots) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
-		_, e := exportLogicalRows(t.Context(), q, &b, catalogueLogicalTables(38))
+		_, e := exportLogicalRows(t.Context(), q, &b, catalogueLogicalTables(39))
 		return e
 	}))
 	return b.Bytes()
 }
 
-// An archive of beta 5 opens after the update with every row and file, and
+// An archive of beta 7 opens after the update with every row and file, and
 // stays usable: also after a restart, and from its own backups.
-func TestUpgradeReleased38(t *testing.T) {
+func TestUpgradeReleased39(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	fixture := remapFixture(t, r, cfg)
-	asReleased38(t, r)
-	before := rows38(t, r)
+	asReleased39(t, r)
+	before := rows39(t, r)
 	catMust(t, r.Close())
 	old, e := os.ReadFile(filepath.Join(config, catalogueName))
 	catMust(t, e)
@@ -59,12 +59,12 @@ func TestUpgradeReleased38(t *testing.T) {
 	for range 2 {
 		r, _, e = openStartupArchive(ctx, cfg, false, false)
 		catMust(t, e)
-		if r.catalogue.version != catalogueVersion || !bytes.Equal(rows38(t, r), before) {
+		if r.catalogue.version != catalogueVersion || !bytes.Equal(rows39(t, r), before) {
 			t.Fatal("rows changed by the upgrade")
 		}
 		catMust(t, r.Close())
 	}
-	assertUpgradeBytes(t, filepath.Join(config, "backups", "catalogue-v38-to-v39", catalogueName), old)
+	assertUpgradeBytes(t, filepath.Join(config, "backups", "catalogue-v39-to-v40", catalogueName), old)
 	assertUpgradeBytes(t, filepath.Join(media, fixture.Audio), audio)
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
@@ -100,12 +100,12 @@ func TestUpgradeReleased38(t *testing.T) {
 
 // The first write of an upgraded archive happens in the process that upgraded
 // it, not only after another restart.
-func TestUpgradeReleased38WritableAtOnce(t *testing.T) {
+func TestUpgradeReleased39WritableAtOnce(t *testing.T) {
 	ctx := t.Context()
 	cfg, _, _, media := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	asReleased38(t, r)
+	asReleased39(t, r)
 	catMust(t, r.Close())
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
@@ -119,17 +119,17 @@ func TestUpgradeReleased38WritableAtOnce(t *testing.T) {
 
 // Without a verified copy of the old catalogue nothing is changed, so that the
 // previous release can still open it.
-func TestUpgradeReleased38Refused(t *testing.T) {
+func TestUpgradeReleased39Refused(t *testing.T) {
 	ctx := t.Context()
 	cfg, _, _, media := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	asReleased38(t, r)
+	asReleased39(t, r)
 	catMust(t, r.Close())
 	path := filepath.Join(cfg.ConfigDir, catalogueName)
 	old, e := os.ReadFile(path)
 	catMust(t, e)
-	backup := filepath.Join(cfg.ConfigDir, "backups", "catalogue-v38-to-v39", catalogueName)
+	backup := filepath.Join(cfg.ConfigDir, "backups", "catalogue-v39-to-v40", catalogueName)
 	catMust(t, os.MkdirAll(filepath.Dir(backup), 0700))
 	catMust(t, os.WriteFile(backup, []byte("something else"), 0600))
 	if r, _, e = openStartupArchive(ctx, cfg, false, false); !errors.Is(e, errUpgradeBackup) {
@@ -143,20 +143,20 @@ func TestUpgradeReleased38Refused(t *testing.T) {
 // The process can end anywhere during the upgrade. The same version then
 // finishes it, also when changed pages have already reached the file. Undoing
 // them leaves other bytes in unused pages than the copy of the catalogue has.
-func TestUpgradeReleased38Interrupted(t *testing.T) {
+func TestUpgradeReleased39Interrupted(t *testing.T) {
 	ctx := t.Context()
 	cfg, _, _, media := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	asReleased38(t, r)
-	before := rows38(t, r)
-	catMust(t, verifyUpgradeBackup(ctx, r, 39))
+	asReleased39(t, r)
+	before := rows39(t, r)
+	catMust(t, verifyUpgradeBackup(ctx, r, 40))
 	path := filepath.Join(cfg.ConfigDir, catalogueName)
 	old, e := os.ReadFile(path)
 	catMust(t, e)
 	conn, e := r.catalogue.db.Conn(ctx)
 	catMust(t, e)
-	for _, q := range []string{"PRAGMA cache_size=1", "PRAGMA cache_spill=1", "BEGIN IMMEDIATE", catalogueAdditions39, "CREATE TABLE spill(b BLOB)", "INSERT INTO spill VALUES(randomblob(4194304))"} {
+	for _, q := range []string{"PRAGMA cache_size=1", "PRAGMA cache_spill=1", "BEGIN IMMEDIATE", catalogueAdditions40, "CREATE TABLE spill(b BLOB)", "INSERT INTO spill VALUES(randomblob(4194304))"} {
 		_, e = conn.ExecContext(ctx, q)
 		catMust(t, e)
 	}
@@ -176,27 +176,27 @@ func TestUpgradeReleased38Interrupted(t *testing.T) {
 
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
-	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows38(t, r), before) {
+	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows39(t, r), before) {
 		t.Fatal("rows changed by the interrupted upgrade")
 	}
 	catMust(t, r.Close())
-	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", "catalogue-v38-to-v39", catalogueName), old)
+	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", "catalogue-v39-to-v40", catalogueName), old)
 	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
 }
 
 // The upgrade can be stored although the start ends with an error and without
 // its log line. Only the directory of the old catalogue's copy shows that the
 // upgrade may have begun, and the next start of the same version succeeds.
-func TestUpgradeReleased38StoredButUnconfirmed(t *testing.T) {
+func TestUpgradeReleased39StoredButUnconfirmed(t *testing.T) {
 	ctx := t.Context()
 	cfg, _, _, media := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	asReleased38(t, r)
-	before := rows38(t, r)
+	asReleased39(t, r)
+	before := rows39(t, r)
 	checks := 0
-	e = commitCatalogueTransition(ctx, r, 39, nil, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, catalogueAdditions39)
+	e = commitCatalogueTransition(ctx, r, 40, nil, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, catalogueAdditions40)
 		return e
 	}, func(context.Context, catalogueQuery) error {
 		if checks++; checks > 1 {
@@ -208,13 +208,13 @@ func TestUpgradeReleased38StoredButUnconfirmed(t *testing.T) {
 		t.Fatal(checks, e)
 	}
 	_ = r.Close()
-	if _, e = os.Stat(filepath.Join(cfg.ConfigDir, "backups", "catalogue-v38-to-v39")); e != nil {
+	if _, e = os.Stat(filepath.Join(cfg.ConfigDir, "backups", "catalogue-v39-to-v40")); e != nil {
 		t.Fatal(e)
 	}
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
 	defer r.Close()
-	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows38(t, r), before) {
+	if r.catalogue.version != catalogueVersion || !bytes.Equal(rows39(t, r), before) {
 		t.Fatal("rows changed by the unconfirmed upgrade")
 	}
 	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))

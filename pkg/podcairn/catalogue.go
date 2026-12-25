@@ -26,7 +26,7 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 39
+const catalogueVersion = 40
 
 // SQLite application identifier "PCC1", distinct from local settings "PCS1".
 // It identifies the file format; it is not an authentication boundary.
@@ -44,14 +44,17 @@ var catalogueAdditions38 string
 //go:embed catalogue_v39.sql
 var catalogueAdditions39 string
 
+//go:embed catalogue_v40.sql
+var catalogueAdditions40 string
+
 // The current schema, and the previous one, which is upgraded to it. Older ones
 // need a release in between. A released schema is frozen; later ones add to it.
 func catalogueSchemaSQL(version int) string {
 	switch version {
 	case catalogueVersion - 1:
-		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38
-	case catalogueVersion:
 		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38 + catalogueAdditions39
+	case catalogueVersion:
+		return catalogueBaseline + catalogueAdditions37 + catalogueAdditions38 + catalogueAdditions39 + catalogueAdditions40
 	}
 	return ""
 }
@@ -277,7 +280,7 @@ func catalogueVersionError(version int) error {
 		return nil
 	case version > catalogueVersion:
 		return errCatalogueNewer
-	case version == 36 || version == 37:
+	case version >= 36 && version < catalogueVersion-1:
 		// Released, and upgraded by 2.0.0-beta.6.
 		return errCatalogueSkipped
 	case version > 0:
@@ -684,6 +687,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i WHERE /*affected*/ (i.kind='repair' AND i.cancel_stage_mode IS NOT NULL AND ((i.prepared_sha256 IS NOT NULL OR i.phase='repair_preview') AND i.cancel_stage_mode != CASE WHEN EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) THEN 384 ELSE (SELECT CASE permission_profile WHEN 'shared' THEN 416 ELSE 384 END FROM archive WHERE singleton=1) END OR (EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) OR EXISTS(SELECT 1 FROM archive WHERE permission_profile='private')) AND i.cancel_stage_mode!=384)))`, "i.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (i.kind='repair' AND i.prepared_format IS NOT NULL AND i.prepared_format IS NOT e.format))`, "i.episode_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id)))`, "i.podcast_id"),
+		catalogueInvariant{query: `SELECT EXISTS(SELECT 1 FROM delivery_checks c WHERE NOT EXISTS(SELECT 1 FROM rss_global g WHERE g.activation_id IS NOT NULL) AND c.podcast_id IS NOT NULL)`, since: 40},
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM rss_grants WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>8)`, "podcast_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE /*affected*/ (e.podcast_id!=v.podcast_id))`, "e.episode_id"),
 		podcastInvariant(fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>%d)`, maxSupportedFeedItems), "podcast_id"),

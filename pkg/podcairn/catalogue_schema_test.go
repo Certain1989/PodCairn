@@ -9,11 +9,11 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "00c1f7fdc0d34de72cf29735cb4855f76d7d30ef7e43a1766685e3cb9c630385"
+	const want = "2bc920f66778eff68c7df0d12dc77fb8516e988854766ba41c58acaac675202c"
 	ctx := t.Context()
-	// A released schema never changes: archives of 2.0.0-beta.5 have this one.
-	if got, err := buildExpectedSchemaDigest(ctx, 38); err != nil || got != "8d653f3e9741aae3f76f60b614eab376b45c75a48c5373e5f2b47d71cddab22b" {
-		t.Fatalf("released schema 38 changed: %s %v", got, err)
+	// A released schema never changes: archives of 2.0.0-beta.6 and later have this one.
+	if got, err := buildExpectedSchemaDigest(ctx, 39); err != nil || got != "00c1f7fdc0d34de72cf29735cb4855f76d7d30ef7e43a1766685e3cb9c630385" {
+		t.Fatalf("released schema 39 changed: %s %v", got, err)
 	}
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -29,7 +29,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}

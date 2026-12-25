@@ -69,6 +69,7 @@ type PodcastMeta struct {
 	privateMetadata     []string            // small, ephemeral redaction context
 	metadataMatcher     *secretMatcher      // finds privateMetadata; nil for a few values
 	evidence            *classifiedEvidence // where the context below comes from, if it is kept
+	compared            *comparedText       // records what is compared, for a stored result
 	metadataIndex       *metadataIndex      // immutable disk-backed context for large native histories
 	metadataClassified  bool
 	metadataAttempted   bool
@@ -131,6 +132,7 @@ var podcastLocks = struct {
 type podcastLock struct {
 	held, lent bool
 	readers    int
+	yield      func()        // asks the background reader, one of readers, to end
 	users      int           // holders, readers and waiters; the entry goes at zero
 	changed    chan struct{} // closed and replaced whenever access is given up
 }
@@ -192,6 +194,29 @@ func sharePodcast(ctx context.Context, id string) (func(), bool) {
 	return waitPodcast(ctx, id, podcastShared)
 }
 
+// podcastYieldWait is how long exclusive access waits for the background reader
+// to end, also where it would not wait for anybody else.
+const podcastYieldWait = 3 * time.Second
+
+// sharePodcastInBackground admits the one reader that prepares feeds. Whoever
+// needs exclusive access has yield called, and the reader then ends soon.
+func sharePodcastInBackground(ctx context.Context, id string, yield func()) (func(), bool) {
+	unlock, ok := sharePodcast(ctx, id)
+	if !ok {
+		return nil, false
+	}
+	podcastLocks.mu.Lock()
+	defer podcastLocks.mu.Unlock()
+	l := podcastLocks.m[id]
+	l.yield = yield
+	return func() {
+		podcastLocks.mu.Lock()
+		l.yield = nil
+		podcastLocks.mu.Unlock()
+		unlock()
+	}, true
+}
+
 type podcastAccess int
 
 const (
@@ -205,18 +230,35 @@ func waitPodcast(ctx context.Context, id string, access podcastAccess) (func(), 
 	podcastLocks.mu.Lock()
 	defer podcastLocks.mu.Unlock()
 	l := podcastLockEntry(id)
+	var yielded <-chan time.Time
 	for l.held && (exclusive || !l.lent) || exclusive && l.readers != 0 {
-		if ctx.Err() != nil || access == podcastClaim && l.held {
+		done := ctx.Done()
+		if exclusive && l.yield != nil {
+			l.yield()
+		}
+		if exclusive && l.yield != nil && l.readers == 1 && !l.held {
+			done = nil
+			if yielded == nil {
+				yielded = time.After(podcastYieldWait)
+			}
+		} else if ctx.Err() != nil || access == podcastClaim && l.held {
 			l.leave(id)
 			return nil, false
 		}
 		changed := l.changed
 		podcastLocks.mu.Unlock()
+		late := false
 		select {
 		case <-changed:
-		case <-ctx.Done():
+		case <-done:
+		case <-yielded:
+			late = true
 		}
 		podcastLocks.mu.Lock()
+		if late {
+			l.leave(id)
+			return nil, false
+		}
 	}
 	if exclusive {
 		l.held = true
@@ -253,6 +295,9 @@ func lendPodcast(id string) (reclaim func()) {
 		defer podcastLocks.mu.Unlock()
 		l.lent = false
 		for l.readers != 0 {
+			if l.yield != nil {
+				l.yield()
+			}
 			changed := l.changed
 			podcastLocks.mu.Unlock()
 			<-changed

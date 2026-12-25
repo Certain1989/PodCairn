@@ -12,8 +12,8 @@ Never change a file here. After a release, add the archive of that
 version and list it in `releasedArchives`:
 
 ```sh
-git switch --detach v2.0.0-beta.7
-PODCAIRN_WRITE_SAMPLE_ARCHIVE=/tmp/v2.0.0-beta.7.tar.gz \
+git switch --detach v2.0.0-beta.8
+PODCAIRN_WRITE_SAMPLE_ARCHIVE=/tmp/v2.0.0-beta.8.tar.gz \
   go test -count=1 -run '^TestWriteReleasedArchive$' ./pkg/podcairn
 ```
 

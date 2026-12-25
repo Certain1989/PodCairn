@@ -93,6 +93,7 @@ func (app *App) bulkPublish(ctx context.Context, t bulkTarget, want bulkCredenti
 	if e != nil {
 		return bulkIssued{}, "Not confirmed: busy, changed or unavailable"
 	}
+	app.rss.prepare(id)
 	return bulkIssued{podcast: id, FeedURL: app.rss.origin + "/archive/" + id + "/feed.xml", User: issued.user, Password: issued.password, URL: issued.url}, "Published"
 }
 

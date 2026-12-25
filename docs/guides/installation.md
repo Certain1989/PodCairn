@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
@@ -549,8 +549,8 @@ For scheduled backups, add a distinct pre-created private `/backup` bind mount
 
 ## Updating
 
-An archive of 2.0.0-beta.5 is upgraded at the first start; one of 2.0.0-beta.6 already has
-the current schema. Archives of earlier betas need a [version in between](#older-archives).
+An archive of 2.0.0-beta.6 or 2.0.0-beta.7 is upgraded at the first start. Archives of
+earlier betas need a [version in between](#older-archives).
 Podcasts may stay paused during the update.
 
 1. Pause active podcasts and wait until no download is running, if you don't want to repeat
@@ -577,13 +577,16 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v38-to-v39`. If the start is
+`config/backups/catalogue-v39-to-v40`. If the start is
 interrupted or ends with an error, start the same version again: it continues or
 repeats the upgrade by itself.
 
-**Going back.** 2.0.0-beta.6 uses the same schema, so you can start its image again.
-Whether 2.0.0-beta.5 still fits depends on the directory
-`config/backups/catalogue-v38-to-v39`, not on the log:
+After the update, PodCairn checks the archived files of podcasts with private RSS once in
+the background. Until the podcast's *Private RSS* page says that the feed is ready, an app
+may have to wait for it, see [private RSS](private-rss.md#when-a-feed-is-ready).
+
+**Going back.** Whether the old version still fits depends on the directory
+`config/backups/catalogue-v39-to-v40`, not on the log:
 
 - **The directory does not exist:** nothing was changed.
   Select the old image again and start it.
@@ -607,12 +610,12 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.7 therefore opens archives of beta 5, beta 6 and beta 7. |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.8 therefore opens archives of beta 6, beta 7 and beta 8. |
 | 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
 
 An older archive is refused and nothing in it is changed. The message names the release to
-start once in between; its image stays available. For an archive of 2.0.0-beta.3 or
-2.0.0-beta.4 that is 2.0.0-beta.6: copy both directories as described above, start
+start once in between; its image stays available. For an archive of 2.0.0-beta.3,
+2.0.0-beta.4 or 2.0.0-beta.5 that is 2.0.0-beta.6: copy both directories as described above, start
 `ghcr.io/certain1989/podcairn:2.0.0-beta.6` once with the archive, wait for
 `catalogue upgraded` with the new schema 39 in its log, stop it, then start the current
 version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and

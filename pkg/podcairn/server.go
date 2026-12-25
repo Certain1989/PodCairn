@@ -227,6 +227,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		app.directory = newDirectoryLookup(cfg)
 		app.rss = newRSSDeliveryWithBudgets(ctx, root, cfg.PublicOrigin, budgets)
 		app.rss.hint = app.scheduler.enqueueRSSHint
+		app.rss.startPreparing(app.scheduler.mediaWorking.Load)
 		defer app.rss.stopAndWait()
 		gate.rss = app.rss
 		listener, err = net.Listen("tcp", cfg.ListenAddr)

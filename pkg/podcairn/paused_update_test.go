@@ -44,7 +44,7 @@ func updateWhilePaused(t *testing.T, moved int) {
 		return e
 	}))
 	catalogueCount(t, r.catalogue, "protected_originals", 2)
-	asReleased38(t, r)
+	asReleased39(t, r)
 	catMust(t, r.Close())
 
 	r, _, e := openStartupArchive(ctx, cfg, false, false)

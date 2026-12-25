@@ -195,7 +195,7 @@ TestUnicodeNamesLifecycle
 TestUniqueAudioAlternateEnclosure
 TestUnresolvedAcquisitionRequiresRestart
 TestUpdateWhilePausedNative
-TestUpgradeReleased38
+TestUpgradeReleased39
 TestUpstreamExactRepair
 TestUpstreamPreviewInterruption
 TestUpstreamRepairNamesReason

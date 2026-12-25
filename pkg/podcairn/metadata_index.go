@@ -448,6 +448,7 @@ func (i *metadataIndex) contains(ctx context.Context, s, public string) bool {
 // allowed. A private value that extends beyond the GUID still matches.
 // Conservative-redaction subscriptions keep every private value.
 func metadataContainsSecret(ctx context.Context, m *PodcastMeta, s string) bool {
+	m.compared.text(s)
 	public := ""
 	if m.descriptiveMetadata {
 		public = strings.ToLower(strings.TrimSpace(m.episodeGUID))
@@ -466,6 +467,7 @@ func metadataContainsSecret(ctx context.Context, m *PodcastMeta, s string) bool 
 	return ctx.Err() != nil
 }
 func metadataKnownURL(ctx context.Context, m *PodcastMeta, key string) bool {
+	m.compared.url(key)
 	if i := m.metadataIndex; i != nil {
 		defer runtime.KeepAlive(i)
 		if i.refs.Load() <= 0 {
