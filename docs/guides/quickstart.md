@@ -109,6 +109,9 @@ downloading and looks for new episodes every hour.
    username and password. If the app can't ask for them, create a login of the kind
    **Private address** instead and add that address.
 
+If a large podcast fails to load the first time, [try again](private-rss.md#what-your-podcast-app-needs):
+PodCairn checks every file before it lists it, and continues where it stopped.
+
 The feed lists what is archived so far and grows as more episodes arrive.
 
 ## Next

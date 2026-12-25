@@ -31,8 +31,13 @@ Tested apps:
 
 | App | Version | Login | Private address |
 | --- | --- | --- | --- |
-| [AntennaPod](https://antennapod.org) (Android) | 3.13.0 | Not tested | Works |
+| [AntennaPod](https://antennapod.org) (Android) | 3.13.0 | Feed loads | Works |
 | [Music Assistant](https://www.music-assistant.io) server, provider for podcast feeds | 2.11.2 | Not possible, it only takes an address | Works |
+
+**The first load of a large podcast can take longer than an app waits**, with either kind of access.
+AntennaPod gives up after 30 seconds. Try again: finished checks are kept, so each attempt gets
+further. Or open the feed address in a browser first and wait until it appears. This can happen
+again after PodCairn was restarted or updated.
 
 ### Choose a credential type
 
