@@ -20,7 +20,7 @@ SCRATCH = {'/work': 'rw,exec,nosuid,nodev,size=4096m,nr_inodes=131072,mode=0700,
 PROFILES = {'build': {'/repository', '/ffmpeg', '/modules', '/sdk'},
             'relink': {'/repository', '/material', '/debian-sources'}}
 BUILD_FILES = {
-    'podcairn': (0o555, 32*MIB), 'podcairn-ffmpeg': (0o555, 32*MIB),
+    'podcairn': (0o555, 48*MIB), 'podcairn-ffmpeg': (0o555, 32*MIB),
     'sandbox-test': (0o555, 4*MIB), 'descriptor-test': (0o555, 4*MIB),
     'linked-inputs.tsv': (0o444, MIB), 'ca-certificates.crt': (0o444, MIB),
     'material/ffmpeg-link.map': (0o444, 16*MIB),
