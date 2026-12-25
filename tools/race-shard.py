@@ -21,8 +21,10 @@ from collections import defaultdict
 # workloads measured headroom; general shard and application limits remain.
 ISOLATED = (
     ("TestPublisherReconciliationScale10000", "15m"),
-    ("TestMixedScopedCatalogueScale", "8m"),
-    ("TestPublisherReconciliationScale5000", "12m"),
+    # Measured up to 462s, close to its former 8m limit.
+    ("TestMixedScopedCatalogueScale", "12m"),
+    # Measured up to 671s, close to its former 12m limit.
+    ("TestPublisherReconciliationScale5000", "15m"),
     # The 1k and subscription registry workloads exhausted complete general
     # shard budgets on slow native runners. Run each alone within 8m.
     ("TestPublisherReconciliationScale1000", "8m"),
@@ -64,6 +66,23 @@ def needs_decoder(test):
 # Shard phases: isolated workloads by their own needs, then the general shards.
 PHASES = tuple(("decoder" if name in DECODER_TESTS else "independent") for name, _ in ISOLATED) + \
     ("independent",) * INDEPENDENT_GENERAL + ("decoder",) * (GENERAL_SHARDS - INDEPENDENT_GENERAL)
+
+
+# The ordinary decoder-dependent tests run in this many jobs beside each other.
+DECODER_PARTS = 2
+
+
+def decoder_part(part):
+    """A deterministic share of the decoder tests, balanced by their estimates."""
+    require(part in range(DECODER_PARTS), "invalid decoder test part")
+    parts, loads = [set() for _ in range(DECODER_PARTS)], [0] * DECODER_PARTS
+    for name in sorted(DECODER_TESTS, key=lambda name: (-COST.get(name, UNKNOWN_COST), name)):
+        i = min(range(DECODER_PARTS), key=lambda i: (loads[i], i))
+        parts[i].add(name)
+        loads[i] += COST.get(name, UNKNOWN_COST)
+    require(all(parts) and sum(map(len, parts)) == len(DECODER_TESTS) and set().union(*parts) == DECODER_TESTS,
+            "decoder test parts do not exactly cover the inventory")
+    return parts[part]
 
 
 def phase_shards(phase):
@@ -429,20 +448,21 @@ def check_ordinary_events(events, inventory):
             require(not any(e.get("Test") for e in selected), "unexpected test in empty package")
 
 
-def discover_ordinary(phase=None):
+def discover_ordinary(phase=None, part=None):
     packages = list(json_stream(command("go", "list", "-json", "./...")))
     listing = [json.loads(line) for line in command("go", "test", "-json", "-list", ".", "-count=1", "./...").splitlines()]
-    return phase_inventory(ordinary_inventory(packages, listing), phase)
+    return phase_inventory(ordinary_inventory(packages, listing), phase, part)
 
 
-def phase_inventory(inventory, phase):
+def phase_inventory(inventory, phase, part=None):
     """The ordinary tests one phase runs: all of them, or one side of the split."""
+    require((part is not None) == (phase == "decoder"), "the decoder phase runs in parts")
     check_decoder_inventory([(package, name) for package, names in inventory.items() for name in names])
     if phase is None:
         return inventory
     require(phase in ("independent", "decoder"), "invalid test phase")
     if phase == "decoder":
-        return {DECODER_PACKAGE: set(DECODER_TESTS)}
+        return {DECODER_PACKAGE: decoder_part(part)}
     return {package: {name for name in names if not needs_decoder((package, name))}
             for package, names in inventory.items()}
 
@@ -505,9 +525,13 @@ def main():
     parser.add_argument("--filesystem", action="store_true")
     parser.add_argument("--selector", choices=("deep", "filesystem", "decoder"))
     parser.add_argument("--phase", choices=("independent", "decoder"))
+    parser.add_argument("--part", type=int, help="one part of the ordinary decoder phase")
     args = parser.parse_args()
     if args.selector:
         names = {"deep": DEEP, "filesystem": FILESYSTEM, "decoder": DECODER_TESTS}[args.selector]
+        if args.part is not None:
+            require(args.selector == "decoder", "only the decoder tests run in parts")
+            names = decoder_part(args.part)
         print("^(" + "|".join(sorted(names)) + ")$")
         return
     if args.check_events:
@@ -516,7 +540,7 @@ def main():
             require(not (args.deep or args.filesystem), "conflicting test accounting modes")
             if args.phase:
                 decoder_phase_environment(args.phase)
-            check_ordinary_events(events, discover_ordinary(args.phase))
+            check_ordinary_events(events, discover_ordinary(args.phase, args.part))
         else:
             check_events(events, deep=args.deep, filesystem=args.filesystem)
         return

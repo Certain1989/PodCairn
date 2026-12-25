@@ -69,7 +69,7 @@ class Bundle(unittest.TestCase):
         self.assertEqual(len(shards), 37)
         for i, (name, timeout) in enumerate(race.ISOLATED):
             self.assertEqual(shards[i], [(app, name)])
-            self.assertEqual(timeout, ("15m", "8m", "12m", "8m", "8m")[i])
+            self.assertEqual(timeout, ("15m", "12m", "15m", "8m", "8m")[i])
         self.assertEqual(sorted(t for shard in shards for t in shard), sorted(names))
         self.assertTrue(all(shards))
         with self.assertRaises(ValueError):
@@ -97,7 +97,14 @@ class Bundle(unittest.TestCase):
         independent = race.phase_inventory(inventory, "independent")
         self.assertFalse(independent[app] & race.DECODER_TESTS)
         self.assertEqual(independent["other/package"], inventory["other/package"])
-        self.assertEqual(race.phase_inventory(inventory, "decoder"), {app: set(race.DECODER_TESTS)})
+        parts = [race.phase_inventory(inventory, "decoder", i)[app] for i in range(race.DECODER_PARTS)]
+        self.assertTrue(all(parts))
+        self.assertEqual(sorted(name for part in parts for name in part), sorted(race.DECODER_TESTS))
+        self.assertEqual(parts[1], race.decoder_part(1))
+        for phase, part in (("decoder", None), ("decoder", race.DECODER_PARTS), ("decoder", -1),
+                            ("independent", 0), (None, 0)):
+            with self.assertRaises(ValueError):
+                race.phase_inventory(inventory, phase, part)
         self.assertEqual(race.phase_inventory(inventory, None), inventory)
         with patch.dict(os.environ, {}, clear=True):
             race.decoder_phase_environment("independent")

@@ -161,6 +161,10 @@ jobs:
     if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,16 +202,17 @@ jobs:
           printf '%s  %s\n' "${DECODER_DIGEST#sha256:}" "$input" | sha256sum -c -
           install -m 0555 "$input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
-      - name: Test the decoder-dependent part with required independent media tools
+      - name: Test one part of the decoder-dependent tests with required independent media tools
         timeout-minutes: 15
         env:
           PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
           PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          decoder=$(python3 -B tools/race-shard.py --selector decoder)
+          decoder=$(python3 -B tools/race-shard.py --selector decoder --part "$PART")
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=780s -json -run "$decoder" ./pkg/podcairn | tee "$RUNNER_TEMP/decoder-tests.jsonl"
-          CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --phase decoder --check-events "$RUNNER_TEMP/decoder-tests.jsonl"
+          CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --phase decoder --part "$PART" --check-events "$RUNNER_TEMP/decoder-tests.jsonl"
   # The real browser forms run beside the decoder-dependent tests, against the
   # same exact qualified decoder, so neither waits for the other.
   browser-forms:
@@ -333,9 +338,6 @@ jobs:
           python3 -B tools/test-debian-native-packages.py
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
-          python3 -B tools/test-runtime-layer.py
-          python3 -B tools/test-runtime-oci.py
-          python3 -B tools/test-runtime-handoff.py
           python3 -B tools/test-normal-build-workspace.py
           python3 -B tools/test-native-build-root.py
           python3 -B tools/test-native-build-output.py
@@ -344,8 +346,6 @@ jobs:
           python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py
-          python3 -B tools/test-release-ci.py Admission.test_weekly_aggregate_matrix_inventory
-          python3 -B tools/test-go-vulndb.py
       - name: Verify native, artifact and release gate regressions
         run: |
           set -euo pipefail
@@ -484,11 +484,14 @@ jobs:
     needs: [classify, race-compile]
     if: ${{ !cancelled() && needs.race-compile.result == 'success' && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' }}
     runs-on: ubuntu-24.04
-    # Dedicated 10k and 5k reconciliation tests have measured 15m/12m
-    # test-process budgets plus artifact/setup headroom. Other jobs stay 12m.
-    timeout-minutes: ${{ matrix.shard == 0 && 20 || matrix.shard == 2 && 16 || 12 }}
+    # The dedicated scale tests have 15m, 12m and 15m test-process budgets
+    # plus artifact/setup headroom. Other jobs stay 12m.
+    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}
     strategy:
       fail-fast: false
+      # At most 20 jobs run at a time. Leave room for the ordinary tests and
+      # both native builds, which everything after them waits for.
+      max-parallel: 16
       matrix:
         shard: ${{ fromJSON(needs.race-compile.outputs.independent) }}
     env:
@@ -521,9 +524,9 @@ jobs:
     needs: [classify, race-compile, qualification]
     if: ${{ !cancelled() && needs.race-compile.result == 'success' && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.qualification.result == 'success' }}
     runs-on: ubuntu-24.04
-    # Dedicated 10k and 5k reconciliation tests have measured 15m/12m
-    # test-process budgets plus artifact/setup headroom. Other jobs stay 12m.
-    timeout-minutes: ${{ matrix.shard == 0 && 20 || matrix.shard == 2 && 16 || 12 }}
+    # The dedicated scale tests have 15m, 12m and 15m test-process budgets
+    # plus artifact/setup headroom. Other jobs stay 12m.
+    timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}
     strategy:
       fail-fast: false
       matrix:

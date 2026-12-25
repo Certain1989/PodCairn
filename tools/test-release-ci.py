@@ -193,12 +193,13 @@ class Admission(unittest.TestCase):
         env = dict(CTX, EXPECTED_REVISION=REV, GITHUB_RUN_ID="123",
                    GITHUB_EVENT_NAME="schedule", GITHUB_EVENT_SCHEDULE="17 5 * * 1")
         # Independent expected job names, not the validator's matrix mapping.
-        families = {"race-early": {f"race-early ({i})" for i in race.phase_shards("independent")},
+        families = {"source-decoder": {"source-decoder (0)", "source-decoder (1)"},
+                    "race-early": {f"race-early ({i})" for i in race.phase_shards("independent")},
                     "race": {f"race ({i})" for i in race.phase_shards("decoder")},
                     "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
                     "image-smoke": {"image-smoke (ubuntu-26.04, amd64)",
                                     "image-smoke (ubuntu-26.04-arm, arm64)"}}
-        base = {"classify-security", "source-security", "source-check", "source-decoder", "browser-forms", "check",
+        base = {"classify-security", "source-security", "source-check", "browser-forms", "check",
                 "candidate", "deep", "race-compile", "native-admission", "weekly-security",
                 "qualification (ubuntu-26.04, amd64)", "qualification (ubuntu-26.04-arm, arm64)"}
 
@@ -301,9 +302,11 @@ class Admission(unittest.TestCase):
         self.assertIn("  source-check:\n    needs: classify\n", workflow)
         self.assertIn("  source-decoder:\n    needs: [classify, qualification]\n", workflow)
         self.assertIn("  browser-forms:\n    needs: [classify, qualification]\n", workflow)
-        self.assertIn("timeout-minutes: ${{ matrix.shard == 0 && 20 || matrix.shard == 2 && 16 || 12 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || matrix.shard == 1 && 16 || 12 }}", workflow)
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
+        self.assertIn(f"part: {list(range(race.DECODER_PARTS))}\n", workflow)
+        self.assertIn('--ordinary --phase decoder --part "$PART" --check-events', workflow)
         self.assertIn("race-compile", p.JOBS)
         self.assertIn("needs: [classify, source-check, source-decoder, browser-forms, source-security, race-compile, race-early, race, filesystem, candidate, image-smoke, qualification, deep, weekly-security]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race-early ({i})" for i in indices if race.PHASES[i] == "independent"}
@@ -320,7 +323,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
         jobs = jobs_fixture()
-        for name in p.RACE_JOBS | {"classify", "source-check", "source-decoder", "browser-forms", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
+        for name in p.RACE_JOBS | {"classify", "source-check", "source-decoder (0)", "source-decoder (1)", "browser-forms", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
