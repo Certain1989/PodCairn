@@ -13,6 +13,11 @@ ones.
 
 ## Build and run
 
+The local builder fetches the pinned signed FFmpeg inputs and builds and qualifies the native
+decoder and the application image together, on the matching native architecture. It refuses to
+overwrite an existing image tag. See the [decoder build instructions](tools/decoder/README.md#local-development).
+Only development needs this; published images contain the decoder.
+
 For synthetic development, run `task docker:init` once as a non-root host user
 from a clean checkout on qualified local storage. It first runs `task
 docker:build` to build the revision-tagged local image on the Debian builder,
@@ -39,8 +44,9 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
 
 The current `task docker:run` helper does not supply headless mode or a
 complete listener configuration, so it is not the follow-up to `docker:init`.
-Alternatively, follow the [fresh-archive Docker instructions](README.md#quick-start) for manual
-provisioning. Headless operation opens no web listener; use the
+To try the local image with Compose instead, use an example from the
+[installation guide](docs/guides/installation.md#docker-compose) in a separate new directory and
+put `podcairn:local-<full-source-revision>` in its `image:` line. Headless operation opens no web listener; use the
 [operator guide](docs/operator-guide.md) for protected management.
 
 

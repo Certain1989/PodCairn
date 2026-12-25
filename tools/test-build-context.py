@@ -159,7 +159,7 @@ class Context(unittest.TestCase):
         self.assertIn('printf "%s/podcairn-dev" "${XDG_STATE_HOME:-$HOME/.local/state}"', taskfile)
         self.assertNotIn("./temp/config", taskfile)
         self.assertNotIn("./temp/media", taskfile)
-        self.assertIn("podcairn-dev", (ROOT / "README.md").read_text())
+        self.assertIn("podcairn-dev", (ROOT / "DEVELOPMENT.md").read_text())
         builder = (ROOT / "tools/decoder/build-local.sh").read_text()
         self.assertIn("qualify-native.sh", builder)
         self.assertIn("refusing to overwrite", builder)
