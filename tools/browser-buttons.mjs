@@ -37,8 +37,12 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   });
   const calm = async () => { while (allow() < 14) await delay(50); };
   const loaded = `document.readyState==='complete' && document.querySelector('h1')!==null`;
+  // The page as last opened by its address. After a press it can be an answer
+  // that has none.
+  let opened;
   const open = async path => {
     await calm();
+    opened = path;
     const result = await page('Page.navigate', {url: origin + path});
     assert(!result.errorText, `navigation failed: ${path}`);
     await waitFor(`location.pathname===${JSON.stringify(path.split(/[?#]/)[0])} && ${loaded}`, path);
@@ -47,21 +51,25 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
     .then(() => waitFor(`document.documentElement.dataset.testEvent==='200'`, path))
     .then(() => evaluate(`delete document.documentElement.dataset.testEvent`));
   const button = (name, within) => `[...document.querySelectorAll('[data-test-button]')].find(b => b.dataset.testButton===${JSON.stringify(name)} && !b.hidden && (${JSON.stringify(within || '')}==='' || b.closest(${JSON.stringify(within || 'html')})))`;
-  // Work of the archive decides when some buttons appear.
-  const appears = async (path, name, within) => {
-    for (let i = 0; i < 20; i++) {
-      await open(path);
-      if (await evaluate(`!!${button(name, within)}`)) return;
+  // Work of the archive decides when some buttons and links appear, so the page
+  // is opened anew until one does.
+  const appears = async (found, name) => {
+    for (let i = 0; i < 40; i++) {
+      const value = await evaluate(found);
+      if (value) return value;
       await delay(500);
+      if (opened) await open(opened);
     }
-    throw new Error(`never shown: ${name}`);
+    throw new Error(`never shown: ${name}; the page says: ${await evaluate(`document.querySelector('main').innerText.replace(/\\s+/g, ' ').slice(0, 1500)`)}`);
   };
 
   // within limits the search to one part of the page; set fills in fields by
   // their name. Boxes that the form requires are ticked like a reader would.
-  async function press(name, {within, set = {}} = {}) {
+  // busy allows as many answers that ask to try again while the archive works.
+  async function press(name, {within, set = {}, busy = 0} = {}) {
     await calm();
-    await waitFor(`!!${button(name, within)}`, `button ${name}`);
+    await appears(`!!${button(name, within)}`, name);
+    const shown = opened;
     const form = await evaluate(`(() => {
       const button = ${button(name, within)};
       for (let e = button.closest('details'); e; e = e.parentElement.closest('details')) e.open = true;
@@ -91,6 +99,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
     await waitFor(`${place}!==null`, `${name}: visible and not covered`);
     const {x, y} = await evaluate(place);
     const before = new Set(requests.keys());
+    if (!form.copy) opened = undefined;
     for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
     if (form.copy) {
       await waitFor(`document.body.innerText.includes('Copied.')`, `${name}: copied`);
@@ -100,6 +109,11 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
     const sent = () => [...requests].filter(([id, r]) => !before.has(id) && r.method === form.method && r.path === form.path).map(([, r]) => r);
     for (let i = 0; i < 100 && !sent().some(r => r.status); i++) await delay(100);
     assert(sent().length, `${name}: nothing was sent`);
+    if (sent()[0].status === 409 && busy > 0) {
+      await delay(1000);
+      await open(shown);
+      return press(name, {within, set, busy: busy - 1});
+    }
     assert(sent()[0].status >= 200 && sent()[0].status < 400, `${name}: answered with ${sent()[0].status}`);
     await delay(150);
     await waitFor(loaded, `${name}: page after it`);
@@ -108,9 +122,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   const links = selector => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(a => a.getAttribute('href'))`);
   const link = async (selector, path) => {
     if (path) await open(path);
-    const [first] = await links(selector);
-    assert(first, `no link ${selector}`);
-    return first;
+    return appears(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href')`, selector);
   };
   await send('Browser.grantPermissions', {origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite']});
   const at = name => places[name];
@@ -119,13 +131,15 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   // The list of podcasts and the menu.
   await open('/');
   await press('layout theme: Apply', {set: {theme: 'dark'}});
-  await press('layout export: Export subscriptions (OPML)');
+  await open('/');
+  await press('layout export: Export subscriptions (OPML)', {busy: 5});
+  await open('/');
   await press('home refresh: Look for new episodes', {within: card('calm')});
   await open('/');
   await press('home verify: Verify files', {within: card('calm')});
   await open('/');
   await press('home resume|pause: Resume|Pause', {within: card('slow')});
-  await appears('/', 'home stop: Stop now', card('slow'));
+  await open('/');
   await press('home stop: Stop now', {within: card('slow')});
   await open('/');
   await press('home unsubscribe: Unsubscribe, keep files', {within: card('empty')});
@@ -135,7 +149,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   // One podcast and its settings.
   await open(at('slow'));
   await press('podcast resume|pause: Resume|Pause');
-  await appears(at('slow'), 'podcast stop: Stop now');
+  await open(at('slow'));
   await press('podcast stop: Stop now');
   await open(at('calm'));
   await press('podcast refresh: Look for new episodes');
@@ -188,7 +202,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await press('podcast audio-changes: Keep only the originals', {set: {episode: await choice()}});
   await open(at('changed'));
   await press('podcast audio-changes: Keep only the originals of all');
-  await appears(first.split('#')[0], 'episode remove: Remove this version');
+  await open(first.split('#')[0]);
   await press('episode remove: Remove this version');
 
   // Problems, repairs and held episodes.
@@ -210,7 +224,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await press('activity refresh: Look for new episodes');
   await open(at('renumbered') + '/leaving');
   await press('leaving leaving: Check now|Check again');
-  await appears(at('renumbered') + '/leaving', 'leaving verify: Verify files');
+  await open(at('renumbered') + '/leaving');
   await press('leaving verify: Verify files');
 
   const finished = `['complete','failed','cancelled'].includes(document.querySelector('[data-repair-result]')?.dataset.state)`;
@@ -333,11 +347,11 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await press('settings resources: Save profile');
   await open('/settings/backups');
   await press('backup backups: Save schedule');
-  await appears('/settings/backups', 'backup backup: Backup now');
+  await open('/settings/backups');
   await press('backup backup: Backup now');
   await waitFor(`!document.body.innerText.includes('never')`, 'first backup');
   await event('backup-running');
-  await appears('/settings/backups', 'backup backup: Cancel backup');
+  await open('/settings/backups');
   await press('backup backup: Cancel backup');
   await event('rules-restored');
   await open('/settings/network');
