@@ -111,7 +111,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	if strings.Contains(w.Body.String(), "synthetic-secret") || strings.Contains(w.Body.String(), "old-rule") || strings.Contains(w.Body.String(), "(?i)bonus") {
 		t.Fatal("preview disclosed private fields")
 	}
-	for _, text := range []string{"Skipped with the new filters</dt><dd>53 (1 unknown)", "More episodes", "Use these filters", "Replace private pattern 0", "Set inclusive cutoff"} {
+	for _, text := range []string{"Skipped with the new filters</dt><dd>53 (1 unknown)", "More episodes", "Use these filters", "Pattern 0 replaced", "New first day"} {
 		if !strings.Contains(w.Body.String(), text) {
 			t.Fatal("missing result", text)
 		}

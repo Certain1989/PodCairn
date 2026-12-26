@@ -54,7 +54,7 @@ func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 		report, e = executeRepairJob(ctx, s.app, job)
 	}
 	if errors.Is(e, errUpstreamDeferred) {
-		report.Status = "upstream retry deferred"
+		report.Status = jobDeferred
 	}
 	state := "complete"
 	if e != nil {
@@ -197,37 +197,37 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	if action == "plan" {
 		spec.mode, spec.source = field(r, "mode"), field(r, "source")
 		if spec.mode != "missing-exact" && spec.mode != "damaged-exact" && (spec.mode != repairDefective || spec.source != "upstream") || spec.source != "backup" && spec.source != "upstream" {
-			app.managementRefusal(w, r, "invalid repair selection", 400, "/problems")
+			app.managementRefusal(w, r, badRequestText, 400, "/problems")
 			return
 		}
 	} else {
 		spec.prior = field(r, "job")
 		if !validRootBinding(spec.prior) {
-			app.managementRefusal(w, r, "repair report required", 400, "/problems")
+			app.managementRefusal(w, r, "Check the file first, then start the repair from its result.", 400, "/problems")
 			return
 		}
 		view, state, found := app.scheduler.repairView(spec.prior)
 		if !found || state != "complete" || view.spec.authority != authority || view.podcast != podcast || view.episode != episode {
-			app.managementRefusal(w, r, "repair report unavailable", 409, "/problems")
+			app.managementRefusal(w, r, "The result of this check is no longer available. Check the file again.", 409, "/problems")
 			return
 		}
 		view.report.Path = repairDisplayPath(r.Context(), app.Roots.catalogue, podcast, view.report.Path)
 		spec.mode, spec.source = view.report.Mode, view.report.Source
 		if action == "preview" {
 			if view.operation != "repair-plan" || (view.report.Status != "exact-backup-available" && view.report.Status != "upstream-candidate-eligible") || view.report.Path == "" {
-				app.managementRefusal(w, r, "eligible repair plan required", 409, "/problems")
+				app.managementRefusal(w, r, "Check the file first. A repair can only start when the check found a usable copy.", 409, "/problems")
 				return
 			}
 		} else {
 			if view.operation != "repair-preview" || view.report.Status != "awaiting-confirmation" || view.report.Token == "" {
-				app.managementRefusal(w, r, "preview unavailable", 409, "/problems")
+				app.managementRefusal(w, r, "This preview is no longer available. Check the file again.", 409, "/problems")
 				return
 			}
 			spec.transaction, spec.token = view.report.Transaction, view.report.Token
 			if action == "confirm" {
 				expires, e := time.Parse(time.RFC3339Nano, view.report.Expires)
 				if e != nil || !time.Now().Before(expires) || view.report.Path == "" || field(r, "mode") != spec.mode || field(r, "confirm") != "yes" {
-					app.managementRefusal(w, r, "explicit current candidate approval required", 409, "/problems")
+					app.managementRefusal(w, r, "Look at the current preview and approve that one.", 409, "/problems")
 					return
 				}
 			}
@@ -248,13 +248,13 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range r.PostForm {
 		if !allowed[k] || len(v) != 1 {
-			app.managementRefusal(w, r, "invalid repair form", 400, "/problems")
+			app.managementRefusal(w, r, badRequestText, 400, "/problems")
 			return
 		}
 	}
 	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "repair-" + action, podcastID: podcast, episode: episode, repair: spec}})
 	if e != nil {
-		app.managementRefusal(w, r, "repair queue busy", 503, "/problems")
+		app.managementRefusal(w, r, "PodCairn is busy, so the repair was not started. Try again shortly.", 503, "/problems")
 		return
 	}
 	http.Redirect(w, r, "/jobs/"+ids[0], http.StatusSeeOther)

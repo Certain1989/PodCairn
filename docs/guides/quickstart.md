@@ -48,7 +48,7 @@ PODCAIRN_PASSWORD='choose-a-long-password'
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.9
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
     user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped
@@ -87,7 +87,7 @@ docker compose up -d
 docker compose logs podcairn
 ```
 
-The log says `archive worker started`.
+The log says `PodCairn started`.
 
 Open `https://` and your domain, and sign in with that name and your password.
 

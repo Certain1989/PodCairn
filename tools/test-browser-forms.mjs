@@ -104,7 +104,7 @@ try {
   console.log('DevTools handshake succeeded; browser protocol ready.');
   const {targetInfos} = await send('Target.getTargets');
   const targetId = targetInfos.find(t => t.type === 'page' && t.url === 'about:blank')?.targetId;
-  assert(targetId, 'browser startup page unavailable');
+  assert(targetId, 'browser startup page missing');
   const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
   const page = (method, params) => send(method, params, sessionId);
   // Never forward synthetic credentials to any other origin; block page
@@ -371,7 +371,7 @@ try {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     for (const scheme of ['light','dark']) {
       await choose(scheme,problems);
-      assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Check your restored archive before you resume' && document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/network"]')?.innerText.includes('Review restored trusted network rules') && !document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/notifications"]')`),'restore tasks are not scoped to applicable flags');
+      assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Check your restored archive before you resume' && document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/network"]')?.innerText.includes('Check the restored rules for private addresses') && !document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/notifications"]')`),'restore tasks are not scoped to applicable flags');
       for (const width of [1440,375]) { await viewport(width); await typography(`restore review ${scheme} ${width}`); }
     }
     await page('Emulation.setScriptExecutionDisabled',{value:false});
@@ -454,7 +454,7 @@ try {
     // Repeat immediately; the native form must refuse without starting a second delivery.
     await settle();
     await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
-    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('A test is pending or was requested recently')`,'test rate refusal');
+    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('A test is on its way or was sent a moment ago')`,'test rate refusal');
     assert(responseStatuses.includes('Document:429'),'test rate refusal status');
     assert(await evaluate(`!document.querySelector('input[name=action][value=test]') && !!document.querySelector('a[href="/settings/notifications"]') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'refusal retained action authority or secret');
     await captureStates('Notification test rate refusal');
@@ -462,9 +462,9 @@ try {
     // The test clock is real; never bypass the persisted 30-second admission limit.
     await delay(31000);
     await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
-    await waitFor(`document.readyState==='complete' && (document.body.innerText.includes('— pending')||document.body.innerText.includes('— authentication-rejected'))`,'second explicit test');
-    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— authentication-rejected')`))break;await navigate('/settings/notifications','Notifications');}
-    assert(await evaluate(`document.body.innerText.includes('— authentication-rejected') && document.body.innerText.includes('Notifications are off.')`),'failed explicit test missing or enabled delivery');
+    await waitFor(`document.readyState==='complete' && (document.body.innerText.includes('— on its way')||document.body.innerText.includes('— the receiver refused the token'))`,'second explicit test');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— the receiver refused the token')`))break;await navigate('/settings/notifications','Notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— the receiver refused the token') && document.body.innerText.includes('Notifications are off.')`),'failed explicit test missing or enabled delivery');
     if (captureDir) await settle();
     await typography('notification test rejected');
     await captureStates('notification test rejected');
@@ -489,7 +489,7 @@ try {
       assert(await evaluate(`${accepted} && document.body.innerText.includes('Nothing recorded.')`),'verified incident did not recover');
       await captureStates('notification recovered incident');
     }
-    await save(`f.elements.enabled.checked=false; f.elements.revision.value=${JSON.stringify(revision)}`,`document.body.innerText.includes('Settings changed or require review')`,'stale settings refusal');
+    await save(`f.elements.enabled.checked=false; f.elements.revision.value=${JSON.stringify(revision)}`,`document.body.innerText.includes('The settings changed or have to be checked first')`,'stale settings refusal');
     assert(responseStatuses.includes('Document:409'),'stale settings refusal status');
     await captureStates('Stale notification settings refusal');
     await navigate('/settings/notifications','Notifications');
@@ -519,7 +519,7 @@ try {
     await waitFor(`document.querySelector('#settings-pending')?.innerText.includes('Restart required')`,'pending restart');
     await capture('Pending restart');
     await evaluate(`document.querySelector('input[name=revision]').value=${JSON.stringify(stale)};document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
-    await waitFor(`document.querySelector('h1')?.innerText==='Action not completed'`,'stale settings refusal');
+    await waitFor(`document.querySelector('h1')?.innerText==='This was not done'`,'stale settings refusal');
     await capture('Stale settings refusal');
     await navigate('/settings/resources','Resources settings');
     await evaluate(`document.querySelector('#preset').value='constrained';document.querySelector('form[method=GET]').requestSubmit();true`);
@@ -540,7 +540,7 @@ try {
     await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 GiB';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
     await waitFor(`location.pathname==='/settings/storage' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Free space settings' && document.body.innerText.includes('3 GiB (3,221,225,472 bytes)') && document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value==='3 GiB'`,'readable size save and reload');
     await evaluate(`document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value='save';document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value='3 G';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
-    await waitFor(`document.querySelector('h1')?.innerText==='Action not accepted' && document.body.innerText.includes('explicit unit')`,'ambiguous size refusal');
+    await waitFor(`document.querySelector('h1')?.innerText==='This was not done' && document.body.innerText.includes('write the size with a unit')`,'ambiguous size refusal');
     console.log('Real browser: local settings, keyboard, locks, stale refusal, pending revision, preset preview and save, readable size entry, both themes and widths.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
@@ -576,14 +576,11 @@ try {
     await waitFor(`document.querySelector('[data-view-region=backup-status] [data-observed] time').dateTime!==${JSON.stringify(observed)}`, 'status refreshed in place');
     await waitFor(written, 'second backup observed without a reload');
     assert(await evaluate(`window.sameDocument===true && document.activeElement===document.querySelector('#backup-zone') && document.activeElement.value==='Europe/Unfinis' && document.querySelector('#move-archive').open`), 'live refresh disturbed the form');
-    // A focused link holds its section too; leaving it lets the section follow.
+    // A link that merely has the focus, as after a click, keeps it and does not
+    // hold its section back.
     await evaluate(`(() => {const region=document.querySelector('[data-view-region=backup-status]'); region.append('synthetic outdated status'); region.querySelector('a[href=""]').focus(); return true;})()`);
-    await delay(1100);
-    await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
-    await delay(1500);
-    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] a[href=""]') && document.body.innerText.includes('synthetic outdated status')`), 'live refresh replaced a focused link');
-    await evaluate(`document.activeElement.blur(); true`);
-    await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section follows after the link is left');
+    await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !document.body.innerText.includes('synthetic outdated status'))`, 'section with a focused link follows');
+    assert(await evaluate(`document.activeElement===document.querySelector('[data-view-region=backup-status] a[href=""]')`), 'live refresh lost the focus');
     // A page in view follows for as long as it is open, here 31 hours by its
     // clock. One that was out of view asks for nothing, and catches up at once.
     const outdated = 'synthetic outdated status';
@@ -717,14 +714,14 @@ try {
     await page('Input.dispatchKeyEvent',{type:'keyUp',...enter});
     await waitFor(back,'keyboard cancellation');
     await page('Page.navigate',{url:origin+cancelled});
-    await waitFor(failure('preview expired; recompute'),'cancelled preview cannot replay');
+    await waitFor(failure('This preview has expired. Start it again.'),'cancelled preview cannot replay');
     await refusal('Expired reconciliation preview');
     await navigate(detail,title);
-    await sourcePreview('unavailable',failure('prospective RSS feed unavailable'),'refused prospective source');
+    await sourcePreview('unavailable',failure('The new feed address could not be read.'),'refused prospective source');
     await refusal('Prospective source refused');
     await navigate(detail,title);
     await sourcePreview('stale',preview,'prospective preview');
-    await submit(action('apply'),failure('prospective feed changed or unavailable'),'stale confirmation refused');
+    await submit(action('apply'),failure('The feed changed or can’t be read. Start the preview again.'),'stale confirmation refused');
     await refusal('Stale reconciliation confirmation');
     await navigate(detail,title);
     await currentPreview();
@@ -739,7 +736,7 @@ try {
     assert(await evaluate(`!!document.querySelector('form[action$="/reconciliation-resources"]')`),'changed resource qualification missing');
     await submit('form[action$="/reconciliation-resources"] button',back+` && !document.querySelector('form[action$="/reconciliation-resources"]')`,'explicit resource qualification');
     await page('Page.navigate',{url:origin+applied});
-    await waitFor(failure('preview expired; recompute'),'confirmed preview cannot replay');
+    await waitFor(failure('This preview has expired. Start it again.'),'confirmed preview cannot replay');
     await page('Emulation.setScriptExecutionDisabled',{value:false});
     console.log('Real browser: reconciliation paging, cancellation, stale/refused/replay, explicit current/rotated mappings, distinct acquisition and changed-resource release with native forms.');
   } else if (mode === 'rss') {
@@ -854,7 +851,7 @@ try {
     await viewport(390);await typography('requalification mobile');
     assert(await evaluate(`document.body.innerText.includes('Example') && document.body.innerText.includes('Episode 0') && document.querySelector('a[href$="#episodes"]')!==null`),'missing selected episode context');
     await evaluate(`document.querySelector('input[name=confirm]').checked=true; true`);
-    await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck started'),'episode recheck admission');
+    await click('form[action$="/'+episode+'"] button[type=submit]',text('Trying the episode again'),'episode recheck admission');
     console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
   } else {
   await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src$="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
@@ -947,9 +944,9 @@ try {
     await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
     await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes(${JSON.stringify(message)})`, label);
   }
-  await rejectForm('wrong CSRF', () => evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; true`), 'CSRF denied');
-  await rejectForm('missing session', () => page('Network.deleteCookies', {name: '__Host-podcairn-session', url: origin+'/'}), 'session missing or expired');
-  await rejectForm('null origin', () => evaluate(`(() => {const m=document.createElement('meta');m.name='referrer';m.content='no-referrer';document.head.append(m);return true})()`), 'origin denied');
+  await rejectForm('wrong CSRF', () => evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; true`), 'This page was opened too long ago');
+  await rejectForm('missing session', () => page('Network.deleteCookies', {name: '__Host-podcairn-session', url: origin+'/'}), 'Your session has ended');
+  await rejectForm('null origin', () => evaluate(`(() => {const m=document.createElement('meta');m.name='referrer';m.content='no-referrer';document.head.append(m);return true})()`), 'Open PodCairn at the HTTPS address');
   // Progressive enhancement uses the same real browser-generated CSRF,
   // Origin and authenticated cookies, without navigating on ordinary actions.
   await navigate('/', 'Podcasts');
@@ -1014,7 +1011,7 @@ try {
   await inline('/delete');
   // The server first waits for the catalogue itself.
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('no answer yet; checking again')}`, 'temporary deletion status failure retains live monitoring', 20);
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Deletion in progress')}`, 'deletion monitoring resumes after contention');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Being deleted')}`, 'deletion monitoring resumes after contention');
   await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
   await navigate('/add', 'Add podcast');
   await evaluate(`document.querySelector('#url').value='https://inline.invalid/feed?token=synthetic-secret'; true`);
@@ -1030,7 +1027,7 @@ try {
   await waitFor(`location.pathname==='/add' && document.querySelector('#opml').files.length===0 && ${feedbackText('Waiting to start')}`, 'inline OPML admission');
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
-  await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  await waitFor(`location.pathname==='/add' && ${feedbackText('This page was opened too long ago')}`, 'inline protected denial');
   await navigate('/explorer?phase=pending', 'Episodes');
   assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
   await navigate('/explorer', 'Episodes');
@@ -1059,6 +1056,14 @@ try {
   await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to the list')).click(); true`);
   await waitFor(`location.pathname==='/explorer' && document.querySelector('input[name=q]').value==='Synthetic episode'`, 'restored explorer filters');
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
+  // Every page that shows a state follows it without a reload, also while a
+  // link in it has the focus from an earlier click.
+  for (const [path, heading] of [['/problems','Problems'],['/explorer','Episodes'],['/storage','Storage'],['/activity','Activity'],[detail+'/episode/'+episode,'Synthetic episode']]) {
+    await navigate(path, heading);
+    await settle();
+    await evaluate(`(() => {for (const region of document.querySelectorAll('[data-live], [data-activity-live]')) {region.append('synthetic outdated status'); region.querySelector('a[href]')?.focus();} document.querySelector('[data-topnav] a[href="/problems"]').append('synthetic outdated count'); return true;})()`);
+    await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !!document.querySelector('[data-live]') && !document.body.innerText.includes('synthetic outdated'))`, `${path} follows without a reload`);
+  }
   await navigate('/problems', 'Problems');
   assert(await evaluate(`document.querySelector('[aria-label="Filter by kind"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
   // Press the buttons as a reader does; the script sends the forms.
@@ -1111,9 +1116,9 @@ try {
   await evaluate(`document.querySelector('input[name=target]').checked=true; document.querySelector('input[name=operation][value=add]').form.requestSubmit(); true`);
   await waitFor(`document.body.innerText.includes('Selected (1)')`, 'bulk selection');
   await evaluate(`document.querySelector('select[name=action]').value='pause'; document.querySelector('input[name=operation][value=preview]').form.requestSubmit(); true`);
-  await waitFor(`document.body.innerText.includes('Confirm pausing downloads') && document.body.innerText.includes('Eligible')`, 'bulk preview');
+  await waitFor(`document.body.innerText.includes('Confirm pausing downloads') && document.body.innerText.includes('Ready')`, 'bulk preview');
   await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
-  await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pausing downloads')`, 'bulk pause outcome');
+  await waitFor(`document.body.innerText.includes('Saved') && document.body.innerText.includes('Results for pausing downloads')`, 'bulk pause outcome');
   await page('Emulation.setScriptExecutionDisabled',{value:false});
   // A label filter and the focused menu survive the refresh of the list.
   const card = `document.getElementById('archive-tools-'+${JSON.stringify(detail.slice('/podcasts/'.length))})`;

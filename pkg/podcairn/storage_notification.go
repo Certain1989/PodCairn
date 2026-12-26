@@ -30,7 +30,7 @@ func recordArchiveDiskError(ctx context.Context, r *archiveRoots, err error) err
 		// In particular, if the configuration device cannot reserve the
 		// journal, the catalogue cannot safely record this observation. The
 		// original admission still fails; external monitoring is necessary.
-		slog.Warn("storage denial evidence unavailable", "reason", failureReason(e))
+		slog.Warn("a lack of disk space could not be recorded", "reason", failureReason(e))
 		return errors.Join(err, errStorageEvidenceUnavailable, e)
 	}
 	return err

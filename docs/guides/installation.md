@@ -347,7 +347,7 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.9
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.10
 ```
 
 To fix the exact bytes, use the digest instead of the tag; the
@@ -381,7 +381,7 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.9
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -497,7 +497,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.9
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -567,7 +567,7 @@ Podcasts may stay paused during the update.
    media directory as it is now, see below.
 4. Select the new image in the Compose file, then run
    `docker compose pull podcairn` and `docker compose up -d podcairn`.
-5. Look at `docker compose logs podcairn`. The line `catalogue upgraded` names the
+5. Look at `docker compose logs podcairn`. The line `database upgraded` names the
    old and the new schema.
 6. Resume paused podcasts. Episodes that were held are only downloaded again once
    their podcast is active.
@@ -587,7 +587,7 @@ may have to wait for it, see [private RSS](private-rss.md#when-a-feed-is-ready).
 - **The directory does not exist:** nothing was changed.
   Select the old image again and start it.
 - **It exists:** the upgrade has begun and may be complete, even if the log has no
-  line `catalogue upgraded`. Do not start the old version. If the new one keeps
+  line `database upgraded`. Do not start the old version. If the new one keeps
   failing, stop it, leave both directories as they are and look for the cause.
 
 With the complete copy from step 3 you can always go back: stop the container, move both
@@ -606,7 +606,7 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.9 therefore opens archives of beta 6 to beta 9. |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.10 therefore opens archives of beta 6 to beta 10. |
 | 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
 
 An older archive is refused and nothing in it is changed. The message names the release to
@@ -615,4 +615,5 @@ start once in between; its image stays available. For an archive of 2.0.0-beta.3
 `ghcr.io/certain1989/podcairn:2.0.0-beta.6` once with the archive, wait for
 `catalogue upgraded` with the new schema 39 in its log, stop it, then start the current
 version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and
-earlier can't be upgraded.
+earlier can't be upgraded. How upgrades and restores are
+tried out is described under [What is tested](backup-and-restore.md#what-is-tested).

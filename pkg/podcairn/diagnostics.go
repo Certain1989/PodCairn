@@ -163,5 +163,5 @@ func logAcquisitionFailure(id, episode string, err error) {
 	if errors.As(err, &status) && status.status >= 100 && status.status <= 599 {
 		attrs = append(attrs, "http_status", status.status)
 	}
-	slog.Warn("media acquisition incomplete", attrs...)
+	slog.Warn("audio not downloaded", attrs...)
 }

@@ -138,7 +138,7 @@ func TestRealBrowserForms(t *testing.T) {
 						t.Error("synthetic deletion admission failed", e)
 						app.scheduler.finish(job, deletionRefusal(e))
 					} else {
-						app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
+						app.scheduler.finish(job, deletionContinues)
 						id := job.id
 						deletionJob.Store(&id)
 					}

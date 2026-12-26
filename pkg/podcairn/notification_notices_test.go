@@ -175,7 +175,7 @@ func TestNoticesAreSentOncePerOccasion(t *testing.T) {
 	save(noticesDaily)
 	openAudioChange(t, c, ids[1], episodes[1][0], old)
 	got := run()
-	if len(got) != 1 || got[0].Category != summaryRule || got[0].Count != 4 || got[0].PodcastCount != 2 || len(got[0].Podcasts) != 2 || got[0].Podcasts[0].Decisions != 3 {
+	if len(got) != 1 || got[0].Category != summaryRule || got[0].Count != 4 || got[0].PodcastCount != 2 || len(got[0].Podcasts) != 2 || got[0].Podcasts[0].NewAudio != 3 {
 		t.Fatalf("summary %+v", got)
 	}
 	raw, e := json.Marshal(got)
@@ -183,7 +183,7 @@ func TestNoticesAreSentOncePerOccasion(t *testing.T) {
 	if strings.Contains(string(raw), "invalid") || strings.Contains(string(raw), "private-value") {
 		t.Fatal("private value in a notice", string(raw))
 	}
-	if line := got[0].Podcasts[0].line(); line != "Show A: 3 choices waiting" {
+	if line := got[0].Podcasts[0].line(); line != "Show A: new audio from the publisher for 3 episodes" {
 		t.Fatal(line)
 	}
 	if got = run(); len(got) != 0 {
@@ -200,7 +200,7 @@ func TestNoticesAreSentOncePerOccasion(t *testing.T) {
 			t.Fatalf("next summary %+v", got)
 		}
 	} else {
-		t.Fatal("new choice missing from the next summary")
+		t.Fatal("new decision missing from the next summary")
 	}
 	_, e = c.db.ExecContext(ctx, `DELETE FROM audio_changes`)
 	catMust(t, e)

@@ -143,7 +143,7 @@ func (s *archiveScheduler) recordRetryContext(ctx context.Context, id, operation
 			}
 			return
 		}
-		slog.Warn("retry state persistence incomplete", "reason", failureReason(er))
+		slog.Warn("the time of the next try could not be saved", "reason", failureReason(er))
 	}
 	states[id] = state
 	if sharedFailure {
@@ -175,7 +175,7 @@ func (s *archiveScheduler) clearRetryContext(ctx context.Context, id, operation 
 			}
 			return e
 		}); e != nil {
-			slog.Warn("retry state cleanup incomplete", "reason", failureReason(e))
+			slog.Warn("old retry times could not be removed", "reason", failureReason(e))
 			return
 		}
 		if now.Before(durable.next) || now.Before(states[id].next) {
@@ -186,7 +186,7 @@ func (s *archiveScheduler) clearRetryContext(ctx context.Context, id, operation 
 				_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=? AND retry_at<=?`, id, operation, now.UnixMilli())
 				return e
 			}); e != nil {
-				slog.Warn("retry state cleanup incomplete", "reason", failureReason(e))
+				slog.Warn("old retry times could not be removed", "reason", failureReason(e))
 				return
 			}
 		}

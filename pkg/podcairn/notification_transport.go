@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -75,40 +74,16 @@ func notificationPathChar(c rune) bool {
 }
 
 type notificationEvent struct {
-	Version      int            `json:"version"`
-	ID           string         `json:"event_id"`
-	Category     string         `json:"category"`
-	Transition   string         `json:"transition"`
-	Severity     string         `json:"severity"`
-	Consequence  string         `json:"consequence"`
-	Action       string         `json:"action"`
-	Count        int64          `json:"affected_count"`
-	OccurredAt   time.Time      `json:"occurred_at"`
-	PodcastTitle string         `json:"podcast_title,omitempty"`
-	PodcastCount int64          `json:"affected_podcasts,omitempty"`
-	Podcasts     []noticeDetail `json:"podcasts,omitempty"`
+	ID, Category, Transition, Severity string
+	Count                              int64
+	OccurredAt                         time.Time
+	PodcastTitle                       string
+	NewAudio, Logins                   int64 // what a decision is about
+	PodcastCount                       int64
+	Podcasts                           []noticeDetail
 }
 
-// Only fixed categories and descriptions may reach a receiver. The optional
-// title is the sole publisher-derived field; strip control and format runes.
-var notificationDescriptions = map[string][2]string{
-	"test":         {"Administrator notification test", "No archive action required"},
-	"feed":         {"Feed refresh blocked", "Review the subscription in Problems"},
-	"identity":     {"Publisher identity reconciliation required", "Review the subscription in Problems"},
-	"media":        {"Episode audio cannot be safely acquired", "Review the subscription in Problems"},
-	"cover":        {"Show artwork acquisition blocked", "Review the subscription in Problems"},
-	"companion":    {"Declared companion acquisition blocked", "Review the subscription in Problems"},
-	"repair":       {"Archive repair needs attention", "Review archive problems"},
-	"integrity":    {"Confirmed archive integrity problem", "Review archive problems"},
-	"storage":      {"Archive storage problem", "Review archive and host storage"},
-	"scheduler":    {"Scheduled archive progress interrupted", "Review operational status"},
-	"verification": {"Archive verification interrupted", "Review operational status"},
-	decisionRule:   {"A choice is waiting for you", "Open the podcast to decide; nothing changes until you do"},
-	quietRule:      {"No new episode for much longer than usual", "Open the podcast; the feed itself still loads"},
-	summaryRule:    {"Waiting choices and quiet podcasts", "Open PodCairn to decide; nothing changes until you do"},
-	"snapshot":     {"Scheduled catalogue snapshot failed", "Review snapshot settings and destination"},
-}
-
+// The title is the sole publisher-derived field; strip control and format runes.
 func notificationTitle(raw string) string {
 	var b strings.Builder
 	for _, r := range raw[:min(len(raw), 1024)] {
@@ -124,7 +99,7 @@ func notificationTitle(raw string) string {
 }
 
 func normalizeNotificationEvent(event notificationEvent) (notificationEvent, bool) {
-	descriptions, ok := notificationDescriptions[event.Category]
+	_, ok := notificationTexts[event.Category]
 	if !ok || !rssID(event.ID) || event.Count < 0 || event.OccurredAt.IsZero() || event.OccurredAt.Year() < 1 || event.OccurredAt.Year() > 9999 {
 		return notificationEvent{}, false
 	}
@@ -144,11 +119,6 @@ func normalizeNotificationEvent(event notificationEvent) (notificationEvent, boo
 	case "warning", "critical", "info":
 	default:
 		return notificationEvent{}, false
-	}
-	event.Version = 1
-	event.Consequence, event.Action = descriptions[0], descriptions[1]
-	if event.Transition == "recovery" {
-		event.Consequence = "Resolved: " + event.Consequence
 	}
 	event.OccurredAt = event.OccurredAt.UTC()
 	event.PodcastTitle = notificationTitle(event.PodcastTitle)
@@ -248,20 +218,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	tr.Protocols.SetHTTP1(true)
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	body, e := json.Marshal(event)
+	title, message := event.words()
+	title = "PodCairn: " + title
+	body, e := json.Marshal(event.payload())
 	if e != nil {
 		return result("invalid-event")
-	}
-	title := "PodCairn: " + event.Category
-	message := fmt.Sprintf("%s: %s\n%s\nAffected: %d\n%s\nEvent: %s", event.Transition, event.Severity, event.Consequence, event.Count, event.Action, event.ID)
-	if event.PodcastTitle != "" {
-		message += "\nPodcast: " + event.PodcastTitle
-	}
-	for _, v := range event.Podcasts {
-		message += "\n- " + v.line()
-	}
-	if more := event.PodcastCount - int64(len(event.Podcasts)); more > 0 && len(event.Podcasts) != 0 {
-		message += fmt.Sprintf("\n- and %d more", more)
 	}
 	priority := 5
 	if event.Severity == "critical" {

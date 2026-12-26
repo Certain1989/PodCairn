@@ -177,9 +177,9 @@ type storageArchive struct {
 	storageAmounts
 }
 type storageView struct {
+	liveView
 	CSRF, Sort, Next, First string
 	Continued               bool
-	Observed                time.Time
 	Total                   storageAmounts
 	Archives                int
 	Rows                    []storageArchive
@@ -218,7 +218,7 @@ func readStorageOverview(ctx context.Context, r *archiveRoots, order string, aft
 }
 
 func captureStorageOverview(ctx context.Context, s *managementCapture, r *archiveRoots, order string, after string, afterBytes int64) (storageView, error) {
-	v := storageView{Sort: order, Continued: after != "", First: storageURL(order, 0, ""), Observed: time.Now().UTC()}
+	v := storageView{Sort: order, Continued: after != "", First: storageURL(order, 0, ""), liveView: newLiveView(false)}
 	cursor := ""
 	for {
 		var ids []string
@@ -289,12 +289,12 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil {
-		http.Error(w, "invalid storage filter", 400)
+		http.Error(w, "This filter can’t be used. Start again from the unfiltered list.", 400)
 		return
 	}
 	for k, v := range q {
 		if (k != "sort" && k != "after" && k != "bytes") || len(v) != 1 {
-			http.Error(w, "invalid storage filter", 400)
+			http.Error(w, "This filter can’t be used. Start again from the unfiltered list.", 400)
 			return
 		}
 	}
@@ -303,7 +303,7 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 		order = "total"
 	}
 	if order != "total" && order != "audio" && order != "companions" && order != "episodes" {
-		http.Error(w, "invalid storage sort", 400)
+		http.Error(w, "This order can’t be used. Choose one from the list.", 400)
 		return
 	}
 	after := q.Get("after")
@@ -311,16 +311,16 @@ func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
 	if after != "" {
 		key, e = strconv.ParseInt(q.Get("bytes"), 10, 64)
 		if e != nil || key < 0 || !validRootBinding(after) {
-			http.Error(w, "invalid storage cursor", 400)
+			http.Error(w, "This page of the list doesn’t exist.", 400)
 			return
 		}
 	} else if q.Has("after") || q.Has("bytes") {
-		http.Error(w, "invalid storage cursor", 400)
+		http.Error(w, "This page of the list doesn’t exist.", 400)
 		return
 	}
 	v, e := readStorageOverview(r.Context(), app.Roots, order, after, key)
 	if e != nil {
-		app.unavailablePage(w, r, "complete storage overview unavailable; retry")
+		app.unavailablePage(w, r, "The storage overview could not be read.")
 		return
 	}
 	v.CSRF = csrfToken(r)

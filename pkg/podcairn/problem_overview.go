@@ -64,9 +64,9 @@ type problemArchive struct {
 	titles                                map[string]string // of episodes that are the only one of their kind
 }
 type problemOverview struct {
+	liveView
 	CSRF, Issue, Next, First, Label           string
 	Labels                                    []labelOption
-	Observed                                  time.Time
 	Total, Matching, Affected, UnknownStaging int
 	RootIncomplete, StagingIncomplete         bool
 	Counters                                  []problemCounter
@@ -164,7 +164,7 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	if len(labels) > 0 {
 		label = labels[0]
 	}
-	v := problemOverview{Issue: issue, Observed: time.Now().UTC(), First: problemLink(issue, "", label), Label: label}
+	v := problemOverview{Issue: issue, liveView: newLiveView(false), First: problemLink(issue, "", label), Label: label}
 	v.continued = after != ""
 	validIssue := issue == ""
 	waiting, afterID, validAfter := parseProblemAfter(after)
@@ -380,26 +380,26 @@ func (p *problemArchive) readItems(ctx context.Context, q *sql.Conn, m *PodcastM
 func problemActionProjection(integrity archiveStatus, deleting, paused, retired, failed, feedRetry, otherRetry bool) (kind, next string) {
 	switch {
 	case deleting:
-		return "inspect-deletion", "Inspect deletion recovery on the archive page"
+		return "inspect-deletion", "Look at the deletion on the podcast’s page"
 	case integrity.RepairPending+integrity.CleanupPending+integrity.Preview+integrity.IntentHeld > 0:
-		return "inspect-recovery", "Inspect pending repair and recovery on the archive page"
+		return "inspect-recovery", "Look at the unfinished repair or download on the podcast’s page"
 	case integrity.CoverStatus != "" && integrity.CoverStatus != "verified":
-		return "review-cover", "Inspect owned cover evidence or verify the archive"
+		return "review-cover", "Look at the cover, or verify the podcast’s files"
 	case integrity.Missing+integrity.Damaged+integrity.Unreadable+integrity.Ambiguous+integrity.Unchecked+integrity.Stale+integrity.CompanionDamaged+integrity.CompanionStale+integrity.CompanionUnchecked > 0:
-		return "verify-integrity", "Inspect affected episodes or verify the archive"
+		return "verify-integrity", "Look at the affected episodes, or verify the podcast’s files"
 	case retired:
-		return "review-retired-policy", "Subscription is retired; review retained archive state before resuming"
+		return "review-retired-policy", "The podcast is unsubscribed; look at what is archived before you subscribe again"
 	case failed || feedRetry || otherRetry:
 		if paused {
-			return "review-paused-retry", "Acquisition is paused; inspect recorded retry evidence before resuming"
+			return "review-paused-retry", "The podcast is paused; look at the failed downloads before you resume it"
 		}
-		return "refresh-if-eligible", "Inspect source and retry status; refresh when allowed"
+		return "refresh-if-eligible", "Look at the failed downloads; PodCairn tries again by itself"
 	case paused:
-		return "review-paused-policy", "Acquisition is paused; review archive policy before resuming"
+		return "review-paused-policy", "The podcast is paused; check its settings before you resume it"
 	case integrity.Skipped+integrity.SelectionSkipped > 0:
-		return "review-skipped-scope", "Review skipped episodes and archive filters before changing acquisition policy"
+		return "review-skipped-scope", "Look at the skipped episodes before you change the filters"
 	default:
-		return "inspect-status", "Inspect affected archive and recorded integrity details"
+		return "inspect-status", "Look at the podcast’s page"
 	}
 }
 func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +409,7 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil {
-		http.Error(w, "invalid problem filter", 400)
+		http.Error(w, "This filter can’t be used. Start again from the unfiltered list.", 400)
 		return
 	}
 	if q.Has("archive") {
@@ -418,7 +418,7 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range q {
 		if (k != "issue" && k != "after" && k != "label") || len(v) != 1 {
-			http.Error(w, "invalid problem filter", 400)
+			http.Error(w, "This filter can’t be used. Start again from the unfiltered list.", 400)
 			return
 		}
 	}
@@ -426,9 +426,9 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		switch {
 		case errors.Is(e, errSettings):
-			http.Error(w, "invalid problem filter", 400)
+			http.Error(w, "This filter can’t be used. Start again from the unfiltered list.", 400)
 		default:
-			app.unavailablePage(w, r, "complete problem overview unavailable; retry")
+			app.unavailablePage(w, r, "The list of problems could not be read.")
 		}
 		return
 	}

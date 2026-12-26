@@ -243,7 +243,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await repair('publisher', {mode: 'missing-exact', source: 'upstream'});
   await waitFor(finished, 'replacement from the publisher', 15);
   await press('repair confirm: Replace the file|Put the file back');
-  await waitFor(`document.querySelector('[data-repair-result]')?.innerText.includes('restored')`, 'file put back', 15);
+  await waitFor(`document.querySelector('[data-repair-result]')?.innerText.includes('The file is back')`, 'file put back', 15);
   await repair('defective', {}, 'repair plan: Look for a healthy version');
   await waitFor(finished, 'healthy version', 15);
   await press('repair confirm: Replace the file|Put the file back');

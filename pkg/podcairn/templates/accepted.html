@@ -1,6 +1,6 @@
-{{define "title"}}{{.Kind}} started — PodCairn{{end}}
+{{define "title"}}{{.Kind}} — PodCairn{{end}}
 {{define "content"}}
-<h1>{{.Kind}} started</h1>
+<h1>{{.Kind}}</h1>
 <section class="card management-panel"><p role="status">PodCairn is working on it. The result is not known yet.</p>
 <div class="archive-actions">
 {{range .Jobs}}<a class="action-link" href="/jobs/{{.}}">See how it is going</a>{{if $.Cancellable}}<form method="POST" action="/jobs/{{.}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}{{end}}

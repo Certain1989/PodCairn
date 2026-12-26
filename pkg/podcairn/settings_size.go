@@ -32,7 +32,7 @@ var sizeSettingBase = map[string]sizeBase{
 	"ACQUISITION_PASS_MIB":          sizeMiB,
 }
 
-var errSizeInput = errors.New("size must be a whole number of bytes with an explicit unit such as 512 MiB, 1.5 GiB or 2 GB")
+var errSizeInput = errors.New("write the size with a unit, such as 512 MiB, 1.5 GiB or 2 GB")
 
 var binaryUnits = []struct {
 	name  string
@@ -107,7 +107,7 @@ func parseSizeSetting(input string, base sizeBase) (string, error) {
 		return "", errSizeInput
 	}
 	if !q.IsInt64() {
-		return "", errors.New("size exceeds the supported range")
+		return "", errors.New("this size is too large")
 	}
 	return q.String(), nil
 }

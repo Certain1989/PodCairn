@@ -766,7 +766,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 		if resp.ContentLength < 0 {
 			return nil, 0, "", mediaGeneric, errMediaLength
 		}
-		slog.Warn("media enclosure size differs from complete response", "reason", "advisory-length-mismatch", "podcast", publicID(j.podcast), "episode", j.id)
+		slog.Warn("audio has a different size than the feed says", "reason", "advisory-length-mismatch", "podcast", publicID(j.podcast), "episode", j.id)
 	}
 	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
 		return nil, 0, "", mediaGeneric, e

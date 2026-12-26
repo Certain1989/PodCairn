@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.9).** This documentation describes the 2.0.0 beta (schema 40; beta 6 and beta 7 shipped schema 39), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 6 and beta 7 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 to beta 5 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.10).** This documentation describes the 2.0.0 beta (schema 40; beta 6 and beta 7 shipped schema 39), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 6 and beta 7 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 to beta 5 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
@@ -102,7 +102,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 ## Backups, limitations and safe operation
 
-- Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time.
+- Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time. [What is tested](docs/guides/backup-and-restore.md#what-is-tested) says how restoring, moving and upgrading are tried out.
 - Preserve original media and independent deployment secrets. An unavailable publisher episode cannot be reconstructed if it was never archived; verification records evidence, not a guarantee of complete health.
 - Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Select **Careful names** when you add a sensitive feed.
 - Filesystem consumers need a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging.

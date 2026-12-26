@@ -142,7 +142,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	defer cancel()
 	existing, e := app.directoryDuplicate(ctx, locator)
 	if e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "Your podcasts could not be read.")
 		return
 	}
 	if existing {
@@ -160,35 +160,35 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	feed, effective, _, e := fetchFeedPages(client, locator, FeedValidators{}, 1, nil)
 	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
-		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
+		app.managementRefusal(w, r, "The feed could not be read. Check the address.", 422, "/add")
 		return
 	}
 	if e = prepareFeedIdentities(ctx, nil, "", feed, true); e != nil {
-		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
+		app.managementRefusal(w, r, "This address did not return a podcast feed that can be read.", 422, "/add")
 		return
 	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
-		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
+		app.managementRefusal(w, r, "This address did not return a podcast feed that can be read.", 422, "/add")
 		return
 	}
 	// The preview contains only independently qualified publisher metadata.
 	meta := PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strict}
 	privacy := collectFeedPrivacy(feed, locator, effective)
 	if privacy.refusal != nil {
-		app.managementRefusal(w, r, "original RSS feed exceeds supported capacity", 422, "/add")
+		app.managementRefusal(w, r, "The feed is larger than the settings allow.", 422, "/add")
 		return
 	}
 	classifyFeedPrivacy(&meta, privacy)
 	// The name is permanent, so the suggestion is one that is free now.
 	folder, e := availableFolder(ctx, app.Roots, publicFolderName(&meta))
 	if e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "Your podcasts could not be read.")
 		return
 	}
 	data := app.directoryAddData(r)
 	token, e := app.choices.putChoice(data.CSRF, locator, true, opts, app.directory.providerSecrets()...)
 	if e != nil {
-		app.unavailablePage(w, r, "preview unavailable")
+		app.unavailablePage(w, r, "The preview could not be made.")
 		return
 	}
 	data.Preview = buildFeedPreview(&meta, feed)
@@ -201,7 +201,7 @@ func (app *App) previewFeed(w http.ResponseWriter, r *http.Request, locator stri
 	}
 	data.Preview.Token, data.Preview.Source = token, source
 	if data.Preview.SameShow, e = app.sameShowSubscriptions(ctx, feed.Channel.show.guid()); e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "Your podcasts could not be read.")
 		return
 	}
 	app.render(w, r, "add.html", data)
@@ -217,15 +217,15 @@ func (app *App) handleRSSPreview(w http.ResponseWriter, r *http.Request) {
 	u := field(r, "url")
 	opts, fields, ok := subscriptionForm(r)
 	if !ok || len(r.PostForm["url"]) != 1 || len(r.PostForm["csrf"]) != 1 || len(r.PostForm) != 2+fields || !validNewLocator(u) {
-		app.managementRefusal(w, r, "invalid HTTPS feed locator", 400, "/add")
+		app.managementRefusal(w, r, "This is not a complete https:// address.", 400, "/add")
 		return
 	}
 	if opts.login != nil || !validPublicLocator(u) || directoryPrivateLocator(u) || directoryContainsSecret(u, app.directory.providerSecrets()...) {
-		app.managementRefusal(w, r, "Preview is available only for public feed URLs. A private subscription URL can be added directly without a preview", 422, "/add")
+		app.managementRefusal(w, r, "Only public feeds have a preview. Add a private feed address directly, without a preview.", 422, "/add")
 		return
 	}
 	if !app.choices.enter() {
-		app.managementRefusal(w, r, "preview busy", 429, "/add")
+		app.managementRefusal(w, r, "PodCairn is busy with other previews. Try again shortly.", 429, "/add")
 		return
 	}
 	defer app.choices.leave()

@@ -158,7 +158,7 @@ func (app *App) handleAudioChanges(w http.ResponseWriter, r *http.Request) {
 		choices = append(choices, choice)
 	}
 	if !valid {
-		app.managementRefusal(w, r, "invalid choice", 400, back)
+		app.managementRefusal(w, r, badRequestText, 400, back)
 		return
 	}
 	if all == "" && len(choices) == 0 {
@@ -220,7 +220,7 @@ func (app *App) recordingResult(w http.ResponseWriter, r *http.Request, e error,
 	case errors.Is(e, errAcquisitionHeld):
 		app.managementRefusal(w, r, "The file on disk is not the one PodCairn stored, so it was not removed.", 409, back)
 	case errors.Is(e, errSettings):
-		app.managementRefusal(w, r, "invalid choice", 400, back)
+		app.managementRefusal(w, r, badRequestText, 400, back)
 	default:
 		app.managementRefusal(w, r, "The result is not confirmed. Reload the page to see the current state.", 500, back)
 	}

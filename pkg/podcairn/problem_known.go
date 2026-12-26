@@ -179,18 +179,18 @@ func (app *App) handleKnownProblem(w http.ResponseWriter, r *http.Request) {
 	}
 	back, action := "/problems#"+publicID(id), field(r, "action")
 	if action != "acknowledge" && action != "undo" {
-		app.managementRefusal(w, r, "invalid problem", http.StatusBadRequest, back)
+		app.managementRefusal(w, r, badRequestText, http.StatusBadRequest, back)
 		return
 	}
 	switch e := setAcknowledged(r.Context(), app.Roots.catalogue, id, field(r, "kind"), field(r, "cause"), field(r, "seen"), action == "undo", time.Now()); {
 	case errors.Is(e, errSettings):
-		app.managementRefusal(w, r, "invalid problem", http.StatusBadRequest, back)
+		app.managementRefusal(w, r, badRequestText, http.StatusBadRequest, back)
 	case errors.Is(e, errProblemsChanged):
 		app.managementRefusal(w, r, "This problem has changed since the page was shown, so nothing was acknowledged. Look at it again.", http.StatusConflict, back)
 	case errors.Is(e, errWriterBusy):
 		app.managementRefusal(w, r, "PodCairn is busy with this podcast right now, so nothing was changed. Try again in a moment.", http.StatusConflict, back)
 	case e != nil:
-		app.managementRefusal(w, r, "the change was not confirmed", http.StatusInternalServerError, back)
+		app.managementRefusal(w, r, "It is not certain that this was saved. Reload the page and look before you try again.", http.StatusInternalServerError, back)
 	default:
 		actionSaved(w, r, back)
 	}

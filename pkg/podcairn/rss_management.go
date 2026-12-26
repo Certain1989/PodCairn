@@ -65,21 +65,21 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		action := r.PostForm.Get("action")
 		if len(r.PostForm["action"]) != 1 || len(r.PostForm["grant"]) > 1 || len(r.PostForm["confirmation"]) > 1 || len(r.PostForm["label"]) > 1 || len(r.PostForm["activation"]) > 1 || len(r.PostForm["credential_type"]) > 1 || len(r.PostForm["username"]) > 1 {
-			http.Error(w, "invalid action", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		// From here on the action is one of a fixed list and may be logged.
 		switch strings.TrimPrefix(action, "prepare-") {
 		case "enable", "disable", "create", "rotate", "revoke", "reactivate":
 		default:
-			http.Error(w, "invalid action", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		grant := r.PostForm.Get("grant")
 		epoch := r.PostForm.Get("activation")
 		kind := r.PostForm.Get("credential_type")
 		if (action != "create" && kind != "") || (kind != "" && kind != rssBasic && kind != rssURL) {
-			http.Error(w, "invalid credential type", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		if kind == "" {
@@ -88,27 +88,27 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(action, "prepare-") {
 			action = strings.TrimPrefix(action, "prepare-")
 			if (action != "rotate" && action != "revoke" && action != "reactivate" && action != "disable") || (action == "disable" && grant != "") || (action != "disable" && (id == "" || !rssID(grant))) {
-				http.Error(w, "invalid confirmation target", 400)
+				http.Error(w, badRequestText, 400)
 				return
 			}
 			v.ConfirmAction, v.ConfirmGrant = action, grant
 		} else {
 			if (action == "rotate" || action == "revoke" || action == "reactivate" || action == "disable") && !validConfirmation(r, r.PostForm.Get("confirmation"), "rss", id, action, grant, epoch) {
-				http.Error(w, "confirmation missing or expired; return to settings", 409)
+				http.Error(w, "The confirmation is missing or too old. Go back to the settings and start again.", 409)
 				return
 			}
 			if (action == "rotate" || action == "revoke" || action == "reactivate") && (id == "" || !rssID(grant)) || (action != "rotate" && action != "revoke" && action != "reactivate" && grant != "") {
-				http.Error(w, "invalid confirmation target", 400)
+				http.Error(w, badRequestText, 400)
 				return
 			}
 			label := strings.TrimSpace(r.PostForm.Get("label"))
 			if action == "create" && !validClientLabel(label) || action != "create" && label != "" {
-				http.Error(w, "use a nonsecret client name of at most 40 characters", 400)
+				http.Error(w, "Use a name of up to 40 characters that contains no password or address.", 400)
 				return
 			}
 			login := strings.TrimSpace(r.PostForm.Get("username"))
 			if login != "" && (action != "create" || kind == rssBasic && !validRSSLogin(login)) {
-				app.managementRefusal(w, r, "Use a user name of 1 to 32 letters, digits, dots, hyphens or underscores.", http.StatusBadRequest, v.Action)
+				app.managementRefusal(w, r, "Use a username of 1 to 32 letters, digits, dots, hyphens or underscores.", http.StatusBadRequest, v.Action)
 				return
 			}
 			if kind == rssURL {
@@ -205,9 +205,9 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		e := c.read(r.Context(), func(conn *sql.Conn) error { return loadRSSManagementView(r.Context(), conn, id, &v) })
 		if e != nil {
 			if errors.Is(e, sql.ErrNoRows) || errors.Is(e, errAcquisitionHeld) {
-				app.managementRefusal(w, r, "The selected setting or credential has changed. Return to the settings and select it again.", http.StatusConflict, v.Action)
+				app.managementRefusal(w, r, "The setting or login changed in the meantime. Go back to the settings and choose it again.", http.StatusConflict, v.Action)
 			} else {
-				app.unavailablePage(w, r, "private RSS settings unavailable")
+				app.unavailablePage(w, r, "The Private RSS settings could not be read.")
 			}
 			return
 		}
@@ -215,7 +215,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if v.ConfirmAction != "" {
 		v.Confirmation = issueConfirmation(r, "rss", id, v.ConfirmAction, v.ConfirmGrant, v.ConfirmEpoch)
 		if v.Confirmation == "" {
-			http.Error(w, "confirmation unavailable", 503)
+			http.Error(w, "PodCairn could not prepare the confirmation. Try again shortly.", 503)
 			return
 		}
 	}
@@ -296,15 +296,15 @@ func freeRSSLogin(ctx context.Context, q catalogueQuery, podcast string) (string
 func rssChangeRefusal(e error) (string, int) {
 	switch {
 	case errors.Is(e, errRSSLoginTaken):
-		return "Another credential of this podcast already uses this user name. Choose a different one.", http.StatusConflict
+		return "Another login of this podcast already uses this username. Choose a different one.", http.StatusConflict
 	case errors.Is(e, errBudget):
-		return "This podcast already has eight credentials. Revoke one you no longer need first.", http.StatusConflict
+		return "This podcast already has eight logins. Revoke one you no longer need first.", http.StatusConflict
 	case errors.Is(e, errWriterBusy):
-		return "The archive was busy saving other work, so nothing was changed. Try again in a moment.", http.StatusServiceUnavailable
+		return "PodCairn was busy saving other work, so nothing was changed. Try again in a moment.", http.StatusServiceUnavailable
 	case errors.Is(e, sql.ErrNoRows):
-		return "The selected credential or setting has changed. Return to the settings and select it again.", http.StatusConflict
+		return "The login or setting changed in the meantime. Go back to the settings and choose it again.", http.StatusConflict
 	}
-	return "This podcast is held for review, or the selection has changed, so nothing was changed. Existing credentials can still be revoked.", http.StatusConflict
+	return "This podcast needs a look first, or the login changed in the meantime, so nothing was changed. You can still revoke existing logins.", http.StatusConflict
 }
 
 // A consistent bounded view is read either in the grant-creation transaction
@@ -396,7 +396,7 @@ func (app *App) archiveOPML(w http.ResponseWriter, r *http.Request) {
 	}
 	spool, e := stageCatalogueOPML(r.Context(), app.Roots.catalogue, app.rss.origin)
 	if e != nil {
-		app.unavailablePage(w, r, "archive list unavailable")
+		app.unavailablePage(w, r, "The list of podcasts could not be read.")
 		return
 	}
 	defer spool.close()

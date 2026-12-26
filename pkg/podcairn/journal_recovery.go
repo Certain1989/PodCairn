@@ -279,7 +279,7 @@ func (s *archiveScheduler) retryHeldJournal(ctx context.Context) {
 	}
 	defer unlock()
 	if e = reconcileJournal(ctx, r, id); e != nil {
-		slog.Warn("journal recheck incomplete", "reason", failureReason(e), "podcast", publicID(podcast))
+		slog.Warn("unfinished work could not be checked again", "reason", failureReason(e), "podcast", publicID(podcast))
 	}
 }
 

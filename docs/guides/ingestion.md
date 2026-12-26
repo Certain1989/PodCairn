@@ -272,7 +272,7 @@ a changed source and a failed refresh do not wait for the interval; retry
 backoff applies as usual. When a check is due while an episode of the same podcast
 is downloading, it follows right after that download.
 
-#### Feeds with a user name and password
+#### Feeds with a username and password
 
 Enter the login when adding a feed, or later in the podcast's settings. It is
 sent only over HTTPS and only to the scheme, host and port of the feed's own
@@ -280,7 +280,7 @@ address; every redirect is decided anew, and the optional HTTP fallback never
 carries it. Changing the subscription to another server removes the login.
 Media on the same origin receives it too. The stored password is never shown
 again, but it is part of the catalogue and therefore of every backup: protect
-backups accordingly. User name and password count as private values of this
+backups accordingly. Username and password count as private values of this
 archive and are never delivered in feeds, notes or files.
 
 #### Paged feeds

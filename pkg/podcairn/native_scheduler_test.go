@@ -277,7 +277,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		checks := 0
 		s.mu.Lock()
 		for jobID, info := range s.navigation {
-			if info.kind == "Feed refresh" && s.status[jobID] != "queued" {
+			if info.kind == "Looking for new episodes" && s.status[jobID] != "queued" {
 				checks++
 			}
 		}

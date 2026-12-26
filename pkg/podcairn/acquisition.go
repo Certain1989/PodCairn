@@ -744,7 +744,7 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 			return e
 		}
-		slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
+		slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
 	}
 	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
 		return e
@@ -901,7 +901,7 @@ func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id strin
 func recoverStagingInventory(ctx context.Context, r *archiveRoots) error {
 	e := inventoryStagingHolds(ctx, r)
 	if errors.Is(e, errInspectionUncertain) || errors.Is(e, errBudget) {
-		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
+		slog.Warn("unfinished downloads could not be listed completely", "reason", failureReason(e))
 		return nil
 	}
 	return e
@@ -1069,7 +1069,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 		return e
 	}
 	if count > 0 {
-		slog.Warn("unknown staging evidence held", "count", count)
+		slog.Warn("unknown files among the unfinished downloads were left alone", "count", count)
 	}
 	return nil
 }

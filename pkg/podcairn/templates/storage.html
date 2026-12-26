@@ -1,6 +1,8 @@
 {{define "title"}}Storage — PodCairn{{end}}
 {{define "content"}}
+<div data-view-region="storage" data-live="{{.LiveSeconds}}">
 <div class="page-heading"><div><h1>Storage</h1><p class="quiet">{{counted .Archives "podcast" "podcasts"}} · {{counted .Total.Archived "episode" "episodes"}} archived · {{formatSize .Total.Logical}}</p></div><div class="archive-actions"><a class="action-link" href="/backup">Backups</a><a class="action-link" href="/settings/storage">Space to keep free</a></div></div>
+{{template "observed" .Observed}}
 <section class="card management-panel" id="disk-space"><h2>Disk space</h2><p>PodCairn stops downloading before a disk is full. The last column is what it can still use.</p>
 <div class="table episode-table" role="region" tabindex="0" aria-label="Disk space"><table><thead><tr><th>Folder</th><th>Size</th><th>Free</th><th>Set aside for running work</th><th>Always kept free</th><th>Left for downloads</th></tr></thead><tbody>{{template "storage-root" .Config}}{{template "storage-root" .Media}}</tbody></table></div>
 <p>{{if .Database.Known}}The database uses {{formatSize .Database.Allocated}} of the configuration folder.{{else}}The size of the database could not be read.{{end}}</p></section>
@@ -14,5 +16,6 @@
 {{if .Database.Known}}<dt>Database file length</dt><dd>{{formatSize .Database.Length}}, with its journal files; includes the extras in the database</dd>{{end}}
 </dl><p><a href="/status.json">Operational status for monitoring (JSON)</a></p></details>
 <details class="fold" id="storage-limits"><summary>What these numbers can and can’t tell you</summary><div><p>Podcast sizes are what PodCairn recorded {{formatObservationTime .Observed}}, including originals it keeps but doesn’t publish, and older extras. A missing or damaged file stays in the numbers until that is resolved. Nothing on the disk was scanned or cleaned up for this page.</p><p>Free space is read from the disks right now. What is left for downloads is an estimate, not a promise: free space, less what is always kept free and what running work may still need. Temporary files and files of other programs are not measured here; the free space already accounts for them. Folders on the same disk are counted once.</p></div></details>
+</div>
 {{end}}
 {{define "storage-root"}}<tr><th scope="row">{{.Root}}</th>{{if .Shared}}<td colspan="5">On the same disk as Configuration, so this is not additional space.</td>{{else if .Known}}<td>{{formatSize .Capacity}}</td><td>{{formatSize .Available}}</td><td>{{formatSize .Reserved}}</td><td>{{formatSize .Floor}}</td><td><strong>{{formatSize .Headroom}}</strong></td>{{else}}<td colspan="5">Could not be read. Refresh to try again.</td>{{end}}</tr>{{end}}

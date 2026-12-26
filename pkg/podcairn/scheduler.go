@@ -217,22 +217,22 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 		s.queue = append(s.queue, job)
 		s.keys[job.key()] = job.id
 		s.status[job.id] = "queued"
-		info := jobNavigation{back: "/", kind: "Subscription"}
+		info := jobNavigation{back: "/", kind: "Adding a podcast"}
 		if job.kind == "refresh" || job.kind == "verify" || job.kind == "requalify" {
 			info.back = "/podcasts/" + publicID(job.podcastID)
-			info.kind = "Feed refresh"
+			info.kind = "Looking for new episodes"
 			if job.kind == "requalify" {
-				info.kind = "Episode requalification"
+				info.kind = "Trying an episode again"
 			}
 			if job.kind == "verify" {
-				info.kind = "Verification"
+				info.kind = verificationJob
 			}
 			if job.full {
 				info.back += "/leaving"
 			}
 		}
 		if job.kind == "delete" {
-			info = jobNavigation{back: "/", kind: "Confirmed deletion", deletionID: job.podcastID}
+			info = jobNavigation{back: "/", kind: "Deleting the podcast", deletionID: job.podcastID}
 		}
 		s.navigation[job.id] = info
 		if job.isRepair() {
@@ -380,14 +380,14 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
 		defer cancel()
 		if s.retryBlocked(job.podcastID, "feed", s.retryNow()) {
-			s.finish(job, "upstream retry deferred")
+			s.finish(job, jobDeferred)
 			return
 		}
-		ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.podcastID, job.episode)
+		ctx, activity := s.app.activity.begin(ctx, "Trying an episode again", job.podcastID, job.episode)
 		e := requalifyEpisode(ctx, s.app.Roots, podcastClient(ctx, s.app.Roots.catalogue, s.app.Client, budget, job.podcastID), job)
-		activity.finish(activityOutcome(e, "Requalification complete"))
+		activity.finish(activityOutcome(e, "Episode tried again"))
 		if errors.Is(e, errUpstreamDeferred) {
-			s.finish(job, "upstream retry deferred")
+			s.finish(job, jobDeferred)
 			return
 		}
 		success = e == nil
@@ -403,12 +403,12 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		}
 	case "add":
 		var err error
-		ctx, activity := s.app.activity.begin(s.turnContext(), "Subscription feed", "", "")
+		ctx, activity := s.app.activity.begin(s.turnContext(), "Reading the feed of a new podcast", "", "")
 		readyPodcastID, err = createCatalogueSubscriptionWithOptions(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.options())
 		if validRootBinding(readyPodcastID) {
 			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyPodcastID) })
 		}
-		activity.finish(activityOutcome(err, "Subscription created (not media acquisition)"))
+		activity.finish(activityOutcome(err, "Subscribed; the episodes are downloaded next"))
 		success = err == nil
 	}
 	state := "failed"
@@ -419,7 +419,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	}
 	if success && job.kind == "add" && readyPodcastID != "" {
 		s.mu.Lock()
-		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyPodcastID), kind: "Subscription"}
+		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyPodcastID), kind: "Adding a podcast"}
 		s.mu.Unlock()
 	}
 	s.finish(job, state)
@@ -638,7 +638,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.turnContext(), min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
-				slog.Warn("repair preview cleanup incomplete")
+				slog.Warn("expired repair previews could not be removed")
 			}
 			cancel()
 			if !s.app.Roots.catalogue.recoveryRequired() {
@@ -728,7 +728,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			var dueErr error
 			due, dueErr = scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
 			if dueErr != nil {
-				slog.Warn("scheduled verification status unavailable", "reason", failureReason(dueErr))
+				slog.Warn("the state of the scheduled verification could not be read", "reason", failureReason(dueErr))
 			}
 			due = due && !time.Now().Before(s.verificationRetryAfter)
 		}

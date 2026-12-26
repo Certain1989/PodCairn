@@ -92,7 +92,7 @@ func newDirectoryLookup(cfg Config) *directoryLookup {
 	if cfg.DirectoryApple == "true" {
 		d.providers = append(d.providers, directoryProvider{name: "Apple Podcasts", endpoint: directoryAppleEndpoint})
 	} else if cfg.DirectoryApple != "" && cfg.DirectoryApple != "false" {
-		slog.Warn("directory provider unavailable", "provider", "Apple Podcasts", "reason", "invalid configuration")
+		slog.Warn("podcast directory not usable", "provider", "Apple Podcasts", "reason", "invalid configuration")
 	}
 	if cfg.DirectoryIndexKeyFile != "" || cfg.DirectoryIndexSecretFile != "" {
 		k, e1 := directoryCredential(cfg, cfg.DirectoryIndexKeyFile)
@@ -100,7 +100,7 @@ func newDirectoryLookup(cfg Config) *directoryLookup {
 		if e1 == nil && e2 == nil {
 			d.providers = append(d.providers, directoryProvider{name: "Podcast Index", endpoint: directoryIndexEndpoint, key: k, secret: s})
 		} else {
-			slog.Warn("directory provider unavailable", "provider", "Podcast Index", "reason", "invalid configuration")
+			slog.Warn("podcast directory not usable", "provider", "Podcast Index", "reason", "invalid configuration")
 		}
 	}
 	if len(d.providers) == 0 {

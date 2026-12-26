@@ -250,7 +250,7 @@ func (p *problemArchive) describeIncident(v notificationIncidentView, page strin
 }
 
 // incidentLabels name the lasting problems on pages; receivers get the
-// fixed notificationDescriptions.
+// notificationTexts.
 var incidentLabels = map[string]string{
 	"feed":         "The feed can’t be reached",
 	"identity":     "The feed no longer matches the archive",
@@ -263,9 +263,9 @@ var incidentLabels = map[string]string{
 	"scheduler":    "Regular work was interrupted",
 	"verification": "The scheduled verification was interrupted",
 	"snapshot":     "The scheduled backup failed",
-	decisionRule:   "A choice is waiting for you",
-	quietRule:      "No new episode for much longer than usual",
-	summaryRule:    "Waiting choices and quiet podcasts",
+	decisionRule:   "Something waits for your decision",
+	quietRule:      "A podcast has gone quiet",
+	summaryRule:    "Daily summary",
 }
 
 var incidentAdvice = map[string]string{

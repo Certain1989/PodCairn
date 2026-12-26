@@ -4,9 +4,6 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -29,10 +26,10 @@ func TestReadableErrorPages(t *testing.T) {
 		status     int
 		text, back string
 	}{
-		{get("/explorer?unknown=1"), 400, "Invalid explorer filters.", "/explorer"},
+		{get("/explorer?unknown=1"), 400, "These filters can’t be used. Start again from the unfiltered list.", "/explorer"},
 		{get("/podcasts/p-00000000000000000000000000000009"), 404, "This page does not exist.", "/"},
-		{postRequest("/theme", s, url.Values{"theme": {"other"}}), 400, "Invalid theme.", "/"},
-		{postRequest(podcast+"/requalify/"+strings.Repeat("a", 32), s, url.Values{}), 400, "Confirmation required.", podcast},
+		{postRequest("/theme", s, url.Values{"theme": {"other"}}), 400, "This color theme doesn’t exist.", "/"},
+		{postRequest(podcast+"/requalify/"+strings.Repeat("a", 32), s, url.Values{}), 400, "Tick the confirmation, then try again.", podcast},
 		{postRequest("/bulk", testSession{s.cookie, "bad"}, url.Values{}), 403, "opened too long ago", "/bulk"},
 	} {
 		w := request(h, tc.r)
@@ -78,28 +75,15 @@ func TestReadableErrorPages(t *testing.T) {
 	}
 }
 
-// Only fixed texts reach the page, and each of them is still in use.
+// A written sentence reaches the page; anything else becomes the general one.
 func TestErrorSentenceFixedTexts(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 404, 409, 413, 429, 500, 503} {
 		if v := errorSentence(status, "open /config/private.example: denied"); strings.Contains(v, "private") || !strings.HasSuffix(v, ".") {
 			t.Error(status, v)
 		}
 	}
-	files, e := filepath.Glob("*.go")
-	catMust(t, e)
-	var source strings.Builder
-	for _, f := range files {
-		if f == "error_pages.go" || strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, e := os.ReadFile(f)
-		catMust(t, e)
-		source.Write(b)
-	}
-	for _, text := range errorTexts {
-		if !strings.Contains(source.String(), strconv.Quote(text)) {
-			t.Error("unused text", text)
-		}
+	if v := errorSentence(409, busyText); v != busyText {
+		t.Error("written sentence replaced", v)
 	}
 }
 

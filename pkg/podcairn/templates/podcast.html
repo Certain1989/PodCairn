@@ -44,7 +44,7 @@
     {{if .Acquisition}}<dt>Last download</dt><dd role="status">{{.Acquisition}}</dd>{{end}}
   </dl>
   {{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify files. <a href="/settings">Change it in the settings</a>.</p>{{end}}
-  {{with .Integrity}}<details class="fold" id="status-details"><summary>All details</summary>{{template "integrity" .}}<p class="observation-note">Catalogue version {{$.CatalogueVersion}}.</p></details>{{end}}
+  {{with .Integrity}}<details class="fold" id="status-details"><summary>All details</summary>{{template "integrity" .}}<p class="observation-note">Database version {{$.CatalogueVersion}}.</p></details>{{end}}
   {{template "observed" .Observed}}
 </aside>
 </section>
@@ -69,7 +69,7 @@
   {{range .Episodes}}<tr>
     <td>{{if .InspectionID}}<a href="{{$path}}/episode/{{.InspectionID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
     <td>{{formatDate .PubDate}}</td>
-    <td>{{template "status" .Status}}{{if .RepairState}}<small>{{.RepairState}}</small>{{end}}{{if .HoldReason}}<small>{{.HoldReason}}</small>{{end}}{{if .ProtectedReason}}<small>Kept, but not in your private RSS</small>{{end}}
+    <td>{{template "status" .Status}}{{if .RepairState}}<small>{{.RepairState}}</small>{{end}}{{if .HoldReason}}<small>{{holdReason .HoldReason}}</small>{{end}}{{if .ProtectedReason}}<small>Kept, but not in your private RSS</small>{{end}}
     {{- if not $.Meta.Deleting}}{{if .RequalifyID}} <a class="row-action" href="{{$path}}/requalify/{{.RequalifyID}}">Try again…</a>{{else if and .ID (eq .Status.Kind "bad")}} <a class="row-action" href="{{$path}}/repair/{{.ID}}">Repair…</a>{{end}}{{end}}</td>
     <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
   </tr>{{end}}
@@ -101,9 +101,9 @@
   <form class="confirmation-form" method="POST" action="{{$path}}/reconciliation-resources">{{template "change-guard" .}}<label><input type="checkbox" name="confirm" value="yes" required> Download the changed extras within the usual limits</label><button type="submit" data-variant="secondary">Download extras</button></form>{{end}}
 </div></details>
 <details id="feed-login"><summary>Feed login<span>{{if .Meta.FeedLogin}}Stored{{else}}Not set{{end}}</span></summary><div>
-  <p>For feeds that ask for a user name and password. PodCairn sends them only over HTTPS and only to the feed’s own server, which includes episodes stored there. Moving the podcast to another server removes them. They are stored in the catalogue and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
+  <p>For feeds that ask for a username and password. PodCairn sends them only over HTTPS and only to the feed’s own server, which includes episodes stored there. Moving the podcast to another server removes them. They are stored in the database and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
   <form class="stacked-form" method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="save">
-    <label for="feed-login-username">User name</label>
+    <label for="feed-login-username">Username</label>
     <input id="feed-login-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
     <label for="feed-login-password">Password</label>
     <input type="password" id="feed-login-password" name="feed_password" maxlength="1024" autocomplete="new-password">

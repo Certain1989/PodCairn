@@ -95,10 +95,10 @@ func TestNotificationManagementAndExplicitTest(t *testing.T) {
 	c.mu.Lock()
 	busy := request(h, postRequest(path, session, stale))
 	c.mu.Unlock()
-	if busy.Code != 503 || !strings.Contains(busy.Body.String(), "Notification action not confirmed") || strings.Contains(busy.Body.String(), credential) {
+	if busy.Code != 503 || !strings.Contains(busy.Body.String(), "It is not certain that this was saved") || strings.Contains(busy.Body.String(), credential) {
 		t.Fatal("contended notification save did not safely refuse", busy.Code)
 	}
-	if w := request(h, postRequest(path, session, stale)); w.Code != 409 || !strings.Contains(w.Body.String(), "Settings changed or require review") || strings.Contains(w.Body.String(), credential) {
+	if w := request(h, postRequest(path, session, stale)); w.Code != 409 || !strings.Contains(w.Body.String(), "The settings changed or have to be checked first") || strings.Contains(w.Body.String(), credential) {
 		t.Fatal("stale notification save did not safely refuse", w.Code)
 	}
 	unchanged, e := loadNotificationSettings(ctx, c)

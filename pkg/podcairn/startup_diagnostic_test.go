@@ -9,12 +9,12 @@ import (
 
 func TestStartupDiagnosticRedactsCause(t *testing.T) {
 	cause := fmt.Errorf("synthetic-private-path https://secret.invalid/token: %w", errUnsafePath)
-	wrapped := startupError("open bound archive and settings", cause)
+	wrapped := startupError("opening the archive and its settings", cause)
 	if !errors.Is(wrapped, errUnsafePath) {
 		t.Fatal("lost typed cause")
 	}
 	message := StartupDiagnostic(wrapped)
-	if !strings.Contains(message, "open bound archive and settings") || !strings.Contains(message, "unsafe or inaccessible") || strings.Contains(message, "secret.invalid") || strings.Contains(message, "synthetic-private-path") {
+	if !strings.Contains(message, "opening the archive and its settings") || !strings.Contains(message, "wrong owner or permissions") || strings.Contains(message, "secret.invalid") || strings.Contains(message, "synthetic-private-path") {
 		t.Fatal("invalid startup diagnostic")
 	}
 	if strings.Contains(StartupDiagnostic(cause), "secret.invalid") {

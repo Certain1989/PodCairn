@@ -28,22 +28,17 @@ func (app *App) managementRefusal(w http.ResponseWriter, r *http.Request, reason
 			slog.Warn("management action not completed", "reason", reason)
 		}
 	}
-	// Script-enhanced actions retain their established plain-text error contract.
+	// The page script shows the plain text next to the button.
 	if inlineAction(r) || app.Tmpl["management_refusal.html"] == nil {
 		http.Error(w, reason, status)
 		return
 	}
-	title := "Action not accepted"
+	title := "This was not done"
 	if page {
 		title = "This page can’t be shown"
 	}
-	switch status {
-	case http.StatusConflict:
-		if !page {
-			title = "Action not completed"
-		}
-	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		title = "Management temporarily unavailable"
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		title = "PodCairn is busy"
 	}
 	app.renderStatus(w, r, status, "management_refusal.html", managementRefusalView{Title: title, Reason: reason, Back: back, Page: page})
 }
@@ -51,7 +46,7 @@ func (app *App) managementRefusal(w http.ResponseWriter, r *http.Request, reason
 // A page of a list whose starting point is gone. The themed page links back to
 // the start of the same view.
 func (app *App) changedPage(w http.ResponseWriter, r *http.Request, reason string) {
-	app.managementRefusal(w, r, reason+".", http.StatusConflict, sameViewBack(r, "after"))
+	app.managementRefusal(w, r, reason, http.StatusConflict, sameViewBack(r, "after"))
 }
 
 // A page that cannot be assembled because the catalogue stayed busy or
@@ -60,8 +55,7 @@ func (app *App) changedPage(w http.ResponseWriter, r *http.Request, reason strin
 func (app *App) unavailablePage(w http.ResponseWriter, r *http.Request, reason string) {
 	w.Header().Set("Retry-After", "5")
 	back := sameViewBack(r)
-	reason = strings.TrimSuffix(reason, "; retry")
-	app.managementRefusal(w, r, strings.ToUpper(reason[:1])+reason[1:]+". The archive was busy or unavailable; retry shortly.", http.StatusServiceUnavailable, back)
+	app.managementRefusal(w, r, reason+" PodCairn may be busy. Try again shortly.", http.StatusServiceUnavailable, back)
 }
 
 // sameViewBack links to the view that was opened, with its filters but without

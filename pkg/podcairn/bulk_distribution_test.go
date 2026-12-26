@@ -72,7 +72,7 @@ func TestBulkPrivateFeedsAndApproval(t *testing.T) {
 		post("preview", bad, 400)
 	}
 	post("preview", url.Values{"action": {"publish"}, "credential_type": {"basic"}, "username": {"sam"}, "client": {"Phone"}}, 303)
-	if v := state(); v.Results[0].Outcome != "Eligible" || !strings.Contains(v.Results[2].Outcome, "eight credentials") || count(`SELECT count(*) FROM rss_podcasts`) != 0 {
+	if v := state(); v.Results[0].Outcome != bulkReady || !strings.Contains(v.Results[2].Outcome, "eight logins") || count(`SELECT count(*) FROM rss_podcasts`) != 0 {
 		t.Fatal("publication preview", v.Results)
 	}
 	revision := state().Revision
@@ -143,11 +143,11 @@ func TestBulkPrivateFeedsAndApproval(t *testing.T) {
 	}
 	post("add", targets(id(65), id(66), full), 303)
 	post("preview", url.Values{"action": {"approve"}}, 303)
-	if v := state(); !strings.Contains(v.Results[0].Outcome, "no credential waits") || count(`SELECT count(*) FROM rss_grants WHERE restore_pending=1`) != 12 {
+	if v := state(); !strings.Contains(v.Results[0].Outcome, "no login waits") || count(`SELECT count(*) FROM rss_grants WHERE restore_pending=1`) != 12 {
 		t.Fatal("approval preview", v.Results)
 	}
 	post("apply", nil, 303)
-	if v := state(); v.Results[1].Outcome != "1 credential approved" || v.Results[2].Outcome != "8 credentials approved" || count(`SELECT count(*) FROM rss_grants WHERE restore_pending=1`) != 3 {
+	if v := state(); v.Results[1].Outcome != "1 login approved" || v.Results[2].Outcome != "8 logins approved" || count(`SELECT count(*) FROM rss_grants WHERE restore_pending=1`) != 3 {
 		t.Fatal("approval outcomes", v.Results)
 	}
 	if code, _, _ := g.exchange(t, "GET", feed, credential, nil, nil); code == 401 || code == 404 {

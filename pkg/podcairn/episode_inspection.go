@@ -27,12 +27,13 @@ type materialSummary struct {
 	Declarations, Pending, Retained, Historical, Damaged int
 }
 type episodeInspection struct {
+	liveView
 	CSRF, ID, Title, Author, Publisher, Description, Phase, Availability, Integrity, Format, Protection, Digest, HashOrigin, RSSState, Intent, Next, Back, Return string
 	Meta                                                                                                                                                          PodcastMeta
 	Length                                                                                                                                                        string
 	Size                                                                                                                                                          int64
 	ServerType                                                                                                                                                    string
-	Withdrawn, ServerDate, Received, Published, Archived, FirstSeen, Checked, Observed                                                                            time.Time
+	Withdrawn, ServerDate, Received, Published, Archived, FirstSeen, Checked                                                                                      time.Time
 	CanVerify, CanRequalify, AssetFiltered, HasGrant                                                                                                              bool
 	HeldReason, HeldCode                                                                                                                                          string
 	Findings                                                                                                                                                      []string
@@ -101,7 +102,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 	var v episodeInspection
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	v.ID, v.Observed = episode, time.Now().UTC()
+	v.ID, v.liveView = episode, newLiveView(false)
 	v.AssetFiltered = asset != ""
 	m, e := capture.metadata(ctx, podcast)
 	if e != nil {
@@ -161,13 +162,13 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 		case !enabled:
 			v.RSSState = "Turned off"
 		case !archiveScope:
-			v.RSSState = "Not offered: the podcast has something to resolve first"
+			v.RSSState = "Not offered: the podcast needs a look first"
 		case withheld != "":
 			v.RSSState = withheld
 		case v.Phase != "archived":
 			v.RSSState = "Not offered yet: the audio is not archived"
 		case !eligible || !validQualifiedMedia(v.Format, name):
-			v.RSSState = "Not offered: the file has something to resolve first"
+			v.RSSState = "Not offered: the file needs a look first"
 		default:
 			v.RSSState = "Can be offered; checked once more when an app asks for it"
 			if v.Copy != nil {
@@ -266,13 +267,13 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 		case a.State != "retained":
 			a.Distribution = "The original is not kept"
 		case !a.intact:
-			a.Distribution = "Not offered: the file has something to resolve first"
+			a.Distribution = "Not offered: the file needs a look first"
 		case !eligibleForSelection:
 			a.Distribution = v.RSSState
 		default:
 			a.Distribution = "Can be offered; checked once more when an app asks for it"
 			if !v.HasGrant {
-				a.Distribution += "; no active consumer grant"
+				a.Distribution += ". No login exists yet"
 			}
 		}
 		if eligibleForSelection && a.State == "retained" && a.intact {
@@ -288,7 +289,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			case selected[a.ID]:
 				a.Selection = "First choice for this episode"
 				if a.structured {
-					a.Selection += "; qualified inline metadata only, not a raw asset endpoint"
+					a.Selection += "; its details are in the feed, not offered as a file"
 				}
 			case a.Kind == "artwork":
 				a.Selection = "Kept; the feed no longer uses this picture"
@@ -300,7 +301,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			a.NoteState = "Kept; the text can’t be shown safely"
 			if a.intact && len(a.body) > 0 {
 				if catalogueDigest(a.body) != a.Digest {
-					a.Integrity = "Digest mismatch in retained note"
+					a.Integrity = "mismatch"
 					a.Distribution = "Not offered: the stored text no longer matches its checksum"
 					a.Selection = ""
 				} else {
@@ -399,18 +400,18 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 		if errors.Is(e, errArchiveNotFound) {
 			http.NotFound(w, r)
 		} else {
-			app.unavailablePage(w, r, "archive unavailable")
+			app.unavailablePage(w, r, "The podcast could not be read.")
 		}
 		return
 	}
 	query, parseErr := url.ParseQuery(r.URL.RawQuery)
 	if parseErr != nil || len(query) > 3 || len(query["after"]) > 1 || len(query["return"]) > 1 || len(query["asset"]) > 1 {
-		http.Error(w, "invalid inspection page", 400)
+		http.Error(w, "This page of the episode doesn’t exist.", 400)
 		return
 	}
 	for key := range query {
 		if key != "after" && key != "return" && key != "asset" {
-			http.Error(w, "invalid inspection page", 400)
+			http.Error(w, "This page of the episode doesn’t exist.", 400)
 			return
 		}
 	}
@@ -418,12 +419,12 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 	if raw := query.Get("return"); raw != "" {
 		values, e := url.ParseQuery(raw)
 		if e != nil {
-			http.Error(w, "invalid explorer return", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		f, e := parseExplorer(values)
 		if e != nil {
-			http.Error(w, "invalid explorer return", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		returnQuery = f.values().Encode()
@@ -435,9 +436,9 @@ func (app *App) handleEpisodeInspection(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(e, sql.ErrNoRows):
 			http.NotFound(w, r)
 		case errors.Is(e, errSettings):
-			http.Error(w, "invalid inspection page", 400)
+			http.Error(w, "This page of the episode doesn’t exist.", 400)
 		default:
-			app.unavailablePage(w, r, "episode inspection unavailable")
+			app.unavailablePage(w, r, "The episode could not be read.")
 		}
 		return
 	}

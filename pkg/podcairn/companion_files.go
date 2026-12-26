@@ -609,7 +609,7 @@ func recoverCompanionFiles(ctx context.Context, r *archiveRoots) error {
 			if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 				return e
 			}
-			slog.Warn("companion file reconciliation incomplete", "reason", failureReason(e), "podcast", publicID(id))
+			slog.Warn("an interrupted download of an extra could not be cleaned up yet", "reason", failureReason(e), "podcast", publicID(id))
 		}
 	}
 }
@@ -625,7 +625,7 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	})
 	if errors.Is(e, sql.ErrNoRows) {
 		if e = recoverRecordingRemovals(ctx, r); e != nil && ctx.Err() == nil {
-			slog.Warn("removal of a kept version incomplete", "reason", failureReason(e))
+			slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
 		}
 		return
 	}
@@ -639,7 +639,7 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	}
 	defer unlock()
 	if e = finishCompanionFile(ctx, r, id, nil); e != nil {
-		slog.Warn("companion file recheck incomplete", "reason", failureReason(e), "podcast", publicID(id))
+		slog.Warn("an interrupted download of an extra could not be checked again", "reason", failureReason(e), "podcast", publicID(id))
 	}
 }
 

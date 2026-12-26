@@ -54,7 +54,7 @@
   const pagePath = location.pathname;
   const pageView = pagePath + location.search;
   const idPattern = /^[a-f0-9]{32}$/;
-  const active = state => state === 'queued' || state === 'running' || state.startsWith('Deletion in progress');
+  const active = state => state === 'queued' || state === 'running' || state.startsWith('Being deleted');
   const good = state => state === 'complete' || state === 'verified';
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -89,12 +89,12 @@
   }
   async function send(path, options = {}, view = false) {
     const url = new URL(path, location.origin);
-    if (url.origin !== location.origin || url.hash || url.username || url.password) throw Error('Invalid management address');
+    if (url.origin !== location.origin || url.hash || url.username || url.password) throw Error('This address is not part of PodCairn.');
     if (view) {
       // Only refresh the exact currently displayed read-only management URL.
       // The server independently validates its route and query vocabulary.
-      if (options.method || options.headers?.Accept !== 'text/html' || url.pathname !== location.pathname || url.search !== location.search || url.search.length > 8193) throw Error('Invalid management view');
-    } else if (url.search) throw Error('Invalid management address');
+      if (options.method || options.headers?.Accept !== 'text/html' || url.pathname !== location.pathname || url.search !== location.search || url.search.length > 8193) throw Error('This page can’t be refreshed. Reload it.');
+    } else if (url.search) throw Error('This address is not part of PodCairn.');
     const controller = new AbortController();
     // The server gives every answer up after 22 seconds. Giving up earlier here
     // would report a change as not confirmed that only had to wait.
@@ -109,14 +109,14 @@
         // diagnostic messages. Never insert response HTML into a notification.
         const contentType = response.headers.get('Content-Type') || '';
         const message = contentType.startsWith('text/plain') ? (await response.text()).trim().slice(0, 300) : '';
-        throw Error(message || `Request refused (${response.status})`);
+        throw Error(message || `PodCairn refused this (HTTP ${response.status}).`);
       }
       const type = response.headers.get('Content-Type') || '';
       if (options.headers?.Accept === 'application/json') {
-        if (!type.startsWith('application/json')) throw Error('Unexpected response; reload before retrying');
+        if (!type.startsWith('application/json')) throw Error('The answer could not be read. Reload the page before you try again.');
         return await response.json();
       }
-      if (!type.startsWith('text/html')) throw Error('Management view unavailable');
+      if (!type.startsWith('text/html')) throw Error('The page could not be read. Reload it.');
       return new DOMParser().parseFromString(await response.text(), 'text/html');
     } finally { clearTimeout(deadline); }
   }
@@ -135,6 +135,7 @@
     const form = focus?.closest('form');
     const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
     const name = focus?.getAttribute('name'), value = focus?.getAttribute('value'), href = focus?.getAttribute('href');
+    const position = href === undefined || href === null ? 0 : [...old.querySelectorAll('a')].filter(a => a.getAttribute('href') === href).indexOf(focus);
     const replacement = document.importNode(next, true);
     // Keep loaded pictures, so that an unchanged cover does not flicker.
     const pictures = [...old.querySelectorAll('img')];
@@ -149,7 +150,9 @@
       const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
       target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
     } else if (!target && href !== undefined && href !== null) {
-      target = [...replacement.querySelectorAll('a')].find(a => a.getAttribute('href') === href);
+      // Several links can lead to the same page, for example a picture and a title.
+      const same = root => [...root.querySelectorAll('a')].filter(a => a.getAttribute('href') === href);
+      target = same(replacement)[position] || same(replacement)[0];
     }
     target?.focus({preventScroll: true});
   }
@@ -164,6 +167,7 @@
       const viewRevision = revision;
       const fresh = await send(pageView, {headers: html}, true);
       if (submitting || viewRevision !== revision) { refreshNeeded = true; return; }
+      refreshCount(fresh);
       let draftRetained = false;
       for (const old of regions) {
         if (!old.isConnected) continue;
@@ -226,7 +230,7 @@
       requestRefresh(); return;
     }
     item.failures = 0;
-    if (typeof result.state !== 'string') { stopMonitoring(item, `${item.label}: invalid job status`, true); return; }
+    if (typeof result.state !== 'string') { stopMonitoring(item, `${item.label}: the answer could not be read. See the job details.`, true); return; }
     const changed = result.state !== item.state;
     item.state = result.state;
     if (active(result.state)) {
@@ -288,7 +292,7 @@
     const label = [submitter?.textContent?.trim() || 'Change', subject].filter(Boolean).join(' — ');
     const menu = form.closest('.menu');
     if (menu) { menu.querySelector('summary').focus(); menu.open = false; }
-    const note = notice(`${label}: submitting…`);
+    const note = notice(`${label}: sending…`);
     submitting = true; revision++;
     const enabled = [...form.elements].filter(e => !e.disabled);
     for (const e of enabled) e.disabled = true;
@@ -324,7 +328,7 @@
       try {
         const fresh = await send(pageView, {headers: html}, true);
         const next = fresh.querySelector('[data-repair-result]');
-        if (!next) throw Error('Repair report unavailable');
+        if (!next) throw Error('no repair status');
         if (next.dataset.state !== result.dataset.state) { result.replaceWith(document.importNode(next, true)); localTimes(); }
       } catch { finishNote(notice(''), 'The repair status could not be read. Use Refresh to continue.', true); return; }
     }
@@ -342,23 +346,18 @@
     const region = document.querySelector('[data-activity-live]');
     const status = document.getElementById('activity-poll-status');
     if (!region || !status || document.hidden) return;
-    if (!region.contains(document.activeElement)) {
-      activityBusy = true;
-      try {
-        const fresh = await send('/activity/live', {headers: html});
-        const next = fresh.querySelector('[data-activity-live]');
-        if (!next) throw Error('Activity observation unavailable');
-        if (!region.contains(document.activeElement)) {
-          region.replaceWith(document.importNode(next, true));
-          localTimes();
-        }
-        activityFailures = 0;
-        status.textContent = 'Running work updates by itself. Reload for the numbers per podcast.';
-      } catch {
-        activityFailures++;
-        status.textContent = noAnswer;
-      } finally { activityBusy = false; }
-    }
+    activityBusy = true;
+    try {
+      const fresh = await send('/activity/live', {headers: html});
+      const next = fresh.querySelector('[data-activity-live]');
+      if (!next) throw Error('no activity');
+      if (!inUse(region)) replaceRegion(region, next);
+      activityFailures = 0;
+      status.textContent = 'This page updates by itself. That never starts any work.';
+    } catch {
+      activityFailures++;
+      status.textContent = noAnswer;
+    } finally { activityBusy = false; }
     scheduleActivity();
   }
   function scheduleActivity() {
@@ -366,12 +365,13 @@
   }
 
   // Status sections marked by the server follow running work on their own.
-  // They hold no fields to fill in; a section is left alone while anyone
-  // types, selects text or has a button or link focused in it. Without this script the
+  // A section is left alone while anyone types, selects text or presses a
+  // button in it. A button or link that merely has the focus, such as after a
+  // click, keeps it and doesn't hold the section back. Without this script the
   // same sections show their time and a refresh link.
   const live = () => [...document.querySelectorAll('[data-view-region][data-live]')];
   const pace = () => Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
-  let liveFailures = 0, liveTimer = 0, liveBusy = false;
+  let liveFailures = 0, liveTimer = 0, liveBusy = false, liveCost = 0;
   const comparable = region => {
     const copy = region.cloneNode(true);
     for (const node of copy.querySelectorAll('[data-observed], [data-live-note]')) node.textContent = '';
@@ -382,9 +382,15 @@
   const inUse = region => {
     const focus = document.activeElement, selection = getSelection();
     return hasDraft(region) || region.matches(':active') ||
-      focus !== region && region.contains(focus) ||
+      region.contains(focus) && focus.matches('input, select, textarea') ||
       selection && !selection.isCollapsed && region.contains(selection.anchorNode);
   };
+  // The number beside Problems belongs to no section.
+  function refreshCount(fresh) {
+    const find = root => root.querySelector('[data-topnav] a[href="/problems"]');
+    const was = find(document), is = find(fresh);
+    if (was && is && was.innerHTML !== is.innerHTML) was.replaceChildren(...document.importNode(is, true).childNodes);
+  }
   function liveStatus(text) {
     for (const node of document.querySelectorAll('[data-live] [data-live-note]')) node.textContent = text;
   }
@@ -393,11 +399,13 @@
     if (document.hidden) return;
     if (!submitting && !polling && !refreshNeeded) {
       liveBusy = true;
-      const seen = revision;
+      const seen = revision, started = Date.now();
       try {
         const fresh = await send(pageView, {headers: html}, true);
         if (liveFailures) liveStatus('');
         liveFailures = 0;
+        liveCost = Date.now() - started;
+        refreshCount(fresh);
         for (const old of submitting || seen !== revision ? [] : live()) {
           const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
           if (!next || inUse(old)) continue;
@@ -415,7 +423,8 @@
     scheduleLive();
   }
   function scheduleLive() {
-    const wait = pace();
+    // A page that takes long to put together is asked for less often.
+    const wait = Math.max(pace(), liveCost * 20);
     if (!liveTimer && !document.hidden && Number.isFinite(wait)) liveTimer = setTimeout(liveTick, retryWait(wait, liveFailures));
   }
   // Show the current state at once when the page comes back into view, or
@@ -453,7 +462,7 @@
         await navigator.clipboard.writeText(value.textContent);
         status.textContent = 'Copied.';
       } catch {
-        status.textContent = 'Copy unavailable. Select the displayed value and copy it manually.';
+        status.textContent = 'Copying is not possible here. Select the text and copy it yourself.';
       }
     });
   }

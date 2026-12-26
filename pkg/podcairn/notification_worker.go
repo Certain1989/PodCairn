@@ -73,7 +73,7 @@ func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 			return
 		case <-ticker.C:
 			if e := step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
-				slog.Warn("notification reconciliation incomplete", "reason", failureReason(e))
+				slog.Warn("notifications could not be brought up to date", "reason", failureReason(e))
 			}
 		}
 	}
@@ -250,6 +250,13 @@ func (w *notificationWorker) step(now time.Time) error {
 	event := v.event()
 	if v.scope != "" {
 		event.PodcastTitle = w.qualifiedTitle(s, v.scope)
+		if v.rule == decisionRule {
+			if e = c.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT coalesce(sum(1-login),0),coalesce(sum(login),0) FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?`, v.scope).Scan(&event.NewAudio, &event.Logins)
+			}); e != nil {
+				return e
+			}
+		}
 	} else if v.rule == summaryRule {
 		if event.Podcasts, event.PodcastCount, e = w.summaryDetails(ctx, s, now); e != nil {
 			return e

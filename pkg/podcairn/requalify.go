@@ -498,11 +498,11 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		if len(r.PostForm["confirm"]) != 1 || r.PostForm.Get("confirm") != "requalify" || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source"]) != 1 || len(r.PostForm["confirmation"]) != 1 {
-			http.Error(w, "confirmation required", 400)
+			http.Error(w, "Tick the confirmation, then try again.", 400)
 			return
 		}
 		if !validConfirmation(r, r.PostForm.Get("confirmation"), "requalify", id, episode, r.PostForm.Get("generation"), r.PostForm.Get("source")) {
-			http.Error(w, "selection changed or confirmation expired", 409)
+			http.Error(w, "The episode changed in the meantime, or the page was open too long. Start again.", 409)
 			return
 		}
 	}
@@ -516,7 +516,7 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 	generation, source := strconv.FormatUint(v.Generation, 10), strconv.FormatUint(v.Source, 10)
 	if r.Method == http.MethodPost {
 		if r.PostForm.Get("generation") != generation || r.PostForm.Get("source") != source {
-			http.Error(w, "archive settings changed", 409)
+			http.Error(w, "The settings changed in the meantime. Reload the page, then try again.", 409)
 			return
 		}
 		app.enqueue(w, r, []schedulerJob{{kind: "requalify", podcastID: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
@@ -554,12 +554,12 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil {
-		http.Error(w, "episode selection changed; return to podcast", 409)
+		http.Error(w, "This episode changed in the meantime. Go back to the podcast.", 409)
 		return
 	}
 	v.Confirmation = issueConfirmation(r, "requalify", id, episode, generation, source)
 	if v.Confirmation == "" {
-		http.Error(w, "confirmation unavailable", 503)
+		http.Error(w, "PodCairn could not prepare the confirmation. Try again shortly.", 503)
 		return
 	}
 	app.render(w, r, "requalify.html", v)

@@ -35,7 +35,7 @@ const restoreReviewSQL = `SELECT network_review_required,
  FROM archive WHERE singleton=1`
 
 func readRestoreReview(ctx context.Context, r *archiveRoots) (v restoreReviewProjection, result error) {
-	v.Tasks = []restoreReviewTask{{Key: "external", Label: "Host mounts, ownership, archive binding and external credentials must be checked independently", State: "unobservable"}}
+	v.Tasks = []restoreReviewTask{{Key: "external", Label: "Check for yourself that the right folders are mounted, that their owner is correct, and that passwords kept outside PodCairn are in place", State: "unobservable"}}
 	if r == nil || r.config == nil {
 		v.Uncertain = true
 		return v, nil
@@ -44,7 +44,7 @@ func readRestoreReview(ctx context.Context, r *archiveRoots) (v restoreReviewPro
 		b, err := privateInput(r.config, restoreMarker, 32)
 		v.Pending = true
 		v.Uncertain = pathExistsAt(r.config, ".restore-pending") || err != nil || string(b) != r.id
-		v.Tasks = append(v.Tasks, restoreReviewTask{Key: "transaction", Label: "Restore transaction marker remains; keep the writer stopped and use supported recovery", State: "pending", Count: 1})
+		v.Tasks = append(v.Tasks, restoreReviewTask{Key: "transaction", Label: "The restore did not finish. Stop PodCairn and follow the recovery guide", State: "pending", Count: 1})
 		return v, nil
 	}
 	if r.catalogue == nil {
@@ -59,12 +59,12 @@ func readRestoreReview(ctx context.Context, r *archiveRoots) (v restoreReviewPro
 		return v, e
 	}
 	for _, task := range []restoreReviewTask{
-		{"grants", "Review restored RSS grants and distribution settings", "pending", grants, "/settings/distribution"},
-		{"network", "Review restored trusted network rules", "pending", trust, "/settings/network"},
-		{"notifications", "Review notification destination and provision credentials", "pending", notifications, "/settings/notifications"},
-		{"held", "Inspect restored transaction holds and preserved evidence", "pending", holds, "/problems?issue=recovery"},
-		{"subscriptions", "Paused subscriptions (resume only by deliberate choice)", "operator-choice", paused, "/"},
-		{"schedule", "Configured backup schedule is disabled (enable only by deliberate choice)", "operator-choice", schedule, "/settings/backups"},
+		{"grants", "Approve the restored logins for your podcast apps", "pending", grants, "/settings/distribution"},
+		{"network", "Check the restored rules for private addresses", "pending", trust, "/settings/network"},
+		{"notifications", "Check where notifications go and enter the token again", "pending", notifications, "/settings/notifications"},
+		{"held", "Look at downloads and repairs that were unfinished when the backup was made", "pending", holds, "/problems?issue=recovery"},
+		{"subscriptions", "Podcasts that are paused. Resume them when you are ready", "operator-choice", paused, "/"},
+		{"schedule", "Automatic backups are off. Turn them on when you are ready", "operator-choice", schedule, "/settings/backups"},
 	} {
 		if task.Count == 0 {
 			continue

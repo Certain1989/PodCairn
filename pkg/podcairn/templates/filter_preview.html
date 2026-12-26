@@ -8,7 +8,7 @@
 <section class="card management-panel" aria-labelledby="preview-results">
 <h2 id="preview-results">What would change</h2>
 <p>{{.PatternSummary}} · {{.DateSummary}}</p>
-<p>Recorded {{formatTime .Observed}} · episodes from {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}any date{{end}} · {{counted .ProposedPatterns "private pattern" "private patterns"}}</p>
+<p>Recorded {{formatTime .Observed}} · episodes from {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}any date{{end}} · {{counted .ProposedPatterns "pattern" "patterns"}}</p>
 <dl>
 <dt>Episodes known</dt><dd>{{.Counts.Total}}</dd>
 <dt>Skipped today</dt><dd>{{.Counts.Before}} ({{.Counts.BeforeUnknown}} unknown)</dd>
@@ -28,11 +28,11 @@
 <section class="card management-panel">
 <h2>New filters</h2>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-<p>Today: episodes from {{if .Meta.DownloadAfter}}{{formatDateValue .Meta.DownloadAfter}}{{else}}any date{{end}} · {{counted (len .Meta.SkipPatterns) "private pattern" "private patterns"}}. Saved patterns are not shown.</p>
+<p>Today: episodes from {{if .Meta.DownloadAfter}}{{formatDateValue .Meta.DownloadAfter}}{{else}}any date{{end}} · {{counted (len .Meta.SkipPatterns) "pattern" "patterns"}}. Saved patterns are not shown.</p>
 <form method="POST" action="/podcasts/{{.Meta.Slug}}/filters" class="source-change-form">
 <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}">
 <div class="source-change-field"><label for="date-mode">First day</label><select id="date-mode" name="date_mode"><option value="keep">Keep</option><option value="set">Set</option><option value="clear">Remove</option></select><label for="preview-date">Skip episodes published before</label><input id="preview-date" type="date" name="date" value="{{formatDateValue .Meta.DownloadAfter}}"></div>
-<div class="source-change-field"><label for="pattern-mode">Skip by words</label><select id="pattern-mode" name="pattern_mode"><option value="keep">Keep all patterns</option><option value="add">Add pattern</option>{{if .Indices}}<option value="remove">Remove pattern</option><option value="replace">Replace pattern</option>{{end}}</select><label for="pattern-index">Pattern to remove or replace</label><select id="pattern-index" name="index"><option value="">Select pattern</option>{{range .Indices}}<option value="{{.}}">Private pattern {{.}}</option>{{end}}</select><label for="preview-pattern">New pattern (regular expression)</label><input id="preview-pattern" name="pattern" type="text" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="(?i)best\s+of"></div>
+<div class="source-change-field"><label for="pattern-mode">Skip by words</label><select id="pattern-mode" name="pattern_mode"><option value="keep">Keep all patterns</option><option value="add">Add pattern</option>{{if .Indices}}<option value="remove">Remove pattern</option><option value="replace">Replace pattern</option>{{end}}</select><label for="pattern-index">Pattern to remove or replace</label><select id="pattern-index" name="index"><option value="">Select pattern</option>{{range .Indices}}<option value="{{.}}">Pattern {{.}}</option>{{end}}</select><label for="preview-pattern">New pattern (regular expression)</label><input id="preview-pattern" name="pattern" type="text" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="(?i)best\s+of"></div>
 <p>A pattern is a Go regular expression, compared with title and description. The first day itself is downloaded. Episodes without a date are not skipped by date.</p>
 <button type="submit">Preview</button>
 </form>

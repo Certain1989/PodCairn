@@ -69,7 +69,7 @@ type liveView struct {
 }
 
 func newLiveView(working bool) liveView {
-	v := liveView{Observed: time.Now(), LiveSeconds: 60}
+	v := liveView{Observed: time.Now().UTC(), LiveSeconds: 20}
 	if working {
 		v.LiveSeconds = 5
 	}
@@ -157,7 +157,7 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	case errArchiveNotFound:
 		http.NotFound(w, r)
 	default:
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "The podcast could not be read.")
 	}
 	return "", false
 }
@@ -209,11 +209,11 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The page is sent after it is complete, so the time to send it follows.
 		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(expensivePageWait + expensivePageTime + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			app.unavailablePage(w, r, "archive unavailable")
+			app.unavailablePage(w, r, "The podcast could not be read.")
 			return
 		}
 		if !app.admitPage(r.Context()) {
-			http.Error(w, "archive view busy; retry", 429)
+			http.Error(w, "PodCairn is busy with another page. Wait a few seconds, then try again.", 429)
 			return
 		}
 		defer app.pageBusy.Store(false)
@@ -240,11 +240,11 @@ func (app *App) expensiveExport(next http.HandlerFunc) http.HandlerFunc {
 		}
 		rc := http.NewResponseController(w)
 		if e := rc.SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			http.Error(w, "complete OPML unavailable", 503)
+			http.Error(w, "The list of podcasts could not be exported. Try again shortly.", 503)
 			return
 		}
 		if !app.admitPage(ctx) {
-			http.Error(w, "archive view busy; retry", 429)
+			http.Error(w, "PodCairn is busy with another page. Wait a few seconds, then try again.", 429)
 			return
 		}
 		defer app.pageBusy.Store(false)
@@ -284,9 +284,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 	}
 	ids, err := app.scheduler.enqueue(jobs)
 	if err != nil {
-		message := "queue busy"
+		message := "PodCairn is busy, so this was not started. Try again shortly."
 		if r.PathValue("slug") != "" && field(r, "mode") == "new" {
-			message = "New subscription not queued; original archive was paused. Review archive state."
+			message = "The new subscription could not be started, and the old podcast is now paused. Look at the podcast."
 		}
 		http.Error(w, message, 503)
 		return
@@ -304,14 +304,14 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 		if jobs[0].full {
 			back += "/leaving"
 		}
-		kind := "Feed refresh"
+		kind := "Looking for new episodes"
 		if jobs[0].kind == "verify" {
-			kind = "Verification"
+			kind = verificationJob
 		} else if jobs[0].kind == "requalify" {
-			kind = "Episode recheck"
+			kind = "Trying the episode again"
 			back += "#episodes"
 		} else if jobs[0].kind == "delete" {
-			kind = "Confirmed deletion"
+			kind = "Deleting the podcast"
 			back = "/"
 		}
 		app.renderStatus(w, r, http.StatusAccepted, "accepted.html", AcceptedData{CSRF: csrfToken(r), Back: back, Kind: kind, Jobs: ids, Cancellable: jobs[0].kind == "verify"})
@@ -335,12 +335,12 @@ func field(r *http.Request, key string) string {
 func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 	u := field(r, "url")
 	if !validNewLocator(u) {
-		http.Error(w, "invalid HTTPS feed locator", 400)
+		http.Error(w, "This is not a complete https:// address.", 400)
 		return
 	}
 	opts, fields, ok := subscriptionForm(r)
 	if !ok || fields != 0 && app.Roots == nil {
-		http.Error(w, "invalid subscription option", http.StatusBadRequest)
+		http.Error(w, "One of the options for the new podcast can’t be used. Reload the page and try again.", http.StatusBadRequest)
 		return
 	}
 	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: opts.strict, plainHTTP: opts.plainHTTP, audioFormat: opts.audioFormat, login: opts.login}})
@@ -356,12 +356,12 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	}
 	episode := field(r, "episode")
 	if _, supplied := r.PostForm["episode"]; supplied && !validRootBinding(episode) {
-		http.Error(w, "invalid episode", 400)
+		http.Error(w, "This episode can’t be used. Reload the page and try again.", 400)
 		return
 	}
 	if episode != "" {
 		if _, e := loadVerificationTarget(r.Context(), app.Roots.catalogue, id, episode); e != nil {
-			http.Error(w, "episode unavailable", 409)
+			http.Error(w, "This episode changed in the meantime. Reload the page.", 409)
 			return
 		}
 	}
@@ -372,7 +372,7 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 // unbound App cannot read or write a separate filesystem archive.
 func (app *App) requireBoundCatalogue(w http.ResponseWriter) bool {
 	if app.Roots == nil || app.Roots.catalogue == nil {
-		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		http.Error(w, busyText, http.StatusServiceUnavailable)
 		return false
 	}
 	return true
@@ -383,7 +383,7 @@ func (app *App) requireBoundManagement(w http.ResponseWriter) bool {
 		return false
 	}
 	if app.scheduler == nil {
-		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		http.Error(w, busyText, http.StatusServiceUnavailable)
 		return false
 	}
 	return true
@@ -399,7 +399,7 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := loadCatalogueMeta(r.Context(), app.Roots.catalogue, slug)
 	if err != nil || m.Paused {
-		http.Error(w, "archive held or paused", 409)
+		http.Error(w, "This podcast is paused or needs a look first. See Problems.", 409)
 		return
 	}
 	app.enqueue(w, r, []schedulerJob{{kind: "refresh", podcastID: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
@@ -425,13 +425,13 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 		case errors.Is(err, errWriterBusy):
 			app.managementRefusal(w, r, "This podcast is downloading or being checked, so this setting was not changed. Pause it, wait for the current episode to finish, then try again.", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
-			app.managementRefusal(w, r, "archive held; settings not changed", 409, "/podcasts/"+publicID(slug)+"#settings")
+			app.managementRefusal(w, r, "This podcast needs a look first, so the setting was not changed. See Problems.", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errStaleSettings):
-			app.managementRefusal(w, r, "archive settings changed; reload before retrying", 409, "/podcasts/"+publicID(slug)+"#settings")
+			app.managementRefusal(w, r, "The settings changed in the meantime. Reload the page, then try again.", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errSettings):
-			app.managementRefusal(w, r, "invalid settings", 400, "/podcasts/"+publicID(slug)+"#settings")
+			app.managementRefusal(w, r, "One of the values can’t be used, so nothing was saved.", 400, "/podcasts/"+publicID(slug)+"#settings")
 		default:
-			app.managementRefusal(w, r, "settings not confirmed", 500, "/podcasts/"+publicID(slug)+"#settings")
+			app.managementRefusal(w, r, "It is not certain that the setting was saved. Reload the page and look before you try again.", 500, "/podcasts/"+publicID(slug)+"#settings")
 		}
 		return
 	}
@@ -614,7 +614,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	locator := field(r, "url")
 	if field(r, "confirm") != "yes" || !validNewLocator(locator) {
-		app.managementRefusal(w, r, "explicit confirmation and valid HTTPS locator required", 400, "/problems")
+		app.managementRefusal(w, r, "Tick the confirmation and enter a complete https:// address.", 400, "/problems")
 		return
 	}
 	if field(r, "mode") == "rotate" {
@@ -622,7 +622,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") != "new" {
-		app.managementRefusal(w, r, "invalid source action", 400, "/problems")
+		app.managementRefusal(w, r, badRequestText, 400, "/problems")
 		return
 	}
 	slug, ok := app.resolve(w, r)
@@ -631,7 +631,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	expected, e := expectedSettings(r, slug)
 	if e != nil {
-		app.managementRefusal(w, r, "invalid settings", 400, "/problems")
+		app.managementRefusal(w, r, "One of the values can’t be used, so nothing was saved.", 400, "/problems")
 		return
 	}
 	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
@@ -645,9 +645,9 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return true, nil
 	}); e != nil {
 		if errors.Is(e, errStaleSettings) {
-			app.managementRefusal(w, r, "archive settings changed; reload before retrying", 409, "/problems")
+			app.managementRefusal(w, r, "The settings changed in the meantime. Reload the page, then try again.", 409, "/problems")
 		} else {
-			app.managementRefusal(w, r, "archive held or busy", 409, "/problems")
+			app.managementRefusal(w, r, "This podcast is busy or needs a look first, so nothing was changed. See Problems.", 409, "/problems")
 		}
 		return
 	}
@@ -656,24 +656,24 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {
-		http.Error(w, "one OPML file required", 400)
+		http.Error(w, "Choose exactly one OPML file.", 400)
 		return
 	}
 	f, err := r.MultipartForm.File["opml"][0].Open()
 	if err != nil {
-		http.Error(w, "invalid OPML", 400)
+		http.Error(w, "This file is not an OPML file that PodCairn can read.", 400)
 		return
 	}
 	defer f.Close()
 	urls, err := parseOPMLWithBudgets(f, app.budgets.effective())
 	if err != nil || len(urls) == 0 {
-		http.Error(w, "invalid OPML", 400)
+		http.Error(w, "This file is not an OPML file that PodCairn can read.", 400)
 		return
 	}
 	jobs := make([]schedulerJob, 0, len(urls))
 	for _, u := range urls {
 		if !validNewLocator(u) {
-			http.Error(w, "invalid HTTPS locator in OPML", 400)
+			http.Error(w, "The OPML file contains an address that is not a complete https:// address.", 400)
 			return
 		}
 		jobs = append(jobs, schedulerJob{kind: "add", locator: u})
@@ -686,7 +686,7 @@ func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
 	}
 	spool, err := stageCatalogueOPML(r.Context(), app.Roots.catalogue, "")
 	if err != nil {
-		http.Error(w, "complete OPML unavailable", 409)
+		http.Error(w, "The list of podcasts could not be exported. Try again shortly.", 409)
 		return
 	}
 	defer spool.close()
@@ -696,7 +696,7 @@ func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
 func serveOPML(w http.ResponseWriter, spool *rssSpool, filename string) {
 	reader, e := spool.reader()
 	if e != nil || spool.ctx.Err() != nil {
-		http.Error(w, "complete OPML unavailable", 503)
+		http.Error(w, "The list of podcasts could not be exported. Try again shortly.", 503)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
@@ -716,7 +716,7 @@ func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !app.scheduler.cancelRepairJob(id, browserRepairAuthority(csrfToken(r))) {
-				http.Error(w, "repair job cannot be stopped", 409)
+				http.Error(w, "This repair can’t be stopped any more.", 409)
 				return
 			}
 			actionSaved(w, r, "/jobs/"+id)
@@ -724,7 +724,7 @@ func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !validRootBinding(id) || app.scheduler == nil || !app.scheduler.cancelVerify(id) {
-		http.Error(w, "verification job unavailable", 409)
+		http.Error(w, "This verification has already ended.", 409)
 		return
 	}
 	actionSaved(w, r, "/jobs/"+id)
@@ -749,7 +749,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	// A deletion job can finish its first bounded pass before the durable
 	// journal finishes. Report progress until the archive actually vanishes.
-	if info.deletionID != "" && (s == "confirmed; deletion continues in bounded passes" || s == "deletion incomplete; inspect unsubscribed archive") && app.Roots != nil {
+	if info.deletionID != "" && (s == deletionContinues || s == deletionStopped) && app.Roots != nil {
 		var err error
 		s, err = deletionJobState(r.Context(), app.Roots.catalogue, info.deletionID)
 		if err != nil {
@@ -759,12 +759,12 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Text: jobWords(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Text: jobWords(s), Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == verificationJob && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == verificationJob && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -849,7 +849,7 @@ func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int,
 	}
 	var buf bytes.Buffer
 	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{Theme: documentTheme(r), Data: data, NeedsOwner: needsOwner}); err != nil {
-		http.Error(w, "page unavailable", 500)
+		http.Error(w, "The page could not be shown.", 500)
 		return
 	}
 	// Issue a provisional session only after a successful document render.

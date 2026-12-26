@@ -92,7 +92,7 @@ func resourceProfile(b resourceBudgets) string {
 func presetPatch(name string, record settingsRecord, overrides preferenceValues) (map[string]*string, error) {
 	b, ok := resourcePreset(name)
 	if !ok {
-		return nil, errors.New("unknown resource preset")
+		return nil, errors.New("This profile doesn’t exist")
 	}
 	patch := make(map[string]*string)
 	_, effective, err := resolveLocalPreferences(record.saved, overrides)
@@ -249,7 +249,7 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 	}
 	for name, values := range form {
 		if !allowed[name] || len(values) != 1 {
-			return nil, errors.New("unexpected or duplicate settings field")
+			return nil, errors.New(badRequestText)
 		}
 	}
 	switch action {
@@ -273,7 +273,7 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 				continue
 			}
 			if !present || !supplied || len(value[0]) > 128 {
-				return nil, errors.New("incomplete or oversized settings form")
+				return nil, errors.New("The form was incomplete or too large")
 			}
 			switch change[0] {
 			case "keep":
@@ -290,12 +290,12 @@ func settingsPatch(form url.Values, section string, record settingsRecord, overr
 			case "reset":
 				patch[label.name] = nil
 			default:
-				return nil, errors.New("unknown settings action")
+				return nil, errors.New(badRequestText)
 			}
 		}
 		return patch, nil
 	default:
-		return nil, errors.New("unknown settings action")
+		return nil, errors.New(badRequestText)
 	}
 }
 
@@ -305,7 +305,7 @@ func (app *App) saveVersionLimit(w http.ResponseWriter, r *http.Request, path st
 	allowed := map[string]bool{"csrf": true, "archive": true, "revision": true, "action": true, "overrides": true, "keep": true, "newest": true}
 	for name, values := range r.PostForm {
 		if !allowed[name] || len(values) != 1 {
-			app.managementRefusal(w, r, "Unexpected or duplicate settings field", 400, path)
+			app.managementRefusal(w, r, badRequestText, 400, path)
 			return
 		}
 	}
@@ -315,16 +315,16 @@ func (app *App) saveVersionLimit(w http.ResponseWriter, r *http.Request, path st
 	case "newest":
 		n, e := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("newest")))
 		if e != nil || n < 1 || n > maxCompanionVersions {
-			app.managementRefusal(w, r, fmt.Sprintf("“Newest versions to keep” must be a whole number from 1 to %d", maxCompanionVersions), 400, path)
+			app.managementRefusal(w, r, fmt.Sprintf("“Newest versions to keep” must be a whole number from 1 to %d.", maxCompanionVersions), 400, path)
 			return
 		}
 		newest = n
 	default:
-		app.managementRefusal(w, r, "Choose which versions to keep", 400, path)
+		app.managementRefusal(w, r, "Choose which versions to keep.", 400, path)
 		return
 	}
 	if e := saveCompanionVersionPolicy(r.Context(), app.Roots.catalogue, newest); e != nil {
-		app.managementRefusal(w, r, "Saving was not confirmed; reload this page to see the current value", 503, path)
+		app.managementRefusal(w, r, "It is not certain that this was saved. Reload the page and look before you try again.", 503, path)
 		return
 	}
 	http.Redirect(w, r, path, 303)
@@ -337,31 +337,31 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if app.Roots.settings == nil {
-		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		app.managementRefusal(w, r, "The settings could not be read. Try again shortly.", 503, path)
 		return
 	}
 	cfg := app.Roots.configuration
 	record, err := app.Roots.settings.read(r.Context())
 	if err != nil {
-		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		app.managementRefusal(w, r, "The settings could not be read. Try again shortly.", 503, path)
 		return
 	}
 	preset := ""
 	if r.URL.RawQuery != "" {
 		q, e := url.ParseQuery(r.URL.RawQuery)
 		if e != nil || section != "resources" || len(q) != 1 || len(q["preset"]) != 1 || len(q.Get("preset")) > 16 {
-			app.managementRefusal(w, r, "Invalid preset preview", 400, path)
+			app.managementRefusal(w, r, badRequestText, 400, path)
 			return
 		}
 		preset = q.Get("preset")
 		if _, ok := resourcePreset(preset); !ok {
-			app.managementRefusal(w, r, "Unknown resource preset", 400, path)
+			app.managementRefusal(w, r, "This profile doesn’t exist.", 400, path)
 			return
 		}
 	}
 	if r.Method == http.MethodPost {
 		if r.PostForm.Get("archive") != app.Roots.id || r.PostForm.Get("revision") != record.revision || r.PostForm.Get("overrides") != settingsOverrideToken(cfg) {
-			app.managementRefusal(w, r, "Settings changed; reload before saving", 409, path)
+			app.managementRefusal(w, r, "The settings changed in the meantime. Reload the page before saving.", 409, path)
 			return
 		}
 		if section == "storage" && r.PostForm.Get("action") == "versions" {
@@ -379,13 +379,13 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 				status = 409
 			} else if errors.Is(e, errSettingsUncertain) || errors.Is(e, errLocalSettings) || errors.Is(e, errBudget) {
 				status = 503
-				msg = "Settings save not confirmed; inspect local settings before retrying"
+				msg = "It is not certain that the settings were saved. Reload the page and look before you try again."
 			}
 			// Only the canonical parser's fixed error vocabulary is safe to show.
 			if strings.ContainsAny(msg, "\r\n") || len(msg) > 4096 {
-				msg = "Settings save not confirmed"
+				msg = "The settings were not saved."
 			}
-			app.managementRefusal(w, r, msg, status, path)
+			app.managementRefusal(w, r, strings.TrimSuffix(capitalized(msg), ".")+".", status, path)
 			return
 		}
 		http.Redirect(w, r, path, 303)
@@ -393,7 +393,7 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := settingsView(cfg, app.Roots.id, record, path, preset)
 	if err != nil {
-		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		app.managementRefusal(w, r, "The settings could not be read. Try again shortly.", 503, path)
 		return
 	}
 	if section == "storage" {
@@ -401,7 +401,7 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 			v.Versions, e = readCompanionVersionPolicy(r.Context(), q)
 			return e
 		}); err != nil {
-			app.managementRefusal(w, r, "Settings unavailable", 503, path)
+			app.managementRefusal(w, r, "The settings could not be shown. Try again shortly.", 503, path)
 			return
 		}
 	}

@@ -112,7 +112,7 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	s := sessionFor(t, g)
 	base := "/podcasts/" + publicID(id)
 	w := request(h, protectedRequest("GET", base, nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "<summary>Unsubscribe<span>Files stay</span>") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Catalogue version `+strconv.Itoa(catalogueVersion)) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<summary>Unsubscribe<span>Files stay</span>") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Database version `+strconv.Itoa(catalogueVersion)) {
 		t.Fatal("active confirmation unavailable")
 	}
 	values := url.Values{"confirm": {"DELETE"}, "mode": {"retire-delete"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"2"}}
@@ -163,8 +163,8 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 		t.Fatal("retirement and journal not atomic")
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
-	if q := inlineReply(t, inlineGet(h, "/jobs/"+job.id), 200); !strings.HasPrefix(q.State, "Deletion in progress") || q.Cancellable {
+	app.scheduler.finish(job, deletionContinues)
+	if q := inlineReply(t, inlineGet(h, "/jobs/"+job.id), 200); !strings.HasPrefix(q.State, "Being deleted") || q.Cancellable {
 		t.Fatal(q)
 	}
 	// A busy read is an unavailable observation, not the end of the job.
@@ -183,11 +183,11 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	wait.Wait()
 	r.catalogue.mu.Unlock()
 	for i, w := range replies {
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Deletion status unavailable") || !strings.Contains(w.Header().Get("Vary"), "Accept") || w.Header().Get("Referrer-Policy") != "no-referrer" || len(w.Result().Cookies()) != 0 {
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "The state of the deletion could not be read") || !strings.Contains(w.Header().Get("Vary"), "Accept") || w.Header().Get("Referrer-Policy") != "no-referrer" || len(w.Result().Cookies()) != 0 {
 			t.Fatalf("busy status for %s: status=%d policy=%s cookies=%d", accepted[i], w.Code, w.Header().Get("Referrer-Policy"), len(w.Result().Cookies()))
 		}
 	}
-	if q := inlineReply(t, inlineGet(h, path), 200); q.State != "Deletion in progress — 0 of 3 files removed" {
+	if q := inlineReply(t, inlineGet(h, path), 200); q.State != "Being deleted: 0 of 3 files removed so far" {
 		t.Fatal(q)
 	}
 
@@ -229,14 +229,14 @@ func TestDeletionEligibilityExplanation(t *testing.T) {
 			return e
 		}))
 	}
-	check(true, "Archive held")
+	check(true, "needs a look first")
 	check(false, "")
 	// The metadata-only eligibility hint must not qualify unproven artwork.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`DELETE FROM artwork_evidence WHERE podcast_id=?`, id)
 		return e
 	}))
-	check(false, "artwork lacks recorded digest evidence")
+	check(false, "no checksum for the cover")
 }
 
 // A readable terminal hold is different from an unavailable status; it must
@@ -255,9 +255,9 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 		t.Fatal("missing job")
 	}
 	// An anomalous remaining row with no journal cannot prove completion.
-	app.scheduler.finish(job, "deletion incomplete; inspect unsubscribed archive")
+	app.scheduler.finish(job, deletionStopped)
 	path := "/jobs/" + job.id
-	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "Deletion status unknown") || q.Cancellable {
+	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "It is not certain what became of this deletion") || q.Cancellable {
 		t.Fatal(q)
 	}
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
@@ -275,7 +275,7 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 	if done || !errors.Is(e, errAcquisitionHeld) {
 		t.Fatal("changed file not held", e)
 	}
-	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "Deletion held — 0 of 3 files removed") || q.Cancellable {
+	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "The deletion stopped after 0 of 3 files") || q.Cancellable {
 		t.Fatal(q)
 	}
 	catMust(t, plan.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(media, plan.folder, f.name)); return e }))

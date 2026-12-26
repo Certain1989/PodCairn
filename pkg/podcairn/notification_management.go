@@ -82,7 +82,7 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 			return e
 		})
 		if e != nil {
-			app.unavailablePage(w, r, "notification settings unavailable")
+			app.unavailablePage(w, r, "The notification settings could not be read.")
 			return
 		}
 		app.render(w, r, "notifications.html", view)
@@ -95,18 +95,18 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 			allowed[k] = true
 		}
 	} else if action != "test" {
-		app.managementRefusal(w, r, "Invalid notification action.", 400, "/settings/notifications")
+		app.managementRefusal(w, r, badRequestText, 400, "/settings/notifications")
 		return
 	}
 	for key, values := range r.PostForm {
 		if !allowed[key] || len(values) != 1 {
-			app.managementRefusal(w, r, "Invalid notification request.", 400, "/settings/notifications")
+			app.managementRefusal(w, r, badRequestText, 400, "/settings/notifications")
 			return
 		}
 	}
 	for _, key := range []string{"enabled", "recovery", "include-title", "review", "confirm"} {
 		if values, ok := r.PostForm[key]; ok && values[0] != "yes" {
-			app.managementRefusal(w, r, "Invalid notification request.", 400, "/settings/notifications")
+			app.managementRefusal(w, r, badRequestText, 400, "/settings/notifications")
 			return
 		}
 	}
@@ -134,13 +134,13 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(e, errNotificationTestRate):
 			w.Header().Set("Retry-After", "30")
-			app.managementRefusal(w, r, "A test is pending or was requested recently. Return to settings for the result.", 429, "/settings/notifications")
+			app.managementRefusal(w, r, "A test is on its way or was sent a moment ago. The notification settings show its result.", 429, "/settings/notifications")
 		case errors.Is(e, errStaleSettings):
-			app.managementRefusal(w, r, "Settings changed or require review. Reload before continuing.", 409, "/settings/notifications")
+			app.managementRefusal(w, r, "The settings changed or have to be checked first. Reload the page before you continue.", 409, "/settings/notifications")
 		case errors.Is(e, errNotificationConfig):
-			app.managementRefusal(w, r, "Invalid notification settings. Check the HTTPS destination, credential choice and confirmation.", 400, "/settings/notifications")
+			app.managementRefusal(w, r, "These settings can’t be used. Check the https:// address, the token and the confirmation.", 400, "/settings/notifications")
 		default:
-			app.managementRefusal(w, r, "Notification action not confirmed; reload settings before retrying.", 503, "/settings/notifications")
+			app.managementRefusal(w, r, "It is not certain that this was saved. Reload the page and look before you try again.", 503, "/settings/notifications")
 		}
 		return
 	}

@@ -44,7 +44,7 @@ func TestManagementReadWaitsForBusyCatalogue(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("busy catalogue status %d headers %v", w.Code, w.Header())
 	}
-	if !strings.Contains(body, "Management temporarily unavailable") || !strings.Contains(body, "retry shortly") || !strings.Contains(body, `href="/backup"`) || !strings.Contains(body, `<nav`) {
+	if !strings.Contains(body, "PodCairn is busy") || !strings.Contains(body, "Try again shortly") || !strings.Contains(body, `href="/backup"`) || !strings.Contains(body, `<nav`) {
 		t.Fatal("busy catalogue did not render the themed recovery page")
 	}
 	if waited < c.requestWait || waited > c.requestWait+3*time.Second {

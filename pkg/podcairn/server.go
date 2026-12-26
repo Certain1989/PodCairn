@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"embed"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -91,12 +90,16 @@ type startupFailure struct {
 
 func (e *startupFailure) Error() string { return e.phase + ": " + e.category }
 func (e *startupFailure) Unwrap() error { return e.cause }
+
+// servePhase is everything after a complete start.
+const servePhase = "running or stopping"
+
 func startupError(phase string, cause error) error {
 	return &startupFailure{phase: phase, category: failureCategory(cause), cause: cause}
 }
 
 func failureCategory(cause error) string {
-	category := "operation failed; state preserved or held"
+	category := "something unexpected happened"
 	var moved *movedArchiveError
 	switch {
 	case errors.As(cause, &moved):
@@ -104,19 +107,19 @@ func failureCategory(cause error) string {
 	case errors.Is(cause, errSnapshotMediaMismatch), errors.Is(cause, errCatalogueSnapshot):
 		category = restoreRefusal(cause)
 	case errors.Is(cause, errUpgradeBackup):
-		category = "catalogue upgrade backup failed; check free space and the restricted config/backups directory; preserve existing backup files"
+		category = "the backup before the database upgrade could not be written. Check the free space and the permissions of config/backups, and keep the backups that are there"
 	case errors.Is(cause, errUpgradeHeld):
-		category = "catalogue upgrade blocked by unresolved acquisition/repair/deletion or staging evidence; reconcile with the compatible writer before upgrading"
+		category = "downloads, repairs or deletions are unfinished. Start the previous version, let them finish, then upgrade"
 	case errors.Is(cause, errUpgradeSchema):
-		category = "catalogue upgrade failed; preserve the pre-upgrade backup and investigate before retrying"
+		category = "the database upgrade failed. Keep the backup made before it and see the recovery guide before you try again"
 	case errors.Is(cause, errUnsafePath):
-		category = "unsafe or inaccessible archive roots or paths"
+		category = "a folder or file of the archive can’t be used, or has the wrong owner or permissions"
 	case errors.Is(cause, errOccupied):
-		category = "nonempty or ambiguous archive state"
+		category = "the folder is not empty, or it is unclear which archive it belongs to"
 	case errors.Is(cause, errWriterBusy):
-		category = "archive writer lock unavailable"
+		category = "another PodCairn is using this archive, or its lock file is missing"
 	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
-		category = "durable state uncertain; recovery required"
+		category = "it is not certain that the last change was saved; see the recovery guide"
 	case errors.Is(cause, errCatalogueNewer):
 		category = "this database was created by a newer PodCairn version; start that version or a later one, nothing was changed"
 	case errors.Is(cause, errCatalogueSkipped):
@@ -124,11 +127,11 @@ func failureCategory(cause error) string {
 	case errors.Is(cause, errCatalogueOlder):
 		category = "this database was created by an earlier version whose format is no longer supported; nothing was changed"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
-		category = "archive or catalogue unavailable or invalid"
+		category = "there is no archive here, or its database is missing or damaged"
 	case errors.Is(cause, errLocalSettings):
-		category = "local operating preferences unavailable or invalid; preserve the store and use stopped recovery"
+		category = "the saved settings can’t be read; see the recovery guide"
 	case errors.Is(cause, errManagementConfig):
-		category = "management configuration or listener invalid"
+		category = "the address, sign-in or certificate settings are not valid, or the port is in use"
 	}
 	return category
 }
@@ -146,7 +149,7 @@ func restoreRefusal(cause error) string {
 	case errors.Is(cause, errWriterBusy):
 		return "the lock in the media directory is missing or held by a running instance"
 	case errors.Is(cause, errManagementConfig):
-		return "the management, permission or listener configuration does not fit"
+		return "the settings for sign-in, permissions or the address do not fit"
 	case errors.Is(cause, errBudget):
 		return "not enough free space, or a limit was exceeded"
 	case errors.Is(cause, context.Canceled):
@@ -157,16 +160,19 @@ func restoreRefusal(cause error) string {
 
 // OfflineDiagnostic names a fixed category for a failed stopped command.
 func OfflineDiagnostic(err error) string {
-	return "offline operation failed (" + failureCategory(err) + "); preserve all partial state"
+	return "The command did not finish: " + failureCategory(err) + ". Leave the files as they are."
 }
 
 // StartupDiagnostic is safe for a CLI diagnostic, even for an unknown error.
 func StartupDiagnostic(err error) string {
 	var failure *startupFailure
 	if errors.As(err, &failure) {
-		return fmt.Sprintf("PodCairn startup/shutdown failed (%s)", failure.Error())
+		if failure.phase == servePhase {
+			return "PodCairn stopped with a fault: " + failure.category + "."
+		}
+		return "PodCairn could not start. While " + failure.phase + ": " + failure.category + "."
 	}
-	return "PodCairn startup/shutdown failed; state preserved or held"
+	return "PodCairn could not start. The log may name the reason."
 }
 
 func run(cfg Config, initIfEmpty bool) error {
@@ -174,27 +180,27 @@ func run(cfg Config, initIfEmpty bool) error {
 	defer stop()
 	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
 	if err != nil {
-		return startupError("open bound archive and settings", err)
+		return startupError("opening the archive and its settings", err)
 	}
 	defer root.Close()
 	budgets := cfg.budgets
 	InitLogger(cfg.LogFormat)
 	gate, err := managementGate(cfg)
 	if err != nil {
-		return startupError("management authentication", err)
+		return startupError("reading the sign-in settings", err)
 	}
 	tlsConfig, err := managementTLSConfig(cfg)
 	if err != nil {
-		return startupError("TLS configuration", err)
+		return startupError("reading the certificate", err)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {
 		if !errors.Is(err, errDirectoryInventoryBudget) {
-			return startupError("root inventory", err)
+			return startupError("listing the media folder", err)
 		}
-		slog.Warn("root inventory incomplete", "reason", "entry-limit")
+		slog.Warn("the media folder could not be listed completely", "reason", "entry-limit")
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {
-		return startupError("acquisition and repair reconciliation", err)
+		return startupError("cleaning up interrupted work", err)
 	}
 	if err = visitCatalogueIDs(ctx, root.catalogue, func(id string) error {
 		m, e := loadCatalogueMeta(ctx, root.catalogue, id)
@@ -206,7 +212,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		}
 		return inventoryPodcastClaims(ctx, root, id)
 	}); err != nil {
-		return startupError("podcast inventory", err)
+		return startupError("listing the podcast folders", err)
 	}
 
 	app := &App{budgets: budgets, Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
@@ -215,7 +221,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	app.scheduler.verifyInterval = cfg.VerifyInterval
 	app.scheduler.verifyPassBudget = verificationPassBudget{bytes: cfg.activePreferences.verifyBytes, objects: cfg.activePreferences.verifyObjects, duration: cfg.activePreferences.verifyDuration}
 	if err := app.scheduler.measureFreshness(ctx); err != nil {
-		return startupError("archive size", err)
+		return startupError("measuring the archive", err)
 	}
 	app.notifications = newNotificationWorker(ctx, app)
 	// The local opt-in is restart-applied; receiver eligibility is checked
@@ -232,7 +238,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		gate.rss = app.rss
 		listener, err = net.Listen("tcp", cfg.ListenAddr)
 		if err != nil {
-			return startupError("management listener", errManagementConfig)
+			return startupError("opening the address for the browser", errManagementConfig)
 		}
 		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, budgets.HTTPConnections)}
 		srv = &http.Server{Handler: app.readableErrors(gate.middleware(app.routes())), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: catalogueRequestWait + 10*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
@@ -259,12 +265,12 @@ func run(cfg Config, initIfEmpty bool) error {
 			}
 		}()
 	}
-	slog.Info("archive worker started")
+	slog.Info("PodCairn started")
 	select {
 	case <-ctx.Done():
 	case <-root.catalogue.poisoned:
 		err = errCatalogueUncertain
-		slog.Error("catalogue recovery required; stopping writer")
+		slog.Error("it is not certain that the last change was saved; PodCairn stops")
 	case err = <-failed:
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
@@ -286,9 +292,9 @@ func run(cfg Config, initIfEmpty bool) error {
 	if proxyDone != nil {
 		<-proxyDone
 	}
-	slog.Info("archive worker stopped")
+	slog.Info("PodCairn stopped")
 	if err != nil {
-		return startupError("serve or shutdown", err)
+		return startupError(servePhase, err)
 	}
 	return nil
 }

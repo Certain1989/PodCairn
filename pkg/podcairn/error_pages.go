@@ -3,8 +3,9 @@ package podcairn
 import (
 	"net/http"
 	"path"
-	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // readableErrors shows a signed-in person the ordinary page layout where a
@@ -66,59 +67,19 @@ func (p *errorPageWriter) Write(b []byte) (int, error) {
 	return p.ResponseWriter.Write(b)
 }
 
-// errorTexts are the fixed messages that help the person on. Any other text,
-// such as one that a library wrote, is replaced by a sentence for its status.
-var errorTexts = []string{
-	"Label change not confirmed. Check duplicate names, selection, limits or concurrent changes.",
-	"New subscription not queued; original archive was paused. Review archive state.",
-	"Only retired, empty, unheld subscriptions without owned paths can be removed. No media was deleted.",
-	"Selection changed; reload bulk actions",
-	"Selection exceeds 200 targets; no selection changes saved",
-	"Selection not saved; reload or retry",
-	"Subscription state changed or archive held; reload before confirming deletion",
-	"Too many selected targets",
-	"archive held or paused",
-	"archive page unavailable; return to first page",
-	"archive settings changed",
-	"backup confirmation required",
-	"backup policy confirmation required",
-	"confirmation missing or expired; return to settings",
-	"confirmation required",
-	"directory search invalid or busy",
-	"episode selection changed; return to podcast",
-	"explicit removal confirmation required",
-	"invalid HTTPS feed locator",
-	"invalid HTTPS locator in OPML",
-	"invalid explorer filters",
-	"invalid or duplicate network rule; check the private range, exact hostname, ports and rule limit",
-	"invalid theme",
-	"network change not confirmed; reload settings before retrying",
-	"network change requires explicit confirmation and acknowledgement of broader trust when applicable; return to Network settings",
-	"network settings changed; reload before saving",
-	"one OPML file required",
-	"selection changed or confirmation expired",
-	"use a nonsecret client name of at most 40 characters",
-}
+// Messages that more than one handler needs. Every message that is meant for a
+// person is a complete sentence.
+const (
+	badRequestText = "PodCairn could not use this request. Reload the page and try again."
+	busyText       = "PodCairn is busy or can’t read its data at the moment. Try again shortly."
+)
 
+// errorSentence keeps the complete sentences that PodCairn itself wrote. Any
+// other text, such as one from a library, is replaced by a sentence for its
+// status.
 func errorSentence(status int, text string) string {
 	text = strings.TrimSpace(text)
-	switch text {
-	case "404 page not found":
-		return "This page does not exist. The podcast or episode may have been removed."
-	case "busy", "archive view busy; retry":
-		return "PodCairn is busy with another page. Wait a few seconds, then try again."
-	case "CSRF denied":
-		return "This page was opened too long ago or in an earlier session. Reload it, then try again."
-	case "session expired", "session missing or expired; reload the management page":
-		return "Your session has ended. Reload the page, then try again."
-	case "archive unavailable":
-		return "The archive is busy or unavailable at the moment. Try again shortly."
-	}
-	if slices.Contains(errorTexts, text) {
-		text = strings.ToUpper(text[:1]) + text[1:]
-		if !strings.HasSuffix(text, ".") {
-			text += "."
-		}
+	if first, _ := utf8.DecodeRuneInString(text); unicode.IsUpper(first) && strings.HasSuffix(text, ".") {
 		return text
 	}
 	switch {

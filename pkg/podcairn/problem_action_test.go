@@ -12,17 +12,17 @@ func TestProblemNextActionUsesConservativePriority(t *testing.T) {
 		want     string
 		kind     string
 	}{
-		{name: "deletion dominates", deleting: true, problem: problemArchive{Integrity: archiveStatus{RepairPending: 1}}, kind: "inspect-deletion", want: "Inspect deletion recovery on the archive page"},
-		{name: "held transaction", problem: problemArchive{Integrity: archiveStatus{IntentHeld: 1, Damaged: 1}}, kind: "inspect-recovery", want: "Inspect pending repair and recovery on the archive page"},
-		{name: "cover", problem: problemArchive{Integrity: archiveStatus{CoverStatus: "missing", Missing: 1}}, kind: "review-cover", want: "Inspect owned cover evidence or verify the archive"},
-		{name: "integrity", problem: problemArchive{Integrity: archiveStatus{CompanionDamaged: 1}}, kind: "verify-integrity", want: "Inspect affected episodes or verify the archive"},
-		{name: "paused retry", paused: true, problem: problemArchive{Failed: true}, kind: "review-paused-retry", want: "Acquisition is paused; inspect recorded retry evidence before resuming"},
-		{name: "retry", problem: problemArchive{FeedRetry: true}, kind: "refresh-if-eligible", want: "Inspect source and retry status; refresh when allowed"},
-		{name: "paused policy", paused: true, problem: problemArchive{}, kind: "review-paused-policy", want: "Acquisition is paused; review archive policy before resuming"},
-		{name: "retired policy", retired: true, problem: problemArchive{}, kind: "review-retired-policy", want: "Subscription is retired; review retained archive state before resuming"},
-		{name: "retired retry stays review only", retired: true, problem: problemArchive{FeedRetry: true}, kind: "review-retired-policy", want: "Subscription is retired; review retained archive state before resuming"},
-		{name: "skipped scope", problem: problemArchive{Integrity: archiveStatus{Skipped: 1}}, kind: "review-skipped-scope", want: "Review skipped episodes and archive filters before changing acquisition policy"},
-		{name: "unknown defaults to review", problem: problemArchive{}, kind: "inspect-status", want: "Inspect affected archive and recorded integrity details"},
+		{name: "deletion dominates", deleting: true, problem: problemArchive{Integrity: archiveStatus{RepairPending: 1}}, kind: "inspect-deletion", want: "Look at the deletion on the podcast’s page"},
+		{name: "held transaction", problem: problemArchive{Integrity: archiveStatus{IntentHeld: 1, Damaged: 1}}, kind: "inspect-recovery", want: "Look at the unfinished repair or download on the podcast’s page"},
+		{name: "cover", problem: problemArchive{Integrity: archiveStatus{CoverStatus: "missing", Missing: 1}}, kind: "review-cover", want: "Look at the cover, or verify the podcast’s files"},
+		{name: "integrity", problem: problemArchive{Integrity: archiveStatus{CompanionDamaged: 1}}, kind: "verify-integrity", want: "Look at the affected episodes, or verify the podcast’s files"},
+		{name: "paused retry", paused: true, problem: problemArchive{Failed: true}, kind: "review-paused-retry", want: "The podcast is paused; look at the failed downloads before you resume it"},
+		{name: "retry", problem: problemArchive{FeedRetry: true}, kind: "refresh-if-eligible", want: "Look at the failed downloads; PodCairn tries again by itself"},
+		{name: "paused policy", paused: true, problem: problemArchive{}, kind: "review-paused-policy", want: "The podcast is paused; check its settings before you resume it"},
+		{name: "retired policy", retired: true, problem: problemArchive{}, kind: "review-retired-policy", want: "The podcast is unsubscribed; look at what is archived before you subscribe again"},
+		{name: "retired retry stays review only", retired: true, problem: problemArchive{FeedRetry: true}, kind: "review-retired-policy", want: "The podcast is unsubscribed; look at what is archived before you subscribe again"},
+		{name: "skipped scope", problem: problemArchive{Integrity: archiveStatus{Skipped: 1}}, kind: "review-skipped-scope", want: "Look at the skipped episodes before you change the filters"},
+		{name: "unknown defaults to review", problem: problemArchive{}, kind: "inspect-status", want: "Look at the podcast’s page"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

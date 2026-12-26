@@ -1,9 +1,10 @@
 {{define "title"}}Problems — PodCairn{{end}}
 {{define "content"}}
-<div class="page-heading"><div><h1>Problems</h1><p class="quiet">Recorded {{formatTime .Observed}} · <a href="">Refresh</a></p></div><div class="archive-actions"><a class="action-link" href="/settings/notifications">Get notified</a></div></div>
+<div class="page-heading"><div><h1>Problems</h1></div><div class="archive-actions"><a class="action-link" href="/settings/notifications">Get notified</a></div></div>
+<div data-view-region="problems" data-live="{{.LiveSeconds}}">
+{{template "observed" .Observed}}
 {{if or .RestoreReview.Pending .RestoreReview.Uncertain}}<section class="card management-panel attention-panel" aria-labelledby="restore-review-heading"><h2 id="restore-review-heading">Check your restored archive before you resume</h2>{{if .RestoreReview.Uncertain}}<p>PodCairn can’t tell whether everything from the restore was reviewed. Keep the files as they are and keep PodCairn stopped until you know why.</p>{{else}}<p>This archive was restored from a backup, and these points still need you.</p>{{end}}<ul>{{range .RestoreReview.Tasks}}{{if ne .State "operator-choice"}}<li>{{if .Link}}<a href="{{.Link}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}{{if .Count}} — {{if gt .Count 1000}}1000+{{else}}{{.Count}}{{end}}{{end}}{{if eq .State "unobservable"}} (PodCairn can’t check this){{end}}</li>{{end}}{{end}}</ul><p>This list is a reminder. PodCairn can’t check mounted folders outside it, and opening a point doesn’t mark it as reviewed.</p>{{template "restore-choices" .RestoreReview}}</section>{{end}}
 {{template "label-chips" .}}
-<div data-view-region="problems">
 {{if .Found}}<nav aria-label="Filter by kind"><ul class="chips"><li><a href="{{.All}}"{{if not .Issue}} aria-current="true"{{end}}>Everything</a></li>{{range .Found}}<li><a href="{{.Link}}"{{if .Selected}} aria-current="true"{{end}}>{{.Label}} <strong>{{.Count}}</strong></a></li>{{end}}</ul></nav>{{end}}
 {{if or .UnknownStaging .RootIncomplete .StagingIncomplete .NotificationIncidents .NotificationUnavailable}}<section class="card management-panel attention-panel"><h2>PodCairn itself</h2>
 {{if .NotificationUnavailable}}<p>The list of lasting problems could not be read. Look at Activity and Storage instead.</p>{{end}}

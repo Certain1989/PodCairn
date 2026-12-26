@@ -305,7 +305,7 @@ func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
 	if !p.Preview || len(p.Results) != 6 || len(app.scheduler.queue) != 0 {
 		t.Fatal("preview scheduled work")
 	}
-	if p.Results[3].Outcome == "Eligible" || p.Results[4].Outcome == "Eligible" || p.Results[5].Outcome == "Eligible" {
+	if p.Results[3].Outcome == bulkReady || p.Results[4].Outcome == bulkReady || p.Results[5].Outcome == bulkReady {
 		t.Fatal("ineligible preview", p.Results)
 	}
 	// Change selected settings after preview; the exact proposed refresh must not execute.
@@ -326,13 +326,13 @@ func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
 	if v.Preview || v.Running || len(v.Results) != 6 || len(app.scheduler.queue) != maxQueuedJobs {
 		t.Fatal("batch results missing", v)
 	}
-	if v.Results[0].Job == "" || v.Results[1].Job != "" || !strings.Contains(v.Results[1].Outcome, "capacity") || !strings.Contains(v.Results[2].Outcome, "changed") {
+	if v.Results[0].Job == "" || v.Results[1].Job != "" || !strings.Contains(v.Results[1].Outcome, "Not started: PodCairn is busy") || !strings.Contains(v.Results[2].Outcome, "changed") {
 		t.Fatal("partial admission not reported", v.Results)
 	}
 	if w := request(h, postRequest("/bulk", s, url.Values{"operation": {"apply"}, "revision": {rev}})); w.Code != 409 {
 		t.Fatal("confirmed batch replayed")
 	}
-	if w := testDocument(t, h, s, "/bulk"); w.Code != 200 || !strings.Contains(w.Body.String(), "queued") || !strings.Contains(w.Body.String(), "Not admitted: scheduler capacity") {
+	if w := testDocument(t, h, s, "/bulk"); w.Code != 200 || !strings.Contains(w.Body.String(), "Waiting to start") || !strings.Contains(w.Body.String(), "Not started: PodCairn is busy") {
 		t.Fatal("per-target outcomes missing", w.Code)
 	}
 	// Release one real queue slot; reselect the unadmitted target and retry.
@@ -363,7 +363,7 @@ func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
 		post("preview", url.Values{"action": {a}}, 303)
 		post("apply", nil, 303)
 		v = state()
-		if v.Results[0].Outcome != "Settings saved" || v.Results[1].Outcome == "Settings saved" {
+		if v.Results[0].Outcome != "Saved" || v.Results[1].Outcome == "Saved" {
 			t.Fatal("bulk settings outcomes", v.Results)
 		}
 		m, e := loadCatalogueMeta(ctx, c, testPodcastID)

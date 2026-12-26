@@ -66,10 +66,10 @@ explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results keep themselves
 current as long as the page is visible: every five seconds while work is running,
-otherwise every minute. A page in the background asks for nothing and catches up as
+otherwise every 20 seconds, and less often if a page takes long to put together. A page in the background asks for nothing and catches up as
 soon as you return to it. When PodCairn does not answer, the page says so and keeps
-trying. A section is never replaced while you are typing or selecting text in it, or
-while a button or link in it has the focus. Each section shows the time it describes and a **Refresh** link,
+trying. A section is never replaced while you are typing or selecting text in it. A
+button or link keeps the focus when its section is updated. Each section shows the time it describes and a **Refresh** link,
 which is also how it works without JavaScript.
 
 Times appear in the time zone of your browser, and point at one to see it in
@@ -205,15 +205,15 @@ passwords, tokens, private feed addresses, show notes or titles.
 | Message | Meaning |
 |---|---|
 | `sign-in failed` | A sign-in through the identity provider was refused; see [sign-in problems](guides/authentication.md#sign-in-problems) |
-| `management access denied` | Wrong password, or a request that did not come through the configured host, proxy or HTTPS |
+| `access to the management pages refused` | Wrong password, or a request that did not come through the configured host, proxy or HTTPS |
 | `management action not completed` | A button or form was refused; the reason is the one shown on the page |
 | `private feed not delivered` | A podcast client got a 503; the reason says whether the archive was busy or files were still being checked |
 | `private feed access denied` | A client uses an unknown, revoked or replaced credential |
 | `item left out of the private feed` | Show notes, chapters or a transcript were withheld; the original stays archived |
 | `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
-| `media acquisition incomplete`, `feed refresh incomplete` | A download or poll failed and is retried; `reason` names the category |
-| `verification ended`, `scheduled verification turn incomplete` | The result of a requested check, or a scheduled check that failed and is tried again |
-| `catalogue backup incomplete` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
+| `audio not downloaded`, `feed not read` | A download or poll failed and is retried; `reason` names the category |
+| `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |
+| `backup not completed` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
 | `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
@@ -389,8 +389,8 @@ consumer access continues to require the existing resource proofs.
 
 **Activity** combines scheduler observations, bounded recent outcomes and
 management jobs with paged catalogue pending, held and retry counts. It does
-not start acquisition. The live section refreshes every five seconds while
-visible, without replacing focused controls; reload to refresh catalogue counts. No JavaScript is needed for manual
+not start acquisition. Running work refreshes every five seconds and the counts per podcast every 20 seconds while
+visible. No JavaScript is needed for manual
 reload. Times and recent outcomes describe the current process; persisted
 retry evidence may survive restart. A scheduled tick is not an ETA for a
 particular archive. A feed refresh can succeed while audio or companion
@@ -632,8 +632,8 @@ management session, bounded to 16 sessions and expire ten minutes after the last
 restart. Re-select refused targets after reviewing outcomes.
 
 **Turn on private RSS** enables the private feed of each selected podcast and
-creates one new credential for it: a user name with a generated password, or a
-private access URL. A client name and a user name can be given for all of them;
+creates one new credential for it: a username with a generated password, or a
+private access URL. A client name and a username can be given for all of them;
 every podcast still gets its own password. The new credentials are shown once,
 in the answer to the confirmation, and are not kept with the selection. Existing
 credentials stay valid. Private RSS must already be enabled globally.
@@ -663,8 +663,7 @@ Open **Settings → Notifications**. Delivery is disabled by default;
 select one receiver and save the exact HTTPS endpoint with explicit approval.
 Gotify accepts a full `/message` endpoint and an application token in
 `X-Gotify-Key`; ntfy accepts a complete topic URL with optional bearer token;
-a generic webhook receives a JSON POST with a stable event ID, event category,
-transition, severity, UTC occurrence time, consequence, affected count and action.
+a generic webhook receives a [JSON POST](#webhook-fields).
 Use dedicated receiver credentials. Do not put credentials in the URL.
 Private destinations also require the existing trusted network authorization.
 Redirects are refused; attempts use fresh checked DNS and TLS admission.
@@ -681,18 +680,38 @@ archive and rule, with an opening, at most one severity escalation, and optional
 recovery. Uncertain evidence stops dispatch rather than claiming recovery.
 Inspect **Problems** for current detail and act there, not in the notification.
 
-**Waiting choices and quiet podcasts** is a separate setting, off by default. It
-reports a choice that waits for you: a publisher replaced the audio of an
-archived episode, or restored RSS credentials need approval. It also reports a
+**Decisions and quiet podcasts** is a separate setting, off by default. It
+reports a decision that waits for you: a publisher replaced the audio of an
+archived episode, or restored logins need your approval. It also reports a
 podcast whose feed loads normally but has had no new episode for far longer than
 usual: at least 45 days, four times its usual gap and one and a half times its
-longest recent gap, judged from at least five dated episodes. Paused, retired
+longest recent gap, judged from at least five dated episodes. Paused, unsubscribed
 and completed podcasts are left out, and so are podcasts that were already quiet
 when added. Choose one summary a day at a time and zone of your choice, sent
 only when something is new, or a message as it happens, at most one per podcast
-and check. An unchanged choice is reported once. Titles are included only as
-far as they may be disclosed. Choices that already count as an archive problem
-are sent as such and not repeated here.
+and check. An unchanged decision is reported once. Titles are included only as
+far as they may be disclosed. What already counts as an archive problem
+is sent as such and not repeated here.
+
+A message says what happened, whether PodCairn goes on by itself and where to
+look, for example **Episodes could not be archived**: "3 episodes could not be
+archived. PodCairn keeps trying where that can help. Look at Problems." When a
+problem gets worse the text says so, and **Solved** tells that nothing is left to do.
+
+#### Webhook fields
+
+| Field | Content |
+|---|---|
+| `version` | `2`. It grows when a field changes its meaning or goes away |
+| `id` | The same for every attempt to deliver this message |
+| `kind` | `feed`, `feed-mismatch`, `episodes`, `cover`, `extras`, `repair`, `files`, `storage`, `regular-work`, `verification`, `backup`, `decision`, `quiet`, `summary` or `test` |
+| `stage` | `new`, `worse`, `solved` or `test` |
+| `urgency` | `low`, `normal` or `high` |
+| `title`, `text` | The same words that Gotify and ntfy show |
+| `count` | How many recorded findings are affected |
+| `occurred_at` | UTC time |
+| `podcast` | The title, only if you switched titles on and it may be shown |
+| `podcasts`, `podcast_count` | Only in the daily summary: up to 20 entries with `podcast`, `new_audio`, `restored_logins` and `quiet`, and the full number of podcasts |
 
 **Send test notification** sends a synthetic test using the saved destination,
 even if operational delivery is disabled. Save changes first. Test status is

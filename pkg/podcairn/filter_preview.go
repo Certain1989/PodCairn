@@ -98,9 +98,9 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 	}
 	switch field(r, "date_mode") {
 	case "keep":
-		p.dateSummary = "Keep current cutoff"
+		p.dateSummary = "First day stays"
 	case "clear":
-		p.dateSummary = "Remove cutoff"
+		p.dateSummary = "No first day"
 		p.cutoff = nil
 	case "set":
 		date, e := time.Parse("2006-01-02", field(r, "date"))
@@ -108,19 +108,19 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 			return p, errSettings
 		}
 		p.cutoff = &date
-		p.dateSummary = "Set inclusive cutoff"
+		p.dateSummary = "New first day"
 	default:
 		return p, errSettings
 	}
 	pattern := field(r, "pattern")
 	switch field(r, "pattern_mode") {
 	case "keep":
-		p.patternSummary = "Keep all private patterns"
+		p.patternSummary = "Patterns stay"
 		if pattern != "" {
 			return p, errSettings
 		}
 	case "add":
-		p.patternSummary = "Add private pattern"
+		p.patternSummary = "One pattern added"
 		if pattern == "" {
 			return p, errSettings
 		}
@@ -139,14 +139,14 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 			if pattern != "" {
 				return p, errSettings
 			}
-			p.patternSummary = fmt.Sprintf("Remove private pattern %d", i)
+			p.patternSummary = fmt.Sprintf("Pattern %d removed", i)
 			p.patterns = slices.Delete(p.patterns, i, i+1)
 			p.ruleIDs = slices.Delete(p.ruleIDs, i, i+1)
 		} else {
 			if pattern == "" {
 				return p, errSettings
 			}
-			p.patternSummary = fmt.Sprintf("Replace private pattern %d", i)
+			p.patternSummary = fmt.Sprintf("Pattern %d replaced", i)
 			id, e := randomName("")
 			if e != nil {
 				return p, e
@@ -168,9 +168,9 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 type filterDecision string
 
 const (
-	filterAllowed  filterDecision = "Not excluded"
-	filterExcluded filterDecision = "Excluded"
-	filterUnknown  filterDecision = "Undetermined"
+	filterAllowed  filterDecision = "Not skipped"
+	filterExcluded filterDecision = "Skipped"
+	filterUnknown  filterDecision = "Unknown"
 )
 
 // Do not turn a filter preview into an oracle for protected publisher data.
@@ -392,12 +392,12 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	// Unlike mutation resolution, preview must not interrupt RSS assembly.
 	id, e := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
 	if e != nil {
-		app.managementRefusal(w, r, "archive unavailable", http.StatusServiceUnavailable, "/problems")
+		app.managementRefusal(w, r, busyText, http.StatusServiceUnavailable, "/problems")
 		return
 	}
 	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
 	if e != nil || m.Deleting {
-		app.managementRefusal(w, r, "archive unavailable", http.StatusConflict, "/problems")
+		app.managementRefusal(w, r, busyText, http.StatusConflict, "/problems")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -411,20 +411,20 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	var p filterProposal
 	continuation := len(r.PostForm["proposal"]) != 0
 	if len(r.PostForm["proposal"]) > 1 || len(r.PostForm["after"]) > 1 || continuation && (!validRootBinding(field(r, "proposal")) || !validRootBinding(field(r, "after"))) || !continuation && len(r.PostForm["after"]) != 0 {
-		app.managementRefusal(w, r, "invalid preview continuation", http.StatusBadRequest, "/problems")
+		app.managementRefusal(w, r, "This page of the preview doesn’t exist. Start the preview again.", http.StatusBadRequest, "/problems")
 		return
 	}
 	if continuation {
 		var ok bool
 		p, ok = app.filterPreviews.get(field(r, "proposal"), id, csrfToken(r), false)
 		if !ok {
-			app.managementRefusal(w, r, "preview expired; start a new preview", http.StatusConflict, "/problems")
+			app.managementRefusal(w, r, "This preview has expired. Start it again.", http.StatusConflict, "/problems")
 			return
 		}
 	} else {
 		p, e = proposedFilters(r, m)
 		if e != nil {
-			v := filterPreviewView{CSRF: csrfToken(r), Meta: publicMeta(m), Error: "Invalid date, pattern, selection or changed settings. Check the current settings and regular expression; private input was not retained."}
+			v := filterPreviewView{CSRF: csrfToken(r), Meta: publicMeta(m), Error: "The preview could not be made. Check the date and the pattern; the settings may also have changed. Your entries were not kept."}
 			for i := range m.SkipPatterns {
 				v.Indices = append(v.Indices, i)
 			}
@@ -435,9 +435,9 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	v, e := readFilterPreview(r.Context(), app.Roots.catalogue, p, field(r, "after"))
 	if e != nil {
 		if errors.Is(e, errPreviewChanged) || errors.Is(e, errWriterBusy) {
-			app.managementRefusal(w, r, "catalogue changed or busy; retry the preview", http.StatusConflict, "/problems")
+			app.managementRefusal(w, r, "The podcast changed or is busy. Start the preview again.", http.StatusConflict, "/problems")
 		} else {
-			app.managementRefusal(w, r, "complete preview unavailable; retry", http.StatusServiceUnavailable, "/problems")
+			app.managementRefusal(w, r, "The preview could not be completed. Start it again.", http.StatusServiceUnavailable, "/problems")
 		}
 		return
 	}
@@ -455,12 +455,12 @@ func (app *App) handleApplyFilterPreview(w http.ResponseWriter, r *http.Request)
 	}
 	id, e := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
 	if e != nil {
-		app.managementRefusal(w, r, "archive unavailable", http.StatusServiceUnavailable, "/problems")
+		app.managementRefusal(w, r, busyText, http.StatusServiceUnavailable, "/problems")
 		return
 	}
 	p, ok := app.filterPreviews.get(field(r, "proposal"), id, csrfToken(r), true)
 	if !ok {
-		app.managementRefusal(w, r, "preview expired; start a new preview", http.StatusConflict, "/problems")
+		app.managementRefusal(w, r, "This preview has expired. Start it again.", http.StatusConflict, "/problems")
 		return
 	}
 	app.edit(w, r, func(m *PodcastMeta) bool {
