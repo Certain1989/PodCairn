@@ -42,7 +42,7 @@ func TestLargeWebPCompanionNative(t *testing.T) {
 		}
 		return syntheticResponse(req, original, "image/webp"), nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	var id, hash string

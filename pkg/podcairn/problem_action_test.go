@@ -27,8 +27,7 @@ func TestProblemNextActionUsesConservativePriority(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			kind, got := problemActionProjection(tt.problem.Integrity, tt.deleting, tt.paused, tt.retired, tt.problem.Failed, tt.problem.FeedRetry, tt.problem.OtherRetry)
-			tt.problem.Meta.Retired = tt.retired
-			if got != tt.want || kind != tt.kind || problemNextAction(tt.problem, tt.deleting, tt.paused) != got {
+			if got != tt.want || kind != tt.kind {
 				t.Fatalf("problem action = %q/%q, want %q/%q", kind, got, tt.kind, tt.want)
 			}
 		})

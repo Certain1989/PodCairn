@@ -234,6 +234,9 @@ func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 				raw = append(raw, b...)
 				catMust(t, os.WriteFile(input, raw, 0600))
 			}
+			if bytes.HasPrefix(raw, []byte("OggS")) && !tc.chain {
+				checkAudioScanReuse(t, raw)
+			}
 			item := sampleItem("variant", "Ordinary variant", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+tc.name)
 			item.Enclosure.Type = tc.mime
 			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))

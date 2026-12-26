@@ -269,14 +269,6 @@ type checkedClient struct {
 	login               *originLogin
 }
 
-func newCheckedClient(ctx context.Context) *checkedClient {
-	return newPolicyCheckedClient(ctx, nil)
-}
-
-func newCatalogueCheckedClient(ctx context.Context, c *catalogue) *checkedClient {
-	return newCatalogueCheckedClientWithBudgets(ctx, c, defaultResourceBudgets())
-}
-
 func newCatalogueCheckedClientWithBudgets(ctx context.Context, c *catalogue, budgets resourceBudgets) *checkedClient {
 	client := newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) { return loadTrustedNetworkPolicy(ctx, c) })
 	client.budgets = budgets

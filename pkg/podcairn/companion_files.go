@@ -139,12 +139,6 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 	return buf.Bytes(), ctx.Err()
 }
 
-// Caller holds the podcast lock. Reserve an intent before creating scratch;
-// an uncertain commit or a crash cannot authorize adopting unknown bytes.
-func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
-	return retainCompanionFileWithLimit(ctx, r, a, p, effective, body, length, length >= 0, closeBody, validators, fault, maxLargeCompanionBytes)
-}
-
 func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, framed bool, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) (result error) {
 	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != noteImageKind && a.kind != "chapters" && a.kind != audioKind && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
@@ -663,9 +657,7 @@ func companionClaim(ctx context.Context, c *catalogue, podcast, id string) (comp
 	})
 	return v, e
 }
-func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64) (string, int64, error) {
-	return verifyCompanionFileWithSchedule(ctx, r, v, remaining, nil)
-}
+
 func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	if v.size > remaining {
 		return "", 0, errVerificationDeferred

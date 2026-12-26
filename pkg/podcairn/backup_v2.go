@@ -271,9 +271,6 @@ func referenceDigest(path string, secret bool) (string, error) {
 	}
 	return catalogueDigest(data), nil
 }
-func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (settingsRecord, int64, archivePermissions, error) {
-	return preflightBackupConfigMode(ctx, d, cfg, m, nil)
-}
 
 func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m backupManifest, remap *restoreRemap) (settingsRecord, int64, archivePermissions, error) {
 	var s settingsRecord
@@ -364,10 +361,6 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 		e = remap.plan(ctx, db, m)
 	}
 	return s, n, permissions, e
-}
-
-func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	return backupArchiveCore(ctx, cfg, dir, requireMount, "")
 }
 
 func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount bool, healthPath string) error {
@@ -864,11 +857,6 @@ func verifyRestoreDestination(ctx context.Context, r *archiveRoots, cfg Config, 
 		return errCatalogue
 	}
 	return nil
-}
-
-func BackupArchive(cfg Config, dir string) error {
-	_, err := BackupArchiveWithResult(cfg, dir)
-	return err
 }
 
 // BackupArchiveWithResult separates a complete faithful bundle copy from a

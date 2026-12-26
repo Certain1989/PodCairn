@@ -51,8 +51,8 @@ reuse a populated snapshot directory as a full-bundle destination. It contains b
 a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
-lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v39. These three identities
+lossless, BLOBs base64). The supported bundle manifest is version 4,
+kind `v4`, and the oldest supported source schema is v39. These three identities
 are independent. The separately versioned SQLite local settings store is format 3. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
@@ -194,7 +194,12 @@ wait for snapshot work. A completed directory under `/backup/catalogue` contains
 settings) and `snapshot.json` (snapshot format 3, independent of catalogue
 schema) with the exact schema and byte digests.
 Only verified owned copies can rotate after a newer verified durable publication; foreign, partially published and partially
-pruned entries remain held for operator investigation. A recorded success is
+pruned entries remain held for operator investigation. The backup itself is then still
+complete and does not count as failed; the log says how many entries were kept and whether
+they are unfinished or could not be verified. Copies of an earlier version whose schema this
+version no longer reads count and rotate like the others: they are verified by their
+recorded digests, not by opening the database. Restoring one needs a version that reads its
+schema. A recorded success is
 not a guarantee that a copy has remained readable. Keep independent backups,
 protect the backup mount at rest, and do not manually edit this namespace.
 

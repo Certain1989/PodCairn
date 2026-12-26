@@ -147,12 +147,11 @@ component map, design trade-offs and archival invariants before changing the cod
 
 ### Commit Format
 
-Use [Conventional Commits](https://www.conventionalcommits.org/):
+Start with one short sentence in the imperative that says what the commit does:
 
 ```
-feat: add --headless flag to start command
-fix: prevent daemon from crashing on stale PID file
-refactor: extract session validation into shared helper
+Preview filters while the catalogue is written
+Keep validation steady on slow runners and networks
 ```
 
 Explain *why* in the commit message, not just *what*.

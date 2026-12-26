@@ -4,14 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"golang.org/x/sys/unix"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -119,22 +120,6 @@ func randomName(prefix string) (string, error) {
 		return "", err
 	}
 	return prefix + hex.EncodeToString(b[:]), nil
-}
-
-func readRegularAt(dir *os.File, name string, max int64) ([]byte, error) {
-	f, err := openRegularAt(dir, name, unix.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	data, err := readBounded(f, max)
-	closeErr := f.Close()
-	if err != nil {
-		return nil, err
-	}
-	if closeErr != nil {
-		return nil, errBodyRead
-	}
-	return data, nil
 }
 
 func pathExistsAt(dir *os.File, name string) bool {

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"image"
@@ -67,14 +66,6 @@ func fullRangeVideo(im *image.YCbCr) {
 	for i, v := range im.Cr {
 		im.Cr[i] = chroma[v]
 	}
-}
-
-// Inspect still-image WebP framing before decoding, and for the retention of
-// originals that are too large to decode. The RIFF size, chunk extents,
-// key-frame header and canvas are checked.
-// See https://developers.google.com/speed/webp/docs/riff_container.
-func inspectWebPStill(b []byte) error {
-	return inspectWebPStillReader(context.Background(), bytes.NewReader(b), int64(len(b)))
 }
 
 // The same framing checks apply to ordinary and file-backed originals.

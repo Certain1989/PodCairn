@@ -268,9 +268,6 @@ func loadRepairTarget(ctx context.Context, c *catalogue, podcast, episode string
 	return v, e
 }
 
-func planMissingRepair(ctx context.Context, r *archiveRoots, podcast, episode, root string) (repairReport, verificationTarget, error) {
-	return planExactRepair(ctx, r, podcast, episode, root, "missing-exact", qualifiedRepairExchange)
-}
 func planExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode string, qualify exchangeQualification) (repairReport, verificationTarget, error) {
 	v, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
 	report := repairReport{Episode: episode, Path: v.folder + "/" + v.name, Expected: v.hash, Size: v.size, Status: "held", Source: "backup", Mode: mode}
@@ -837,12 +834,6 @@ func repairBaselineFor(ctx context.Context, c *catalogue, v repairIntent, alread
 	})
 }
 
-func confirmMissingRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, token string, fault acquisitionFault) error {
-	return confirmExactRepair(ctx, r, podcast, episode, id, token, "missing-exact", qualifiedRepairExchange, fault)
-}
-func confirmExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, token, mode string, qualify exchangeQualification, fault acquisitionFault) error {
-	return confirmRepair(ctx, r, podcast, episode, id, token, mode, localRepairAuthority(), qualify, fault)
-}
 func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, token, mode, authority string, qualify exchangeQualification, fault acquisitionFault) (result error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
@@ -1071,7 +1062,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: podcast, episode: req.Episode, backupRoot: root,
 			mode: mode, sourceKind: source, authority: localRepairAuthority(),
-		}, podcastClient(ctx, r.catalogue, client, newPassBudget(anchorDir(r.media)), podcast), qualifiedRepairExchange, nil)
+		}, podcastClient(ctx, r.catalogue, client, newPassBudget(), podcast), qualifiedRepairExchange, nil)
 		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-confirm":

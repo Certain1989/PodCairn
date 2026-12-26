@@ -146,7 +146,7 @@ func TestTrustedNetworkAlternateAndCorrection(t *testing.T) {
 	// separately declared WavPack correction. It remains a private original.
 	id, e = createCatalogueSubscription(ctx, r, client, "https://media.example:8443/hybrid-feed")
 	catMust(t, e)
-	if _, e = acquireCompanion(ctx, r, client, id, newPassBudget(media)); !errors.Is(e, errOutboundPolicy) || correctionRequests.Load() != 0 {
+	if _, e = acquireCompanion(ctx, r, client, id, newPassBudget()); !errors.Is(e, errOutboundPolicy) || correctionRequests.Load() != 0 {
 		t.Fatal("correction inherited unrelated host authority", e)
 	}
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
@@ -154,7 +154,7 @@ func TestTrustedNetworkAlternateAndCorrection(t *testing.T) {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=0 WHERE podcast_id=? AND kind='wavpack-correction' AND state='pending' AND retry_at>?`, id, time.Now().UnixMilli()))
 	}))
 	setRule("correction.example", "10.0.0.2", true)
-	_, e = acquireCompanion(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	var asset string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

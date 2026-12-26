@@ -48,7 +48,7 @@ func TestCombinedNativePressure(t *testing.T) {
 	catMust(t, e)
 	viewID, e := createCatalogueSubscription(ctx, r, client, "https://example.com/view")
 	catMust(t, e)
-	done, e := acquireCatalogueCover(ctx, r, client, viewID, newPassBudget(media))
+	done, e := acquireCatalogueCover(ctx, r, client, viewID, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("cover not acquired")

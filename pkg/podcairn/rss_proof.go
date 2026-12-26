@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"os"
 	"sort"
 	"time"
@@ -165,11 +166,32 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseWorker()
 		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
+		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)
+		if allowed, err = finish(&copy, allowed, err); allowed && err == nil && item.copy == nil {
+			d.keepAudioScan(work, item, scan.recorded)
+		}
 		storeFileResults(work, true)
-		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending
+}
+
+// keepAudioScan stores the audio result of a recording archived before its
+// format had one, so that its audio is read for a delivery only once.
+func (d *rssDelivery) keepAudioScan(ctx context.Context, item rssFile, scan string) {
+	if scan == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	e := d.roots.catalogue.write(ctx, func(tx *sql.Tx) error {
+		// A companion recording has no place for it and matches no episode.
+		_, e := tx.ExecContext(ctx, `UPDATE episodes SET final_scan=? WHERE episode_id=? AND phase='archived' AND final_sha256=?`, scan, item.id, item.hash)
+		return e
+	})
+	if e != nil && !errors.Is(e, errWriterBusy) {
+		slog.Warn("audio check result not stored", "recording", publicID(item.id), "reason", failureReason(e))
+	}
 }
 
 // disclosureContext reads what the podcast keeps private now, as a key for

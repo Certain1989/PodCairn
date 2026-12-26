@@ -159,7 +159,9 @@ class Context(unittest.TestCase):
         self.assertIn('printf "%s/podcairn-dev" "${XDG_STATE_HOME:-$HOME/.local/state}"', taskfile)
         self.assertNotIn("./temp/config", taskfile)
         self.assertNotIn("./temp/media", taskfile)
-        self.assertIn("podcairn-dev", (ROOT / "DEVELOPMENT.md").read_text())
+        # Any page may say so: moving the text is a documentation change only.
+        pages = [ROOT / "README.md", ROOT / "DEVELOPMENT.md", *sorted((ROOT / "docs").rglob("*.md"))]
+        self.assertTrue(any("podcairn-dev" in page.read_text() for page in pages))
         builder = (ROOT / "tools/decoder/build-local.sh").read_text()
         self.assertIn("qualify-native.sh", builder)
         self.assertIn("refusing to overwrite", builder)

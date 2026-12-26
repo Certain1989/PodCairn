@@ -132,8 +132,7 @@ func TestDeliveryChecksSurviveRestartNative(t *testing.T) {
 			t.Fatal("recordings read again")
 		}
 	}
-	// The transcript and chapters are checked like before.
-	if n := v.opened(); n > 2 {
+	if n := v.opened(); n != 0 {
 		t.Fatal("files opened", n)
 	}
 	v.write(`DELETE FROM delivery_checks`)
@@ -211,7 +210,11 @@ func TestDeliveryChecksNeverOutdatedNative(t *testing.T) {
 					t.Fatalf("%s: %d episodes, want %d", when, n, change.items)
 				}
 			}
-			check("running")
+			// A change that was noticed gets its look in any case.
+			for _, look := range []time.Duration{0, 0, rssFeedLook} {
+				v.g.delivery.feedLook = look
+				check(fmt.Sprint("running, look ", look))
+			}
 			for _, look := range []time.Duration{rssFeedLook, 0} {
 				v.restart(look)
 				if look == 0 && change.look {
@@ -223,6 +226,101 @@ func TestDeliveryChecksNeverOutdatedNative(t *testing.T) {
 						}))
 						if code, _, b := v.g.exchange(t, "GET", "/archive/"+v.id+"/media/"+id, v.credential, nil, nil); code == http.StatusOK || len(b) > 1000 {
 							t.Fatal("changed file sent", code)
+						}
+					}
+					v.prepared()
+					v.g.delivery.feedLook = rssFeedLook
+				}
+				check(fmt.Sprint("after a restart, look ", look))
+			}
+			v.write(`DELETE FROM delivery_checks`)
+			v.restart(rssFeedLook)
+			check("without stored results")
+		})
+	}
+}
+
+// The same for what belongs to an episode: its transcript, its chapters and
+// their picture. An older version may take the place of one that is held back.
+func TestExtraChecksNeverOutdatedNative(t *testing.T) {
+	asset := func(v *checkedArchive, kind string) (id string) {
+		catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT a.asset_id FROM companion_assets a JOIN companion_declarations d ON d.current_id=a.asset_id WHERE a.podcast_id=? AND a.kind=? AND a.state='retained'`, v.id, kind).Scan(&id)
+		}))
+		return id
+	}
+	path := func(v *checkedArchive, kind string) string {
+		dir, e := protectedDirectory(t.Context(), v.r, v.id, false)
+		catMust(t, e)
+		defer dir.Close()
+		return filepath.Join(fmt.Sprint("/proc/self/fd/", v.r.private.Fd()), dir.Name(), companionFilename(asset(v, kind)))
+	}
+	damage := func(kind string) func(v *checkedArchive) {
+		return func(v *checkedArchive) {
+			b, e := os.ReadFile(path(v, kind))
+			catMust(t, e)
+			b[len(b)-1] ^= 1
+			catMust(t, os.WriteFile(path(v, kind), b, 0600))
+		}
+	}
+	private := func(value string) func(v *checkedArchive) {
+		return func(v *checkedArchive) {
+			v.write(`INSERT INTO private_locators(podcast_id,value,role) VALUES(?,?,'link')`, v.id, "https://media.invalid/x?token="+url.QueryEscape(value))
+		}
+	}
+	for _, change := range []struct {
+		name                  string
+		transcripts, chapters int
+		look                  bool
+		apply                 func(v *checkedArchive)
+	}{
+		{"nothing", 1, 1, false, func(*checkedArchive) {}},
+		{"unrelated private value", 1, 1, false, private("nowhere-0001")},
+		{"longer private value", 1, 1, false, private(strings.Repeat("nowhere-", 2000))},
+		{"private value in the transcript", 0, 1, false, func(v *checkedArchive) {
+			b, e := os.ReadFile(path(v, transcriptKind))
+			catMust(t, e)
+			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			private(strings.TrimSpace(lines[len(lines)-1]))(v)
+		}},
+		// It is left out of the document, which remains.
+		{"private value in the chapters", 1, 1, false, private("Opening")},
+		{"strict metadata", 0, 0, false, func(v *checkedArchive) { v.write(`UPDATE podcasts SET strict_metadata=1`) }},
+		{"unreadable stored texts", 1, 1, false, func(v *checkedArchive) {
+			v.write(`UPDATE delivery_checks SET compared=x'00ff' WHERE compared IS NOT NULL`)
+			private("nowhere-0001")(v)
+		}},
+		{"replaced transcript", 0, 1, true, damage(transcriptKind)},
+		{"replaced chapters", 1, 0, true, damage(chaptersKind)},
+		{"missing transcript", 0, 1, true, func(v *checkedArchive) { catMust(t, os.Remove(path(v, transcriptKind))) }},
+		{"another reading of the transcript", 0, 1, false, func(v *checkedArchive) {
+			v.write(`INSERT INTO companion_representation_mimes(asset_id,mime) VALUES(?,'application/json')`, asset(v, transcriptKind))
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			v.t = t
+			v.list()
+			change.apply(v)
+			check := func(when string) {
+				t.Helper()
+				list := v.list()
+				if n, c := strings.Count(list, asset(v, transcriptKind)), strings.Count(list, asset(v, chaptersKind)); n != change.transcripts || c != change.chapters {
+					t.Fatalf("%s: %d transcripts and %d chapters, want %d and %d", when, n, c, change.transcripts, change.chapters)
+				}
+			}
+			// A change that was noticed gets its look in any case.
+			for _, look := range []time.Duration{0, 0, rssFeedLook} {
+				v.g.delivery.feedLook = look
+				check(fmt.Sprint("running, look ", look))
+			}
+			for _, look := range []time.Duration{rssFeedLook, 0} {
+				v.restart(look)
+				if look == 0 && change.look {
+					for _, kind := range []string{transcriptKind, chaptersKind} {
+						code, _, _ := v.g.exchange(t, "GET", "/archive/"+v.id+"/asset/"+asset(v, kind), v.credential, nil, nil)
+						if intact := kind == transcriptKind && change.transcripts == 1 || kind == chaptersKind && change.chapters == 1; intact != (code == http.StatusOK) {
+							t.Fatal(kind, "answered with", code)
 						}
 					}
 					v.prepared()
@@ -309,7 +407,7 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	d.preparation.mu.Lock()
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
-	d.finishPreparation(v.id, 4)
+	d.finishPreparation(v.id, 4, 3)
 	if s, _ := d.feedReadiness(t.Context(), v.id); s.looked {
 		t.Fatal("a pass that began with fewer episodes counts as complete")
 	}
@@ -318,7 +416,7 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
 	_, _, b = v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
-	if !bytes.Contains(b, []byte(`Being prepared</span> 4 of 5 episodes checked`)) {
+	if !bytes.Contains(b, []byte(`Being prepared</span> 4 of 5 episodes and 5 of 5 extras checked`)) {
 		t.Fatal("the page does not show the progress")
 	}
 }
@@ -443,11 +541,101 @@ func TestStoredComparisonNeverAcceptsMore(t *testing.T) {
 	}
 }
 
+var textSamples = []struct{ kind, representation, body string }{
+	{transcriptKind, "text/vtt", "WEBVTT\n\nNOTE made by hand\n\n00:00.000 --> 00:02.000\n<v Synthetic Host>Good evening</v> and welcome, code opal%41-77\n\n00:02.000 --> 00:04.000\nSee https://show.example/page/one for more\n"},
+	{transcriptKind, "application/x-subrip", "1\n00:00:00,000 --> 00:00:02,000\n<i>Good</i> evening from the studio\n\n2\n00:00:02,000 --> 00:00:04,000\nAbout quartz-lantern-9 today\n"},
+	{transcriptKind, "text/srt; charset=utf-8", "1\n00:00:00,000 --> 00:00:02,000\nOnly one line\n"},
+	{transcriptKind, "text/plain", strings.Repeat("Good evening from the studio, this is about quartz-lantern-9 and other things. ", 1700)},
+	{transcriptKind, "text/plain; charset=iso-8859-1", "Good evening from the caf\xe9 of the synthetic show"},
+	{transcriptKind, "text/html", "<p>Good <b>evening</b> from the studio</p><script>hidden-value-1</script><p>second part &amp; more</p>"},
+	{transcriptKind, "application/json", `{"version":"1.0.0","segments":[{"startTime":0,"endTime":2,"body":"Good evening from the studio","speaker":"Synthetic Host"}]}`},
+	{chaptersKind, "application/json+chapters", `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Opening words","url":"https://show.example/page/one"},{"startTime":60,"title":"Second part"}]}`},
+}
+
+func inspectText(ctx context.Context, i int, secrets []string, urls map[string]bool, record *comparedText) (string, error) {
+	s := textSamples[i]
+	m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: secrets, metadataMatcher: newSecretMatcher(secrets), privateNoteURLs: urls, compared: record}
+	_, typ, e := projectSmallCompanion(ctx, nil, "", "", "", false, companionAsset{kind: s.kind, mime: s.representation, body: []byte(s.body)}, m)
+	return typ, e
+}
+
+// A stored result for a transcript or chapter document holds for later private
+// values only if these are looked for in the same windows.
+func TestStoredTextNeverAcceptsMore(t *testing.T) {
+	ctx := t.Context()
+	r := rand.New(rand.NewSource(11))
+	for i, s := range textSamples {
+		found := &comparedText{}
+		typ, e := inspectText(ctx, i, []string{"nowhere-0001"}, nil, found)
+		if e != nil {
+			t.Fatal(s.representation, e)
+		}
+		if typ != deliveredTextMIME(s.kind, s.representation) {
+			t.Fatal(s.representation, "delivered as", typ)
+		}
+		facts := func(secrets []string) string {
+			v := &feedChecks{overlap: disclosureOverlap(&PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: secrets})}
+			return v.textFacts(companionRSSRef{kind: s.kind}, s.representation, int64(len(s.body)))
+		}
+		packed, before, refused, reused := found.pack(""), facts([]string{"nowhere-0001"}), 0, 0
+		lower := strings.ToLower(s.body)
+		for k := range 300 {
+			var secrets []string
+			for n := range 1 + r.Intn(40) {
+				secrets = append(secrets, fmt.Sprintf("absent-%d-%d", k, n))
+			}
+			if k%3 != 0 {
+				from, longest := r.Intn(len(lower)-4), 24
+				if k%10 == 1 {
+					longest = 6000
+				}
+				if v := lower[from:min(len(lower), from+4+r.Intn(longest))]; strings.TrimSpace(v) != "" {
+					secrets = append(secrets, v)
+				}
+			}
+			urls := map[string]bool{"show.example/page/one": k%7 == 0}
+			_, e := inspectText(ctx, i, secrets, urls, nil)
+			m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: secrets, metadataMatcher: newSecretMatcher(secrets), privateNoteURLs: urls}
+			stored := facts(secrets) == before && stillPublic(ctx, &m, packed)
+			if stored && e != nil {
+				t.Fatalf("%s accepted without reading it: %q", s.representation, secrets)
+			}
+			if e != nil {
+				refused++
+			}
+			if stored {
+				reused++
+			}
+		}
+		if reused < 50 || s.kind == transcriptKind && refused < 10 {
+			t.Fatal(s.representation, "nothing compared", refused, reused)
+		}
+	}
+}
+
+// The texts of an ordinary transcript are stored once, though they are looked
+// at with and without markup.
+func TestTranscriptTextStoredOnce(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("WEBVTT\n\n")
+	for i := range 3000 {
+		fmt.Fprintf(&body, "%02d:%02d.000 --> %02d:%02d.900\nLine %d of this synthetic transcript\n\n", i/60, i%60, i/60, i%60, i)
+	}
+	found := &comparedText{}
+	m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, compared: found}
+	if _, _, e := projectSmallCompanion(t.Context(), nil, "", "", "", false, companionAsset{kind: transcriptKind, mime: "text/vtt", body: []byte(body.String())}, m); e != nil {
+		t.Fatal(e)
+	}
+	if found.size < body.Len()*9/10 || found.size > body.Len()*5/4 {
+		t.Fatal(found.size, "of", body.Len())
+	}
+}
+
 // What the inspectors compare is part of every stored result. If this digest
 // changes, raise deliveryRules together with it, so that stored results of
 // the earlier inspectors are not used any more.
 func TestDeliveryRulesRevision(t *testing.T) {
-	const want = "1:7d0f0a3dc05f1f2d82afd3f1b91eea912b2256eb5df59bb5c60f37fb7cb148fc"
+	const want = "1:a858c20e026264d8ea9a8a8440c97307cfc0e5b31d08143e3583614a7b6eac1c"
 	samples := comparedSamples(t)
 	names := make([]string, 0, len(samples))
 	for name := range samples {
@@ -459,6 +647,11 @@ func TestDeliveryRulesRevision(t *testing.T) {
 		found := &comparedText{}
 		e := inspectCompared(t.Context(), name, samples[name], []string{"nowhere-0001"}, nil, found)
 		fmt.Fprintf(&all, "%s %t %q %q\n", name, e == nil, found.texts, found.urls)
+	}
+	for i, s := range textSamples {
+		found := &comparedText{}
+		typ, e := inspectText(t.Context(), i, []string{"nowhere-0001"}, nil, found)
+		fmt.Fprintf(&all, "%s %s %t %q %q\n", s.representation, typ, e == nil, found.texts, found.urls)
 	}
 	if got := fmt.Sprintf("%d:%s", deliveryRules, catalogueDigest(all.Bytes())); got != want {
 		t.Fatalf("the inspectors compare something else: %s", got)

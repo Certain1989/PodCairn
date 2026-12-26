@@ -222,7 +222,7 @@ func TestOperationalSchedulerIdleAndStop(t *testing.T) {
 
 func TestOperationalFileCompanionObservation(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	original := []byte("Synthetic transcript. Only ordinary public words.\n")
 	app := &App{Roots: r}
 	g := testGate(t, app)
@@ -246,7 +246,7 @@ func TestOperationalFileCompanionObservation(t *testing.T) {
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, original, "text/plain"), nil
 	})
-	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var id string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

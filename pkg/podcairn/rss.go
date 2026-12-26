@@ -105,10 +105,6 @@ type rssDelivery struct {
 	preparation      feedPreparation
 }
 
-func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return newRSSDeliveryWithBudgets(ctx, roots, origin, defaultResourceBudgets())
-}
-
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
 	d := &rssDelivery{
@@ -1092,6 +1088,7 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 	if e != nil {
 		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
 			d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 1)
+			checks.forget(item.id)
 		}
 		return false, ""
 	}
@@ -1099,6 +1096,7 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 	d.trustStamp(f, item)
 	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
 		d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
+		checks.forget(item.id)
 		return false, ""
 	}
 	if e != nil {

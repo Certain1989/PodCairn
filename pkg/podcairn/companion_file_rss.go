@@ -20,14 +20,9 @@ import (
 // URLs and percent escapes require whole-token analysis. Check decoded
 // text, never just encoded bytes, with complete-token windows.
 func largePlainTextPolicy(ctx context.Context, meta *PodcastMeta) (int, func([]byte) bool, error) {
-	if meta.retentionOnly || !meta.metadataClassified || !meta.descriptiveMetadata {
+	overlap := disclosureOverlap(meta)
+	if overlap == 0 {
 		return 0, nil, errMediaHeld
-	}
-	overlap := 64
-	if n := metadataLongestSecret(meta); n > 64<<10 {
-		return 0, nil, errMediaHeld
-	} else {
-		overlap = max(overlap, 16*n+64)
 	}
 	// UTF-16 and single-byte conversion emit at most three UTF-8 bytes per
 	// input byte. This bound also covers the ordinary UTF-8 scan windows.
@@ -37,6 +32,22 @@ func largePlainTextPolicy(ctx context.Context, meta *PodcastMeta) (int, func([]b
 		s := string(data)
 		return p.notesBounded(s, window)
 	}, nil
+}
+
+// disclosureOverlap is how much of a text two neighbouring windows share, so
+// that no private value is missed between them. Zero means that no text can be
+// delivered. It grows in few steps, because a stored result holds only for the
+// windows it was made with, see feedChecks.textFacts.
+func disclosureOverlap(meta *PodcastMeta) int {
+	n := metadataLongestSecret(meta)
+	if meta.retentionOnly || !meta.metadataClassified || !meta.descriptiveMetadata || n > 64<<10 {
+		return 0
+	}
+	overlap := 4 << 10
+	for overlap < 16*n+64 {
+		overlap *= 2
+	}
+	return overlap
 }
 
 func qualifyLargePlainText(ctx context.Context, f *intentFile, meta *PodcastMeta) error {

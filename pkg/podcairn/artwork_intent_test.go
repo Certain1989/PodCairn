@@ -113,7 +113,7 @@ func TestArtworkIntentRecovery(t *testing.T) {
 					default:
 						repairBytes(t, path, expected)
 					}
-					_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+					_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 					catMust(t, e)
 					repairBytes(t, path, expected)
 					catalogueCount(t, r.catalogue, "artwork_intents", 0)

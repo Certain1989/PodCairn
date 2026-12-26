@@ -29,12 +29,6 @@ type OPMLOutline struct {
 	Children []OPMLOutline `xml:"outline"`
 }
 
-// ParseOPML reads an OPML document and extracts all RSS feed URLs.
-// It handles nested outlines (grouped feeds).
-func ParseOPML(r io.Reader) ([]string, error) {
-	return parseOPMLWithBudgets(r, defaultResourceBudgets())
-}
-
 func parseOPMLWithBudgets(r io.Reader, budgets resourceBudgets) ([]string, error) {
 	data, err := readBounded(r, int64(budgets.OPMLBytes))
 	if err != nil {

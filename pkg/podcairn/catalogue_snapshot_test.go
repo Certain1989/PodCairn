@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -261,6 +262,117 @@ func TestCatalogueSnapshotRetention(t *testing.T) {
 	}
 	assertUpgradeBytes(t, filepath.Join(foreign, "foreign"), []byte("foreign"))
 	assertUpgradeBytes(t, filepath.Join(bundle, "foreign"), []byte("bundle"))
+}
+
+// Copies of a version whose database this program no longer reads rotate like
+// all others, as long as their bytes are those that version recorded.
+func TestCatalogueSnapshotRetentionOldSchemas(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	now := time.Now()
+	publish := func(minute int) snapshotManifest {
+		t.Helper()
+		m, e := s.publish(ctx, now.Add(time.Duration(minute)*time.Minute), nil)
+		catMust(t, e)
+		return m
+	}
+	path := func(m snapshotManifest, name string) string {
+		return filepath.Join(root, catalogueSnapshotDir, m.name(), name)
+	}
+	record := func(m snapshotManifest) {
+		t.Helper()
+		d, e := openAbsoluteDir(path(m, ""))
+		catMust(t, e)
+		defer d.Close()
+		catMust(t, os.Remove(path(m, catalogueSnapshotManifest)))
+		catMust(t, writeSnapshotJSON(d, catalogueSnapshotManifest, m))
+	}
+	old := func(minute, version int) snapshotManifest {
+		t.Helper()
+		m := publish(minute)
+		data, e := os.ReadFile(path(m, catalogueName))
+		catMust(t, e)
+		binary.BigEndian.PutUint32(data[60:], uint32(version))
+		catMust(t, os.WriteFile(path(m, catalogueName), data, 0600))
+		m.SchemaVersion, m.SHA256 = version, catalogueDigest(data)
+		record(m)
+		return m
+	}
+	present := func(want bool, copies ...snapshotManifest) {
+		t.Helper()
+		for _, m := range copies {
+			if pathExistsAt(s.dir, m.name()) != want {
+				t.Fatalf("schema %d: present is not %v", m.SchemaVersion, want)
+			}
+		}
+	}
+	first, second := old(0, catalogueVersion-4), old(1, catalogueVersion-2)
+	third, latest := publish(2), publish(3)
+	// With room to spare they count and stay, and nothing is reported.
+	catMust(t, s.prune(ctx, latest, 4, nil))
+	present(true, first, second, third, latest)
+	// Restoring still refuses them.
+	d, e := openAbsoluteDir(path(second, ""))
+	catMust(t, e)
+	defer d.Close()
+	if _, e = readCatalogueSnapshot(ctx, d, s.owner.ArchiveID, r.permissions); e == nil {
+		t.Fatal("copy of an unsupported schema admitted for restoring")
+	}
+	// The oldest ones go first.
+	catMust(t, s.prune(ctx, latest, 3, nil))
+	present(false, first)
+	present(true, second, third, latest)
+	catMust(t, s.prune(ctx, latest, 1, nil))
+	present(false, second, third)
+	present(true, latest)
+
+	change := func(m snapshotManifest, name string) {
+		t.Helper()
+		data, e := os.ReadFile(path(m, name))
+		catMust(t, e)
+		data[len(data)-1] ^= 1
+		catMust(t, os.WriteFile(path(m, name), data, 0600))
+	}
+	for _, kind := range []string{"database", "settings", "size", "version", "newer", "task", "extra", "readable"} {
+		t.Run(kind, func(t *testing.T) {
+			m := old(-10, catalogueVersion-2)
+			switch kind {
+			case "database":
+				change(m, catalogueName)
+			case "settings":
+				change(m, settingsName)
+			case "size":
+				m.Size++
+				record(m)
+			case "version":
+				m.SchemaVersion--
+				record(m)
+			case "newer":
+				catMust(t, os.RemoveAll(path(m, "")))
+				m = old(-10, catalogueVersion+1)
+			case "task":
+				m.TaskID = fmt.Sprintf("%032x", 1)
+				record(m)
+			case "extra":
+				catMust(t, os.WriteFile(path(m, "foreign"), []byte("foreign"), 0600))
+			case "readable":
+				// A copy that names a readable schema must also open.
+				catMust(t, os.RemoveAll(path(m, "")))
+				m = old(-10, catalogueVersion-1)
+			}
+			if e := s.prune(ctx, latest, 1, nil); !errors.Is(e, errSnapshotPrune) {
+				t.Fatal("changed copy not reported", e)
+			}
+			present(true, m, latest)
+			catMust(t, os.RemoveAll(path(m, "")))
+		})
+	}
+	catMust(t, s.prune(ctx, latest, 1, nil))
 }
 
 func TestCatalogueSnapshotPruneFaults(t *testing.T) {

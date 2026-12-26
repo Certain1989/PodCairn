@@ -1030,6 +1030,9 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		if !meta.metadataClassified || !meta.descriptiveMetadata || meta.MetadataContextRestricted || !p.notes(doc.Version) {
 			return nil, "", errMediaHeld
 		}
+		// Whatever else is private is left out and does not hold back the
+		// document, so a stored result does not depend on it.
+		meta.compared = nil
 		for i := range doc.Chapters {
 			if e = projectChapter(ctx, r, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
 				return nil, "", e
@@ -1253,22 +1256,4 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 		return rows.Err()
 	})
 	return
-}
-
-// Complete collection for callers explicitly asking for the full due set.
-// The production scheduler uses the page API and yields between pages.
-func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]string, error) {
-	var ids []string
-	after := ""
-	for {
-		page, next, e := dueCompanionPodcastPage(ctx, c, now, after)
-		if e != nil {
-			return nil, e
-		}
-		ids = append(ids, page...)
-		if next == "" {
-			return ids, nil
-		}
-		after = next
-	}
 }

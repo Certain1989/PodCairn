@@ -204,11 +204,6 @@ func recordScratchIdentity(ctx context.Context, c *catalogue, record func(contex
 	return c.write(durable, func(tx *sql.Tx) error { return record(durable, tx) })
 }
 
-// Record physical ownership immediately after exclusive create, before writes.
-// A crash in the gap leaves an empty file, see scratch.
-func createAcquisitionStage(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
-	return createAcquisitionStageWithFault(ctx, r, id, nil)
-}
 func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.stageID.inode != "" {

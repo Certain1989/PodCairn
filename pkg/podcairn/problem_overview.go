@@ -377,14 +377,6 @@ func (p *problemArchive) readItems(ctx context.Context, q *sql.Conn, m *PodcastM
 	return e
 }
 
-// problemNextAction is a presentation-only projection of already checked
-// catalogue and retry observations. It never grants an action or suggests
-// bypassing a held state.
-func problemNextAction(p problemArchive, deleting, paused bool) string {
-	_, next := problemActionProjection(p.Integrity, deleting, paused, p.Meta.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
-	return next
-}
-
 func problemActionProjection(integrity archiveStatus, deleting, paused, retired, failed, feedRetry, otherRetry bool) (kind, next string) {
 	switch {
 	case deleting:

@@ -100,7 +100,21 @@ func TestNotificationScheduledSnapshotEvidence(t *testing.T) {
 	}
 	s.wg.Wait()
 	check(notificationHealthy)
+	// An older copy that must stay does not turn a verified backup into a failure.
+	catMust(t, os.Mkdir(filepath.Join(s.path, catalogueSnapshotDir, "pending-0123456789abcdef0123456789abcdef"), 0700))
+	ok, e = s.start(ctx, due.Add(48*time.Hour), false)
+	catMust(t, e)
+	if !ok {
+		t.Fatal("scheduled backup not admitted")
+	}
+	s.wg.Wait()
+	state, e := loadSnapshotSchedule(ctx, r.catalogue)
+	catMust(t, e)
+	if state.Result != "retention-incomplete" {
+		t.Fatal("kept copy not reported", state.Result)
+	}
+	check(notificationHealthy)
 	p.Enabled = false
-	catMust(t, s.configure(ctx, p, due.Add(25*time.Hour), currentSnapshotPolicyToken(t, r.catalogue)))
+	catMust(t, s.configure(ctx, p, due.Add(49*time.Hour), currentSnapshotPolicyToken(t, r.catalogue)))
 	check(notificationSuppressed)
 }

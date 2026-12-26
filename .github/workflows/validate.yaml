@@ -349,7 +349,6 @@ jobs:
           python3 -B tools/test-native-build-root.py
           python3 -B tools/test-native-build-output.py
           bash -n tools/native-compile.sh
-          go test ./tools/workspace-bootstrap
           python3 -B tools/test-normal-native-inputs.py
           python3 -B tools/test-debian-security.py
           python3 -B tools/test-security-policy.py

@@ -31,7 +31,7 @@ func fetchLargeStructuredTranscript(t *testing.T, typ, header string, original [
 		}
 		return syntheticResponse(req, original, header), nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var id, hash string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

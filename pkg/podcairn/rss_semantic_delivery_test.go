@@ -196,11 +196,11 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 		catMust(t, e)
 		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	}
-	_, e = acquireCatalogueCover(ctx, r, client, podcast, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, podcast, newPassBudget())
 	catMust(t, e)
 	failures := 0
 	for i := 0; i < 20; i++ {
-		done, e := acquireCompanion(ctx, r, client, podcast, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, podcast, newPassBudget())
 		if done {
 			break
 		}

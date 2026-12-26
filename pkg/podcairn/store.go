@@ -159,14 +159,6 @@ func (l *podcastLock) signal() {
 	l.changed = make(chan struct{})
 }
 
-// lockPodcast waits for exclusive access and returns the function that ends
-// it. The returned function ignores every call after the first, so a repeated
-// release cannot end another holder's access.
-func lockPodcast(id string) func() {
-	unlock, _ := waitPodcast(context.Background(), id, podcastExclusive)
-	return unlock
-}
-
 // tryLockPodcast takes exclusive access only if nobody uses the podcast.
 func tryLockPodcast(id string) (func(), bool) {
 	done, cancel := context.WithCancel(context.Background())
@@ -304,14 +296,6 @@ func lendPodcast(id string) (reclaim func()) {
 			podcastLocks.mu.Lock()
 		}
 	})
-}
-
-// podcastLockCount reports how many per-podcast locks are currently tracked.
-// Used by tests to assert the map does not grow without bound.
-func podcastLockCount() int {
-	podcastLocks.mu.Lock()
-	defer podcastLocks.mu.Unlock()
-	return len(podcastLocks.m)
 }
 
 // CompileSkipPatterns compiles the skip patterns from a PodcastMeta.

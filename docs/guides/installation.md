@@ -45,8 +45,8 @@ file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 Stop and exclude every other writer, including older binaries which do not
 honor the new locks. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
-This is the initial supported archive format. There is no conversion or
-import of earlier Podstash data or any other incompatible archive format. Explicit `init-archive` refuses nonempty roots
+Podstash data and archives of PodCairn 1.0.0 can't be converted or imported; which
+beta archives can be updated is described under [older archives](#older-archives). Explicit `init-archive` refuses nonempty roots
 without modification. Normal startup without arguments never initializes missing state.
 For an explicitly approved first start, `--init-if-empty` provisions only when
 both validated roots are empty, then starts the writer with both locks held.
@@ -347,7 +347,7 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.8
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.9
 ```
 
 To fix the exact bytes, use the digest instead of the tag; the
@@ -381,7 +381,7 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.8
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.9
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -497,7 +497,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.8
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.9
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -606,7 +606,7 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.8 therefore opens archives of beta 6, beta 7 and beta 8. |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.9 therefore opens archives of beta 6 to beta 9. |
 | 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
 
 An older archive is refused and nothing in it is changed. The message names the release to

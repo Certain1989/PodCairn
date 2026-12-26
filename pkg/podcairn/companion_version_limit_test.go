@@ -42,7 +42,7 @@ func (f *versionFixture) fetch(t *testing.T) {
 		return e
 	}))
 	for range 20 {
-		done, e := acquireCompanion(t.Context(), f.r, f.client, testPodcastID, newPassBudget(f.media))
+		done, e := acquireCompanion(t.Context(), f.r, f.client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			return

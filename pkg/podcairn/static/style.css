@@ -47,14 +47,11 @@ body { font-family: var(--font-sans); font-size: 1rem; }
 .detail-cover { width: clamp(4.5rem, 12vw, 7.5rem); height: auto; aspect-ratio: 1; }
 .archive-heading-text { min-width: 0; }
 .podcast-heading h1 { margin: 0 0 .35rem; }
-.archive-heading-status, .archive-labels { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-block: .2rem; }
-.archive-labels { font-size: .875rem; }
 .archive-integrity { margin-block: 1rem; max-width: 75ch; }
 .archive-integrity { overflow-wrap: anywhere; font-size: .925rem; }
 .archive-integrity p { margin: .35rem 0; }
 .archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-block: .65rem .15rem; }
 .archive-actions form { margin: 0; }
-.archive-actions .action-link.danger-link { color: var(--danger); background: transparent; border-color: var(--danger); }
 .archive-actions a:focus-visible, .archive-actions button:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .observation-note, .result-summary { color: var(--muted-foreground); }
 .result-summary strong { color: var(--foreground); }
@@ -104,7 +101,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .directory-results { list-style: none; padding: 0; margin: .75rem 0; }
 .directory-results li { border-top: 1px solid var(--border); padding: .7rem 0; }
 .directory-results li form { margin-top: .5rem; }
-.directory-preview { margin-top: 1rem; padding: .85rem; background: var(--muted); border-radius: .4rem; }
 .add-panel input[type=file] { max-width: 100%; }
 .feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
 .form-hint { font-size: .95rem; margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
@@ -200,8 +196,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Explicit archive identities wrap on narrow management documents. */
 .bulk-identity { overflow-wrap: anywhere; }
-.local-label, .management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
-.local-label { white-space: normal; max-width: 100%; }
+.management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
 .choice-list label { display: flex; align-items: start; gap: .6rem; padding: .45rem 0; }
 .choice-list label + label { border-top: 1px solid var(--border); }
 .choice-list label > input { flex: 0 0 auto; margin-top: .2rem; }

@@ -267,10 +267,6 @@ func singleHeader(h http.Header, name string) (string, bool) {
 	return returnValue, len(v) == 1
 }
 
-func (g *authGate) client(r *http.Request) (netip.Addr, bool) {
-	ip, reason := g.clientReason(r)
-	return ip, reason == ""
-}
 func (g *authGate) clientReason(r *http.Request) (netip.Addr, string) {
 	if !strings.EqualFold(r.Host, g.host) {
 		return netip.Addr{}, "host-origin-mismatch"

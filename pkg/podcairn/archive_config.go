@@ -217,18 +217,3 @@ func movedSnapshot(cfg Config, requireMount bool) (string, error) {
 	}
 	return name, e
 }
-
-// Normal open never recreates missing local settings.
-func openConfiguredArchive(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, Config, error) {
-	return openConfiguredArchiveMode(ctx, cfg, requireMount, false)
-}
-func openConfiguredArchiveMode(ctx context.Context, cfg Config, requireMount, readOnly bool) (*archiveRoots, Config, error) {
-	return openConfiguredArchivePolicy(ctx, cfg, requireMount, readOnly, false)
-}
-func openConfiguredArchivePolicy(ctx context.Context, cfg Config, requireMount, readOnly, refuseJournal bool) (*archiveRoots, Config, error) {
-	r, e := acquireConfiguredRoots(ctx, cfg, requireMount, readOnly, refuseJournal)
-	if e != nil {
-		return nil, cfg, e
-	}
-	return r, r.configuration, nil
-}

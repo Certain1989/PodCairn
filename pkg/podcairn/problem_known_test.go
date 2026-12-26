@@ -90,6 +90,67 @@ func pruneRecords(t *testing.T, c *catalogue, podcast string, now time.Time) {
 	}))
 }
 
+// A publisher that signs its addresses anew at every check doesn't hide that a
+// download keeps failing. Another feed starts from nothing.
+func TestRenewedAddressStillCountsAsFailing(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	now := time.Now()
+	check := func(what string, want notificationObservation) {
+		t.Helper()
+		if got := notificationEvidenceForTest(t, c, id, "media", now); got != want {
+			t.Fatalf("%s: got %+v want %+v", what, got, want)
+		}
+	}
+	signature := 0
+	refresh := func() {
+		t.Helper()
+		signature++
+		var items strings.Builder
+		for i := 1; i <= 3; i++ {
+			fmt.Fprintf(&items, `<item><guid>g%d</guid><title>Episode %[1]d</title><enclosure url="https://example.invalid/%[1]d.mp3?Signature=synthetic%016[2]d" type="audio/mpeg"/></item>`, i, signature)
+		}
+		client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title>`+items.String()+`</channel></rss>`), "application/rss+xml"), nil
+		})
+		catMust(t, refreshCatalogue(t.Context(), app.Roots, client, id, nil))
+	}
+	state := func() (s string) {
+		t.Helper()
+		catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT acquisition_failure_state FROM episodes WHERE episode_id=?`, episodes[0]).Scan(&s)
+		}))
+		return s
+	}
+	for hours := 5; hours > 0; hours-- {
+		failEpisode(t, c, id, episodes[0], 404, now.Add(-time.Duration(hours)*time.Hour))
+		refresh()
+	}
+	check("a failure before every check", notificationImpaired(1, 1))
+	acknowledge(t, c, id, problemEpisode, "", now)
+	refresh()
+	failEpisode(t, c, id, episodes[0], 404, now)
+	check("acknowledged", notificationSuppressed)
+
+	failEpisode(t, c, id, episodes[0], 403, now)
+	refresh()
+	if s := state(); s != "stale" {
+		t.Fatal("a new signature after a refusal", s)
+	}
+	failEpisode(t, c, id, episodes[0], 404, now)
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
+		m := matchedEpisode{id: episodes[0], currentLocator: "https://example.invalid/old", source: sql.NullInt64{Int64: 1, Valid: true}}
+		resume, e := addressRenewed(t.Context(), tx, m, "https://example.invalid/new", 2)
+		catMust(t, e)
+		_, e = tx.Exec(`UPDATE episodes SET acquisition_failure_state='stale' WHERE episode_id=?`, m.id)
+		catMust(t, e)
+		return resume()
+	}))
+	if s := state(); s != "stale" {
+		t.Fatal("another feed", s)
+	}
+}
+
 // An acknowledgement covers exactly what was shown: another episode, another
 // cause, or the same problem after it was solved all come up again.
 func TestAcknowledgeCoversExactlyWhatWasShown(t *testing.T) {

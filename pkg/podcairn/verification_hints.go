@@ -118,9 +118,7 @@ func (q *verificationHintQueue) expire(now time.Time) {
 		}
 	}
 }
-func (q *verificationHintQueue) peek(now time.Time) (verificationHint, bool) {
-	return q.peekWithin(now, verificationHintByteCap)
-}
+
 func (q *verificationHintQueue) peekWithin(now time.Time, byteBudget int64) (verificationHint, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -162,13 +160,7 @@ func (q *verificationHintQueue) finish(k verificationHintKey, err error, now tim
 	q.removePodcast(k.podcast)
 	q.removeOrder(k)
 }
-func (q *verificationHintQueue) clear() {
-	q.mu.Lock()
-	q.entries = nil
-	q.order = nil
-	q.byPodcast = nil
-	q.mu.Unlock()
-}
+
 func (q *verificationHintQueue) len() int { q.mu.Lock(); defer q.mu.Unlock(); return len(q.entries) }
 func saturatingAtomicIncrement(v *atomic.Uint64) {
 	for old := v.Load(); old < ^uint64(0); old = v.Load() {

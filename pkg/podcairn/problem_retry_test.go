@@ -86,13 +86,13 @@ func problemRetries(t *testing.T, acknowledged bool) {
 			t.Helper()
 			catMust(t, app.notifications.reconcile(time.Now(), id))
 		}
-		if !app.scheduler.refreshArchive(id, newPassBudget(app.DataDir), nil) {
+		if !app.scheduler.refreshArchive(id, newPassBudget(), nil) {
 			t.Fatal("feed not read")
 		}
 		app.scheduler.mediaReady[id] = true
 		observe()
 		for range 4 {
-			app.scheduler.acquireReady(newPassBudget(app.DataDir))
+			app.scheduler.acquireReady(newPassBudget())
 			observe()
 		}
 		for _, v := range [][2]string{{"podcasts", "feed_failed_at"}, {"podcasts", "cover_failed_at"}, {"episodes", "acquisition_failed_at"}, {"companion_assets", "failed_at"}} {

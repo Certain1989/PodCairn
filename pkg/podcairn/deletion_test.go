@@ -30,7 +30,7 @@ func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint6
 		catMust(t, e)
 		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	}
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
 	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, true) }))

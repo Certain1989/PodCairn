@@ -286,11 +286,11 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 	}
 	s := makeScheduler()
 	for i := 0; i < 20; i++ {
-		if s.refreshArchive(testPodcastID, newPassBudget(media), nil) {
+		if s.refreshArchive(testPodcastID, newPassBudget(), nil) {
 			t.Fatal("unexpected success")
 		}
 		for range 3 {
-			s.refreshArchive(testPodcastID, newPassBudget(media), nil)
+			s.refreshArchive(testPodcastID, newPassBudget(), nil)
 		}
 		if requests != i+1 {
 			t.Fatal("backoff requests", requests, i)
@@ -313,13 +313,13 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 	if !s.retryBlocked(testPodcastID, "feed", now) {
 		t.Fatal("retry deadline lost")
 	}
-	s.refreshArchive(testPodcastID, newPassBudget(media), nil)
+	s.refreshArchive(testPodcastID, newPassBudget(), nil)
 	if requests != 20 {
 		t.Fatal("restart storm")
 	}
 	now = now.Add(61 * time.Minute)
 	status = 200
-	if !s.refreshArchive(testPodcastID, newPassBudget(media), nil) {
+	if !s.refreshArchive(testPodcastID, newPassBudget(), nil) {
 		t.Fatal("corrected server not recovered")
 	}
 	if requests != 21 {

@@ -6,8 +6,6 @@ import (
 	"context"
 	"io"
 	"math"
-	"strconv"
-	"strings"
 )
 
 const (
@@ -20,12 +18,11 @@ const (
 )
 
 type id3Chapter struct {
-	id, normalized, kind string
-	times                [2]uint32
-	offsets              [2]uint32
-	flags                byte
-	children             []string
-	nested               []byte
+	id, kind string
+	times    [2]uint32
+	offsets  [2]uint32
+	flags    byte
+	children []string
 }
 
 func id3Element(data []byte) (string, []byte, error) {
@@ -34,45 +31,6 @@ func id3Element(data []byte) (string, []byte, error) {
 		return "", nil, errMediaHeld
 	}
 	return string(data[:at]), data[at+1:], nil
-}
-
-func validID3Disc(s string) bool {
-	parts := strings.Split(s, "/")
-	if len(parts) > 2 {
-		return false
-	}
-	var prev uint64
-	for _, part := range parts {
-		if len(part) > 5 || !decimalIdentifier(part) {
-			return false
-		}
-		n, e := strconv.ParseUint(part, 10, 16)
-		if e != nil || n == 0 || n < prev {
-			return false
-		}
-		prev = n
-	}
-	return true
-}
-func validReplayGain(name, s string) bool {
-	peak := strings.HasSuffix(name, "PEAK")
-	v := strings.TrimSpace(s)
-	if !peak {
-		if !strings.HasSuffix(v, " dB") {
-			return false
-		}
-		v = strings.TrimSuffix(v, " dB")
-	}
-	if len(v) > 16 || v == "" {
-		return false
-	}
-	for _, r := range v {
-		if !(r >= '0' && r <= '9' || r == '.' || r == '+' || r == '-') {
-			return false
-		}
-	}
-	x, e := strconv.ParseFloat(v, 64)
-	return e == nil && !math.IsNaN(x) && !math.IsInf(x, 0) && ((peak && x >= 0 && x <= 100) || (!peak && x >= -100 && x <= 100))
 }
 
 // Chapter times are the publisher's hints and are kept unchanged. A chapter

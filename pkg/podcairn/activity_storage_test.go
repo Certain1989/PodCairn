@@ -151,7 +151,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 			s := newScheduler(ctx, app)
 			app.scheduler = s
 			s.mediaReady[testPodcastID] = true
-			p := s.startMedia(newPassBudget(media))
+			p := s.startMedia(newPassBudget())
 			if p == nil {
 				t.Fatal("no native media pass")
 			}
@@ -293,7 +293,7 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 		}
 	})
 	for i := 0; i < 3; i++ {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("declaration not acquired", i)

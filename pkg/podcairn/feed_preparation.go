@@ -30,15 +30,17 @@ const (
 
 var errPrivateRSSOff = errors.New("private RSS is off")
 
+type unchecked struct{ episodes, extras int }
+
 type feedPreparation struct {
 	mu      sync.Mutex
 	started bool
 	queue   []string
 	wake    chan struct{}
 	// Podcasts whose files were all looked at since the start, with the number
-	// of episodes that have no stored result nevertheless, for example because
+	// of files that have no stored result nevertheless, for example because
 	// they hold something private.
-	finished map[string]int
+	finished map[string]unchecked
 	current  string
 }
 
@@ -52,7 +54,7 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 		return
 	}
 	p.mu.Lock()
-	p.started, p.wake, p.finished = true, make(chan struct{}, 1), map[string]int{}
+	p.started, p.wake, p.finished = true, make(chan struct{}, 1), map[string]unchecked{}
 	p.mu.Unlock()
 	d.proofDone.Go(func() {
 		d.prepareAll()
@@ -127,20 +129,26 @@ func (d *rssDelivery) prepareAll() {
 	}
 }
 
-// feedReadiness tells how far the checks for the feed of a podcast are.
+// feedReadiness tells how far the checks for the feed of a podcast are. Extras
+// are the files of its pictures, chapters and transcripts.
 type feedReadiness struct {
-	Episodes, Checked int
-	looked            bool // all files were looked at since the start
-	left              int
+	Episodes, Checked     int
+	Extras, CheckedExtras int
+	looked                bool // all files were looked at since the start
+	left                  unchecked
 }
 
 // Ready reports that an app gets the feed without waiting for files.
 func (v feedReadiness) Ready() bool {
-	return v.Checked >= v.Episodes || v.looked && v.Episodes-v.Checked <= v.left
+	done := func(missing, left int) bool { return missing <= 0 || v.looked && missing <= left }
+	return done(v.Episodes-v.Checked, v.left.episodes) && done(v.Extras-v.CheckedExtras, v.left.extras)
 }
 
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=? WHERE a.podcast_id=? AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
+			return e
+		}
 		return q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=? WHERE e.podcast_id=? AND `+rssEpisodeSQL, deliveryRules, podcast).Scan(&v.Episodes, &v.Checked)
 	})
 	p := &d.preparation
@@ -178,7 +186,7 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 			}
 			rest = max(rest, time.Duration(tries)*time.Second)
 		case step.done:
-			d.finishPreparation(podcast, before.Episodes)
+			d.finishPreparation(podcast, before.Episodes, before.Extras)
 			return
 		default:
 			tries = 0
@@ -192,8 +200,8 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 	}
 }
 
-// finishPreparation ends a pass that began with the given number of episodes.
-func (d *rssDelivery) finishPreparation(podcast string, episodes int) {
+// finishPreparation ends a pass that began with the given numbers.
+func (d *rssDelivery) finishPreparation(podcast string, episodes, extras int) {
 	// Results of files that are gone.
 	const stale = ` FROM delivery_checks WHERE podcast_id=?1 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`
 	var found bool
@@ -204,13 +212,13 @@ func (d *rssDelivery) finishPreparation(podcast string, episodes int) {
 		_ = c.write(d.ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(d.ctx, `DELETE`+stale, podcast); return e })
 	}
 	v, e := d.feedReadiness(d.ctx, podcast)
-	if e != nil || v.Episodes != episodes {
+	if e != nil || v.Episodes != episodes || v.Extras != extras {
 		return // the pass may have missed what arrived meanwhile; the next one won't
 	}
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished[podcast] = v.Episodes - v.Checked
+	p.finished[podcast] = unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras}
 }
 
 type preparationCursor struct {

@@ -60,29 +60,6 @@ func TestVerificationQueueObservationJoins(t *testing.T) {
 	}))
 	catMust(t, c.fullIntegrity(ctx))
 	for _, scope := range []struct{ podcast, episode string }{{"", ""}, {testPodcastID, ""}, {testPodcastID, episode}, {other, ""}, {other, episode}, {testPodcastID, fmt.Sprintf("%032x", 3)}, {testPodcastID, fmt.Sprintf("%032x", 99)}} {
-		for _, cutoff := range []time.Time{{}, time.UnixMilli(0), time.UnixMilli(10), time.UnixMilli(11), time.UnixMilli(21)} {
-			var want []companionVerificationRow
-			catMust(t, c.read(ctx, func(q *sql.Conn) error {
-				rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN companion_all_verifications v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (? IS NULL OR v.checked_at IS NULL OR v.checked_at<?) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, scope.podcast, scope.podcast, scope.episode, scope.episode, verificationCutoff(cutoff), verificationCutoff(cutoff), maxCompanionVerificationRows+1)
-				if e != nil {
-					return e
-				}
-				defer rows.Close()
-				for rows.Next() {
-					v := companionVerificationRow{kind: "companion"}
-					if e = rows.Scan(&v.podcast, &v.asset); e != nil {
-						return e
-					}
-					want = append(want, v)
-				}
-				return rows.Err()
-			}))
-			got, e := companionVerificationRows(ctx, c, scope.podcast, scope.episode, cutoff)
-			catMust(t, e)
-			if !slices.Equal(got, want) {
-				t.Fatalf("scheduled scope=%+v cutoff=%v: got %v want %v", scope, cutoff, got, want)
-			}
-		}
 		var want []mixedVerificationRow
 		catMust(t, c.read(ctx, func(q *sql.Conn) error {
 			rows, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN companion_all_verifications v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, scope.podcast, scope.episode, scope.episode, scope.podcast, scope.episode, scope.episode, maxVerificationRows+1)
@@ -109,10 +86,5 @@ func TestVerificationQueueObservationJoins(t *testing.T) {
 	catMust(t, e)
 	if len(all) != maxVerificationRows+1 || all[0] != (mixedVerificationRow{"companion", fmt.Sprintf("%064x", 3001)}) || !slices.Contains(all, mixedVerificationRow{"audio", episode}) {
 		t.Fatalf("manual partial or oldest-first control: %v", all)
-	}
-	allCompanions, e := companionVerificationRows(ctx, c, "", "", time.Time{})
-	catMust(t, e)
-	if len(allCompanions) != maxCompanionVerificationRows+1 {
-		t.Fatal("scheduled partial control", len(allCompanions))
 	}
 }

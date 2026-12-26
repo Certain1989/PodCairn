@@ -27,6 +27,7 @@ var releasedArchives = []struct {
 }{
 	{"v2.0.0-beta.6", 39},
 	{"v2.0.0-beta.7", 39},
+	{"v2.0.0-beta.8", 40},
 }
 
 const (
@@ -137,7 +138,7 @@ func sampleDownload(t *testing.T, r *archiveRoots, client HTTPClient, id string)
 		}
 	}
 	for range 40 {
-		_, e := acquireCompanion(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+		_, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 	}
 }
@@ -155,7 +156,7 @@ func TestWriteReleasedArchive(t *testing.T) {
 	client := followRedirects(sampleSource(t, &newer))
 	id, e := createCatalogueSubscription(ctx, r, client, sampleFeed)
 	catMust(t, e)
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	sampleDownload(t, r, client, id)
 	copies := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
@@ -172,15 +173,15 @@ func TestWriteReleasedArchive(t *testing.T) {
 	}))
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	for range 40 { // The new episode itself stays to be downloaded.
-		_, e = acquireCompanion(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+		_, e = acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 	}
 	g := newRSSNativeTLS(t, r)
 	g.action(t, "/settings/distribution", "enable", "", http.StatusSeeOther)
 	page := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, page, "enable", "", http.StatusSeeOther)
-	g.action(t, page, "create", "", http.StatusOK)
-	for _, table := range []string{"feed_absences", "media_receipts", "media_assessments", "media_findings", "delivery_copies", "protected_originals", "companion_versions", "rss_grants", "artwork_evidence"} {
+	g.feed(t, id, g.action(t, page, "create", "", http.StatusOK), 5)
+	for _, table := range []string{"delivery_checks", "feed_absences", "media_receipts", "media_assessments", "media_findings", "delivery_copies", "protected_originals", "companion_versions", "rss_grants", "artwork_evidence"} {
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			var n int
 			if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n); e != nil || n == 0 {

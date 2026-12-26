@@ -53,7 +53,7 @@ func TestRealBrowserForms(t *testing.T) {
 	job, e := nextCatalogueJob(appCtx, roots.catalogue, deletionID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(appCtx, roots, client, job))
-	_, e = acquireCatalogueCover(appCtx, roots, client, deletionID, newPassBudget(anchorDir(roots.media)))
+	_, e = acquireCatalogueCover(appCtx, roots, client, deletionID, newPassBudget())
 	catMust(t, e)
 	deletionFolder, e := catalogueFolder(appCtx, roots.catalogue, deletionID)
 	catMust(t, e)
@@ -589,7 +589,7 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 func TestRealBrowserReconciliation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r, _, media := syntheticArchive(t)
+	r, _, _ := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	oldArt := independentArt(t, color.RGBA{R: 255, A: 255})
@@ -646,7 +646,7 @@ func TestRealBrowserReconciliation(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	for i := 0; i < 10; i++ {
-		done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 		if done {
 			break
@@ -708,7 +708,7 @@ func TestRealBrowserNotifications(t *testing.T) {
 		catMust(t, e)
 		folder, e := catalogueFolder(ctx, r.catalogue, id)
 		catMust(t, e)
-		_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+		_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 		coverPath = filepath.Join(media, folder, coverFilename)
 		original, e = os.ReadFile(coverPath)

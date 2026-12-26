@@ -733,19 +733,6 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	}
 }
 
-// ParseFeed parses RSS XML bytes into an RSSFeed.
-func ParseFeed(data []byte) (*RSSFeed, error) {
-	return parseFeedEncoded(data, nil)
-}
-
-func parseFeedEncoded(data []byte, header http.Header) (*RSSFeed, error) {
-	return parseFeedScoped(data, header, "")
-}
-
-func parseFeedScoped(data []byte, header http.Header, effective string) (*RSSFeed, error) {
-	return parseFeedScopedWithBudgets(data, header, effective, defaultResourceBudgets())
-}
-
 func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
 	charset, headerXML, err := feedHTTPCharset(header)
 	if err != nil {

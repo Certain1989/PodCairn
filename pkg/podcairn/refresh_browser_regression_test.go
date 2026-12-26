@@ -24,7 +24,7 @@ func TestInlineRefreshView(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)

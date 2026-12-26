@@ -42,7 +42,7 @@ func TestCarriedItemsEqualRecorded(t *testing.T) {
 	})
 	fetch := func(turns int) {
 		for range turns {
-			done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 			catMust(t, e)
 			if done {
 				return

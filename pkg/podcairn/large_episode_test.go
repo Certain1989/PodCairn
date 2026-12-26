@@ -88,7 +88,7 @@ func TestLargeEpisodeEndToEnd(t *testing.T) {
 			// The default acquisition limit defers the object without claims.
 			j, err := nextCatalogueJob(ctx, r.catalogue, id)
 			catMust(t, err)
-			pass := newAcquisitionPassBudget("", c.budgets)
+			pass := newAcquisitionPassBudget(c.budgets)
 			if err := ingestCatalogueEpisode(ctx, r, scopedClient(ctx, c, pass), j); !errors.Is(err, errObjectCapacity) {
 				t.Fatalf("default limit: %v", err)
 			}
@@ -99,7 +99,7 @@ func TestLargeEpisodeEndToEnd(t *testing.T) {
 			catMust(t, err)
 			j, err = nextCatalogueJob(ctx, r.catalogue, id)
 			catMust(t, err)
-			pass = newAcquisitionPassBudget("", c.budgets)
+			pass = newAcquisitionPassBudget(c.budgets)
 			catMust(t, ingestCatalogueEpisode(ctx, r, scopedClient(ctx, c, pass), j))
 			var phase, hash, name string
 			var size int64

@@ -212,9 +212,6 @@ func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after
 	return j, e
 }
 
-func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (string, error) {
-	return qualifiedCatalogueFilename(ctx, r, j, mediaForFormat("mp3"))
-}
 func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob, q qualifiedMedia) (string, error) {
 	if !validQualifiedMedia(q.format, "episode"+q.extension) {
 		return "", errMediaHeld
@@ -458,13 +455,6 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	return finishAcquisition(ctx, r, id, fault)
-}
-
-// Keep config/journal and media/scratch reservations in the same conservative
-// ledger when they share a physical device. Independent devices have
-// independent capacity and reserved counters.
-func reserveCatalogueJob(ctx context.Context, r *archiveRoots) (func(), error) {
-	return reserveCatalogueJobWithLimit(ctx, r, maxEpisodeBytes)
 }
 
 func reserveCatalogueJobWithLimit(ctx context.Context, r *archiveRoots, limit int64) (func(), error) {

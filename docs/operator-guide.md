@@ -213,7 +213,8 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
 | `media acquisition incomplete`, `feed refresh incomplete` | A download or poll failed and is retried; `reason` names the category |
 | `verification ended`, `scheduled verification turn incomplete` | The result of a requested check, or a scheduled check that failed and is tried again |
-| `catalogue backup incomplete` | No new backup was written; `meaning` says why |
+| `catalogue backup incomplete` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
+| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
 withheld items once a day per podcast.

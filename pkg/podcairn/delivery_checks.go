@@ -10,9 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Before a file is listed in the private feed, its tags, texts and pictures
@@ -80,6 +84,12 @@ func (c *comparedText) url(s string) {
 	}
 }
 
+// A compressor takes far longer to set up than to pack a short text.
+var packers = sync.Pool{New: func() any {
+	w, _ := flate.NewWriter(io.Discard, flate.DefaultCompression)
+	return w
+}}
+
 // pack returns the stored form: the lists as counted, length-prefixed bytes,
 // compressed. The texts need not be valid UTF-8.
 func (c *comparedText) pack(guid string) []byte {
@@ -87,7 +97,9 @@ func (c *comparedText) pack(guid string) []byte {
 		return nil
 	}
 	var b bytes.Buffer
-	w, _ := flate.NewWriter(&b, flate.DefaultCompression)
+	w := packers.Get().(*flate.Writer)
+	defer packers.Put(w)
+	w.Reset(&b)
 	number := func(n int) { _, _ = w.Write(binary.AppendUvarint(nil, uint64(n))) }
 	for _, list := range [][]string{{guid}, c.texts, c.urls} {
 		number(len(list))
@@ -222,6 +234,7 @@ type feedChecks struct {
 	context string
 	look    time.Duration // left for looking at files whose result is stored
 	unseen  bool          // a file was listed without looking at it
+	overlap int           // see disclosureOverlap
 }
 
 type feedChecksKey struct{}
@@ -242,7 +255,7 @@ func (d *rssDelivery) withFeedChecks(ctx context.Context, podcast string, meta *
 	if e != nil || v.compare(ctx, meta, contextKey) != nil {
 		return ctx, nil
 	}
-	checks := &feedChecks{deliveryChecks: v, d: d, context: contextKey, look: look}
+	checks := &feedChecks{deliveryChecks: v, d: d, context: contextKey, look: look, overlap: disclosureOverlap(meta)}
 	return context.WithValue(ctx, feedChecksKey{}, checks), checks
 }
 
@@ -363,6 +376,34 @@ func recordingFacts(f rssFile) string {
 	return catalogueDigest(fmt.Appendf(nil, "recording\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%v\x00%d\x00%d\x00%q", m.descriptiveMetadata, m.metadataClassified, m.MetadataHistoryUnknown, f.copyHash(), f.mime, filepath.Ext(f.reserved()), f.published.ms, f.published.subms, f.ordinal, f.guid))
 }
 
+// textFacts does the same for a transcript or a chapter document. Transcripts
+// are compared in windows, whose overlap depends on the longest private value:
+// texts of narrower windows could miss a longer value between two of them.
+// What a chapter document leaves out is worked out when it is sent. Very large
+// ones have a limit on what remains, so they have no facts and no stored result.
+func (v *feedChecks) textFacts(a companionRSSRef, representation string, size int64) string {
+	if v == nil || v.overlap == 0 || size <= 0 || a.kind != "transcript" && (a.kind != "chapters" || size > maxCompanionBytes) {
+		return ""
+	}
+	return catalogueDigest(fmt.Appendf(nil, "text\x00%s\x00%q\x00%d", a.kind, representation, v.overlap))
+}
+
+// deliveredTextMIME is the type in which an accepted text file is delivered.
+func deliveredTextMIME(kind, representation string) string {
+	typ, _, _ := mime.ParseMediaType(representation)
+	switch {
+	case kind == "chapters":
+		return "application/json+chapters"
+	case typ == "text/vtt":
+		return typ
+	case subtitleMIME(typ):
+		return "application/x-subrip"
+	case typ == "application/json" || typ == "application/json+transcript":
+		return "application/json"
+	}
+	return "text/plain; charset=utf-8"
+}
+
 // The check of a picture depends on its bytes alone, see picture_checks.go.
 // Its row says in which state the file had these bytes.
 var pictureFacts = catalogueDigest([]byte("picture"))
@@ -391,15 +432,21 @@ func (v *feedChecks) unopened(item rssFile) bool {
 	return v != nil && v.look <= 0 && item.stamp != "" && v.allows(item) && v.skip(item.id)
 }
 
+// skip leaves out the look at a file, unless it is known to have changed since
+// the last one.
 func (v *feedChecks) skip(id string) bool {
 	v.mu.Lock()
 	change := v.known[id].change
 	v.mu.Unlock()
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
-	if change == nil || !v.d.changes.valid(change) {
-		v.unseen = true
+	if change != nil && v.d.changes.valid(change) {
+		return true
 	}
+	if change != nil && change.changed {
+		return false
+	}
+	v.unseen = true
 	return true
 }
 
@@ -419,26 +466,96 @@ func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 	}
 }
 
-// pictureStamp returns the state in which a picture's file had its bytes.
-func (v *feedChecks) pictureStamp(id, hash string) string {
-	if v == nil {
+// forget drops the result for a file that is missing or no longer in the state
+// it was checked in, so that no feed lists it without another look.
+func (v *feedChecks) forget(id string) {
+	if v != nil {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		delete(v.known, id)
+	}
+}
+
+// extraStamp returns the state in which the file of an extra had its bytes, if
+// these passed their check under the same circumstances.
+func (v *feedChecks) extraStamp(id, hash, facts string) string {
+	if v == nil || facts == "" {
 		return ""
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if c := v.find(id, hash, pictureFacts); c != nil {
+	if c := v.find(id, hash, facts); c != nil {
 		return c.stamp
 	}
 	return ""
 }
 
-func (v *feedChecks) unopenedPicture(ctx context.Context, id, hash string) bool {
-	return v != nil && v.look <= 0 && v.pictureStamp(id, hash) != "" && knownPicture(ctx, pictureServable, hash) && v.skip(id)
+// unopenedExtra is unopened for a picture, transcript or chapter document.
+func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) bool {
+	return v != nil && v.look <= 0 && v.extraStamp(id, hash, facts) != "" && (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id)
 }
 
 func (v *feedChecks) keepPicture(id, hash, stamp string, f *intentFile) {
-	if v != nil && stamp != "" && v.pictureStamp(id, hash) != stamp {
+	if v != nil && stamp != "" && v.extraStamp(id, hash, pictureFacts) != stamp {
 		v.keep(id, deliveryRow{hash: hash, facts: pictureFacts, stamp: stamp}, false, f)
+	}
+}
+
+// openPicture, exactPicture and keepExactPicture are for the pictures of
+// chapters. Outside of a feed their files are always read.
+func (v *feedChecks) openPicture(dir *os.File, c companionFileClaim) (*intentFile, error) {
+	if v == nil {
+		return inspectIntentFile(dir, companionFilename(c.id))
+	}
+	change, e := v.d.watchName(dir, companionFilename(c.id))
+	if e != nil {
+		return nil, e
+	}
+	f, e := inspectIntentFile(dir, companionFilename(c.id))
+	if f != nil {
+		f.change = change
+	}
+	return f, e
+}
+
+func (v *feedChecks) exactPicture(ctx context.Context, f *intentFile, c companionFileClaim, start time.Time) (bool, error) {
+	if v == nil {
+		return exactCompanionFile(ctx, f, c.size, c.hash), nil
+	}
+	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != c.size {
+		v.forget(c.id)
+		return false, nil
+	}
+	if v.d.trustState(f, c.hash, v.extraStamp(c.id, c.hash, pictureFacts)) {
+		v.looked(c.id, start, f)
+	} else {
+		v.forget(c.id)
+	}
+	e := v.d.verify(ctx, f, c.hash)
+	return e == nil, e
+}
+
+func (v *feedChecks) keepExactPicture(ctx context.Context, c companionFileClaim, f *intentFile) error {
+	if v == nil {
+		return nil
+	}
+	var s unix.Stat_t
+	if unix.Fstat(int(f.file.Fd()), &s) != nil {
+		return errInspectionUncertain
+	}
+	// This reads the file again if it is no longer as it was when it was exact.
+	e := v.d.verify(ctx, f, c.hash)
+	if e == nil {
+		v.keepPicture(c.id, c.hash, fileStamp(s), f)
+	}
+	return e
+}
+
+// keepText keeps the result for a transcript or chapter document like
+// keepRecording does.
+func (v *feedChecks) keepText(id, hash, facts, stamp string, compared *comparedText, f *intentFile) {
+	if v != nil && facts != "" && stamp != "" {
+		v.keep(id, deliveryRow{hash: hash, facts: facts, stamp: stamp, compared: compared.pack("")}, true, f)
 	}
 }
 

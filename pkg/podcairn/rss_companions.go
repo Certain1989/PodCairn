@@ -154,9 +154,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
 	}
 	roleBase := base(roleSource) + ` AND a.kind IN ('notes','chapters') AND ` + companionRoleSQL("a") + `=k.role AND (k.role!='legacy' OR NOT EXISTS(SELECT 1 FROM ` + historySource + ` WHERE n.podcast_id=?1 AND n.episode_id IS e.episode AND n.kind='notes' AND n.kind IN ('notes','chapters') AND ` + companionRoleSQL("n") + ` IN ('description','summary','encoded')))`
 	single := `CASE WHEN k.kind IN ('notes','chapters') THEN ` + selectOne(roleBase) + ` ELSE ` + selectOne(base(assetSource)) + ` END`
-	transcripts := companionIntegritySQL("a")
-
-	transcripts = preferredCompanionSQL("a")
+	transcripts := preferredCompanionSQL("a")
 
 	// Use the same keyset for selected single-valued and transcript rows. The
 	// inner transcript predicate prevents rescanning an arbitrarily large
@@ -503,8 +501,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	base = d.origin + "/archive/" + podcast
 	checks := feedChecksOf(ctx)
 	picture := a.file && pictureKind(a.kind)
-	if picture && checks.unopenedPicture(ctx, a.id, a.hash) {
-		return companionProof{allowed: true, mime: "image/jpeg"}, nil
+	facts, listed := pictureFacts, companionProof{allowed: true, mime: "image/jpeg"}
+	if !picture {
+		facts, listed.mime = checks.textFacts(a, a.evidence.representation, a.evidence.size), deliveredTextMIME(a.kind, a.evidence.representation)
+	}
+	if a.file && checks.unopenedExtra(ctx, a.id, a.hash, facts) {
+		return listed, nil
 	}
 	start := time.Now()
 	var current companionFilePresentation
@@ -519,6 +521,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
+			checks.forget(a.id)
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -526,9 +529,17 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		physicalKey = current.key
 		defer current.f.close()
-		if picture {
-			d.trustState(current.f, a.hash, checks.pictureStamp(a.id, a.hash))
+		if !picture {
+			facts, listed.mime = checks.textFacts(a, current.representation, current.f.size), deliveredTextMIME(a.kind, current.representation)
+		}
+		trusted := d.trustState(current.f, a.hash, checks.extraStamp(a.id, a.hash, facts))
+		if trusted {
 			checks.looked(a.id, start, current.f)
+			if !picture {
+				return listed, nil
+			}
+		} else {
+			checks.forget(a.id)
 		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
@@ -552,7 +563,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	if entry := c.entries[key]; entry != nil {
 		p := entry.Value.(companionProof)
-		if p.allowed || time.Since(p.checked) < time.Minute {
+		// Check it once more to store the result while private RSS is on.
+		unstored := a.file && p.allowed && checks != nil && facts != "" && fileStamp(current.stat) != "" && checks.extraStamp(a.id, a.hash, facts) == ""
+		if p.allowed && !unstored || !p.allowed && time.Since(p.checked) < time.Minute {
 			c.list(p).MoveToFront(entry)
 			d.mu.Unlock()
 			return p.unpack()
@@ -583,8 +596,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				if v.f.change != key.change || v.key != physicalKey || v.hash != a.hash || v.representation != current.representation || v.episode != current.episode || v.effective != current.effective {
 					return p, errRSSProofIncomplete
 				}
+				if facts != "" && !picture {
+					v.meta.compared = &comparedText{}
+				}
 				_, p.mime, e = d.qualifyCompanionFile(work, v, io.Discard, base)
-				storeFileResults(work, false)
 			}
 			if work.Err() != nil {
 				return p, work.Err()
@@ -599,7 +614,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			p.allowed = true
 			if picture {
 				feedChecksOf(work).keepPicture(a.id, a.hash, fileStamp(v.stat), v.f)
+			} else if p.mime == listed.mime {
+				feedChecksOf(work).keepText(a.id, a.hash, facts, fileStamp(v.stat), v.meta.compared, v.f)
 			}
+			storeFileResults(work, false)
 			return p, nil
 		}
 
@@ -699,6 +717,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)
+		storeFileResults(work, true)
 	}()
 	return zero, errRSSProofIncomplete
 }

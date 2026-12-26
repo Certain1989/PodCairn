@@ -94,10 +94,8 @@ several podcasts at once in [Bulk actions](../operator-guide.md#bulk-actions-and
 distribution alone does not reactivate restored credentials. A backup may
 predate a later revocation or rotation: revoke or rotate any grant whose
 current trust is uncertain; explicitly reactivate only a known trusted grant.
-No backup can establish changes that happened after it was taken. Earlier
-provisional schemas and bundles are not admitted by this baseline. A future
-supported in-place forward transition must preserve the current archive's
-identities, grants and distribution state; that is distinct from copied restore.
+No backup can establish changes that happened after it was taken. An [update](installation.md#updating) in place is
+different: it keeps the archive's identities, credentials and distribution state.
 Use **Settings → Private RSS** to export local archive OPML. It contains
 local feed addresses without consumer grant secrets; authenticate the client
 separately. This export is distinct from sensitive upstream-subscription OPML.
@@ -159,7 +157,9 @@ closed rather than falling back to stat metadata alone. This avoids rehashing
 or reinspecting unchanged files while their evidence remains valid.
 Every audio file is checked against its recorded digest before a feed names it.
 A completed check is stamped in the catalogue, so later feeds, also after a
-restart, do not read an unchanged file again. Newly archived files are
+restart, do not read an unchanged file again. What was found out about the audio
+itself is kept in the same way, so playback after a restart reads only the tags
+and pictures again before it starts. Newly archived files are
 stamped when they are published. The first feed after files were restored or
 touched reads them once: allow roughly the time of copying them.
 The stamp shows only that the bytes are unchanged. Tags, pictures and chapters
@@ -172,8 +172,9 @@ Reading the tags and pictures of a whole archive takes time, longer than many
 apps wait. PodCairn therefore prepares each distributed podcast in the
 background: when private RSS is switched on, at every start and after changes.
 Preparation gives way to downloads, checks and apps that are loading something.
-The podcast's *Private RSS* page says how many episodes are checked and when the
-feed is ready. If an app asks earlier, the feed is completed in its request, and
+The podcast's *Private RSS* page says how many episodes and extras (transcripts,
+chapter files and chapter pictures) are checked and when the feed is ready. If an
+app asks earlier, the feed is completed in its request, and
 preparation continues if the app gives up.
 
 The results are stored in the catalogue: for each file its recorded digest, its
@@ -188,7 +189,9 @@ off deletes the results; switching it on prepares them again.
 Directly after a start, a feed uses the stored results, and the files themselves
 are looked at in the background. For that time a feed can still list a file that
 was changed or removed while PodCairn was stopped. Its download is refused:
-every request for audio, artwork or an extra checks the file itself first.
+every request for audio, artwork or an extra checks the file itself first. The
+same applies to changes made to a running archive if it has more files than
+PodCairn can observe at a time; other changes are noticed at once.
 
 Podcast clients do not retry a failed subscription, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary
@@ -266,8 +269,8 @@ with 16 concurrent stream slots by default and a 10-second write-idle deadline.
 Feed requests cannot occupy all request slots reserved for resource access.
 See [deployment resource budgets](installation.md#deployment-resource-budgets)
 for configurable request, stream, assembly, proof, rate and cache limits. Individual
-media/asset requests retain their 15-minute total and 25-second verification
-caps; admitted complete feed transfers are idle-bounded rather than capped by
+media and asset requests have 15 minutes in total. Of these, the checks before the first
+byte may take 55 seconds for a recording and 25 seconds for an image; admitted complete feed transfers are idle-bounded rather than capped by
 an aggregate feed duration. A response admitted before
 revocation or deletion may finish within those bounds. No playback state,
 tracking or client sync is implemented. Paused and unsubscribed archives can

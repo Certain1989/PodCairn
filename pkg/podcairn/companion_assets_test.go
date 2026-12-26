@@ -77,7 +77,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	}
 	repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
 	for i := 0; i < 8; i++ {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		if done {
 			break
 		}
@@ -119,7 +119,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 		_, e := tx.Exec(`UPDATE companion_assets SET retry_at=0 WHERE state='pending'`)
 		return e
 	}))
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if done {
 		t.Fatal("retry did not fetch")
@@ -483,7 +483,7 @@ func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	for i := 0; i < 4; i++ {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			break

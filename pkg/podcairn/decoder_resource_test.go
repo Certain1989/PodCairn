@@ -31,6 +31,7 @@ int main(int argc, char **argv) {
 `, limit, limit, resource, strconv.Quote(decoderExecutable))
 	catMust(t, os.WriteFile(source, []byte(code), 0600))
 	mediaTool(t, "cc", "-O2", "-o", path, source)
+	catMust(t, os.Chmod(path, 0755)) // the decoder is refused when its group may replace it
 	return path
 }
 

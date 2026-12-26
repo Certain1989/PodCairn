@@ -89,20 +89,18 @@ func checkedArchiveBytes(parts ...int64) (int64, error) {
 type diskSpace func() (available, capacity int64, err error)
 
 type passBudget struct {
-	mu                                   sync.Mutex
-	used, transferReserved, diskReserved int64
-	attempts                             int
-	space                                diskSpace
-	dataDir                              string
-	limits                               resourceBudgets
+	mu                     sync.Mutex
+	used, transferReserved int64
+	attempts               int
+	limits                 resourceBudgets
 }
 
-func newPassBudget(dataDir string) *passBudget {
-	return newAcquisitionPassBudget(dataDir, defaultResourceBudgets())
+func newPassBudget() *passBudget {
+	return newAcquisitionPassBudget(defaultResourceBudgets())
 }
 
-func newAcquisitionPassBudget(dataDir string, limits resourceBudgets) *passBudget {
-	return &passBudget{dataDir: dataDir, limits: limits.effective()}
+func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
+	return &passBudget{limits: limits.effective()}
 }
 
 // All allocations on one underlying device share a ledger, even through
@@ -124,9 +122,7 @@ func availableDisk(d *os.File) (int64, int64, error) {
 	}
 	return int64(fs.Bavail) * fs.Bsize, int64(fs.Blocks) * fs.Bsize, nil
 }
-func diskFits(avail, total, reserved, n int64) bool {
-	return defaultDiskReserve().fits(avail, total, reserved, n)
-}
+
 func (p diskReservePolicy) fits(avail, total, reserved, n int64) bool {
 	floor := p.floor(total)
 	return n > 0 && reserved >= 0 && total >= avail && avail >= floor && reserved <= avail-floor && n <= avail-floor-reserved
@@ -165,9 +161,7 @@ func reserveSharedDisk(d *os.File, n int64) (func(), error) {
 	}
 	return sharedDisk.reserveDevice(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n)
 }
-func (l *diskLedger) reserve(space diskSpace, n int64) (func(), error) {
-	return l.reserveDevice(0, space, n)
-}
+
 func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (func(), error) {
 	if !l.waitLock() {
 		return nil, errBudget
@@ -221,26 +215,6 @@ func (b *passBudget) attempt() bool {
 	}
 	b.attempts++
 	return true
-}
-
-func (b *passBudget) reserveDisk(n int64) (func(), error) {
-	if b.space == nil {
-		d, err := openArchiveDir(b.dataDir)
-		if err != nil {
-			return nil, errBudget
-		}
-		defer d.Close()
-		return reserveSharedDisk(d, n)
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	avail, total, err := b.space()
-	if err != nil || !diskFits(avail, total, b.diskReserved, n) {
-		return nil, errBudget
-	}
-	b.diskReserved += n
-	var once sync.Once
-	return func() { once.Do(func() { b.mu.Lock(); b.diskReserved -= n; b.mu.Unlock() }) }, nil
 }
 
 // Reserve a worst-case wire-byte allowance before any network I/O. Actual

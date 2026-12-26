@@ -238,28 +238,6 @@ func catalogueIDPage(ctx context.Context, q catalogueQuery, after string, archiv
 	return ids, rows.Err()
 }
 
-func eachCatalogueID(ctx context.Context, q catalogueQuery, archivesOnly bool, fn func(string) error) error {
-	after := ""
-	for {
-		ids, e := catalogueIDPage(ctx, q, after, archivesOnly, subscriptionPageSize)
-		if e != nil {
-			return e
-		}
-		for _, id := range ids {
-			if e = ctx.Err(); e != nil {
-				return e
-			}
-			if e = fn(id); e != nil {
-				return e
-			}
-			after = id
-		}
-		if len(ids) < subscriptionPageSize {
-			return nil
-		}
-	}
-}
-
 // Use separate read scopes when the visitor itself needs catalogue access.
 // This also permits a cancelled startup or local listing to stop between pages.
 func visitCatalogueIDs(ctx context.Context, c *catalogue, fn func(string) error) error {
@@ -828,7 +806,7 @@ func (s *archiveScheduler) startPoll() *nativePollPass {
 	if walk.done {
 		return nil
 	}
-	return &nativePollPass{walk: walk, budget: newAcquisitionPassBudget(anchorDir(r.media), s.app.budgets), started: time.Now()}
+	return &nativePollPass{walk: walk, budget: newAcquisitionPassBudget(s.app.budgets), started: time.Now()}
 }
 
 // Do not inventory root/staging namespaces while an acquisition is creating
@@ -947,14 +925,6 @@ func (s *archiveScheduler) retryRemainingHeld(id string) {
 	}
 }
 
-func (s *archiveScheduler) pollArchive() {
-	if p := s.startPoll(); p != nil {
-		for !s.stepPoll(p) {
-		}
-		s.acquireReady(p.budget)
-	}
-}
-
 func advanceRetryAt(old retryState, e error, now time.Time) retryState {
 	old.failures = min(old.failures+1, 7)
 	old.next = now.Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
@@ -1018,11 +988,6 @@ func (s *archiveScheduler) mediaStatus(id string) string {
 	default:
 		return "Acquisition incomplete; see sanitized service logs"
 	}
-}
-func (s *archiveScheduler) hasQueued() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.queue) != 0
 }
 
 // One coordinator owns each pass and admits one bounded acquisition turn.
@@ -1389,13 +1354,6 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 		return p.finished
 	}
 	return false
-}
-
-func (s *archiveScheduler) acquireReady(budget *passBudget) {
-	if p := s.startMedia(budget); p != nil {
-		for !s.hasQueued() && !s.stepMedia(p) {
-		}
-	}
 }
 
 func catalogueFolder(ctx context.Context, c *catalogue, id string) (string, error) {

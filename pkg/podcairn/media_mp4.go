@@ -29,7 +29,6 @@ type mp4Inspector struct {
 	chpl                              bool
 	lastChapterStamp                  uint64
 	chapterStamps                     []uint64
-	chapterRef                        uint32
 	tracks                            []mp4Track
 	spans                             []mp4Span
 	fragmented, indexed, quicktime    bool

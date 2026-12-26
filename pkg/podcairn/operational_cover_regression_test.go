@@ -60,7 +60,7 @@ func TestManagementCoverCatalogueContention(t *testing.T) {
 	client := nativeTestClient(t, ctx, &count, &reject)
 	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
 	catMust(t, e)
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	app := &App{Roots: r, coverSlots: make(chan struct{}, 2)}
 	h := testGate(t, app).middleware(app.routes())
@@ -112,7 +112,7 @@ func TestCoversRequestedTogether(t *testing.T) {
 	client := nativeTestClient(t, ctx, &count, &reject)
 	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
 	catMust(t, e)
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	app := &App{Roots: r, coverSlots: make(chan struct{}, 2)}
 	h := testGate(t, app).middleware(app.routes())
