@@ -220,12 +220,12 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 				allowed = allowed || k == "name" || k == "id"
 			}
 			if !allowed || (!multi && len(v) != 1) {
-				http.Error(w, "Invalid label form", 400)
+				http.Error(w, badRequestText, 400)
 				return
 			}
 		}
 		if id != "" && field(r, "action") != "assign" {
-			http.Error(w, "Invalid assignment form", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 		var e error
@@ -235,7 +235,7 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 			e = mutateAdminLabel(ctx, c, field(r, "action"), field(r, "id"), field(r, "name"))
 		}
 		if e != nil {
-			http.Error(w, "Label change not confirmed. Check duplicate names, selection, limits or concurrent changes.", 409)
+			http.Error(w, "The labels were not changed. The name may exist already, a limit may be reached, or something changed in the meantime.", 409)
 			return
 		}
 		back := "/labels"
@@ -249,7 +249,7 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 		return readLabels(ctx, s, id)
 	})
 	if e != nil {
-		app.unavailablePage(w, r, "Labels unavailable; retry")
+		app.unavailablePage(w, r, "The labels could not be read.")
 		return
 	}
 	v.CSRF = csrfToken(r)

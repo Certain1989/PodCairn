@@ -110,9 +110,9 @@ type rawExplorerRow struct {
 	rssEnabled, rssEligible, held, incomplete, retained bool
 }
 type explorerView struct {
+	liveView
 	CSRF, Next, First, Scope string
 	Filters                  explorerFilters
-	Observed                 time.Time
 	Total, Before, Last      int
 	Rows                     []explorerRow
 	Labels                   []labelOption
@@ -291,7 +291,7 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 }
 
 func captureArchiveExplorer(ctx context.Context, s *managementCapture, f explorerFilters, scopeID string) (explorerView, error) {
-	v := explorerView{Filters: f, Observed: time.Now().UTC(), Scope: "All archives"}
+	v := explorerView{Filters: f, liveView: newLiveView(false), Scope: "All archives"}
 	var labelErr error
 	v.Labels, labelErr = labelOptions(ctx, s, f.Label)
 	if labelErr != nil {
@@ -468,25 +468,25 @@ func (app *App) handleArchiveExplorer(w http.ResponseWriter, r *http.Request) {
 	}
 	values, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil {
-		http.Error(w, "invalid explorer filters", 400)
+		http.Error(w, "These filters can’t be used. Start again from the unfiltered list.", 400)
 		return
 	}
 	f, e := parseExplorer(values)
 	if e != nil {
-		http.Error(w, "invalid explorer filters", 400)
+		http.Error(w, "These filters can’t be used. Start again from the unfiltered list.", 400)
 		return
 	}
 	v, e := readArchiveExplorer(r.Context(), app.Roots.catalogue, f)
 	if e != nil {
 		switch {
 		case errors.Is(e, errManagementChanged), errors.Is(e, sql.ErrNoRows):
-			app.changedPage(w, r, "The list changed so much that this page of it no longer exists")
+			app.changedPage(w, r, "The list changed so much that this page of it no longer exists.")
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
 		case errors.Is(e, errSettings):
-			http.Error(w, "invalid explorer filters", 400)
+			http.Error(w, "These filters can’t be used. Start again from the unfiltered list.", 400)
 		default:
-			app.unavailablePage(w, r, "complete explorer results unavailable; retry")
+			app.unavailablePage(w, r, "The list could not be read.")
 		}
 		return
 	}

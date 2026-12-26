@@ -74,7 +74,7 @@ func TestProblemsRendersRestoredReviewChecklistWithoutChangingSeal(t *testing.T)
 	request := httptest.NewRequest(http.MethodGet, "/problems", nil)
 	app.render(recorder, request, "problems.html", v)
 	body := recorder.Body.String()
-	if recorder.Code != http.StatusOK || !strings.Contains(body, "Check your restored archive before you resume") || !strings.Contains(body, "can’t check mounted folders outside it") || !strings.Contains(body, "Restore transaction marker remains") || strings.Contains(body, `href="/settings/network"`+`>Review restored`) {
+	if recorder.Code != http.StatusOK || !strings.Contains(body, "Check your restored archive before you resume") || !strings.Contains(body, "can’t check mounted folders outside it") || !strings.Contains(body, "The restore did not finish") || strings.Contains(body, `href="/settings/network"`+`>Check the restored`) {
 		t.Fatalf("restore checklist was not rendered safely: %d %s", recorder.Code, body)
 	}
 	if _, err := os.Stat(filepath.Join(config, restoreMarker)); err != nil {

@@ -368,7 +368,7 @@ func recoverArtworkIntents(ctx context.Context, r *archiveRoots) error {
 			if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 				return e
 			}
-			slog.Warn("artwork reconciliation incomplete", "reason", failureReason(e), "podcast", publicID(id))
+			slog.Warn("an interrupted cover download could not be cleaned up yet", "reason", failureReason(e), "podcast", publicID(id))
 		}
 	}
 }
@@ -392,6 +392,6 @@ func (s *archiveScheduler) retryArtworkIntent(ctx context.Context) {
 	}
 	defer unlock()
 	if e = finishArtwork(ctx, r, id, nil); e != nil {
-		slog.Warn("artwork recheck incomplete", "reason", failureReason(e), "podcast", publicID(id))
+		slog.Warn("an interrupted cover download could not be checked again", "reason", failureReason(e), "podcast", publicID(id))
 	}
 }

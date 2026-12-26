@@ -9,10 +9,25 @@ import (
 	"github.com/Certain1989/PodCairn/pkg/podcairn"
 )
 
+const usage = `Without a command, PodCairn starts the server.
+
+  podcairn --init-if-empty              start, and set up a new archive in empty folders
+  podcairn --version                    show the version
+  podcairn init-archive                 set up a new archive
+  podcairn set-password FILE            write a password file; the password comes from standard input
+  podcairn configure ACTION             read or change saved settings
+  podcairn manage [import]              manage podcasts without a browser
+  podcairn backup FOLDER                write a full backup
+  podcairn restore FOLDER               restore a full backup
+  podcairn restore-logical FOLDER       restore a full backup and write its database anew
+  podcairn restore-catalogue FOLDER     restore a database backup beside the media folder
+  podcairn inventory-report DATABASE MEDIA REPORT
+                                        compare a database backup with a media folder`
+
 func main() {
 	if len(os.Args) == 5 && os.Args[1] == "inventory-report" {
 		if setInventoryScratch(os.Args[4]) != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
-			fmt.Fprintln(os.Stderr, "inventory report unavailable or incomplete")
+			fmt.Fprintln(os.Stderr, "the comparison did not finish; there is no complete report")
 			os.Exit(1)
 		}
 		return
@@ -25,7 +40,7 @@ func main() {
 		if podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "password setup failed")
+		fmt.Fprintln(os.Stderr, "the password file was not written")
 		os.Exit(1)
 	}
 	var cfg podcairn.Config
@@ -38,7 +53,7 @@ func main() {
 	// the default writable filesystem in the read-only container.
 	if os.Getenv("SQLITE_TMPDIR") == "" {
 		if err := os.Setenv("SQLITE_TMPDIR", cfg.ConfigDir); err != nil {
-			fmt.Fprintln(os.Stderr, "cannot configure scratch storage")
+			fmt.Fprintln(os.Stderr, "the folder for temporary data can’t be set")
 			os.Exit(1)
 		}
 	}
@@ -68,7 +83,7 @@ func main() {
 				return
 			}
 			if backupCopyComplete {
-				fmt.Fprintln(os.Stderr, "full backup copy verified; private health report unavailable")
+				fmt.Fprintln(os.Stderr, "the backup is complete and verified, but its report could not be written")
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(offlineErr))
@@ -81,7 +96,7 @@ func main() {
 				fmt.Println(id)
 				return
 			}
-			fmt.Fprintln(os.Stderr, "archive initialization incomplete; state preserved")
+			fmt.Fprintln(os.Stderr, "the new archive was not set up completely; leave the files as they are")
 			os.Exit(1)
 		}
 
@@ -89,17 +104,17 @@ func main() {
 			if podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout) == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "archive settings not confirmed")
+			fmt.Fprintln(os.Stderr, "the settings were not changed")
 			os.Exit(1)
 		}
 		if os.Args[1] == "manage" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "import") {
 			if podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout) == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "local management incomplete; archive preserved or held")
+			fmt.Fprintln(os.Stderr, "the action did not finish; look at the podcast before you repeat it")
 			os.Exit(1)
 		}
-		fmt.Fprintln(os.Stderr, "password setup failed or invalid command")
+		fmt.Fprintln(os.Stderr, "unknown command\n\n"+usage)
 		os.Exit(1)
 	}
 	run := podcairn.Run

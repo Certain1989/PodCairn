@@ -34,7 +34,7 @@ var (
 	errLocalSettings     = errors.New("local settings unavailable or invalid")
 	errSettingsVersion   = errors.New("unsupported local settings version; use a compatible writer")
 	errSettingsUncertain = errors.New("local settings recovery required; reopen before mutation")
-	errSettingsConflict  = errors.New("local settings changed; reload before saving")
+	errSettingsConflict  = errors.New("The settings changed in the meantime. Reload the page before saving.")
 )
 
 // Schema names and SQL constraints are derived only from the fixed field

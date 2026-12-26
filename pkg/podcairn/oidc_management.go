@@ -243,7 +243,7 @@ func (o *oidcManagement) logout(w http.ResponseWriter, token string) {
 func (o *oidcManagement) show(w http.ResponseWriter, r *http.Request, status int, message string) {
 	var buf bytes.Buffer
 	if o.page.Execute(&buf, struct{ Provider, Message, Theme string }{o.name, message, browserTheme(r)}) != nil {
-		http.Error(w, "sign-in unavailable", 503)
+		http.Error(w, "Signing in is not possible at the moment. Try again shortly.", 503)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -378,7 +378,7 @@ func (o *oidcManagement) signInAgain(w http.ResponseWriter, r *http.Request, g *
 
 func (o *oidcManagement) signInFor(w http.ResponseWriter, r *http.Request, destination, message string, auto bool, g *authGate, ip netip.Addr) {
 	if destination != "/" && !g.admit(ip, true) {
-		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many sign-ins are open at the moment. Try again shortly.")
 		return
 	}
 	previous := oidcPriorFlow(r)
@@ -413,7 +413,7 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 		return false
 	}
 	if r.URL.RawPath != "" || path.Clean(p) != p || r.URL.ForceQuery || r.URL.Fragment != "" || p != oidcCallbackPath && r.URL.RawQuery != "" {
-		http.Error(w, "invalid sign-in request", 400)
+		http.Error(w, badRequestText, 400)
 		return true
 	}
 	if p == oidcLogoutPath {
@@ -433,14 +433,14 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 			return true
 		}
 		if !g.admit(ip, true) {
-			http.Error(w, "busy", 429)
+			http.Error(w, "PodCairn is busy. Try again shortly.", 429)
 			return true
 		}
 		select {
 		case o.slots <- struct{}{}:
 			defer func() { <-o.slots }()
 		default:
-			http.Error(w, "busy", 429)
+			http.Error(w, "PodCairn is busy. Try again shortly.", 429)
 			return true
 		}
 		// Keep the entire front-channel request inside the server write deadline.
@@ -466,13 +466,13 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGa
 	full := len(o.flows) >= oidcFlowLimit && !replacing
 	o.mu.Unlock()
 	if full {
-		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many sign-ins are open at the moment. Try again shortly.")
 		return
 	}
 	provider, err := oidc.NewProvider(r.Context(), o.issuer)
 	if err != nil {
 		g.noteSignIn(oidcDiscoveryRefusal(err))
-		o.show(w, r, 503, "Identity provider unavailable. Archiving and private RSS are unaffected.")
+		o.show(w, r, 503, "The identity provider can’t be reached. Archiving and private RSS go on as usual.")
 		return
 	}
 	var meta struct {
@@ -483,14 +483,14 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGa
 	endpoint := provider.Endpoint()
 	if provider.Claims(&meta) != nil || !oidcHTTPS(meta.JWKS) || !oidcHTTPS(endpoint.AuthURL) || !oidcHTTPS(endpoint.TokenURL) || len(meta.Challenges) > 0 && !slices.Contains(meta.Challenges, "S256") {
 		g.noteSignIn(oidcRefusal{oidcStageDiscovery, "the provider's endpoints or PKCE method are not supported", "the provider must publish HTTPS authorization, token and key endpoints and support PKCE with S256"})
-		o.show(w, r, 503, "Identity provider configuration is incompatible.")
+		o.show(w, r, 503, "PodCairn can’t use the settings of the identity provider. The log names the reason.")
 		return
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader
 	if len(meta.AuthMethods) > 0 && !slices.Contains(meta.AuthMethods, "client_secret_basic") {
 		if !slices.Contains(meta.AuthMethods, "client_secret_post") {
 			g.noteSignIn(oidcRefusal{oidcStageDiscovery, "no supported client authentication method", "allow client_secret_basic or client_secret_post for this client at the provider"})
-			o.show(w, r, 503, "Identity provider configuration is incompatible.")
+			o.show(w, r, 503, "PodCairn can’t use the settings of the identity provider. The log names the reason.")
 			return
 		}
 		endpoint.AuthStyle = oauth2.AuthStyleInParams
@@ -500,7 +500,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGa
 	nonce, e3 := oidcRandom()
 	verifier, e4 := oidcRandom()
 	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
-		o.show(w, r, 503, "Sign-in unavailable.")
+		o.show(w, r, 503, "Signing in is not possible at the moment. The log names the reason.")
 		return
 	}
 	f := oidcFlow{state: state, nonce: nonce, verifier: verifier, deadline: time.Now().Add(oidcTransactionTTL), oauth: oauth2.Config{ClientID: o.clientID, ClientSecret: o.secret, Endpoint: endpoint, RedirectURL: o.origin + oidcCallbackPath, Scopes: o.scopes}, verify: provider.Verifier(&oidc.Config{ClientID: o.clientID})}
@@ -509,7 +509,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGa
 	prior, replacing := o.flows[previous]
 	if len(o.flows) >= oidcFlowLimit && !replacing {
 		o.mu.Unlock()
-		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many sign-ins are open at the moment. Try again shortly.")
 		return
 	}
 	// Replace only this browser's prior transaction.
@@ -528,7 +528,7 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	// echoed or logged.
 	deny := func(why oidcRefusal) {
 		g.noteSignIn(why)
-		o.show(w, r, 401, "Sign-in refused or expired. Start a new sign-in.")
+		o.show(w, r, 401, "The sign-in was refused or took too long. Start it again.")
 	}
 	malformed := oidcRefusal{oidcStageCallback, "unexpected callback parameters", "check that only the provider and the reverse proxy change this address, and that OIDC_ISSUER matches the provider"}
 	if len(r.URL.RawQuery) > 8192 {
@@ -605,7 +605,7 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	cookie, form, err := g.newSession(ip, now)
 	if err != nil {
 		g.noteSignIn(oidcRefusal{oidcStageSession, "no session could be created", "restart the service if this repeats"})
-		o.show(w, r, 503, "Sign-in unavailable.")
+		o.show(w, r, 503, "Signing in is not possible at the moment. The log names the reason.")
 		return
 	}
 	// Existing form token is bound to the exact browser cookie, IP, mode,

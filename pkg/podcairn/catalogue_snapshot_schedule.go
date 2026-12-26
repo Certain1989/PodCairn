@@ -292,12 +292,12 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 			result = "interrupted"
 		}
 		if result == "success" {
-			slog.Info("catalogue backup written and verified")
+			slog.Info("backup written and verified")
 		} else {
-			slog.Warn("catalogue backup incomplete", "result", result, "meaning", snapshotResultText(result))
+			slog.Warn("backup not completed", "result", result, "meaning", snapshotResultText(result))
 		}
 		if e := s.finish(result, success, time.Now()); e != nil {
-			slog.Warn("catalogue snapshot status not confirmed")
+			slog.Warn("the result of the backup could not be saved")
 		}
 		s.mu.Lock()
 		s.active = false

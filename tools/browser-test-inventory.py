@@ -17,6 +17,7 @@ FAMILIES = {
     "TestRealBrowserNotifications": 75,
     "TestRealBrowserSettings": 90,
     "TestRealBrowserEveryButton": 200,
+    "TestRealBrowserUnsentInput": 180,
 }
 
 

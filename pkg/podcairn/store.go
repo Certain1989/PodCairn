@@ -22,6 +22,7 @@ const (
 type PodcastMeta struct {
 	FeedURL                   string `json:"feed_url"`
 	Title                     string `json:"title"`
+	CoverVersion              string `json:"-"` // changes with the stored cover, for its address in pages
 	Author                    string `json:"author"`
 	Description               string `json:"description"`
 	ImageURL                  string `json:"image_url"`

@@ -3,7 +3,8 @@
 <p class="page-links"><a href="{{$path}}">← Back to {{.Meta.Title}}</a></p>
 <h1>Ready to leave?</h1>
 <p>Use this before a subscription ends. PodCairn reads the feed once more and compares everything it lists with your archive.</p>
-<div data-view-region="leaving">
+<div data-view-region="leaving" data-live="{{.LiveSeconds}}">
+{{template "observed" .Observed}}
 <section class="card management-panel{{if not .Complete}} attention-panel{{end}}" aria-labelledby="leaving-result">
 {{if .Complete}}<h2 id="leaving-result">{{if .Skipped}}Everything is here, except what your filters skip{{else}}Everything is here{{end}}</h2>
 <p>All {{counted .Listed "episode" "episodes"}} that the feed listed at the last read {{if .Skipped}}and that your filters allow {{end}}are archived and were intact at their last verification, with the extras the feed names.</p>

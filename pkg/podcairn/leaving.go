@@ -24,9 +24,10 @@ const leavingRows = 20
 // leavingView answers whether a podcast can be left: whether everything that
 // its feed lists is archived. It is read only.
 type leavingView struct {
-	CSRF               string
-	Meta               PodcastMeta
-	Observed, Read     time.Time
+	CSRF string
+	Meta PodcastMeta
+	liveView
+	Read               time.Time
 	Listed, WithoutAny int // entries with audio, and without
 	Archived, Older    int // archived episodes, and those the feed no longer lists
 	Oldest, Newest     time.Time
@@ -69,7 +70,7 @@ func readLeaving(ctx context.Context, app *App, id string, now time.Time) (leavi
 }
 
 func captureLeaving(ctx context.Context, app *App, s *managementCapture, id string, items []acceptedItem, now time.Time) (leavingView, error) {
-	v := leavingView{Observed: now}
+	v := leavingView{liveView: liveView{Observed: now, LiveSeconds: newLiveView(false).LiveSeconds}}
 	p, e := readProblemArchive(ctx, app, s, id, now, true)
 	if e != nil {
 		return v, e
@@ -240,7 +241,7 @@ func (app *App) handleLeaving(w http.ResponseWriter, r *http.Request) {
 	}
 	v, e := readLeaving(r.Context(), app, id, time.Now().UTC())
 	if e != nil {
-		app.unavailablePage(w, r, "comparison of feed and archive unavailable; retry")
+		app.unavailablePage(w, r, "The comparison of feed and archive could not be made.")
 		return
 	}
 	v.CSRF = csrfToken(r)

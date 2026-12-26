@@ -21,12 +21,14 @@
 <label>Podcast is<select name="subscription"><option value="">All</option><option value="active"{{if eq .Filters.Subscription "active"}} selected{{end}}>Active</option><option value="paused"{{if eq .Filters.Subscription "paused"}} selected{{end}}>Paused</option><option value="retired"{{if eq .Filters.Subscription "retired"}} selected{{end}}>Unsubscribed</option><option value="deleting"{{if eq .Filters.Subscription "deleting"}} selected{{end}}>Being deleted</option></select></label>
 </div></details><div class="archive-actions"><button type="submit">Search and filter</button><a href="/explorer{{if .Filters.Archive}}?archive={{.Filters.Archive}}{{end}}">Clear filters</a>{{if .Filters.Archive}}<a href="/explorer">All podcasts</a>{{end}}</div>
 </form>
-<p class="result-summary"><strong>{{counted .Total "episode" "episodes"}}</strong> · recorded {{formatTime .Observed}}</p>
+<div data-view-region="explorer" data-live="{{.LiveSeconds}}">
+<p class="result-summary"><strong>{{counted .Total "episode" "episodes"}}</strong> · recorded <span data-observed>{{formatObservationTime .Observed}}</span> <span data-live-note></span></p>
 {{if .Rows}}<div class="table episode-table results-table" role="region" aria-label="Episodes found" tabindex="0"><table><thead><tr><th>Episode</th><th>Published</th><th>Size</th><th>Status</th><th>Extras</th><th>Private RSS</th></tr></thead><tbody>
 {{range .Rows}}<tr><td><a href="{{.Detail}}">{{.Title}}</a><br><small><a href="/podcasts/{{.Archive}}">{{.Podcast}}</a>{{if ne .Subscription "active"}} · {{words .Subscription}}{{end}}</small></td><td>{{formatDate .Published}}</td><td>{{if .Size}}{{formatSize .Size}}{{else}}—{{end}}</td><td>{{template "status" (episodeStatus .Integrity)}}{{if or (eq .Phase "acquiring") (eq .Phase "prepared")}}<small>{{words .Phase}}</small>{{end}}</td><td>{{words .Material}}{{if and (eq .Hold "held") (ne .Integrity "Held")}} · original not published{{end}}</td><td>{{words .RSS}}</td></tr>{{end}}
 </tbody></table></div>
 <p class="quiet">{{.From}} to {{.Last}} of {{.Total}}</p>
 <div class="archive-actions" role="navigation" aria-label="Episode pages">{{if .Filters.After}}<a href="{{.First}}">First page</a>{{end}}{{if .Next}}<a href="{{.Next}}">More episodes</a>{{end}}</div>
 {{else}}<p class="empty-state">No episode matches.</p>{{if .Filters.After}}<p><a href="{{.First}}">Return to first page</a></p>{{end}}{{end}}
+</div>
 <details class="fold" id="explorer-limits"><summary>What this list can and can’t tell you</summary><div><p>It covers every episode PodCairn has ever seen in your feeds, also those the publisher took down. Text that might contain private addresses is not searched.</p><p>The status is what PodCairn recorded the last time it looked, not a live check. An episode that can be offered in your private RSS is still checked once more when an app asks for it. With a date filter, episodes without a date are left out.</p></div></details>
 {{end}}

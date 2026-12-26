@@ -4,7 +4,7 @@
 
 **2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
+[Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery) · [What is tested](#what-is-tested)
 
 ## Backup and restore
 
@@ -287,3 +287,42 @@ re-enable only the intended
 operations and qualified consumer access. A stale snapshot cannot establish
 metadata or credentials changed since it was captured. Never assume unavailable
 upstream history can be downloaded again.
+
+### What is tested
+
+Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.10:
+
+**With every change to the code**, automated tests with small synthetic archives:
+
+- Archives that the released versions themselves wrote, at present 2.0.0-beta.6 to
+  2.0.0-beta.9, are upgraded and used afterwards: new episodes, extras and private
+  RSS. Every recorded detail and every file is compared before and after.
+- A backup made by each of these versions is restored with the current one.
+- A move with a backup folder and a copied media directory, the complete backup and its
+  restore, also for another user or permission profile, and the catalogue-only recovery.
+- Refusals: a missing, changed or additional file, a backup that is incomplete or was made
+  during unfinished work, and interruptions at many points.
+
+**With a published image**, by hand: a real podcast with several gigabytes of recordings
+was moved with the 2.0.0-beta.9 image into a fresh installation, as described under
+[Move to another installation](#move-to-another-installation). The archive was complete, and
+**Problems** listed what still had to be approved.
+
+**With a larger synthetic archive**, by hand with the code of 2.0.0-beta.10: 821 recordings
+of 2 to 101 MB, 16.7 GB together, on a local SSD.
+
+| Step | Result | Time |
+|---|---|---|
+| Copy moved to an empty config directory | All 821 recordings identical, all episodes archived | 24 s to read and compare |
+| The same with one changed byte in one recording | Refused, nothing changed; accepted after the byte was put back | 25 s |
+| Complete backup | Written and verified | 93 s |
+| Complete restore into empty directories | All 821 recordings identical, all episodes archived | 114 s |
+
+A hard disk or a network share takes much longer: every file is read completely, some
+steps read it more than once.
+
+**Not tested:** archives of several hundred gigabytes, and restoring on every kind of
+storage. A test elsewhere also says nothing about your copy. Try your own backup once: restore
+it into two empty directories on another disk, with a container name and port of its own, and
+look at **Problems** and a few episodes. Keep its podcasts paused and don't approve its
+logins, so that it does nothing beside the original. Remove it afterwards.

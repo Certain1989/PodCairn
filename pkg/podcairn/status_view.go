@@ -45,6 +45,9 @@ func (a *archiveStatus) Bar() string {
 	return "idle"
 }
 
+// restoredLogins came back with a backup and wait for an approval.
+func (a *archiveStatus) restoredLogins() int { return a.Choices - a.ChangedAudio }
+
 // needsOwner reports recorded evidence that stays until someone acts. Work
 // that PodCairn repeats by itself, such as retries, is not included.
 func (a *archiveStatus) needsOwner() bool {
@@ -83,8 +86,10 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 		return statusLine{"warn", counted(a.Held, "episode is held back", "episodes are held back"), episodes("Held"), "See why"}
 	case a.needsOwner() && a.Choices == 0:
 		return statusLine{"warn", "Needs a look", page + "#status", "See why"}
-	case a.Choices > 0:
-		return statusLine{"ask", counted(a.Choices, "choice is waiting for you", "choices are waiting for you"), page + "#choices", "Decide"}
+	case a.ChangedAudio > 0:
+		return statusLine{"ask", counted(a.ChangedAudio, "episode has new audio from the publisher", "episodes have new audio from the publisher"), page + "#choices", "Decide"}
+	case a.restoredLogins() > 0:
+		return statusLine{"ask", counted(a.restoredLogins(), "restored login waits for your approval", "restored logins wait for your approval"), page + "/distribution", "Review logins"}
 	case m.Retired:
 		return statusLine{Kind: "idle", Text: "Unsubscribed"}
 	case m.Paused && a.Downloading > 0:
@@ -197,7 +202,7 @@ func readNeedsOwner(ctx context.Context, q *sql.Conn) (n int, e error) {
 const needsOwnerWait = 250 * time.Millisecond
 
 // needsOwner supplies the number in the menu. A page never fails or waits
-// noticeably for it: without a prompt answer the number is left out.
+// noticeably for it: without a prompt answer it shows the last known number.
 func (app *App) needsOwner(ctx context.Context) (n int) {
 	if app.Roots == nil || app.Roots.catalogue == nil {
 		return 0
@@ -208,8 +213,9 @@ func (app *App) needsOwner(ctx context.Context) (n int) {
 		n, e = readNeedsOwner(ctx, q)
 		return e
 	}) != nil {
-		return 0
+		return int(app.ownerCount.Load())
 	}
+	app.ownerCount.Store(int64(n))
 	return n
 }
 
@@ -272,6 +278,7 @@ func (v *HomeData) summarize() {
 			sum.Held += a.Held
 			sum.CompanionDamaged += a.CompanionDamaged
 			sum.Choices += a.Choices
+			sum.ChangedAudio += a.ChangedAudio
 			sum.Ambiguous += a.Ambiguous + a.Conflicts + a.UnknownPaths + a.IntentHeld + a.Preview
 			if a.coverFault() {
 				covers++
@@ -289,7 +296,8 @@ func (v *HomeData) summarize() {
 		{covers, "missing or damaged cover", "missing or damaged covers"},
 		{sum.CompanionDamaged, "missing or damaged extra", "missing or damaged extras"},
 		{sum.Held, "episode held back", "episodes held back"},
-		{sum.Choices, "choice", "choices"},
+		{sum.ChangedAudio, "episode with new audio", "episodes with new audio"},
+		{sum.restoredLogins(), "restored login to approve", "restored logins to approve"},
 		{sum.Ambiguous, "unclear file or episode", "unclear files or episodes"},
 	} {
 		if part.n > 0 {
@@ -309,6 +317,14 @@ func (v HomeData) Attention() string {
 	return ""
 }
 
+// States of a started action that need more than one word.
+const (
+	verificationJob   = "Verification"
+	jobDeferred       = "publisher-wait"
+	deletionStopped   = "deletion-stopped"
+	deletionContinues = "deletion-continues"
+)
+
 var plainWords = map[string]string{
 	"active": "active", "paused": "paused", "retired": "unsubscribed", "deleting": "being deleted",
 	"pending": "Waiting to download", "skipped": "Skipped by your filters", "acquiring": "Downloading", "prepared": "Downloaded, being checked", "archived": "Archived", "held": "Held back",
@@ -318,11 +334,15 @@ var plainWords = map[string]string{
 	"artwork": "Picture", "chapters": "Chapters", "chapter-art": "Chapter pictures", noteImageKind: "Pictures in the show notes", "transcript": "Transcript", "audio": "Other audio", "notes": "Show notes", "wavpack-correction": "WavPack correction file",
 	"refresh": "looking for new episodes", "verify": "verifying files", "pause": "pausing downloads", "resume": "resuming downloads",
 	"feed": "Reading the feed", "media": "Downloading audio", "cover": "Downloading the cover", "server": "The publisher’s server", "companion": "Downloading extras",
-	"queued": "Waiting to start", "running": "Running", "complete": "Finished", "degraded": "Finished, with problems", "cancelled": "Cancelled", "failed": "Failed", "upstream retry deferred": "Waiting; the publisher’s server failed recently",
+	"queued": "Waiting to start", "running": "Running", "complete": "Finished", "degraded": "Finished, with problems", "cancelled": "Cancelled", "failed": "Failed", jobDeferred: "Waiting; the publisher’s server failed recently",
 	"verified": "verified", "missing": "missing", "mismatch": "damaged", "unreadable": "unreadable", "Not checked": "not verified yet", "Recovery pending": "being finished or checked again",
-	"deletion incomplete; inspect unsubscribed archive": "The deletion stopped before the end. Look at the podcast.", "confirmed; deletion continues in bounded passes": "Confirmed; the deletion continues step by step.",
+	deletionStopped: "The deletion stopped before the end. Look at the podcast.", deletionContinues: "Confirmed; the deletion continues step by step.",
 	"uncertain": "not certain right now", "opening": "a notification is waiting", "escalation": "a notification is waiting", "recovery": "a notification is waiting",
 	"repair_preview": "a repair waits for your approval", "repair_approved": "a repair is running", "repair_exchanged": "a repair is being finished", "repair_cancel_cleanup": "a cancelled repair is being cleaned up", "repair_abandon_cleanup": "a repair is being cleaned up", "published_cleanup": "being finished",
+	"episode": "Episode audio", "identity": "Feed entry", "path": "File or folder", "declaration": "Extra",
+	"file-missing": "The file is missing", "file-mismatch": "The file is damaged", "file-unreadable": "The file can’t be read", "file-unstable": "The file changed while PodCairn read it", "file-ambiguous": "The file is unclear", "file-unsupported": "The file could not be checked",
+	"extra-pending": "Not downloaded yet", "extra-unavailable": "The publisher’s server does not deliver it",
+	"acquired_final": "after the download", "approved_replacement": "when you approved a replacement",
 }
 
 // words shows a recorded state in plain language, and any other value as is.
@@ -347,4 +367,132 @@ func jobWords(state string) string {
 		return "Finished, the file can’t be read"
 	}
 	return words(state)
+}
+
+// failureText turns the recorded reason of an unfinished download into the
+// second half of a sentence.
+func failureText(code string) string {
+	switch code {
+	case "identity-evidence-capacity":
+		return "the feed names more addresses for its episodes than PodCairn can record"
+	case "folder-name-unavailable":
+		return "the name for the podcast’s folder is taken or can’t be used"
+	case "upstream-retry-deferred":
+		return "the publisher’s server failed recently, so PodCairn waits before the next try"
+	case "catalogue-recovery-required":
+		return "it is not certain that the last change was saved; PodCairn has to be restarted"
+	case "http-status":
+		return "the publisher’s server refused the request"
+	case "cancelled":
+		return "it was stopped"
+	case "deadline":
+		return "it took too long"
+	case "outbound-policy":
+		return "PodCairn may not use this address"
+	case "network-or-upstream":
+		return "the publisher’s server could not be reached"
+	case "length-mismatch":
+		return "the file is not as long as the server said"
+	case "incomplete-response":
+		return "the connection ended too early"
+	case "object-capacity-limit", "size-limit":
+		return "the file is larger than the settings allow"
+	case "feed-capacity-limit":
+		return "the feed is larger than the settings allow"
+	case "unreadable-document":
+		return "the address did not return a podcast feed that can be read"
+	case "unsupported-content-encoding", "unsupported-content-type", "unexpected-content-range":
+		return "the publisher’s server sent something that is not complete audio"
+	case "unrecognized-audio-format":
+		return "PodCairn does not know the audio format of the file"
+	case "unqualified-media-metadata":
+		return "a detail inside the file could not be accepted"
+	case "unqualified-embedded-artwork":
+		return "the picture inside the file could not be accepted"
+	case "unqualified-media-codec":
+		return "PodCairn could not confirm how the audio in the file is encoded"
+	case "unqualified-media-disclosure":
+		return "PodCairn could not confirm that the file’s details contain nothing private"
+	case "media-inspection-limit":
+		return "the file is too large or too complex to check within the limits"
+	case "unqualified-media", "media-or-name-unqualified":
+		return "PodCairn could not confirm that the file is complete, playable audio"
+	case "unqualified-artwork":
+		return "the picture could not be accepted"
+	case "name-occupied", "physical-name-alias":
+		return "another file already has the name this one needs"
+	case "unsafe-path":
+		return "a folder has the wrong owner or permissions, or changed meanwhile"
+	case "resource-budget":
+		return "it is put off, because the disk is too full or a limit in the settings was reached"
+	case "resource-budget-evidence-unavailable":
+		return "PodCairn could not record how much disk space is missing"
+	case "writer-busy":
+		return "other work on this podcast is still running"
+	case "publication-or-reconciliation-held":
+		return "an unfinished step or a file that does not match has to be looked at first"
+	case "catalogue-unavailable":
+		return "PodCairn’s database could not be read"
+	case "stale-generation":
+		return "the settings of the podcast changed meanwhile"
+	}
+	return "something unexpected happened; the log may name the reason"
+}
+
+// roleWords tells where an extra was named.
+func roleWords(role string) string {
+	switch role {
+	case "external":
+		return "A file of its own"
+	case "inline":
+		return "Written in the feed"
+	case "description", "summary", "encoded":
+		return "Text in the feed"
+	case "metadata":
+		return "Details in the feed"
+	}
+	return "Named in the feed"
+}
+
+// repairWords describes the result, source and kind of a repair.
+func repairWords(code string) string {
+	switch code {
+	case "healthy":
+		return "The stored file is intact"
+	case "held":
+		return "Something has to be looked at first"
+	case "missing":
+		return "The file is missing"
+	case "mismatch":
+		return "The file is damaged"
+	case "backup-unavailable":
+		return "Your full backup can’t be read, or does not contain this file"
+	case "backup-mismatch":
+		return "The file in your backup is not the archived one"
+	case "exact-backup-available":
+		return "Your backup has exactly this file"
+	case "upstream-unavailable":
+		return "The publisher does not offer a file that can be used"
+	case "upstream-candidate-eligible":
+		return "The publisher’s file can be used"
+	case "awaiting-confirmation":
+		return "Waits for your approval"
+	case "restored":
+		return "The file is back"
+	case "replaced":
+		return "The file was replaced"
+	case "cancelled":
+		return "Nothing was changed"
+	case "backup":
+		return "From your backup"
+	case "upstream":
+		return "From the publisher"
+	case "missing-exact", "damaged-exact":
+		return "the same file as before"
+	case "missing-replacement", "damaged-replacement":
+		return "a file that differs from the archived one"
+	case repairDefective:
+		return "a healthy version of a damaged file"
+	}
+	return words(code)
 }

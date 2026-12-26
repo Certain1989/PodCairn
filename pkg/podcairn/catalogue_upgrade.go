@@ -180,7 +180,7 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 		if e := upgradeCatalogue40(ctx, r); e != nil {
 			return e
 		}
-		slog.Info("catalogue upgraded", "from", 39, "to", 40)
+		slog.Info("database upgraded", "from", 39, "to", 40)
 	}
 	if r.catalogue.version != catalogueVersion {
 		return errUpgradeSchema

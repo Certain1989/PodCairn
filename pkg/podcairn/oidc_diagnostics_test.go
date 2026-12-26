@@ -73,7 +73,7 @@ func TestOIDCRefusalDiagnostics(t *testing.T) {
 				catMust(t, e)
 				private = append(private, flow.Value, u.Query().Get("code"), u.Query().Get("state"))
 				w := request(h, oidcRequest("GET", callback, nil, flow))
-				if w.Code != 401 || !strings.Contains(w.Body.String(), "Sign-in refused or expired.") {
+				if w.Code != 401 || !strings.Contains(w.Body.String(), "The sign-in was refused or took too long.") {
 					t.Fatalf("status %d", w.Code)
 				}
 				body = w.Body.String()

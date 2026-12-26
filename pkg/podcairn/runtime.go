@@ -179,7 +179,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var held string
 	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),extra_audio,EXISTS(SELECT 1 FROM supplement_roles s WHERE s.podcast_id=p.podcast_id AND s.role='alternate'),feed_pages,EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.ExtraAudio, &m.OtherVersions, &m.FeedPages, &m.FeedLogin)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown,`+mediaProtectionIncompleteSQL+`,coalesce(held_reason,''),plain_http,coalesce(audio_format,''),coalesce(audio_formats_offered,''),coalesce(poll_minutes,0),extra_audio,EXISTS(SELECT 1 FROM supplement_roles s WHERE s.podcast_id=p.podcast_id AND s.role='alternate'),feed_pages,EXISTS(SELECT 1 FROM feed_credentials f WHERE f.podcast_id=p.podcast_id),coalesce((SELECT substr(max(a.sha256),1,12) FROM artwork_evidence a WHERE a.podcast_id=p.podcast_id),'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &m.fetching, &held, &m.PlainHTTP, &m.AudioFormat, &m.OfferedAudioFormats, &m.PollMinutes, &m.ExtraAudio, &m.OtherVersions, &m.FeedPages, &m.FeedLogin, &m.CoverVersion)
 	if e != nil {
 		return m, e
 	}
@@ -745,19 +745,19 @@ func (s *archiveScheduler) refreshArchive(id string, budget *passBudget, expecte
 	}
 	ctx, done := s.begin(id)
 	defer done()
-	ctx, activity := s.app.activity.begin(ctx, "Feed refresh", id, "")
+	ctx, activity := s.app.activity.begin(ctx, "Reading the feed", id, "")
 	e := refreshCatalogue(ctx, s.app.Roots, podcastClient(ctx, s.app.Roots.catalogue, s.app.Client, budget, id), id, expected)
 	if e == nil && ctx.Err() != nil {
 		activity.finish(activityOutcome(ctx.Err(), ""))
 	} else {
-		activity.finish(activityOutcome(e, "Feed refresh complete (not media acquisition)"))
+		activity.finish(activityOutcome(e, "Feed read"))
 	}
 	if e != nil {
 		s.app.Heartbeat.Fail(id, failureReason(e))
 		if !errors.Is(e, errWriterBusy) {
 			s.recordRetry(id, "feed", e)
 		}
-		slog.Warn("feed refresh incomplete", "reason", failureReason(e), "podcast", publicID(id))
+		slog.Warn("feed not read", "reason", failureReason(e), "podcast", publicID(id))
 		if !errors.Is(e, errWriterBusy) {
 			delete(s.mediaReady, id)
 		}
@@ -800,7 +800,7 @@ func (s *archiveScheduler) startPoll() *nativePollPass {
 	}
 	walk, e := newSchedulerWalk(s.turnContext(), r.catalogue, s.nativePollAfter)
 	if e != nil {
-		slog.Warn("catalogue unavailable")
+		slog.Warn("the database can't be read")
 		return nil
 	}
 	if walk.done {
@@ -818,7 +818,7 @@ func (s *archiveScheduler) recoverPollInventory() {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if e := inventoryRootClaims(s.turnContext(), r); e != nil {
-		slog.Warn("root inventory incomplete", "reason", failureReason(e))
+		slog.Warn("the media folder could not be listed completely", "reason", failureReason(e))
 	}
 	ctx, cancel = context.WithTimeout(s.turnContext(), verificationTimeout)
 	s.retryArtworkIntent(ctx)
@@ -830,7 +830,7 @@ func (s *archiveScheduler) recoverPollInventory() {
 	s.retryCompanionFileRepair(ctx)
 	cancel()
 	if e := recoverStagingInventory(s.turnContext(), r); e != nil {
-		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
+		slog.Warn("unfinished downloads could not be listed completely", "reason", failureReason(e))
 	} else {
 		ctx, cancel := context.WithTimeout(s.turnContext(), verificationTimeout)
 		s.retryHeldJournal(ctx)
@@ -865,7 +865,7 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 	backedOff := s.retryBlocked(id, "feed", s.retryNow())
 	if !backedOff {
 		if refused, e := refusedToday(s.turnContext(), r.catalogue, id, problemFeed, s.retryNow()); e != nil {
-			slog.Warn("feed access state unavailable", "reason", failureReason(e), "podcast", publicID(id))
+			slog.Warn("the state of a feed's address could not be read", "reason", failureReason(e), "podcast", publicID(id))
 		} else {
 			backedOff = refused
 		}
@@ -890,7 +890,7 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 			cancel()
 			unlock()
 			if e != nil {
-				slog.Warn("local inventory incomplete", "reason", failureReason(e), "podcast", publicID(id))
+				slog.Warn("a podcast folder could not be listed completely", "reason", failureReason(e), "podcast", publicID(id))
 			}
 		}
 		return p.walk.exhausted()
@@ -943,50 +943,18 @@ func (s *archiveScheduler) setMediaState(id, state string) {
 func (s *archiveScheduler) mediaStatus(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch s.mediaState[id] {
-	case "episode-archived":
-		return "Episode archived"
-	case "http-status":
-		return "Upstream returned an unsuccessful HTTP status"
-	case "network-or-upstream":
-		return "Network or upstream request failed"
-	case "length-mismatch":
-		return "Response length did not match"
-	case "resource-budget":
-		return "Deferred by resource limits"
-	case "object-capacity-limit":
-		return "An episode is larger than the " + settingText("ACQUISITION_MAX_EPISODE_MIB", strconv.Itoa(s.app.budgets.effective().EpisodeMiB)) +
-			" that “Largest episode” in the settings allows"
-	case "incomplete-response":
-		return "Incomplete response"
-	case "outbound-policy":
-		return "Destination rejected by outbound policy"
-	case "unrecognized-audio-format":
-		return "Audio representation not recognized; validity not established; held"
-	case "unqualified-media-metadata":
-		return "Publisher metadata field not qualified; held"
-	case "unqualified-embedded-artwork":
-		return "Embedded artwork not qualified; held"
-	case "unqualified-media-codec":
-		return "Codec configuration not qualified; held"
-	case "unqualified-media-disclosure":
-		return "Metadata disclosure not qualified; held"
-	case "media-inspection-limit":
-		return "Media inspection limit exceeded; held"
-	case "unqualified-media":
-		return "Media qualification not established; held (cause may be undetermined)"
-	case "unsupported-content-type":
-		return "Media content type not qualified; held"
-	case "unsupported-content-encoding":
-		return "Media content encoding not qualified; held"
-	case "unexpected-content-range":
-		return "Unexpected partial response; held"
-	case "name-occupied":
-		return "Archive name occupied; held"
-	case "":
+	switch code := s.mediaState[id]; {
+	case code == "":
 		return ""
+	case code == "episode-archived":
+		return "Episode archived"
+	case code == "object-capacity-limit":
+		return "Not finished: an episode is larger than the " + settingText("ACQUISITION_MAX_EPISODE_MIB", strconv.Itoa(s.app.budgets.effective().EpisodeMiB)) +
+			" that “Largest episode” in the settings allows"
+	case requalifiable(code):
+		return "Held back: " + failureText(code)
 	default:
-		return "Acquisition incomplete; see sanitized service logs"
+		return "Not finished: " + failureText(code)
 	}
 }
 
@@ -1115,7 +1083,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		}
 		if err != nil {
 			s.recordRetryContext(ctx, id, "cover", err)
-			slog.Warn("cover acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
+			slog.Warn("cover not downloaded", "reason", failureReason(err), "podcast", publicID(id))
 		} else if done {
 			s.clearRetryContext(ctx, id, "cover")
 		}
@@ -1126,15 +1094,15 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	}
 	// Companion work has its own continuation and may advance on an audio retry.
 	if !v.companionDone {
-		ctx, activity := s.app.activity.begin(ctx, "Companion acquisition", id, "")
+		ctx, activity := s.app.activity.begin(ctx, "Downloading extras", id, "")
 		done, err := acquireCompanion(ctx, r, podcastClient(ctx, r.catalogue, s.app.Client, w.budget, id), id, w.budget)
-		state := "Companion work advanced"
+		state := "One step done"
 		if done {
-			state = "Companion pass complete"
+			state = activityNothingLeft
 		}
 		activity.finish(activityOutcome(err, state))
 		if err != nil {
-			slog.Warn("companion acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
+			slog.Warn("extra not downloaded", "reason", failureReason(err), "podcast", publicID(id))
 		}
 		v.companionDone = done || err != nil
 		if !done && err == nil {
@@ -1198,7 +1166,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		}
 	}
 	if e == nil {
-		activityCtx, activity := s.app.activity.begin(ctx, "Audio acquisition", id, j.id)
+		activityCtx, activity := s.app.activity.begin(ctx, "Downloading audio", id, j.id)
 		e = ingestCatalogueEpisode(activityCtx, r, podcastClient(activityCtx, r.catalogue, s.app.Client, w.budget, id), j)
 		activity.finish(activityOutcome(e, "Episode archived"))
 	}
@@ -1300,7 +1268,7 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	if v.verification {
 		if v.verificationErr != nil {
 			s.verificationRetryAfter = time.Now().Add(5 * time.Second)
-			slog.Warn("scheduled verification turn incomplete", "reason", failureReason(v.verificationErr))
+			slog.Warn("scheduled verification interrupted", "reason", failureReason(v.verificationErr))
 		}
 		s.applyVerificationWindow(v.verificationWindow)
 		return

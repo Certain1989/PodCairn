@@ -1,5 +1,6 @@
 {{define "title"}}{{.Title}} settings — PodCairn{{end}}
 {{define "content"}}
+<div data-view-region="page">
 {{template "settings-nav" .Section}}
 <h1>{{.Title}} settings</h1>
 <p>Changes here apply the next time PodCairn starts. Saving interrupts nothing. A value that is set in the container’s environment can only be changed there.</p>
@@ -10,7 +11,7 @@
 {{if eq .Section "storage"}}<p>PodCairn stops downloading when a disk has less free space than this. Of the two limits, the larger one counts. See <a href="/storage">Storage</a>.</p>
 <section class="card management-panel" aria-labelledby="versions-heading"><h2 id="versions-heading">Versions of changed extras</h2>
 <p>When a publisher changes a picture, chapters, a transcript or show notes, PodCairn stores the new version too. The first version always stays. Versions between the first and the newest ones are deleted for good when another version arrives. Audio is never deleted by this. The choice applies at once.</p>
-<form method="POST" action="{{.Path}}" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="archive" value="{{.Archive}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="overrides" value="{{.OverrideToken}}"><input type="hidden" name="action" value="versions">
+<form data-inline method="POST" action="{{.Path}}" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="archive" value="{{.Archive}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="overrides" value="{{.OverrideToken}}"><input type="hidden" name="action" value="versions">
 <label for="versions-keep">Keep</label><select id="versions-keep" name="keep"><option value="newest"{{if .Versions}} selected{{end}}>The first and the newest versions</option><option value="all"{{if not .Versions}} selected{{end}}>All versions</option></select>
 <label for="versions-newest">Newest versions to keep</label><input id="versions-newest" name="newest" type="number" min="1" max="1000" value="{{if .Versions}}{{.Versions}}{{else}}3{{end}}">
 <button type="submit">Save</button></form></section>{{end}}
@@ -20,11 +21,12 @@
 <form method="GET" action="/settings/resources" class="archive-actions"><label for="preset">Profile</label><select name="preset" id="preset"><option value="standard"{{if eq .Preset "standard"}} selected{{end}}>Standard</option><option value="constrained"{{if eq .Preset "constrained"}} selected{{end}}>Constrained</option><option value="performance"{{if eq .Preset "performance"}} selected{{end}}>Performance</option></select><button data-variant="secondary">Preview</button></form>
 {{if .Preset}}{{if .PresetError}}<p role="alert">Cannot apply this profile: {{.PresetError}}</p>{{else}}<p>The values of this profile are shown below. Saving replaces all resource settings at once, except those set in the environment, and applies after a restart.</p><form method="POST" action="/settings/resources" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="archive" value="{{.Archive}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="overrides" value="{{.OverrideToken}}"><input type="hidden" name="action" value="preset"><input type="hidden" name="preset" value="{{.Preset}}"><button type="submit">Save {{.Preset}} profile</button><a href="/settings/resources">Discard preview</a></form>{{end}}{{end}}
 </section>{{end}}
-<form class="stacked-form" method="POST" action="{{.Path}}" aria-labelledby="edit-local-heading">
+<form data-inline class="stacked-form" method="POST" action="{{.Path}}" aria-labelledby="edit-local-heading">
 <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="archive" value="{{.Archive}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="overrides" value="{{.OverrideToken}}"><input type="hidden" name="action" value="patch">
 <h2 id="edit-local-heading">Change settings</h2><p>For each value you want to change, choose Save value or Reset to default. All changes are checked and saved together.</p>
 {{range .Fields}}<section class="card settings-field" aria-labelledby="heading-{{.Name}}"><div><h3 id="heading-{{.Name}}">{{.Title}}</h3><p class="form-hint"><code class="wrap-value">{{.Name}}</code> · {{.Unit}}{{if .Range}} · {{.Range}}{{end}}</p><dl class="settings-values"><dt>Now</dt><dd>{{.Active}}</dd><dt>After a restart</dt><dd>{{.Effective}}</dd><dt>Saved here</dt><dd>{{.Fallback}}</dd><dt>Default</dt><dd>{{.Default}}</dd><dt>Source</dt><dd>{{.Source}}</dd>{{if .Preview}}<dt>With this profile</dt><dd>{{.Preview}}</dd>{{end}}</dl></div>
 {{if .Locked}}<p>Set in the container’s environment; change it there.</p>{{else}}<div class="source-change-field"><label for="value-{{.Name}}">New value<span class="sr-only"> for {{.Title}}</span></label><input id="value-{{.Name}}" name="value.{{.Name}}" maxlength="128" value="{{.Input}}" autocomplete="off"{{if .Size}} aria-describedby="size-hint-{{.Name}}"{{end}}>{{if .Size}}<p class="form-hint" id="size-hint-{{.Name}}">Enter a size with a unit: KiB, MiB, GiB, TiB (binary, 1 GiB = 1,073,741,824 bytes) or kB, MB, GB, TB (decimal, 1 GB = 1,000,000,000 bytes). Decimals such as 1.5 GiB are accepted when they are a whole number of bytes.</p>{{end}}<label for="change-{{.Name}}">Change<span class="sr-only"> {{.Title}}</span></label><select id="change-{{.Name}}" name="change.{{.Name}}"><option value="keep">Keep</option><option value="save">Save value</option><option value="reset">Reset to default</option></select></div>{{end}}</section>{{end}}
 <div class="archive-actions"><button type="submit">Save changes</button><a href="{{.Path}}">Discard changes</a></div>
 </form>
+</div>
 {{end}}

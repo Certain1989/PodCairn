@@ -128,12 +128,12 @@ func (app *App) handleDirectorySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !directoryForm(r, "query", "country", "provider") {
-		http.Error(w, "invalid directory search", 400)
+		http.Error(w, "Enter a podcast name of a usual length.", 400)
 		return
 	}
 	report, e := app.directory.search(r.Context(), field(r, "query"), field(r, "country"), field(r, "provider"))
 	if e != nil {
-		http.Error(w, "directory search invalid or busy", 400)
+		http.Error(w, "The search could not be started. Check the name, or try again shortly.", 400)
 		return
 	}
 	data := app.directoryAddData(r)
@@ -145,14 +145,14 @@ func (app *App) handleDirectorySearch(w http.ResponseWriter, r *http.Request) {
 		if v.locator != "" {
 			existing, e := app.directoryDuplicate(r.Context(), v.locator)
 			if e != nil {
-				app.unavailablePage(w, r, "archive unavailable")
+				app.unavailablePage(w, r, "Your podcasts could not be read.")
 				return
 			}
 			view.Existing = existing
 			if !existing {
 				view.Token, e = app.choices.putChoice(data.CSRF, v.locator, false, subscriptionOptions{}, app.directory.providerSecrets()...)
 				if e != nil {
-					http.Error(w, "directory result unavailable", 503)
+					http.Error(w, "The search result could not be shown. Search again.", 503)
 					return
 				}
 			}
@@ -182,17 +182,17 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !directoryForm(r, "choice") || !validRootBinding(field(r, "choice")) {
-		app.managementRefusal(w, r, "invalid directory selection", 400, "/add")
+		app.managementRefusal(w, r, "This search result can’t be used. Search again.", 400, "/add")
 		return
 	}
 	if !app.choices.enter() {
-		app.managementRefusal(w, r, "directory busy", 429, "/add")
+		app.managementRefusal(w, r, "PodCairn is busy with other searches. Try again shortly.", 429, "/add")
 		return
 	}
 	defer app.choices.leave()
 	choice, ok := app.choices.takeChoice(csrfToken(r), field(r, "choice"), false)
 	if !ok {
-		app.managementRefusal(w, r, "directory selection expired", 409, "/add")
+		app.managementRefusal(w, r, "This search result has expired. Search again.", 409, "/add")
 		return
 	}
 	app.previewFeed(w, r, choice.locator, subscriptionOptions{}, "directory")
@@ -214,13 +214,13 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		folder = folderName(strings.TrimSpace(typed[0]))
 	}
 	if !directoryForm(r, keys...) || !validRootBinding(field(r, "choice")) || field(r, "confirm") != "yes" || format != "" && !validAudioFormat(format) {
-		app.managementRefusal(w, r, "explicit confirmation required", 400, "/add")
+		app.managementRefusal(w, r, "Tick the confirmation, then try again.", 400, "/add")
 		return
 	}
 	// The preview stays usable when only the folder name has to change.
 	if slices.Contains(keys, "folder") {
 		if !validPodcastFolder(folder) || len(readableName(field(r, "folder"), 1<<20)) > maxFolderNameLen {
-			app.managementRefusal(w, r, "This folder name cannot be used. Go back and enter a shorter name with at least one letter or digit", 422, "/add")
+			app.managementRefusal(w, r, "This folder name can’t be used. Go back and enter a shorter name with at least one letter or digit.", 422, "/add")
 			return
 		}
 		taken, e := folderOccupancy(r.Context(), app.Roots)
@@ -229,22 +229,22 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 			occupied, e = taken(folder)
 		}
 		if e != nil {
-			app.unavailablePage(w, r, "archive unavailable")
+			app.unavailablePage(w, r, "Your podcasts could not be read.")
 			return
 		}
 		if occupied {
-			app.managementRefusal(w, r, "This folder name is already taken. Go back and choose another one", 409, "/add")
+			app.managementRefusal(w, r, "This folder name is already taken. Go back and choose another one.", 409, "/add")
 			return
 		}
 	}
 	choice, ok := app.choices.takeChoice(csrfToken(r), field(r, "choice"), true)
 	if !ok {
-		app.managementRefusal(w, r, "directory preview expired", 409, "/add")
+		app.managementRefusal(w, r, "This preview has expired. Search again.", 409, "/add")
 		return
 	}
 	existing, e := app.directoryDuplicate(r.Context(), choice.locator)
 	if e != nil || existing {
-		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
+		app.managementRefusal(w, r, "You may already be subscribed to this feed, or PodCairn is busy. Look at your podcasts, then try again.", 409, "/add")
 		return
 	}
 	if slices.Contains(keys, "audio_format") {

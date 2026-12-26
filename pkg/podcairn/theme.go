@@ -34,7 +34,7 @@ func documentTheme(r *http.Request) string {
 // the administrator session, archive configuration and catalogue backups.
 func (app *App) handleTheme(w http.ResponseWriter, r *http.Request) {
 	if len(r.PostForm) != 2 || len(r.PostForm["theme"]) != 1 || !validTheme(r.PostForm.Get("theme")) {
-		http.Error(w, "invalid theme", 400)
+		http.Error(w, "This color theme doesn’t exist.", 400)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: themeCookie, Value: r.PostForm.Get("theme"), Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 60 * 60})

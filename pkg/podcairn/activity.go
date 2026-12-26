@@ -98,7 +98,7 @@ func (op *activityOperation) finish(state string) {
 	delete(a.active, op)
 	// A no-op companion/artwork pass is not a transfer outcome. Keep
 	// useful history rather than displacing it with routine empty passes.
-	if v.Attempt == 0 && (state == "Companion pass complete" || state == "Artwork pass complete") {
+	if v.Attempt == 0 && state == activityNothingLeft {
 		return
 	}
 	v.Ended = time.Now().UTC()
@@ -109,11 +109,21 @@ func (op *activityOperation) finish(state string) {
 	}
 	a.recent = append(a.recent, v)
 }
+
+const (
+	activityReceiving   = "Downloading"
+	activityReceived    = "Downloaded, being checked"
+	activityNothingLeft = "Finished, nothing left to download"
+)
+
+// Receives says that data is still arriving.
+func (v acquisitionObservation) Receives() bool { return v.State == activityReceiving }
+
 func activityOutcome(e error, success string) string {
 	if e == nil {
 		return success
 	}
-	return "Incomplete — " + failureReason(e)
+	return "Not finished: " + failureText(failureReason(e))
 }
 func activityResource(ctx context.Context, kind, episode string) {
 	op, _ := ctx.Value(activityContextKey{}).(*activityOperation)
@@ -148,7 +158,7 @@ func observeAcquisitionResponse(ctx context.Context, r *http.Response) {
 		v.Receiving = time.Now().UTC()
 		v.Bytes = 0
 		v.Declared = length
-		v.State = "Receiving response"
+		v.State = activityReceiving
 	})
 	r.Body = &observedAcquisitionBody{ReadCloser: r.Body, op: op}
 }
@@ -169,9 +179,9 @@ func (b *observedAcquisitionBody) Read(p []byte) (int, error) {
 		}
 		if e != nil {
 			if e == io.EOF {
-				v.State = "Response read ended; checking"
+				v.State = activityReceived
 			} else {
-				v.State = "Response read interrupted"
+				v.State = "Download interrupted"
 				v.Declared = -1
 			}
 		}
@@ -182,10 +192,10 @@ func (b *observedAcquisitionBody) Close() error {
 	e := b.ReadCloser.Close()
 	b.op.update(func(v *acquisitionObservation) {
 		if e != nil {
-			v.State = "Response close failed"
+			v.State = "The download did not end cleanly"
 			v.Declared = -1
-		} else if v.State == "Receiving response" {
-			v.State = "Response closed; checking"
+		} else if v.State == activityReceiving {
+			v.State = activityReceived
 		}
 		if v.Declared >= 0 && v.Declared != v.Bytes {
 			v.Declared = -1
@@ -217,7 +227,7 @@ func (v acquisitionObservation) Percent() int {
 	return int(100 * float64(v.Bytes) / float64(v.Declared))
 }
 func (v acquisitionObservation) AverageRate() int64 {
-	if v.State != "Receiving response" || v.Receiving.IsZero() || v.Observed.Sub(v.Receiving) < time.Second {
+	if v.State != activityReceiving || v.Receiving.IsZero() || v.Observed.Sub(v.Receiving) < time.Second {
 		return 0
 	}
 	return int64(float64(v.Bytes) / v.Observed.Sub(v.Receiving).Seconds())
@@ -265,7 +275,7 @@ func (app *App) activityLive(authority string) activityLive {
 				}
 				return activityJob{}, false
 			}
-			info.kind = "Repair operation"
+			info.kind = "Repair"
 			info.back = "/podcasts/" + publicID(repair.podcast)
 		}
 		return activityJob{id, info.kind, state, info.back}, true
@@ -306,8 +316,8 @@ type activityRetry struct {
 	Failures  int
 }
 type activityView struct {
+	liveView
 	CSRF, First, Next    string
-	Observed             time.Time
 	Live                 activityLive
 	Rows                 []activityArchive
 	CatalogueUnavailable bool
@@ -321,7 +331,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 }
 
 func captureActivityOverview(ctx context.Context, s *managementCapture, app *App, after, authority string) (activityView, error) {
-	v := activityView{First: "/activity", Continued: after != "", Observed: time.Now().UTC(), Live: app.activityLive(authority)}
+	v := activityView{First: "/activity", Continued: after != "", liveView: newLiveView(false), Live: app.activityLive(authority)}
 	var ids []string
 	e := s.read(ctx, func(q *sql.Conn) error {
 		var e error
@@ -393,12 +403,12 @@ func (app *App) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil {
-		http.Error(w, "invalid activity page", 400)
+		http.Error(w, badRequestText, 400)
 		return
 	}
 	for k, v := range q {
 		if k != "after" || len(v) != 1 || !validRootBinding(v[0]) {
-			http.Error(w, "invalid activity page", 400)
+			http.Error(w, badRequestText, 400)
 			return
 		}
 	}
@@ -419,7 +429,7 @@ func (app *App) handleActivityLive(w http.ResponseWriter, r *http.Request) {
 	}
 	var b bytes.Buffer
 	if e := app.Tmpl["activity.html"].ExecuteTemplate(&b, "activity-live", app.activityLive(browserRepairAuthority(csrfToken(r)))); e != nil {
-		app.unavailablePage(w, r, "activity unavailable")
+		app.unavailablePage(w, r, "The activity could not be read.")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

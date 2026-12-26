@@ -2,10 +2,11 @@
 {{define "content"}}
 <p class="page-links"><a href="{{.Back}}">← Back to problems</a> · <a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></p>
 <h1>{{.Category.Label}}</h1>
-<div data-view-region="problems">
-<p class="quiet">{{.Total}} {{.Category.Unit}} · recorded {{formatTime .Observed}}, not a live scan of the disk. One episode can be listed more than once.</p>
+<div data-view-region="problems" data-live="{{.LiveSeconds}}">
+{{template "observed" .Observed}}
+<p class="quiet">{{.Total}} {{.Category.Unit}}. This is what PodCairn recorded, not a live scan of the disk. One episode can be listed more than once.</p>
 <div class="archive-actions">{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Verify files</button></form>{{end}}</div>
-{{range .Rows}}<section class="card management-panel"><h2>{{.Kind}} · {{.Reason}}</h2>
+{{range .Rows}}<section class="card management-panel"><h2>{{words .Kind}} · {{words .Reason}}</h2>
 {{if .Episode}}<p class="break-value">Episode: <span class="technical">{{.Episode}}</span></p>{{else}}<p>This concerns the podcast as a whole, not one episode.</p>{{end}}
 {{if .Asset}}<p class="break-value">Extra: <span class="technical">{{.Asset}}</span></p>{{end}}
 <p><a href="{{.Link}}">{{if .Episode}}Open episode{{else}}Open podcast{{end}}</a></p></section>{{else}}<p>Nothing on this page.</p>{{end}}

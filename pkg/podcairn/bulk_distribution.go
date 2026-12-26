@@ -45,13 +45,13 @@ func bulkDistributionReason(ctx context.Context, q catalogueQuery, id, action st
 	}
 	switch {
 	case !open:
-		return "Skipped: held for review", nil
+		return "Skipped: the podcast needs a look first", nil
 	case action == bulkApprove && pending == 0:
-		return "Skipped: no credential waits for approval", nil
+		return "Skipped: no login waits for approval", nil
 	case action == bulkPublish && !global:
-		return "Skipped: private RSS is off; enable it in Settings, Private RSS", nil
+		return "Skipped: private RSS is off; turn it on under Settings, Private RSS", nil
 	case action == bulkPublish && grants >= 8:
-		return "Skipped: already has eight credentials", nil
+		return "Skipped: already has eight logins", nil
 	}
 	return "", nil
 }
@@ -88,10 +88,10 @@ func (app *App) bulkPublish(ctx context.Context, t bulkTarget, want bulkCredenti
 		return e
 	})
 	if errors.Is(e, errRSSLoginTaken) {
-		return bulkIssued{}, "Not published: this user name is already used for this podcast"
+		return bulkIssued{}, "Not published: this username is already used for this podcast"
 	}
 	if e != nil {
-		return bulkIssued{}, "Not confirmed: busy, changed or unavailable"
+		return bulkIssued{}, "Not saved: the podcast is busy or changed in the meantime"
 	}
 	app.rss.prepare(id)
 	return bulkIssued{podcast: id, FeedURL: app.rss.origin + "/archive/" + id + "/feed.xml", User: issued.user, Password: issued.password, URL: issued.url}, "Published"
@@ -118,11 +118,11 @@ func (app *App) bulkApprove(ctx context.Context, t bulkTarget) string {
 	})
 	switch {
 	case e != nil:
-		return "Not confirmed: busy, changed or unavailable"
+		return "Not saved: the podcast is busy or changed in the meantime"
 	case approved == 1:
-		return "1 credential approved"
+		return "1 login approved"
 	}
-	return fmt.Sprintf("%d credentials approved", approved)
+	return fmt.Sprintf("%d logins approved", approved)
 }
 
 // addMatchingTargets selects every subscription the current filter shows, up

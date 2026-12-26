@@ -15,7 +15,7 @@ body { font-family: var(--font-sans); font-size: 1rem; }
 .app-main h1 { margin-block: 0 .85rem; letter-spacing: -.025em; }
 .app-main h2 { margin-block: 1.4rem .65rem; letter-spacing: -.015em; }
 .app-main h3 { margin-block: 1rem .5rem; }
-.app-main > p, .app-main > section > p { max-width: 78ch; }
+.app-main > p, .app-main > section > p, .app-main > [data-view-region=page] > p { max-width: 78ch; }
 .app-main :is(code, pre) { overflow-wrap: anywhere; }
 .app-main code { white-space: normal; }
 .app-main :is(fieldset, select, input, textarea) { min-width: 0; max-width: 100%; }
@@ -437,6 +437,7 @@ details[open] > summary::after { margin-top: .25rem; transform: rotate(-135deg);
 .settings-list summary span { display: inline-block; }
 .settings-list summary span::first-letter { text-transform: uppercase; }
 .settings-list details > div { margin: 1rem; max-width: 70ch; }
+.settings-list section > [data-live-paused] { margin: 1rem; }
 .settings-list h3 { margin-block: 1.25rem .4rem; font-size: 1rem; }
 .settings-list form + :is(form, p) { margin-top: .75rem; }
 .settings-list .danger > summary { color: var(--danger); }

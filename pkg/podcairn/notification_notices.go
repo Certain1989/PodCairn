@@ -5,13 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
 
-// Notices tell the operator that a choice is waiting or that a podcast has
+// Notices tell the operator that a decision is waiting or that a podcast has
 // gone quiet. They are not archive problems: they are off unless chosen, have
 // no recovery message, and an unchanged one is never sent again.
 const (
@@ -69,7 +68,7 @@ func readNoticeSchedule(ctx context.Context, q catalogueQuery) (noticeSchedule, 
 
 // A choice that already reaches the operator as an archive problem, such as an
 // unclear publisher identity, is left out here so that nothing is sent twice.
-const waitingDecisionsSQL = `SELECT podcast_id,confirmed_at AS at FROM audio_changes INDEXED BY audio_change_open WHERE state='open' UNION ALL SELECT podcast_id,created_at FROM rss_grants INDEXED BY rss_grants_restore_review WHERE restore_pending=1`
+const waitingDecisionsSQL = `SELECT podcast_id,confirmed_at AS at,0 AS login FROM audio_changes INDEXED BY audio_change_open WHERE state='open' UNION ALL SELECT podcast_id,created_at,1 FROM rss_grants INDEXED BY rss_grants_restore_review WHERE restore_pending=1`
 
 // Quiet times. A few long breaks are part of many podcasts, so the longest
 // recent one counts, and nothing below the minimum is worth a notice.
@@ -165,21 +164,22 @@ func readPodcastNotices(ctx context.Context, q catalogueQuery, id string, deleti
 // waitingNotice counts what waits for one podcast.
 type waitingNotice struct {
 	podcast   string
-	decisions int64
+	decisions int64 // including the logins
+	logins    int64
 	quiet     bool
 	due       bool // something arose in the asked period
 }
 
 // readWaitingNotices also marks what arose after one time and until another.
 func readWaitingNotices(ctx context.Context, q catalogueQuery, now time.Time, after, until int64) (out []waitingNotice, e error) {
-	rows, e := q.QueryContext(ctx, `SELECT podcast_id,count(*),max(at>? AND at<=?) FROM (`+waitingDecisionsSQL+`) GROUP BY podcast_id`, after, until)
+	rows, e := q.QueryContext(ctx, `SELECT podcast_id,count(*),sum(login),max(at>? AND at<=?) FROM (`+waitingDecisionsSQL+`) GROUP BY podcast_id`, after, until)
 	if e != nil {
 		return nil, e
 	}
 	index := map[string]int{}
 	for rows.Next() {
 		var v waitingNotice
-		if e = rows.Scan(&v.podcast, &v.decisions, &v.due); e != nil {
+		if e = rows.Scan(&v.podcast, &v.decisions, &v.logins, &v.due); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -262,9 +262,10 @@ func readNoticeSummary(ctx context.Context, q catalogueQuery, now time.Time, app
 // noticeDetail is one podcast in a summary. The title is optional, as in
 // every other message.
 type noticeDetail struct {
-	Title     string `json:"podcast_title,omitempty"`
-	Decisions int64  `json:"decisions"`
-	Quiet     bool   `json:"quiet,omitempty"`
+	Title    string `json:"podcast,omitempty"`
+	NewAudio int64  `json:"new_audio,omitempty"` // episodes
+	Logins   int64  `json:"restored_logins,omitempty"`
+	Quiet    bool   `json:"quiet,omitempty"`
 }
 
 const noticeDetailLimit = 20
@@ -285,7 +286,7 @@ func (w *notificationWorker) summaryDetails(ctx context.Context, s notificationS
 		return strings.Compare(a.podcast, b.podcast)
 	})
 	for _, v := range waiting[:min(len(waiting), noticeDetailLimit)] {
-		details = append(details, noticeDetail{Title: w.qualifiedTitle(s, v.podcast), Decisions: v.decisions, Quiet: v.quiet})
+		details = append(details, noticeDetail{Title: w.qualifiedTitle(s, v.podcast), NewAudio: v.decisions - v.logins, Logins: v.logins, Quiet: v.quiet})
 	}
 	return details, int64(len(waiting)), nil
 }
@@ -293,14 +294,9 @@ func (w *notificationWorker) summaryDetails(ctx context.Context, s notificationS
 func (v noticeDetail) line() string {
 	title := v.Title
 	if title == "" {
-		title = "Podcast"
+		title = "A podcast"
 	}
-	var parts []string
-	if v.Decisions == 1 {
-		parts = append(parts, "1 choice waiting")
-	} else if v.Decisions > 1 {
-		parts = append(parts, fmt.Sprintf("%d choices waiting", v.Decisions))
-	}
+	parts := decisionParts(v.NewAudio, v.Logins)
 	if v.Quiet {
 		parts = append(parts, "no new episode for much longer than usual")
 	}

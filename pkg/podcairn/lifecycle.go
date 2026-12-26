@@ -185,11 +185,11 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 	}
 	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
 	if e != nil || field(r, "confirm") != "remove-empty" {
-		http.Error(w, "explicit removal confirmation required", 400)
+		http.Error(w, "Tick the confirmation, then try again.", 400)
 		return
 	}
 	if e = removeEmptySubscription(r.Context(), app.Roots, id, gen); e != nil {
-		http.Error(w, "Only retired, empty, unheld subscriptions without owned paths can be removed. No media was deleted.", 409)
+		http.Error(w, "Only an unsubscribed podcast without files or unfinished work can be removed. Nothing was deleted.", 409)
 		return
 	}
 	app.scheduler.cancelPodcast(id)
@@ -200,7 +200,7 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 
 func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
-		http.Error(w, "Full deletion requires an explicitly upgraded catalogue", 409)
+		http.Error(w, "This podcast can’t be deleted with its files, because the database is from an earlier version.", 409)
 		return
 	}
 	id, ok := app.resolve(w, r)
@@ -210,27 +210,27 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
 	count, ce := strconv.Atoi(field(r, "owned"))
 	if e != nil || ce != nil || count < 0 || field(r, "confirm") != "DELETE" {
-		http.Error(w, "Explicit DELETE confirmation required", 400)
+		http.Error(w, "Type DELETE to confirm. Nothing was deleted.", 400)
 		return
 	}
 	companionCount := 0
 	if value := field(r, "companion-files"); value != "" {
 		companionCount, ce = strconv.Atoi(value)
 		if ce != nil || companionCount < 0 {
-			http.Error(w, "Invalid companion count", 400)
+			http.Error(w, "The page is out of date. Reload it before you delete.", 400)
 			return
 		}
 	}
 	mode := field(r, "mode")
 	retire := mode == "retire-delete"
 	if mode != "" && !retire {
-		http.Error(w, "Invalid deletion mode", 400)
+		http.Error(w, badRequestText, 400)
 		return
 	}
 	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
 	retirementMatches := (retire && !m.Retired) || (!retire && m.Retired && m.Paused)
 	if e != nil || !retirementMatches || m.Invalid || m.Generation != gen {
-		http.Error(w, "Subscription state changed or archive held; reload before confirming deletion", 409)
+		http.Error(w, "The podcast changed in the meantime or needs a look first. Reload the page before you delete.", 409)
 		return
 	}
 	app.enqueue(w, r, []schedulerJob{{kind: "delete", podcastID: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})

@@ -83,7 +83,7 @@ func (app *App) handleTrustedNetwork(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		p, e := loadTrustedNetworkPolicy(ctx, c)
 		if e != nil {
-			app.unavailablePage(w, r, "network settings unavailable")
+			app.unavailablePage(w, r, "The network settings could not be read.")
 			return
 		}
 		app.render(w, r, "network.html", trustedNetworkPage{csrfToken(r), p.revision(), p, len(p.Rules) < maxTrustedNetworkRules})
@@ -103,18 +103,18 @@ func (app *App) handleTrustedNetwork(w http.ResponseWriter, r *http.Request) {
 		allowed["rule"] = true
 	case "review":
 	default:
-		http.Error(w, "invalid network action", http.StatusBadRequest)
+		http.Error(w, badRequestText, http.StatusBadRequest)
 		return
 	}
 	for key, values := range r.PostForm {
 		if !allowed[key] || len(values) != 1 {
-			http.Error(w, "invalid network request", http.StatusBadRequest)
+			http.Error(w, badRequestText, http.StatusBadRequest)
 			return
 		}
 	}
 	for _, key := range []string{"enabled", "confirm", "acknowledge-broad"} {
 		if values, ok := r.PostForm[key]; ok && values[0] != "yes" {
-			http.Error(w, "invalid network request", http.StatusBadRequest)
+			http.Error(w, badRequestText, http.StatusBadRequest)
 			return
 		}
 	}
@@ -124,13 +124,13 @@ func (app *App) handleTrustedNetwork(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		switch {
 		case errors.Is(e, errTrustedNetworkConfirmation):
-			http.Error(w, "network change requires explicit confirmation and acknowledgement of broader trust when applicable; return to Network settings", 400)
+			http.Error(w, "Tick the confirmation. A rule with a range or without a hostname also needs the second box.", 400)
 		case errors.Is(e, errTrustedNetworkRule):
-			http.Error(w, "invalid or duplicate network rule; check the private range, exact hostname, ports and rule limit", 400)
+			http.Error(w, "This rule can’t be used, or it exists already. Check the private range, the exact hostname and the ports; the number of rules is limited, too.", 400)
 		case errors.Is(e, errTrustedNetworkChanged):
-			http.Error(w, "network settings changed; reload before saving", 409)
+			http.Error(w, "The network settings changed in the meantime. Reload the page before saving.", 409)
 		default:
-			http.Error(w, "network change not confirmed; reload settings before retrying", 503)
+			http.Error(w, "It is not certain that this was saved. Reload the page and look before you try again.", 503)
 		}
 		return
 	}

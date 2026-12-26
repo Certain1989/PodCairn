@@ -1004,7 +1004,7 @@ jobs:
           sudo test -z "$(sudo ls -A "$root/auto-media")"
           wait_worker() {
             for attempt in $(seq 1 20); do
-              if docker logs "$cid" 2>&1 | grep -F 'archive worker started' >/dev/null; then
+              if docker logs "$cid" 2>&1 | grep -F 'PodCairn started' >/dev/null; then
                 test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true
                 return
               fi

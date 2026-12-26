@@ -27,7 +27,7 @@ var templateFuncs = template.FuncMap{
 		}
 		return "1 " + one
 	},
-	"words": words, "jobWords": jobWords,
+	"words": words, "jobWords": jobWords, "holdReason": requalReason, "deliveryWords": notificationResultWords, "roleWords": roleWords, "repairWords": repairWords,
 	"card":    func(page HomeData, podcast PodcastView) podcastCard { return podcastCard{page, podcast} },
 	"guard":   func(csrf string, m PodcastMeta) changeGuard { return changeGuard{csrf, m} },
 	"leaving": func(csrf, path string, group leavingGroup) leavingCard { return leavingCard{csrf, path, group} },

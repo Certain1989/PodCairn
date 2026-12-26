@@ -114,7 +114,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 	catMust(t, exportLogical(ctx, c, &before))
 	v, e := readEpisodeInspection(ctx, c, testPodcastID, testEpisodeID, "")
 	catMust(t, e)
-	if len(v.Materials) != 20 || v.Next == "" || v.Materials[0].Note != "Music and history" || v.Materials[1].Note != "" || v.Materials[2].Note != "" || !strings.Contains(v.Materials[2].Integrity, "Digest mismatch") {
+	if len(v.Materials) != 20 || v.Next == "" || v.Materials[0].Note != "Music and history" || v.Materials[1].Note != "" || v.Materials[2].Note != "" || !strings.Contains(v.Materials[2].Integrity, "mismatch") {
 		t.Fatalf("unexpected material evidence: %+v", v.Materials[:3])
 	}
 	w, e := readEpisodeInspection(ctx, c, testPodcastID, testEpisodeID, v.Next)

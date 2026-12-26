@@ -654,7 +654,7 @@ func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
 			if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 				return e
 			}
-			slog.Warn("companion repair reconciliation incomplete", "podcast", publicID(podcast), "reason", failureReason(e))
+			slog.Warn("an interrupted repair of an extra could not be cleaned up yet", "podcast", publicID(podcast), "reason", failureReason(e))
 		}
 	}
 }
@@ -677,6 +677,6 @@ func (s *archiveScheduler) retryCompanionFileRepair(ctx context.Context) {
 	}
 	defer unlock()
 	if e = reconcileCompanionFileRepair(ctx, r, txn, qualifiedRepairExchange); e != nil {
-		slog.Warn("companion repair recheck incomplete", "podcast", publicID(podcast), "reason", failureReason(e))
+		slog.Warn("an interrupted repair of an extra could not be checked again", "podcast", publicID(podcast), "reason", failureReason(e))
 	}
 }

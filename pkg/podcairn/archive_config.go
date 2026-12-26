@@ -174,7 +174,7 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 		if e = restoreCatalogueSnapshot(ctx, cfg, filepath.Join(cfg.ConfigDir, name), requireMount, nil); e != nil {
 			return nil, cfg, &movedArchiveError{e}
 		}
-		slog.Info("catalogue backup restored", "next", "review network rules and RSS credentials, then resume the podcasts", "cleanup", "the backup folder in the config directory can be removed")
+		slog.Info("backup restored", "next", "check the network rules and approve the restored logins under Problems, then resume the podcasts", "cleanup", "the backup folder in the config directory can be removed")
 		return openRuntimeArchive(ctx, cfg, requireMount)
 	}
 	if !initIfEmpty {

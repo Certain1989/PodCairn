@@ -308,7 +308,7 @@ func (g *authGate) clientReason(r *http.Request) (netip.Addr, string) {
 // untrusted input cardinality. No client/host/header values are logged.
 func (g *authGate) noteDenial(reason string) {
 	if g.logDue(reason, time.Minute) {
-		slog.Warn("management access denied", "reason", reason)
+		slog.Warn("access to the management pages refused", "reason", reason)
 	}
 }
 
@@ -428,7 +428,7 @@ func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
 	digest := hashPassword([]byte(password), g.password.salt[:])
 	defer clear(digest)
 	if subtle.ConstantTimeCompare(digest, g.password.digest[:])&subtle.ConstantTimeCompare([]byte(user), []byte(g.user)) != 1 {
-		g.noteDenial("wrong user name or password")
+		g.noteDenial("wrong username or password")
 		return http.StatusUnauthorized
 	}
 	g.remember(key)
@@ -577,7 +577,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		g.lifecycle.Lock()
 		if g.stopping {
 			g.lifecycle.Unlock()
-			http.Error(w, "stopping", 503)
+			http.Error(w, "PodCairn is stopping.", 503)
 			return
 		}
 		g.requestsDone.Add(1)
@@ -591,7 +591,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				r, cover = r.WithContext(ctx), true
 				release, ok := g.coverTurn(ctx)
 				if !ok {
-					http.Error(w, "busy", http.StatusTooManyRequests)
+					http.Error(w, "PodCairn is busy. Try again shortly.", http.StatusTooManyRequests)
 					return
 				}
 				defer release()
@@ -600,7 +600,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			case g.inflight <- struct{}{}:
 				defer func() { <-g.inflight }()
 			default:
-				http.Error(w, "busy", http.StatusTooManyRequests)
+				http.Error(w, "PodCairn is busy. Try again shortly.", http.StatusTooManyRequests)
 				return
 			}
 		}
@@ -618,7 +618,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		ip, reason := g.clientReason(r)
 		if reason != "" {
 			g.noteDenial(reason)
-			http.Error(w, "management access denied", http.StatusForbidden)
+			http.Error(w, "This request is not allowed to open the management pages.", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
@@ -638,7 +638,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			admitted = g.admit(ip, false)
 		}
 		if !admitted {
-			http.Error(w, "busy", http.StatusTooManyRequests)
+			http.Error(w, "PodCairn is busy. Try again shortly.", http.StatusTooManyRequests)
 			return
 		}
 		if minimalProbe(r) {
@@ -677,22 +677,22 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				g.oidc.signInAgain(w, r, g, ip)
 				return
 			}
-			http.Error(w, "session expired", http.StatusUnauthorized)
+			http.Error(w, "Your session has ended.", http.StatusUnauthorized)
 			return
 		}
 		if r.Method == http.MethodPost {
 			if token == "" {
-				http.Error(w, "session missing or expired; reload the management page", http.StatusForbidden)
+				http.Error(w, "Your session has ended. Reload the page.", http.StatusForbidden)
 				return
 			}
 			if !g.sameOrigin(r) {
-				http.Error(w, "origin denied; use the configured HTTPS address", http.StatusForbidden)
+				http.Error(w, "Open PodCairn at the HTTPS address set in PUBLIC_ORIGIN.", http.StatusForbidden)
 				return
 			}
 		} else if r.Method == http.MethodGet && token == "" && managementDocument(r.URL.Path) {
 			cookie, t, e := g.newSession(ip, time.Now())
 			if e != nil {
-				http.Error(w, "session unavailable", 503)
+				http.Error(w, "PodCairn could not start a session. Try again shortly.", 503)
 				return
 			}
 			// Keep the cookie provisional until a document renders successfully.
@@ -714,7 +714,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		}
 		// Only authenticated, sanitized requests reach query and form admission.
 		if r.URL.RawQuery != "" && !managementReadQuery(r) {
-			http.Error(w, "unexpected query", http.StatusBadRequest)
+			http.Error(w, badRequestText, http.StatusBadRequest)
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -729,7 +729,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, limit+1)
 			body, readErr := readBounded(r.Body, limit)
 			if readErr != nil {
-				http.Error(w, "invalid or oversized form", http.StatusRequestEntityTooLarge)
+				http.Error(w, "The submitted data is too large or incomplete.", http.StatusRequestEntityTooLarge)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -745,14 +745,14 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			if err != nil {
 				var maxErr *http.MaxBytesError
 				if errors.As(err, &maxErr) {
-					http.Error(w, "form too large", http.StatusRequestEntityTooLarge)
+					http.Error(w, "The submitted data is too large.", http.StatusRequestEntityTooLarge)
 				} else {
-					http.Error(w, "invalid form", http.StatusBadRequest)
+					http.Error(w, badRequestText, http.StatusBadRequest)
 				}
 				return
 			}
 			if len(r.PostForm["csrf"]) != 1 || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(token)) != 1 {
-				http.Error(w, "CSRF denied", http.StatusForbidden)
+				http.Error(w, "This page was opened too long ago or in an earlier session. Reload it, then try again.", http.StatusForbidden)
 				return
 			}
 		} else if r.Method != http.MethodGet && r.Method != http.MethodHead {

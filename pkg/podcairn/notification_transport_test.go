@@ -135,7 +135,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 		}
 		return notificationFixtureConn{conn, a}, nil
 	}
-	event := notificationEvent{ID: strings.Repeat("a", 32), Category: "identity", Transition: "opening", Severity: "critical", Count: 4, OccurredAt: time.Now(), Consequence: "private raw exception", Action: "private locator", PodcastTitle: "Synthetic\n\u202e title"}
+	event := notificationEvent{ID: strings.Repeat("a", 32), Category: "identity", Transition: "opening", Severity: "critical", Count: 4, OccurredAt: time.Now(), PodcastTitle: "Synthetic\n\u202e title"}
 	var admits atomic.Int32
 	admit := func(context.Context, notificationDestination) (trustedNetworkPolicy, error) {
 		admits.Add(1)
@@ -155,8 +155,8 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 			t.Fatalf("%s: %v", provider, got)
 		}
 		r := <-received
-		if r.path != p || !strings.Contains(r.body, event.ID) || strings.Contains(r.body, "private raw") || strings.Contains(r.body, "private locator") || strings.Contains(r.body, "synthetic-key") || strings.Contains(r.body, "\\u202e") {
-			t.Fatal("unexpected disclosure or event identity")
+		if r.path != p || !strings.Contains(r.body, "Synthetic title: The publisher changed how episodes are identified") || strings.Contains(r.body, "synthetic-key") || strings.Contains(r.body, "\\u202e") {
+			t.Fatal("unexpected text or disclosure")
 		}
 		switch provider {
 		case "gotify":
@@ -164,16 +164,16 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 				Title, Message string
 				Priority       int
 			}
-			if json.Unmarshal([]byte(r.body), &v) != nil || v.Priority != 8 || r.key != dest.Token || r.auth != "" || r.content != "application/json" {
+			if json.Unmarshal([]byte(r.body), &v) != nil || v.Priority != 8 || v.Title != "PodCairn: A feed no longer matches the archive" || r.key != dest.Token || r.auth != "" || r.content != "application/json" {
 				t.Fatal("gotify protocol")
 			}
 		case "ntfy":
-			if r.auth != "Bearer "+dest.Token || r.key != "" || r.priority != "5" || r.title != "PodCairn: identity" || r.content != "text/plain; charset=utf-8" {
+			if r.auth != "Bearer "+dest.Token || r.key != "" || r.priority != "5" || r.title != "PodCairn: A feed no longer matches the archive" || r.content != "text/plain; charset=utf-8" {
 				t.Fatal("ntfy protocol")
 			}
 		case "webhook":
-			var v notificationEvent
-			if json.Unmarshal([]byte(r.body), &v) != nil || v.Version != 1 || v.ID != event.ID || v.Count != 4 || v.PodcastTitle != "Synthetic title" || r.auth != "Bearer "+dest.Token {
+			var v notificationPayload
+			if json.Unmarshal([]byte(r.body), &v) != nil || v.Version != 2 || v.ID != event.ID || v.Kind != "feed-mismatch" || v.Stage != "new" || v.Urgency != "high" || v.Count != 4 || v.Podcast != "Synthetic title" || r.auth != "Bearer "+dest.Token {
 				t.Fatal("webhook protocol")
 			}
 		}

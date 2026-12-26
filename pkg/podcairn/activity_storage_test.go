@@ -31,7 +31,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 		{"unknown", -1, "sample", -1, nil}, {"matching", 6, "sample", 6, nil}, {"too-long", 8, "sample", -1, errMediaLength}, {"too-short", 3, "sample", -1, errMediaLength},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, op := activity.begin(t.Context(), "Audio acquisition", testPodcastID, testEpisodeID)
+			ctx, op := activity.begin(t.Context(), "Downloading audio", testPodcastID, testEpisodeID)
 			r := &http.Response{StatusCode: 200, ContentLength: tc.declared, Body: io.NopCloser(strings.NewReader(tc.body))}
 			observeAcquisitionResponse(ctx, r)
 			b, e := io.ReadAll(r.Body)
@@ -51,7 +51,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 	// More terminal observations and simultaneous operations than the window.
 	var ops []*activityOperation
 	for i := 0; i < activityActiveLimit+3; i++ {
-		_, op := activity.begin(t.Context(), "Companion acquisition", testPodcastID, "")
+		_, op := activity.begin(t.Context(), "Downloading extras", testPodcastID, "")
 		ops = append(ops, op)
 	}
 	v := activity.snapshot()
@@ -64,7 +64,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 		go func(op *activityOperation) {
 			defer wg.Done()
 			op.update(func(v *acquisitionObservation) { v.Bytes++ })
-			op.finish("Incomplete — cancelled")
+			op.finish("Not finished: it was stopped")
 			op.finish("cancelled")
 		}(op)
 	}
@@ -74,8 +74,8 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 		t.Fatal(v)
 	}
 	for i := 0; i < activityHistorySize+10; i++ {
-		_, op := activity.begin(t.Context(), "Feed refresh", testPodcastID, "")
-		op.finish("Feed refresh complete (not media acquisition)")
+		_, op := activity.begin(t.Context(), "Reading the feed", testPodcastID, "")
+		op.finish("Feed read")
 	}
 	if v = activity.snapshot(); len(v.Recent) != activityHistorySize {
 		t.Fatal(len(v.Recent))
@@ -174,7 +174,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 				t.Fatal("no response progress")
 			}
 			v := app.activity.snapshot()
-			if len(v.Running) != 1 || v.Running[0].Kind != "Audio acquisition" || v.Running[0].Bytes != 512 || v.Running[0].State != "Receiving response" || len(v.Recent) == 0 || v.Recent[0].Kind != "Companion acquisition" || v.Recent[0].Resource != "transcript" {
+			if len(v.Running) != 1 || v.Running[0].Kind != "Downloading audio" || v.Running[0].Bytes != 512 || v.Running[0].State != activityReceiving || len(v.Recent) == 0 || v.Recent[0].Kind != "Downloading extras" || v.Recent[0].Resource != "transcript" {
 				t.Fatalf("unexpected live state: %+v", v)
 			}
 			if tc.lengthMode < 0 && v.Running[0].Declared != -1 || tc.lengthMode == 0 && v.Running[0].Declared != int64(len(raw)) {
@@ -189,7 +189,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 				req.AddCookie(session.cookie)
 				res := request(h, req)
 				body := res.Body.String()
-				if res.Code != 200 || !strings.Contains(body, "512 B") || !strings.Contains(body, "Audio acquisition") || strings.Contains(body, "synthetic-secret") || strings.Contains(body, "example.invalid") || len(res.Result().Cookies()) != 0 || res.Header().Get("Cache-Control") != "no-store" {
+				if res.Code != 200 || !strings.Contains(body, "512 B") || !strings.Contains(body, "Downloading audio") || strings.Contains(body, "synthetic-secret") || strings.Contains(body, "example.invalid") || len(res.Result().Cookies()) != 0 || res.Header().Get("Cache-Control") != "no-store" {
 					t.Fatal(res.Code, body)
 				}
 			}
@@ -207,7 +207,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 				t.Fatal("native turn did not finish")
 			}
 			v = app.activity.snapshot()
-			if len(v.Running) != 0 || len(v.Recent) < 2 || v.Recent[0].Kind != "Audio acquisition" || strings.Contains(v.Recent[0].State, "Episode archived") != tc.wantArchive {
+			if len(v.Running) != 0 || len(v.Recent) < 2 || v.Recent[0].Kind != "Downloading audio" || strings.Contains(v.Recent[0].State, "Episode archived") != tc.wantArchive {
 				t.Fatal(v)
 			}
 			n, e := nativeTestArchived(t.Context(), roots)

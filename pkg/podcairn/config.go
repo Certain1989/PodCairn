@@ -50,7 +50,7 @@ func loadConfig(stopped bool) Config {
 	// complete fallback and effective vectors are validated after reading it.
 	p := defaultLocalPreferences()
 	if err := p.apply(overrides); err != nil {
-		fmt.Fprintln(os.Stderr, "invalid operating preference:", err)
+		fmt.Fprintln(os.Stderr, "a setting is not valid:", err)
 		os.Exit(1)
 	}
 	cfg := Config{
@@ -83,20 +83,20 @@ func loadConfig(stopped bool) Config {
 	}
 	for _, key := range required {
 		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
-			fmt.Fprintf(os.Stderr, "empty %s\n", key)
+			fmt.Fprintf(os.Stderr, "%s is set but empty\n", key)
 			os.Exit(1)
 		}
 	}
 	if password, present := os.LookupEnv("AUTH_PASSWORD"); present && !stopped {
 		if cfg.AuthHashFile != "" {
-			fmt.Fprintln(os.Stderr, "configure only one Basic Auth credential source")
+			fmt.Fprintln(os.Stderr, "set either AUTH_PASSWORD or AUTH_HASH_FILE, not both")
 			os.Exit(1)
 		}
 		secret := []byte(password)
 		hash, err := derivePasswordHash(secret)
 		clear(secret)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "invalid Basic Auth password")
+			fmt.Fprintln(os.Stderr, "AUTH_PASSWORD can’t be used as a password")
 			os.Exit(1)
 		}
 		cfg.authPasswordHash = &hash
@@ -104,16 +104,16 @@ func loadConfig(stopped bool) Config {
 
 	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:8080")
 	if _, present := os.LookupEnv("PORT"); present {
-		fmt.Fprintln(os.Stderr, "PORT is retired; use LISTEN_ADDR")
+		fmt.Fprintln(os.Stderr, "PORT no longer exists; use LISTEN_ADDR")
 		os.Exit(1)
 	}
 	cfg = cfg.withPreferences(p, "")
 	if _, present := os.LookupEnv("DOWNLOAD_WORKERS"); present {
-		fmt.Fprintln(os.Stderr, "DOWNLOAD_WORKERS is retired; acquisition scheduling is native")
+		fmt.Fprintln(os.Stderr, "DOWNLOAD_WORKERS no longer exists; remove it, PodCairn plans its downloads itself")
 		os.Exit(1)
 	}
 	if _, present := os.LookupEnv("HTTP_TIMEOUT"); present {
-		fmt.Fprintln(os.Stderr, "HTTP_TIMEOUT is retired; use fixed purpose-specific deadlines")
+		fmt.Fprintln(os.Stderr, "HTTP_TIMEOUT no longer exists; remove it, PodCairn has fixed time limits")
 		os.Exit(1)
 	}
 

@@ -11,7 +11,7 @@
 <section data-view-region="overview" data-live="{{.LiveSeconds}}" class="podcast-top">
 <div>
   <div class="podcast-heading">
-    <img src="{{$path}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="160" height="160">
+    <img src="{{$path}}/cover.jpg{{with .Meta.CoverVersion}}?v={{.}}{{end}}" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="160" height="160">
     <div class="archive-heading-text">
       <h1>{{.Meta.Title}}</h1>
       <p class="quiet">{{if .Meta.Author}}{{.Meta.Author}} · {{end}}{{range $i, $label := .Labels}}{{if $i}}, {{end}}{{$label.Name}}{{end}}{{if .Labels}} · {{end}}<a href="{{$path}}/labels">{{if .Labels}}Edit labels{{else}}Add labels{{end}}</a></p>
@@ -44,21 +44,21 @@
     {{if .Acquisition}}<dt>Last download</dt><dd role="status">{{.Acquisition}}</dd>{{end}}
   </dl>
   {{if .VerifyOff}}<p class="observation-note">Scheduled verification is off; files are only checked when you press Verify files. <a href="/settings">Change it in the settings</a>.</p>{{end}}
-  {{with .Integrity}}<details class="fold" id="status-details"><summary>All details</summary>{{template "integrity" .}}<p class="observation-note">Catalogue version {{$.CatalogueVersion}}.</p></details>{{end}}
+  {{with .Integrity}}<details class="fold" id="status-details"><summary>All details</summary>{{template "integrity" .}}<p class="observation-note">Database version {{$.CatalogueVersion}}.</p></details>{{end}}
   {{template "observed" .Observed}}
 </aside>
 </section>
-{{if and .Integrity .Integrity.Choices (not .Meta.Deleting)}}<section class="card management-panel attention-panel" id="choices">
+<div data-view-region="choices" data-live="{{.LiveSeconds}}">{{if and .Integrity .Integrity.Choices (not .Meta.Deleting)}}<section class="card management-panel attention-panel" id="choices">
 {{if .ChangedAudioTotal}}<h2>New audio from the publisher ({{.ChangedAudioTotal}})</h2>
 <p>The feed names another audio file for these episodes. Your archived originals stay as they are, and nothing was downloaded. Open an episode to see what else changed.</p>
-<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<form data-inline method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <ul class="choice-list">{{range .ChangedAudio}}<li><label><input type="checkbox" name="episode" value="{{.Choice}}"> <span>{{.Title}}</span></label> <a href="{{$path}}/episode/{{.ID}}#other-audio">What changed</a> · {{formatDate .Seen}}</li>{{end}}</ul>
 <div class="archive-actions"><button type="submit" name="action" value="keep" data-variant="secondary">Keep the new versions too</button><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals</button></div>
 <p class="form-hint">Both buttons apply to the episodes you selected. Each new version is a complete additional download.</p></form>
-<form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="{{.ChangedAudioUntil}}"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
+<form data-inline method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="{{.ChangedAudioUntil}}"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
 {{if gt .ChangedAudioTotal (len .ChangedAudio)}}<p>Showing the newest {{len .ChangedAudio}}.</p>{{end}}{{end}}
 {{if gt .Integrity.Choices .Integrity.ChangedAudio}}<h2>RSS logins from a restored backup</h2><p>They don’t work until you approve them. <a href="{{$path}}/distribution">Review the logins</a></p>{{end}}
-</section>{{end}}
+</section>{{end}}</div>
 
 <section data-view-region="episodes" data-live="{{.LiveSeconds}}">
 <div class="section-head"><h2 id="episodes">Episodes</h2><span><a href="/explorer?archive={{.Meta.Slug}}">Search and filter</a>{{if not .Meta.Deleting}} · <a href="#settings">Settings</a>{{end}}</span></div>
@@ -69,7 +69,7 @@
   {{range .Episodes}}<tr>
     <td>{{if .InspectionID}}<a href="{{$path}}/episode/{{.InspectionID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
     <td>{{formatDate .PubDate}}</td>
-    <td>{{template "status" .Status}}{{if .RepairState}}<small>{{.RepairState}}</small>{{end}}{{if .HoldReason}}<small>{{.HoldReason}}</small>{{end}}{{if .ProtectedReason}}<small>Kept, but not in your private RSS</small>{{end}}
+    <td>{{template "status" .Status}}{{if .RepairState}}<small>{{.RepairState}}</small>{{end}}{{if .HoldReason}}<small>{{holdReason .HoldReason}}</small>{{end}}{{if .ProtectedReason}}<small>Kept, but not in your private RSS</small>{{end}}
     {{- if not $.Meta.Deleting}}{{if .RequalifyID}} <a class="row-action" href="{{$path}}/requalify/{{.RequalifyID}}">Try again…</a>{{else if and .ID (eq .Status.Kind "bad")}} <a class="row-action" href="{{$path}}/repair/{{.ID}}">Repair…</a>{{end}}{{end}}</td>
     <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
   </tr>{{end}}
@@ -82,12 +82,12 @@
 {{if not .Meta.Deleting}}
 <div class="section-head"><h2 id="settings">Settings</h2></div>
 <div class="settings-list">
-<section data-view-region="source">
+<section data-view-region="source" data-live="{{.LiveSeconds}}">
 <details id="feed-address"><summary>Feed address<span>{{if .RelocationTarget}}The publisher names a new one{{else if .Meta.FeedLogin}}With login{{else}}From the publisher{{end}}</span></summary><div>
   {{if .RelocationMessage}}<p>{{.RelocationMessage}} PodCairn never changes the address on its own.</p>{{end}}
-  {{if .RelocationTarget}}<form method="POST" action="{{$path}}/reconciliation">{{template "change-guard" .}}<button type="submit" name="selection" value="suggested">Preview the suggested address</button></form>{{end}}
+  {{if .RelocationTarget}}<form data-inline method="POST" action="{{$path}}/reconciliation">{{template "change-guard" .}}<button type="submit" name="selection" value="suggested">Preview the suggested address</button></form>{{end}}
   <p>Enter a new address if the podcast has moved. You see a preview first, and your archived episodes stay either way.</p>
-  <form class="source-change-form" method="POST" action="{{$path}}/source">{{template "change-guard" .}}
+  <form data-inline class="source-change-form" method="POST" action="{{$path}}/source">{{template "change-guard" .}}
     <div class="source-change-field"><label for="source-url">New feed address</label><input id="source-url" type="url" name="url" required></div>
     <div class="source-change-field"><label for="source-mode">What to do with it</label>
       <select id="source-mode" name="mode"><option value="rotate">Use it for this podcast</option><option value="new">Subscribe separately, and pause this podcast</option></select></div>
@@ -96,24 +96,24 @@
   </form>
   <h3>Episodes that were not recognised</h3>
   <p>If the publisher changed how episodes are identified, you can compare the feed with your archive. This, too, is a preview.</p>
-  <form method="POST" action="{{$path}}/reconciliation" id="compare-feed">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Compare feed and archive</button></form>
+  <form data-inline method="POST" action="{{$path}}/reconciliation" id="compare-feed">{{template "change-guard" .}}<button type="submit" data-variant="secondary">Compare feed and archive</button></form>
   {{if .CompanionDeferred}}<p>{{counted .CompanionDeferred "extra has" "extras have"}} a new address and {{if eq .CompanionDeferred 1}}waits{{else}}wait{{end}} for your permission to download. The versions you already have stay; they don’t show that the new addresses hold the same files.</p>
-  <form class="confirmation-form" method="POST" action="{{$path}}/reconciliation-resources">{{template "change-guard" .}}<label><input type="checkbox" name="confirm" value="yes" required> Download the changed extras within the usual limits</label><button type="submit" data-variant="secondary">Download extras</button></form>{{end}}
+  <form data-inline class="confirmation-form" method="POST" action="{{$path}}/reconciliation-resources">{{template "change-guard" .}}<label><input type="checkbox" name="confirm" value="yes" required> Download the changed extras within the usual limits</label><button type="submit" data-variant="secondary">Download extras</button></form>{{end}}
 </div></details>
 <details id="feed-login"><summary>Feed login<span>{{if .Meta.FeedLogin}}Stored{{else}}Not set{{end}}</span></summary><div>
-  <p>For feeds that ask for a user name and password. PodCairn sends them only over HTTPS and only to the feed’s own server, which includes episodes stored there. Moving the podcast to another server removes them. They are stored in the catalogue and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
-  <form class="stacked-form" method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="save">
-    <label for="feed-login-username">User name</label>
+  <p>For feeds that ask for a username and password. PodCairn sends them only over HTTPS and only to the feed’s own server, which includes episodes stored there. Moving the podcast to another server removes them. They are stored in the database and its backups like a private feed address, and are never shown again or published in your private RSS.</p>
+  <form data-inline class="stacked-form" method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="save">
+    <label for="feed-login-username">Username</label>
     <input id="feed-login-username" name="feed_username" maxlength="255" autocomplete="off" autocapitalize="off" spellcheck="false">
     <label for="feed-login-password">Password</label>
     <input type="password" id="feed-login-password" name="feed_password" maxlength="1024" autocomplete="new-password">
     <button type="submit" data-variant="secondary">{{if .Meta.FeedLogin}}Replace login{{else}}Save login{{end}}</button>
   </form>
-  {{if .Meta.FeedLogin}}<form method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="remove"><button type="submit" data-variant="secondary">Remove login</button></form>{{end}}
+  {{if .Meta.FeedLogin}}<form data-inline method="POST" action="{{$path}}/feed-login">{{template "change-guard" .}}<input type="hidden" name="action" value="remove"><button type="submit" data-variant="secondary">Remove login</button></form>{{end}}
 </div></details>
 <details id="poll-interval"><summary>Look for new episodes<span>{{.Meta.PollLabel}}</span></summary><div>
   <p>Very frequent checks can make a publisher’s server slow down or refuse requests. After a restart, every feed is checked once.</p>
-  <form class="stacked-form" method="POST" action="{{$path}}/poll-interval">{{template "change-guard" .}}
+  <form data-inline class="stacked-form" method="POST" action="{{$path}}/poll-interval">{{template "change-guard" .}}
     <label for="poll-interval-choice">Check this feed</label>
     <select id="poll-interval-choice" name="poll_minutes">{{range .Meta.PollOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
     <button type="submit" data-variant="secondary">Save</button>
@@ -122,7 +122,7 @@
 </div></details>
 <details id="audio-format"><summary>Audio format<span>{{.Meta.AudioFormatLabel}}</span></summary><div>
   {{with .Meta.AudioFormatChoices}}<p>This podcast offers each episode in several formats. PodCairn archives one per episode: the format you choose when the episode offers it, otherwise the publisher’s first file. A change applies to episodes that aren’t archived yet.</p>
-  <form class="stacked-form" method="POST" action="{{$path}}/audio-format">{{template "change-guard" $}}
+  <form data-inline class="stacked-form" method="POST" action="{{$path}}/audio-format">{{template "change-guard" $}}
     <label for="audio-format-choice">Preferred format</label>
     <select id="audio-format-choice" name="audio_format">
       <option value=""{{if not $.Meta.AudioFormat}} selected{{end}}>The publisher’s first file</option>
@@ -135,20 +135,20 @@
 </div></details>
 {{if or .Meta.OtherVersions .Meta.ExtraAudio}}<details id="other-versions"><summary>Other languages and cuts<span>{{if .Meta.ExtraAudio}}Archived too{{else}}Not archived{{end}}</span></summary><div>
   <p>The feed also names other versions of its episodes, such as other languages, cuts or sound qualities. PodCairn can archive them next to each episode’s own recording and offer them in your private RSS. Each one is a complete extra file, so this can multiply the storage this podcast needs. Video is never downloaded.</p>
-  <form method="POST" action="{{$path}}/other-versions">{{template "change-guard" .}}
+  <form data-inline method="POST" action="{{$path}}/other-versions">{{template "change-guard" .}}
     {{if .Meta.ExtraAudio}}<input type="hidden" name="other_versions" value="no"><button type="submit" data-variant="secondary">Stop archiving other versions</button><p class="form-hint">Versions that are already archived stay.</p>
     {{else}}<input type="hidden" name="other_versions" value="yes"><button type="submit" data-variant="secondary">Archive other versions too</button>{{end}}
   </form>
 </div></details>{{end}}
 <details id="plain-http"><summary>Unencrypted connection<span>{{if .Meta.PlainHTTP}}Allowed when HTTPS fails{{else}}Never{{end}}</span></summary><div>
   <p>PodCairn always tries HTTPS first. If you allow it, addresses the feed declares as <code>http://</code> are fetched without encryption when HTTPS fails. Anyone on the network path can then read the address and replace the response; the downloaded file is still checked before it is published. Addresses that carry a password or key by name are never sent unencrypted, and redirects must lead to HTTPS.</p>
-  <form class="confirmation-form" method="POST" action="{{$path}}/plain-http">{{template "change-guard" .}}
+  <form data-inline class="confirmation-form" method="POST" action="{{$path}}/plain-http">{{template "change-guard" .}}
     {{if .Meta.PlainHTTP}}<input type="hidden" name="plain_http" value="no"><button type="submit" data-variant="secondary">Use HTTPS only</button>
     {{else}}<input type="hidden" name="plain_http" value="yes"><label class="source-change-confirm"><input type="checkbox" name="acknowledge" value="yes" required><span>I understand that this podcast may be fetched without encryption</span></label><button type="submit" data-variant="secondary">Allow unencrypted fallback</button>{{end}}
   </form>
 </div></details>
 </section>
-<section data-view-region="filters">
+<section data-view-region="filters" data-live="{{.LiveSeconds}}">
 <details id="filters"><summary>Filters<span>{{if .Meta.DownloadAfter}}From {{formatDate .FilterDate}}{{if .Meta.SkipPatterns}}, {{end}}{{end}}{{if .Meta.SkipPatterns}}{{counted (len .Meta.SkipPatterns) "pattern" "patterns"}}{{else if not .Meta.DownloadAfter}}None{{end}}</span></summary><div>
   <p>Episodes that match a filter are listed but not downloaded. Episodes that are already archived always stay.{{if .Integrity}} <a href="{{$path}}/filters">Preview a change first</a>.{{end}}</p>
   <h3>Skip older episodes</h3>
@@ -171,7 +171,7 @@
   <p class="form-hint">A regular expression, compared with title and description.</p>
 </div></details>
 </section>
-{{if .Integrity}}<section data-view-region="subscription">
+{{if .Integrity}}<section data-view-region="subscription" data-live="{{.LiveSeconds}}">
 {{if not .Meta.Retired}}<details id="leaving"><summary>Ready to leave?<span>Compare feed and archive</span></summary><div>
   <p>Before a subscription ends, check whether everything the feed lists is archived.</p>
   <p><a class="action-link" href="{{$path}}/leaving">Open the check</a></p>

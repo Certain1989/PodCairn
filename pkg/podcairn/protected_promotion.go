@@ -450,7 +450,7 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
 				return e
 			}
-			slog.Warn("protected promotion incomplete", "reason", failureReason(e))
+			slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e))
 		}
 	}
 }
@@ -496,7 +496,7 @@ func tryProtectedPromotion(ctx context.Context, r *archiveRoots, v promotionTarg
 		work.close()
 	}
 	if e != nil {
-		slog.Warn("protected promotion incomplete", "reason", failureReason(e), "podcast", publicID(v.podcast))
+		slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e), "podcast", publicID(v.podcast))
 		return promotionFailed
 	}
 	return promotionExamined
@@ -517,7 +517,7 @@ func examineStoredOriginal(ctx context.Context, r *archiveRoots, episode string)
 		return later
 	}
 	if e != nil {
-		slog.Warn("protected promotion incomplete", "reason", failureReason(e))
+		slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e))
 		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, promotionLimit)

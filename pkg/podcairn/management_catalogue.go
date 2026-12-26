@@ -109,17 +109,16 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				}
 				switch intent {
 				case "repair_preview":
-					v.RepairState = "Repair preview"
+					v.RepairState = "A repair waits for your approval"
 				case "repair_approved", "repair_exchanged":
-					v.RepairState = "Repair pending"
+					v.RepairState = "Being repaired"
 				case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
-					v.RepairState = "Cleanup pending"
+					v.RepairState = "Finishing a repair"
 				case "acquiring", "prepared":
-					v.RepairState = "Acquisition incomplete"
 					v.Downloading = hold == ""
 				}
 				if hold != "" {
-					v.RepairState += " (held)"
+					v.RepairState = "An unfinished step needs a look"
 				}
 				s.rows = append(s.rows, v)
 			}
@@ -197,12 +196,12 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 	ctx, c := r.Context(), app.Roots.catalogue
 	label, err := parseLabelQuery(r)
 	if err != nil {
-		http.Error(w, "Invalid label filter", 400)
+		http.Error(w, "This label can’t be used as a filter.", 400)
 		return
 	}
 	options, err := labelOptions(ctx, &managementCapture{c: c}, label)
 	if err != nil {
-		http.Error(w, "Labels unavailable", 409)
+		http.Error(w, "The labels could not be read. Try again shortly.", 409)
 		return
 	}
 	after := ""
@@ -210,7 +209,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		var e error
 		after, e = resolveCatalogue(ctx, c, cursor)
 		if e != nil {
-			http.Error(w, "archive page unavailable; return to first page", 409)
+			http.Error(w, "This page of the list no longer exists. Go back to the first page.", 409)
 			return
 		}
 	}
@@ -221,7 +220,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		return e
 	})
 	if e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "The podcasts could not be read.")
 		return
 	}
 	var next, first string
@@ -259,7 +258,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 				next = publicID(last)
 				break
 			}
-			http.Error(w, "archive view incomplete", 503)
+			http.Error(w, "The list could not be read completely. Try again shortly.", 503)
 			return
 		}
 		v := PodcastView{Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
@@ -307,11 +306,11 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	defer closeMetadata()
 	s, e := summarizeCataloguePage(ctx, app.Roots.catalogue, id, true, r.PathValue("after"))
 	if errors.Is(e, errSettings) {
-		http.Error(w, "invalid episode cursor", 400)
+		http.Error(w, "This page of the list doesn’t exist.", 400)
 		return
 	}
 	if e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "The podcast could not be read.")
 		return
 	}
 	v := PodcastDetailView{liveView: newLiveView(s.integrity.working() && !s.meta.Paused || s.integrity.Downloading > 0 || s.meta.Deleting), CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock, VerifyOff: app.scheduler != nil && app.scheduler.verifyInterval == 0}
@@ -334,7 +333,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		return q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, id, s.meta.SourceGeneration, s.meta.Generation).Scan(&v.CompanionDeferred)
 	})
 	if e != nil {
-		app.unavailablePage(w, r, "archive unavailable")
+		app.unavailablePage(w, r, "The podcast could not be read.")
 		return
 	}
 	v.RelocationMessage, v.RelocationTarget = relocationMessage(hint.status), hint.target != "" && hint.target != s.meta.FeedURL
@@ -588,7 +587,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 func deletionEligibility(ctx context.Context, q catalogueQuery, id string, held bool) (string, error) {
 
 	if held {
-		return "Archive held: reconcile the recorded archive or deletion hold before deleting.", nil
+		return "This podcast needs a look first. Problems shows why.", nil
 	}
 	var folder, aliases, intents, artwork, claims bool
 	e := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM folder_claims f JOIN podcasts p ON p.podcast_id=f.podcast_id WHERE p.podcast_id=?1 AND f.reason='owned' AND f.exact_name=p.folder_name), EXISTS(SELECT 1 FROM folder_aliases a JOIN folder_claims f ON f.claim_key=a.claim_key WHERE f.podcast_id=?1) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=?1), EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1), EXISTS(SELECT 1 FROM path_claims pc WHERE pc.podcast_id=?1 AND pc.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key)), EXISTS(SELECT 1 FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id WHERE pc.podcast_id=?1 AND (pc.reason NOT IN ('owned','sidecar') OR (pc.reason='owned' AND (e.phase IS NOT 'archived' OR e.final_sha256 IS NULL))))`, id).Scan(&folder, &aliases, &intents, &artwork, &claims)
@@ -601,7 +600,7 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, id string, held 
 		return "", e
 	}
 	if pending {
-		return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
+		return "The download of a cover or episode is unfinished. Let it finish, or look at Problems.", nil
 	}
 
 	var repairPending bool
@@ -609,20 +608,20 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, id string, held 
 		return "", e
 	}
 	if repairPending {
-		return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
+		return "The repair of an extra is unfinished. Let it finish, or look at Problems.", nil
 	}
 
 	switch {
 	case folder:
-		return "Folder ownership is not established; reconcile the archive first.", nil
+		return "PodCairn can’t be sure that the podcast’s folder is its own, so it does not delete this podcast.", nil
 	case aliases:
-		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
+		return "A folder or file name of this podcast is not unique on every system, so PodCairn does not delete it. Look at Problems.", nil
 	case intents:
-		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
+		return "A download or repair is unfinished. Let it finish, or look at Problems.", nil
 	case artwork:
-		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil
+		return "PodCairn has no checksum for the cover and can’t be sure that the file is its own, so it does not delete this podcast.", nil
 	case claims:
-		return "Unverified or non-owned paths remain recorded; reconcile the affected paths before deletion.", nil
+		return "The podcast’s folder contains files that PodCairn doesn’t know, so it does not delete this podcast. Look at Problems.", nil
 	}
 	return "", nil
 }

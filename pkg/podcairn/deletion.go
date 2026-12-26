@@ -1157,29 +1157,29 @@ func (s *archiveScheduler) applyDeletionResult(result deletionWorkResult) {
 		}
 		delete(s.mediaReady, result.id)
 		if result.err != nil {
-			slog.Warn("deletion incomplete", "reason", failureReason(result.err), "podcast", publicID(result.id))
-			s.finish(*result.job, "deletion incomplete; inspect unsubscribed archive")
+			slog.Warn("podcast not deleted completely yet", "reason", failureReason(result.err), "podcast", publicID(result.id))
+			s.finish(*result.job, deletionStopped)
 			return
 		}
 		if result.done {
 			s.forgetNativePodcast(result.id)
 			s.finish(*result.job, "complete")
 		} else {
-			s.finish(*result.job, "confirmed; deletion continues in bounded passes")
+			s.finish(*result.job, deletionContinues)
 		}
 		return
 	}
 	if result.err != nil {
-		message := "deletion incomplete"
+		message := "podcast not deleted completely yet"
 		if result.held {
-			message = "deletion recheck incomplete"
+			message = "a stopped deletion could not be checked again"
 		}
 		slog.Warn(message, "reason", failureReason(result.err), "podcast", publicID(result.id))
 		return
 	}
 	if result.done {
 		s.forgetNativePodcast(result.id)
-		slog.Info("confirmed subscription deletion completed", "podcast", publicID(result.id))
+		slog.Info("podcast deleted", "podcast", publicID(result.id))
 	}
 }
 
@@ -1242,6 +1242,13 @@ func (s *archiveScheduler) retryHeldDeletion(ctx context.Context) {
 	s.dispatchDeletion(id, nil, true)
 }
 
+func deletionProgress(held bool, removed, total int) string {
+	if held {
+		return fmt.Sprintf("The deletion stopped after %d of %d files, because something did not match. Leave the remaining files as they are.", removed, total)
+	}
+	return fmt.Sprintf("Being deleted: %d of %d files removed so far", removed, total) // the page script knows the beginning
+}
+
 // A compact durable status; do not expose private filenames or raw errors.
 func deletionStatus(ctx context.Context, c *catalogue, id string) string {
 
@@ -1251,12 +1258,12 @@ func deletionStatus(ctx context.Context, c *catalogue, id string) string {
 		return q.QueryRowContext(ctx, `SELECT d.held_reason IS NOT NULL,(SELECT count(*) FROM deletion_files f WHERE f.podcast_id=d.podcast_id),(SELECT count(*) FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase='removed') FROM deletion_intents d WHERE d.podcast_id=?`, id).Scan(&held, &total, &removed)
 	})
 	if e != nil {
-		return "Deletion status unavailable"
+		return "The state of the deletion could not be read. Try again shortly."
 	}
 	if held {
-		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total)
+		return deletionProgress(true, removed, total)
 	}
-	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total)
+	return deletionProgress(false, removed, total)
 }
 
 // Read durable progress after the first bounded pass. Only a known approved
@@ -1272,34 +1279,34 @@ func deletionJobState(ctx context.Context, c *catalogue, id string) (string, err
 		return "complete", nil
 	}
 	if e != nil {
-		return "Deletion status unavailable", e
+		return "The state of the deletion could not be read. Try again shortly.", e
 	}
 	if !journal {
-		return "Deletion status unknown — no active journal; inspect archive state", nil
+		return "It is not certain what became of this deletion. Look at the podcast.", nil
 	}
 	if held {
-		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total), nil
+		return deletionProgress(true, removed, total), nil
 	}
-	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total), nil
+	return deletionProgress(false, removed, total), nil
 }
 
 func deletionRefusal(err error) string {
 	switch {
 	case errors.Is(err, errSettings):
-		return "Deletion not confirmed: subscription generation, ownership count or eligibility changed; review current archive state."
+		return "Nothing was deleted, because the podcast changed in the meantime. Reload the page and try again."
 	case errors.Is(err, errOccupied):
-		return "Deletion not confirmed: unexpected or ambiguous files exist; preserve and reconcile them."
+		return "Nothing was deleted, because the podcast’s folder contains files that PodCairn doesn’t know. Problems lists them."
 	case errors.Is(err, errUnsafePath):
-		return "Deletion not confirmed: archive path or mount identity is unsafe."
+		return "Nothing was deleted, because the media folder has the wrong owner or permissions, or is not the one PodCairn knows."
 	case errors.Is(err, errAcquisitionHeld):
-		return "Deletion not confirmed: ownership, file evidence or a transaction requires reconciliation."
+		return "Nothing was deleted, because a file does not match its record or other work is unfinished. Look at Problems."
 	case errors.Is(err, errWriterBusy):
-		return "Deletion not confirmed: archive busy; review state before retrying."
+		return "Nothing was deleted, because the podcast is busy. Try again when the current work is finished."
 	case errors.Is(err, errBudget):
-		return "Deletion not confirmed: resource limit reached."
+		return "Nothing was deleted, because a limit was reached or the disk is full."
 	case errors.Is(err, errCatalogueUncertain):
-		return "Deletion status uncertain: catalogue recovery required."
+		return "It is not certain what became of this deletion. PodCairn has to be restarted; the log names the reason."
 	default:
-		return "Deletion not confirmed; inspect archive state."
+		return "The deletion did not start. Look at the podcast."
 	}
 }

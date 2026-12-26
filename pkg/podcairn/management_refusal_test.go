@@ -46,19 +46,19 @@ func TestManagementRefusalDocuments(t *testing.T) {
 		return r
 	}
 	for _, theme := range []string{"system", "dark", "light"} {
-		check(request(h, get(base+"/reconciliation/tampered-marker", theme)), 409, "preview expired; recompute", theme)
+		check(request(h, get(base+"/reconciliation/tampered-marker", theme)), 409, "This preview has expired. Start it again.", theme)
 	}
 	p := reconciliationPreview{session: s.token, podcast: id, rows: []reconciliationRow{{ID: "synthetic-entry", Distinct: true}}}
 	token, e := app.reconciliations.put(p)
 	catMust(t, e)
 	path := base + "/reconciliation/" + token
-	check(request(h, get(path+"?page=-1", "system")), 400, "invalid page", "system")
-	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}})), 400, "explicit confirmation required", "system")
+	check(request(h, get(path+"?page=-1", "system")), 400, "This page of the preview doesn’t exist.", "system")
+	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}})), 400, "Tick the confirmation, then try again.", "system")
 	app.reconciliations.busy.Store(true)
-	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}, "confirm": {"yes"}})), 429, "reconciliation busy; retry", "system")
+	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}, "confirm": {"yes"}})), 429, "PodCairn is busy with another comparison. Try again shortly.", "system")
 	app.reconciliations.busy.Store(false)
-	check(request(h, postRequest(path, s, url.Values{"action": {"distinct"}, "confirm": {"yes"}, "entry": {"tampered-marker"}})), 400, "invalid distinct selection", "system")
-	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}, "confirm": {"yes"}})), 409, "preview expired; recompute", "system")
+	check(request(h, postRequest(path, s, url.Values{"action": {"distinct"}, "confirm": {"yes"}, "entry": {"tampered-marker"}})), 400, "The selected episodes can’t be used. Start the preview again.", "system")
+	check(request(h, postRequest(path, s, url.Values{"action": {"apply"}, "confirm": {"yes"}})), 409, "This preview has expired. Start it again.", "system")
 	token, e = app.reconciliations.put(p)
 	catMust(t, e)
 	app.reconciliations.mu.Lock()
@@ -66,11 +66,11 @@ func TestManagementRefusalDocuments(t *testing.T) {
 	p.expires = time.Now().Add(-time.Second)
 	app.reconciliations.entries[token] = p
 	app.reconciliations.mu.Unlock()
-	check(request(h, get(base+"/reconciliation/"+token, "dark")), 409, "preview expired; recompute", "dark")
+	check(request(h, get(base+"/reconciliation/"+token, "dark")), 409, "This preview has expired. Start it again.", "dark")
 	plain := get(base+"/reconciliation/tampered-marker", "dark")
 	plain.Header.Set("Accept", "application/json")
 	w := request(h, plain)
-	if w.Code != 409 || w.Body.String() != "preview expired; recompute\n" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+	if w.Code != 409 || w.Body.String() != "This preview has expired. Start it again.\n" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
 		t.Fatal("script-facing error contract changed")
 	}
 	denied := postRequest(path, testSession{s.cookie, "bad"}, url.Values{"action": {"apply"}, "confirm": {"yes"}})

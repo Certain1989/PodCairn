@@ -90,21 +90,21 @@ func currentRelocationHint(ctx context.Context, q catalogueQuery, podcast string
 func relocationMessage(status string) string {
 	switch status {
 	case "permanent":
-		return "The last accepted feed followed a permanent redirect."
+		return "The feed has moved: its old address leads to a new one for good."
 	case "temporary":
-		return "The last accepted feed followed a temporary redirect; no source adoption is proposed."
+		return "The feed’s address leads to another one for the time being. There is nothing to change."
 	case "temporary-publisher":
-		return "A temporary redirect was followed; the publisher separately declares a prospective feed locator."
+		return "The publisher names a new feed address. The old one also redirects for the time being."
 	case "mixed":
-		return "The last accepted feed followed a mixed redirect chain; its destination is not proposed for adoption."
+		return "The feed’s address leads to another one, partly for good and partly for the time being, so PodCairn suggests no change."
 	case "publisher":
-		return "The publisher declares a prospective feed locator."
+		return "The publisher names a new feed address."
 	case "consistent":
-		return "A permanent redirect and the publisher declaration agree."
+		return "The feed has moved: the publisher names the same new address that the old one leads to."
 	case "conflicting":
-		return "Publisher relocation indications disagree; no target is proposed."
+		return "The feed gives conflicting new addresses, so PodCairn suggests none."
 	case "invalid":
-		return "The relocation indication could not be qualified."
+		return "The feed names a new address that PodCairn can’t use."
 	}
 	return ""
 }
