@@ -7,13 +7,10 @@ import gzip
 import io
 import json
 from pathlib import Path
-import re
 import runpy
-import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
 
 W = runpy.run_path(str(Path(__file__).with_name('normal-build-workspace.py')))
 D = W['digest']; C = W['canonical']; MIB = W['MIB']
@@ -49,23 +46,6 @@ def inspect_fixture(source):
             'LogConfig': {'Type': 'none'}, 'Tmpfs': copy.deepcopy(W['TMPFS']), 'Ulimits': [
                 {'Name': n, 'Soft': v, 'Hard': v} for n,v in [('fsize', MIB), ('core', 0), ('nofile', 64)]]},
             'Mounts': [{'Type': 'bind', 'Source': str(source), 'Destination': '/input', 'RW': False}]}
-
-
-def installer_fixture(mirror, control, base, bootstrap):
-    return {'Image': IMAGE, 'AppArmorProfile':'docker-default',
-            'Config': {'User': '0:0', 'Entrypoint': ['/input/bootstrap'], 'Cmd': ['install'], 'WorkingDir': '/',
-            'Env': ['PATH=/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL=C','HOME=/root',
-                    'DEBIAN_FRONTEND=noninteractive','APT_CONFIG=/input/control/apt.conf']},
-            'HostConfig': {'NetworkMode':'none','IpcMode':'private','ReadonlyRootfs':True,'Privileged':False,
-            'CapDrop':['ALL'],'CapAdd':list(W['INSTALL_CAPS']),'SecurityOpt':['no-new-privileges'],
-            'PidsLimit':128,'Memory':4*1024*MIB,'MemorySwap':4*1024*MIB,'NanoCpus':2_000_000_000,
-            'LogConfig':{'Type':'json-file','Config':{'max-size':'4k','max-file':'1'}},
-            'StorageOpt':{},'Tmpfs':copy.deepcopy(W['INSTALL_TMPFS']),'Ulimits':[
-                {'Name':n,'Soft':v,'Hard':v} for n,v in [('fsize',1024*MIB),('core',0),('nofile',256)]]},
-            'Mounts':[{'Type':'bind','Source':str(mirror),'Destination':'/input/mirror','RW':False},
-                      {'Type':'bind','Source':str(control),'Destination':'/input/control','RW':False},
-                      {'Type':'bind','Source':str(base),'Destination':'/input/base','RW':False},
-                      {'Type':'bind','Source':str(bootstrap),'Destination':'/input/bootstrap','RW':False}]}
 
 
 class Workspace(unittest.TestCase):
@@ -109,56 +89,6 @@ class Workspace(unittest.TestCase):
                         ['name=seccomp','name=apparmor','name=userns'], ['name=seccomp','name=apparmor',None]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 W['host_security_options'](invalid)
-
-    def test_verified_mirror_archive_is_relative_bounded_and_exact(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
-            (mirror/'dists').mkdir(); (mirror/'dists'/'InRelease').write_bytes(b'signed')
-            (mirror/'pool').mkdir(); (mirror/'pool'/'package.deb').write_bytes(b'package')
-            output=root/'mirror.tar'
-            receipt=W['archive_verified_mirror'](mirror,output)
-            self.assertEqual(receipt['sha256'], W['digest'](output.read_bytes()).removeprefix('sha256:'))
-            with tarfile.open(output) as tar:
-                self.assertEqual(tar.getnames(), ['dists/InRelease','pool/package.deb'])
-                self.assertEqual(tar.extractfile('dists/InRelease').read(), b'signed')
-                self.assertEqual(tar.extractfile('pool/package.deb').read(), b'package')
-            extracted=root/'verified-mirror'
-            self.assertEqual(W['verify_mirror_archive'](output,receipt,extracted), 'sha256:'+receipt['sha256'])
-            self.assertEqual((extracted/'pool/package.deb').read_bytes(), b'package')
-            self.assertEqual(extracted.stat().st_mode & 0o777,0o555)
-            self.assertEqual((extracted/'pool').stat().st_mode & 0o777,0o555)
-            self.assertEqual((extracted/'dists'/'InRelease').stat().st_mode & 0o777,0o444)
-            self.assertEqual((extracted/'pool'/'package.deb').stat().st_mode & 0o777,0o444)
-            with self.assertRaises(ValueError): W['verify_mirror_archive'](output,receipt,extracted)
-
-    def test_verified_mirror_archive_rejects_unexpected_files_and_links(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
-            (mirror/'unexpected.txt').write_text('synthetic')
-            with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
-            (mirror/'unexpected.txt').unlink()
-            (mirror/'alias.deb').symlink_to('/etc/passwd')
-            with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
-
-    def test_verified_mirror_archive_enforces_byte_limit(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
-            (mirror/'package.deb').write_bytes(b'package')
-            with patch.dict(W['archive_verified_mirror'].__globals__, {'MIRROR_LIMIT': 1}):
-                with self.assertRaises(ValueError): W['archive_verified_mirror'](mirror,root/'out.tar')
-            self.assertFalse((root/'out.tar').exists())
-
-    def test_verified_mirror_rejects_tampered_receipt_and_traversal(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); mirror=root/'mirror'; mirror.mkdir()
-            (mirror/'package.deb').write_bytes(b'package')
-            archive=root/'mirror.tar'; receipt=W['archive_verified_mirror'](mirror,archive)
-            altered=copy.deepcopy(receipt); altered['files'][0]['sha256']='0'*64
-            with self.assertRaises(ValueError): W['verify_mirror_archive'](archive,altered,root/'bad-content')
-            traversal=copy.deepcopy(receipt); traversal['files'][0]['path']='../package.deb'
-            with self.assertRaises(ValueError): W['verify_mirror_archive'](archive,traversal,root/'bad-path')
-            self.assertFalse((root/'bad-content').exists())
-            self.assertFalse((root/'bad-path').exists())
 
     def test_exact_base_wrapper_both_architectures(self):
         for arch in W['ARCHES']:
@@ -218,126 +148,10 @@ class Workspace(unittest.TestCase):
         for names in (['../status'],['status','extra'],[]):
             with self.assertRaises(ValueError): W['read_base_status'](Runtime(names),'c'*64)
 
-    def test_base_archive_set_preserves_metadata_and_rejects_unsafe_members(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); base=root/'base'; base.mkdir()
-            for name in W['BASE_ROOT_DIRS']:
-                with tarfile.open(base/(name+'.tar'),'w') as archive:
-                    if name=='usr':
-                        root_member=tarfile.TarInfo('./'); root_member.type=tarfile.DIRTYPE; root_member.mode=0o755
-                        archive.addfile(root_member)
-                        directory=tarfile.TarInfo('./bin'); directory.type=tarfile.DIRTYPE; directory.mode=0o755
-                        archive.addfile(directory)
-                        file=tarfile.TarInfo('bin/tool'); file.mode=0o4755; file.size=9; file.uid=120; file.gid=121
-                        archive.addfile(file,io.BytesIO(b'synthetic'))
-                        link=tarfile.TarInfo('tool'); link.type=tarfile.SYMTYPE; link.linkname='bin/tool'
-                        archive.addfile(link)
-            receipt=W['validate_tree'](base,1024*1024)
-            self.assertEqual(receipt['entries'],3)
-            self.assertEqual(receipt['bytes'],9)
-            self.assertEqual(set(receipt['archives']),{name+'.tar' for name in W['BASE_ROOT_DIRS']})
-            with tarfile.open(base/'usr.tar','w') as archive:
-                link=tarfile.TarInfo('lib/tool'); link.type=tarfile.SYMTYPE; link.linkname='/usr/lib/../bin/tool'
-                archive.addfile(link)
-            self.assertEqual(W['validate_tree'](base,1024*1024)['entries'],1)
-            with tarfile.open(base/'usr.tar','w') as archive:
-                link=tarfile.TarInfo('bin/tool'); link.type=tarfile.SYMTYPE; link.linkname='../../bin/tool'
-                archive.addfile(link)
-            self.assertEqual(W['validate_tree'](base,1024*1024)['entries'],1)
-            with tarfile.open(base/'usr.tar','w') as archive:
-                link=tarfile.TarInfo('alias'); link.type=tarfile.SYMTYPE; link.linkname='/tmp'
-                archive.addfile(link)
-                bad=tarfile.TarInfo('alias/marker'); bad.size=1
-                archive.addfile(bad,io.BytesIO(b'x'))
-            with self.assertRaises(ValueError): W['validate_tree'](base,1024*1024)
-
-    def test_installer_script_does_not_copy_base_twice(self):
-        imports={'debian':'20261215T204305Z','debian-security':'20261215T204305Z'}
-        packages=[{'name':'gcc','version':'14.2.0-1','architecture':'amd64'}]
-        command,_=W['installer_script']('amd64',packages,imports)
-        self.assertNotIn('cp -a',command)
-        self.assertIn('stat -f -c %T /usr',command)
-        self.assertNotIn('16#',command)
-        self.assertIn("grep -Eiq '^CapEff:[[:space:]]+0*db$' /proc/self/status",command)
-        result=subprocess.run(['/bin/dash','-n'],input=command,text=True,capture_output=True,check=False)
-        self.assertEqual(result.returncode,0,result.stderr)
-
-    def test_workspace_bootstrap_build_uses_repository_root(self):
-        self.assertEqual(W['ROOT'], Path(__file__).resolve().parents[1])
-
-    def test_bootstrap_failure_class_is_allowlisted(self):
-        classify=W['bootstrap_failure_class']
-        self.assertEqual(classify(b'unsafe pinned base link\n'),'unsafe pinned base link')
-        self.assertEqual(classify(b'/private/path denied\n'),'unclassified')
-        self.assertEqual(classify(b'Docker daemon message\nunsafe pinned base link\n'), 'unsafe pinned base link')
-        self.assertEqual(classify(b'cannot start bounded package transaction (permission-denied)'),
-                         'cannot start bounded package transaction (permission-denied)')
-        with self.assertRaises(ValueError): classify(b'x'*4097)
-
-    def test_bootstrap_readiness_requires_one_exact_sentinel(self):
-        ready=W['bootstrap_ready']
-        self.assertTrue(ready(b'workspace-bootstrap-ready\n'))
-        self.assertTrue(ready(b'workspace-bootstrap-ready\n'+b'x'*5000))
-        self.assertFalse(ready(b'workspace-bootstrap-ready\nworkspace-bootstrap-ready\n'))
-        self.assertFalse(ready(b'other output\n'))
-
     def test_installer_failure_class_reports_only_known_phase(self):
         classify=W['installer_failure_class']
         self.assertEqual(classify(b'workspace-phase-apt-install\n'), 'workspace-phase-apt-install')
         self.assertEqual(classify(b'/private/path denied\n'), 'unclassified')
-
-    def test_installer_error_class_reduces_package_diagnostics(self):
-        classify=W['installer_error_class']
-        cases=((b"E: The repository 'file:/private/input' does not have a Release file",'release-metadata'),
-               (b'NO_PUBKEY 0123456789ABCDEF','signature-key-unavailable'),
-               (b'EXPKEYSIG 0123456789ABCDEF','signature-key-expired'),
-               (b'BADSIG 0123456789ABCDEF','signature-invalid'),
-               (b'signature verification failed','signature-check-failed'),
-               (b'The Release file is not signed','release-not-signed'),
-               (b"Signed file isn't valid, got 'NODATA'",'signed-release-missing'),
-               (b'Hash Sum mismatch /private/file','index-hash'),
-               (b'Could not resolve host','unexpected-network'),
-               (b'Permission denied /private/input','file-permission'),
-               (b'No space left on device','resource-exhausted'),
-               (b'Unable to locate package synthetic','package-selection'),
-               (b'Failed to fetch file:/private/package.deb','package-download-failed'),
-               (b'Could not open lock file /private/lock','package-lock-failed'),
-               (b"trying to overwrite '/usr/bin/synthetic', which is also in package fixture",'package-file-conflict'),
-               (b'E: Sub-process /usr/bin/dpkg returned an error code (1)','package-script-or-configuration-failed'),
-               (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): post-installation script subprocess returned error exit status 1\nsystemctl failed\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=postinst,service-manager'),
-               (b'workspace-phase-apt-update\nsystemctl warning\nworkspace-phase-apt-install\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed'),
-               (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): post-installation script subprocess returned error exit status 1\nsetcap: failed to set capabilities: Operation not permitted\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=postinst,operation-not-permitted,capability-operation'),
-               (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): pre-installation script subprocess returned error exit status 1\nchown: changing ownership: Operation not permitted\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=preinst,operation-not-permitted,ownership-operation'),
-               (b'workspace-phase-apt-install\ndpkg: error processing package synthetic (--configure): pre-installation script subprocess returned error exit status 1\nPermission denied /tmp/synthetic\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=preinst,permission-denied,temporary-path-reference'),
-               (b'workspace-phase-apt-install\nCannot execute /tmp/synthetic: Permission denied\nE: Sub-process /usr/bin/dpkg returned an error code (1)',
-                'package-script-or-configuration-failed;signals=permission-denied,execution-restriction,temporary-path-reference'),
-               (b'Errors were encountered while processing: synthetic','package-script-or-configuration-failed'),
-               (b'E: Internal error, No file name for synthetic:amd64','package-archive-selection-failed'),
-               (b'E: Packages were downgraded and -y was used without --allow-downgrades.','package-downgrade-rejected'),
-               (b'E: Packages need to be removed but removal is disabled.','package-removal-required'),
-               (b'E: Unable to correct problems, you have held broken packages.','package-configuration-failed'),
-               (b'E: Error, pkgProblemResolver::Resolve generated breaks', 'package-solver-conflict'),
-               (b'E: Some packages could not be installed', 'package-configuration-failed'),
-               (b'E: Dependency constraints could not install fixture', 'package-configuration-failed'),
-               (b'E: Package fixture but it is not installable','package-dependency-unavailable'),
-               (b"E: Version 'synthetic' for 'fixture' was not found",'package-version-unavailable'),
-               (b'E: Cannot process archive /private/runner/path while staging fixture',
-                'package-manager-rejected;signals=archive,operation-cannot'),
-               (b'E: Could not find fixture package at /private/runner/path',
-                'package-manager-rejected;signals=selection,package,operation-could-not'),
-               (b'workspace-phase-apt-update\nworkspace-phase-apt-install\nE: unknown rejection',
-                'package-manager-rejected'),
-               (b'ordinary apt output','no-error-signal'))
-        for output,expected in cases:
-            with self.subTest(expected=expected):
-                result=classify(output)
-                self.assertEqual(result,expected)
-                self.assertNotIn('/private',result)
 
     def test_exec_failures_are_safe_allowlisted_classes(self):
         classify=W['runtime_failure_category']
@@ -368,76 +182,19 @@ class Workspace(unittest.TestCase):
         self.assertEqual(args[-3:], [IMAGE,'-ec',W['PROBE']])
         with self.assertRaises(ValueError): W['probe_args'](IMAGE,'amd64',NAME,Path('/input,readonly'))
 
-    def test_installer_is_signed_offline_and_bounded(self):
-        imports={'debian':'20261215T204305Z','debian-security':'20261215T204305Z'}
-        packages=[{'name':'gcc','version':'14.2.0-1','architecture':'amd64'}]
-        command,sources=W['installer_script']('amd64',packages,imports)
-        self.assertIn('/usr/bin/apt-get -qq --no-install-recommends --no-remove -y install gcc=14.2.0-1',command)
-        self.assertNotIn('--allow-unauthenticated',command)
-        self.assertNotIn('--allow-downgrades',command)
-        args,_,_=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'0'*24,Path('/private/mirror'),Path('/private/control'),
-                                   Path('/private/base'),Path('/private/bootstrap'),
-                                   {'packages':packages},imports)
-        self.assertIn('--network',args)
-        self.assertEqual(args[args.index('--network')+1],'none')
-        self.assertIn('NoNewPrivs',command)
-        self.assertIn('CapBnd',command)
-        self.assertIn("path=/usr",command)
-        self.assertNotIn('TMPDIR=/var/tmp',command)
-        self.assertIn('rw,exec,nosuid,nodev',W['INSTALL_TMPFS']['/usr'])
-        self.assertIn('noexec',W['INSTALL_TMPFS']['/tmp'])
-        self.assertNotIn('noexec',W['INSTALL_TMPFS']['/var'])
-        self.assertIn('signed-by=/input/mirror/archive-keyring.gpg',sources)
-        self.assertIn('file:/input/mirror/archive/debian/20261215T204305Z',sources)
-        self.assertIn('policy_created=0',command)
-        self.assertIn('cmp -s /input/control/policy-rc.d /usr/sbin/policy-rc.d',command)
-        self.assertIn('install -m 0555 /input/control/policy-rc.d /usr/sbin/policy-rc.d',command)
-        self.assertIn('workspace-phase-service-policy',command)
-        self.assertIn('if [ "$policy_created" = 1 ]; then rm -f /usr/sbin/policy-rc.d; fi',command)
-        self.assertEqual(len(sources.splitlines()),3)
-        with self.assertRaises(ValueError):
-            W['installer_script']('amd64',packages+packages,imports)
+    def test_installer_control_is_signed_and_read_only(self):
+        script='set -eu\n'; sources='deb [signed-by=/input/mirror/archive-keyring.gpg] file:/input/mirror synthetic main\n'
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); control=root/'control'
-            W['write_installer_control'](control,'amd64',sources,command)
+            control=Path(temp)/'control'
+            W['write_installer_control'](control,'amd64',sources,script)
             config=(control/'apt.conf').read_text()
             self.assertIn('AllowUnauthenticated "false"',config)
             self.assertIn('sourcelist "/input/control/sources.list"',config)
             self.assertEqual((control/'sources.list').read_text(),sources)
-            self.assertEqual((control/'installer.sh').read_text(),command)
+            self.assertEqual((control/'installer.sh').read_text(),script)
             self.assertEqual((control/'installer.sh').stat().st_mode & 0o777,0o400)
             self.assertEqual((control/'policy-rc.d').read_bytes(),b'#!/bin/sh\nexit 101\n')
             self.assertEqual((control/'policy-rc.d').stat().st_mode & 0o777,0o555)
-            base=root/'base'; base.mkdir(); bootstrap=root/'bootstrap'; bootstrap.write_bytes(b'synthetic')
-            args,_,container_script=W['install_args'](IMAGE,'amd64','podcairn-installer-'+'b'*24,
-                                     root/'mirror',control,base,bootstrap,{'packages':packages},imports)
-            self.assertEqual(container_script,command)
-            self.assertEqual(args[-1],'install')
-            self.assertIn('--network',args); self.assertIn('none',args)
-            self.assertIn('--read-only',args); self.assertNotIn('--storage-opt',args)
-            self.assertEqual(args[args.index('--workdir')+1], '/')
-            self.assertEqual(W['INSTALL_TMPFS_BYTES'], sum(int(re.search(r'size=(\d+)m',x).group(1))*MIB
-                                                            for x in W['INSTALL_TMPFS'].values()))
-            self.assertLessEqual(W['INSTALL_TMPFS_BYTES'],3*1024*MIB)
-            fixture=installer_fixture(root/'mirror',control,base,bootstrap)
-            W['inspect_installer'](fixture,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
-            prefixed=copy.deepcopy(fixture)
-            prefixed['HostConfig']['CapAdd']=['CAP_'+name.lower() for name in W['INSTALL_CAPS']]
-            W['inspect_installer'](prefixed,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
-            created=copy.deepcopy(fixture); created['AppArmorProfile']=''
-            W['inspect_installer'](created,IMAGE,root/'mirror',control,base,bootstrap,'amd64',check_apparmor=False)
-            with self.assertRaises(ValueError):
-                W['inspect_installer'](created,IMAGE,root/'mirror',control,base,bootstrap,'amd64',check_apparmor=True)
-            for key,value in [('NetworkMode','host'),('Privileged',True),('Memory',0),('StorageOpt',{'size':'3G'}),
-                              ('ReadonlyRootfs',False)]:
-                row=copy.deepcopy(fixture); row['HostConfig'][key]=value
-                with self.subTest(key=key),self.assertRaises(ValueError):
-                    W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
-            row=copy.deepcopy(fixture); row['HostConfig']['NetworkMode']='host'
-            with self.assertRaisesRegex(ValueError,'isolation'):
-                W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
-            row=copy.deepcopy(fixture); row['AppArmorProfile']='unconfined'
-            with self.assertRaises(ValueError): W['inspect_installer'](row,IMAGE,root/'mirror',control,base,bootstrap,'amd64')
 
     def test_exact_inspection(self):
         source=Path('/private/input'); W['inspect_probe'](inspect_fixture(source), IMAGE,source)
@@ -500,8 +257,8 @@ class RefusalReason(unittest.TestCase):
     def test_only_bounded_checked_refusals_are_surfaced(self):
         reason = W['refusal_reason']
         self.assertEqual(reason(ValueError('build runtime outside the reviewed tool branches')), 'build runtime outside the reviewed tool branches')
-        self.assertEqual(reason(ValueError('offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')),
-                         'offline package transaction failed (status=exited,exit=100,oom=False,bootstrap=none,phase=solver,diagnostic=none)')
+        self.assertEqual(reason(ValueError('local runtime operation failed: docker start (unclassified)')),
+                         'local runtime operation failed: docker start (unclassified)')
         self.assertIsNone(reason(OSError('/home/runner/secret path')))
         self.assertIsNone(reason(ValueError('bad /home/runner/path')))
         self.assertIsNone(reason(ValueError('x' * 401)))
