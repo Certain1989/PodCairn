@@ -795,7 +795,7 @@ func (r *deliveryRecipe) oggPage(b []byte) {
 // cleanOggComment returns a comment packet of the same length with the title
 // alone, or nil for a packet of another kind.
 func cleanOggComment(packet []byte, title string) []byte {
-	lead, tail := []byte{}, []byte{}
+	var lead, tail []byte
 	switch {
 	case bytes.HasPrefix(packet, []byte("OpusTags")):
 		lead = packet[:8]

@@ -866,11 +866,6 @@ func verifyRestoreDestination(ctx context.Context, r *archiveRoots, cfg Config, 
 	return nil
 }
 
-func BackupArchive(cfg Config, dir string) error {
-	_, err := BackupArchiveWithResult(cfg, dir)
-	return err
-}
-
 // BackupArchiveWithResult separates a complete faithful bundle copy from a
 // failure to write its optional private acquisition-health report.
 func BackupArchiveWithResult(cfg Config, dir string) (bool, error) {

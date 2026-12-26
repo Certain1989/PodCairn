@@ -107,37 +107,6 @@ func verificationCutoff(t time.Time) any {
 	return catalogueDeadline(t)
 }
 
-// A bounded oldest-first pass. Use the same byte budget as audio verification;
-// an incomplete pass never marks unchecked assets as verified.
-func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionVerificationRow, remaining int64, yield func() bool) (observed, damaged int, consumed int64, partial bool, err error) {
-	partial = len(rows) > maxCompanionVerificationRows
-	for _, v := range rows[:min(len(rows), maxCompanionVerificationRows)] {
-		if yield != nil && yield() {
-			return observed, damaged, consumed, true, nil
-		}
-		var status string
-		var n int64
-		var e error
-		if v.kind == "cover" {
-			status, n, e = verifyOwnedCover(ctx, r, v.podcast, remaining-consumed)
-		} else {
-			status, n, e = verifyCompanion(ctx, r, v.podcast, v.asset, remaining-consumed)
-		}
-		consumed += n
-		if errors.Is(e, errVerificationDeferred) {
-			return observed, damaged, consumed, true, nil
-		}
-		if e != nil {
-			return observed, damaged, consumed, true, e
-		}
-		observed++
-		if status != "verified" {
-			damaged++
-		}
-	}
-	return
-}
-
 type mixedVerificationRow struct{ kind, id string }
 
 const mixedVerificationSQL = `SELECT 'audio' AS kind,episode_id AS id,checked_at,verification_status AS status FROM episodes WHERE podcast_id=?1 AND phase='archived' AND (?2='' OR episode_id=?2)

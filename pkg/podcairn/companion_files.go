@@ -663,9 +663,7 @@ func companionClaim(ctx context.Context, c *catalogue, podcast, id string) (comp
 	})
 	return v, e
 }
-func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64) (string, int64, error) {
-	return verifyCompanionFileWithSchedule(ctx, r, v, remaining, nil)
-}
+
 func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	if v.size > remaining {
 		return "", 0, errVerificationDeferred

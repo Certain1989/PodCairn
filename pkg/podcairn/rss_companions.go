@@ -154,9 +154,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
 	}
 	roleBase := base(roleSource) + ` AND a.kind IN ('notes','chapters') AND ` + companionRoleSQL("a") + `=k.role AND (k.role!='legacy' OR NOT EXISTS(SELECT 1 FROM ` + historySource + ` WHERE n.podcast_id=?1 AND n.episode_id IS e.episode AND n.kind='notes' AND n.kind IN ('notes','chapters') AND ` + companionRoleSQL("n") + ` IN ('description','summary','encoded')))`
 	single := `CASE WHEN k.kind IN ('notes','chapters') THEN ` + selectOne(roleBase) + ` ELSE ` + selectOne(base(assetSource)) + ` END`
-	transcripts := companionIntegritySQL("a")
-
-	transcripts = preferredCompanionSQL("a")
+	transcripts := preferredCompanionSQL("a")
 
 	// Use the same keyset for selected single-valued and transcript rows. The
 	// inner transcript predicate prevents rescanning an arbitrarily large
