@@ -97,7 +97,7 @@ func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred 
 	}
 	client := *g.server.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Timeout = timeout
+	client.Timeout = patience(timeout)
 	res, e := client.Do(req)
 	if e != nil {
 		t.Fatal("local HTTPS request failed")
