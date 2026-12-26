@@ -1,11 +1,12 @@
 {{define "title"}}Notifications — PodCairn{{end}}
 {{define "content"}}
+<div data-view-region="page">
 {{template "settings-nav" "notifications"}}
 <h1>Notifications</h1>
 <p>PodCairn can tell you when something needs you. It doesn’t report ordinary downloads. If PodCairn itself is down it can’t send anything, so keep an outside check for that and for disk space.</p>
 <section class="card management-panel"><h2>Where to send</h2>
 <p id="notification-destination-status">{{if .ReviewRequired}}This address came back with a restored backup and requires review. Nothing is sent, and its token was removed.{{else if .Enabled}}Notifications are on.{{else}}Notifications are off.{{end}}</p>
-<form method="POST" action="/settings/notifications" class="stacked-form" autocomplete="off">
+<form data-inline method="POST" action="/settings/notifications" class="stacked-form" autocomplete="off">
 <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="action" value="save">
 <label for="notification-provider">Receiver</label><select id="notification-provider" name="provider"><option value="gotify"{{if eq .Provider "gotify"}} selected{{end}}>Gotify</option><option value="ntfy"{{if eq .Provider "ntfy"}} selected{{end}}>ntfy</option><option value="webhook"{{if eq .Provider "webhook"}} selected{{end}}>JSON webhook</option></select>
 <label for="notification-endpoint">Complete HTTPS address</label><input id="notification-endpoint" name="endpoint" required maxlength="2048" value="{{.Endpoint}}" placeholder="https://notify.example.invalid/message" spellcheck="false">
@@ -25,9 +26,10 @@
 </form></section>
 <div data-view-region="notification-status" data-live="{{.LiveSeconds}}">
 <section class="card management-panel"><h2>Try it</h2><p>Sends a test with the saved settings, also while notifications are off. Save first. “Accepted” means that the receiver took it, not that it reached your phone.</p>
-{{if .CanTest}}<form method="POST" action="/settings/notifications"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="action" value="test"><button type="submit">Send test notification</button></form>{{else}}<p>Save an address first.</p>{{end}}
+{{if .CanTest}}<form data-inline method="POST" action="/settings/notifications"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="action" value="test"><button type="submit">Send test notification</button></form>{{else}}<p>Save an address first.</p>{{end}}
 <p id="notification-test-result">Last test: {{formatTime .TestAttempt}}{{if .TestResult}} — {{deliveryWords .TestResult}}{{end}}. <a href="/settings/notifications">Refresh result</a> <span data-live-note></span></p></section>
 <section class="card management-panel"><h2>Delivery</h2><dl id="notification-operational-result"><dt>Last accepted</dt><dd id="notification-last-acceptance">{{formatTime .LastSuccess}}</dd><dt>Current failure</dt><dd>{{if .Failure}}{{deliveryWords .Failure}} ({{formatTime .LastFailure}}){{else}}None{{end}}</dd>{{if not .BlockedUntil.IsZero}}<dt>Next try after</dt><dd>{{formatTime .BlockedUntil}}</dd>{{end}}</dl><p>A failed notification is tried again later. If the receiver’s answer gets lost, you may get it twice. A notification doesn’t solve the problem it reports.</p></section>
 <section class="card management-panel"><h2 id="notification-current-incidents">Lasting problems right now</h2><p>What PodCairn recorded, not a live check. See <a href="/problems">Problems</a> for what to do.</p><ul>{{range .Incidents}}<li><a href="{{.Link}}">{{.Label}}</a>, since {{formatTime .First}}{{if gt .Count 1}} · {{.Count}} affected{{end}} · {{words .State}}{{if .Pending}} · {{words .Pending}}{{end}}</li>{{else}}<li>Nothing recorded.</li>{{end}}</ul>{{if .More}}<p>These are the first 20; the others are under Problems.</p>{{end}}</section>
+</div>
 </div>
 {{end}}

@@ -50,7 +50,7 @@
   if (!feedback || !window.fetch || !window.AbortController) return;
   const maxJobs = 200, maxFollowMs = 24 * 60 * 60 * 1000;
   const jobs = new Map();
-  let submitting = false, polling = false, timer = 0, refreshNeeded = false, revision = 0;
+  let submitting = false, polling = false, timer = 0, refreshNeeded = false, keepEntries = false, revision = 0;
   const pagePath = location.pathname;
   const pageView = pagePath + location.search;
   const idPattern = /^[a-f0-9]{32}$/;
@@ -109,8 +109,10 @@
         // diagnostic messages. Never insert response HTML into a notification.
         const contentType = response.headers.get('Content-Type') || '';
         const message = contentType.startsWith('text/plain') ? (await response.text()).trim().slice(0, 300) : '';
-        throw Error(message || `PodCairn refused this (HTTP ${response.status}).`);
+        throw Object.assign(Error(message || `PodCairn refused this (HTTP ${response.status}).`), {status: response.status});
       }
+      // A form was accepted and leads to a page. Never the answer to a refresh.
+      if (response.redirected) return {state: 'moved', to: new URL(response.url)};
       const type = response.headers.get('Content-Type') || '';
       if (options.headers?.Accept === 'application/json') {
         if (!type.startsWith('application/json')) throw Error('The answer could not be read. Reload the page before you try again.');
@@ -143,17 +145,50 @@
       region.prepend(p);
     }
   }
-  function replaceRegion(old, next) {
+  // Entries that agree to something belong to the state they were made for.
+  const consent = field => ['confirm', 'acknowledge', 'acknowledge-broad', 'review'].includes(field.name);
+  const formKey = form => [form.getAttribute('action'), ...['action', 'rule', 'id', 'episode'].map(name => form.querySelector(`input[type=hidden][name="${name}"]`)?.value)].join('\n');
+  // Take entries that were not sent over into the new state of their section.
+  // They never leave the browser for this. Returns how many no longer fit.
+  function carryEntries(old, next) {
+    const forms = root => {
+      const seen = new Map();
+      return [...root.querySelectorAll('form')].map(form => {
+        const key = formKey(form), count = (seen.get(key) || 0) + 1;
+        seen.set(key, count);
+        return {form, key: `${key}\n${count}`};
+      });
+    };
+    const fields = form => [...form.elements].filter(f => f.matches('input:not([type=hidden]), select, textarea'));
+    const targets = forms(next);
+    let lost = 0;
+    for (const {form, key} of forms(old)) {
+      const target = targets.find(t => t.key === key)?.form;
+      for (const from of fields(form).filter(field => edited(field) && !consent(field))) {
+        const toggle = from.type === 'checkbox' || from.type === 'radio';
+        const same = field => field.name === from.name && field.type === from.type && (!toggle || field.value === from.value);
+        const to = target && fields(target).filter(same)[fields(form).filter(same).indexOf(from)];
+        if (!to || to.disabled || to.tagName === 'SELECT' && ![...to.options].some(o => o.value === from.value)) { lost++; continue; }
+        if (toggle) to.checked = from.checked;
+        else if (from.type === 'file') to.files = from.files;
+        else to.value = from.value;
+        for (let d = to.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+      }
+    }
+    return lost;
+  }
+  function replaceRegion(old, next, keep = false) {
     const open = new Set([...old.querySelectorAll('details[open][id]')].map(d => d.id));
     for (const d of next.querySelectorAll('details[id]')) d.open = open.has(d.id);
     // Restore focus to a stable id or the same action/episode control.
     const focus = old.contains(document.activeElement) ? document.activeElement : null;
     const focusID = focus?.id, menuID = focus?.tagName === 'SUMMARY' && focus.parentElement.id;
     const form = focus?.closest('form');
-    const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
+    const key = form && formKey(form);
     const name = focus?.getAttribute('name'), value = focus?.getAttribute('value'), href = focus?.getAttribute('href');
     const position = href === undefined || href === null ? 0 : [...old.querySelectorAll('a')].filter(a => a.getAttribute('href') === href).indexOf(focus);
     const replacement = document.importNode(next, true);
+    const lost = keep ? carryEntries(old, replacement) : 0;
     // Keep loaded pictures, so that an unchanged cover does not flicker.
     const pictures = [...old.querySelectorAll('img')];
     for (const image of replacement.querySelectorAll('img')) {
@@ -163,8 +198,8 @@
     old.replaceWith(replacement);
     localTimes();
     let target = focusID ? document.getElementById(focusID) : menuID ? document.getElementById(menuID)?.querySelector('summary') : null;
-    if (!target && action) {
-      const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
+    if (!target && form) {
+      const corresponding = [...replacement.querySelectorAll('form')].find(f => formKey(f) === key);
       target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
     } else if (!target && href !== undefined && href !== null) {
       // Several links can lead to the same page, for example a picture and a title.
@@ -172,26 +207,33 @@
       target = same(replacement)[position] || same(replacement)[0];
     }
     target?.focus({preventScroll: true});
+    return lost;
   }
   // Refresh server-rendered regions, not the document. Never discard an
-  // unsubmitted form or silently update its generation/confirmation fields.
+  // unsubmitted form or silently update its generation/confirmation fields:
+  // its section waits. Only after an action of the reader on this page are the
+  // other entries taken over into the new state, which is then on display, and
+  // have to be confirmed again.
   async function refreshView() {
     if (!refreshNeeded || submitting) return;
-    refreshNeeded = false;
+    const keep = keepEntries;
+    refreshNeeded = keepEntries = false;
     const regions = [...document.querySelectorAll('[data-view-region]')];
     if (!regions.length) return;
     try {
       const viewRevision = revision;
       const fresh = await send(pageView, {headers: html}, true);
-      if (submitting || viewRevision !== revision) { refreshNeeded = true; return; }
+      if (submitting || viewRevision !== revision) { refreshNeeded = true; keepEntries ||= keep; return; }
       refreshCount(fresh);
+      let lost = 0;
       for (const old of regions) {
         if (!old.isConnected) continue;
         const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
         if (!next) continue;
-        if (hasDraft(old)) paused(old, comparable(next) !== comparable(old));
-        else replaceRegion(old, next);
+        if (hasDraft(old) && !keep) paused(old, comparable(next) !== comparable(old));
+        else lost += replaceRegion(old, next, keep);
       }
+      if (lost) finishNote(notice(''), 'Something you entered no longer fits, because its part of the page is gone or has changed.', true);
     } catch {
       finishNote(notice(''), 'This page could not refresh. Reload it to see the current state.', true);
     }
@@ -315,29 +357,40 @@
     if (menu) { menu.querySelector('summary').focus(); menu.open = false; }
     const note = notice(`${label}: sending…`);
     submitting = true; revision++;
+    let follow = false;
     const enabled = [...form.elements].filter(e => !e.disabled);
     for (const e of enabled) e.disabled = true;
     try {
       const body = path === '/opml/import' ? data : new URLSearchParams(data);
-      const reply = await send(path, {method: 'POST', headers: json, body});
-      if (reply.state === 'saved') {
+      const reply = await send(path, {method: 'POST', headers: json, body, redirect: 'follow'});
+      if (reply.state === 'moved' && reply.to.pathname !== pagePath) {
+        form.reset(); location.assign(reply.to);
+      } else if (reply.state === 'saved' || reply.state === 'moved') {
         form.reset();
         if (path.endsWith('/remove-empty')) { location.assign('/'); return; }
         finishNote(note, `${label}: saved`, false);
-        requestRefresh();
+        follow = true;
       } else if (Array.isArray(reply.jobs) && reply.jobs.length > 0 && reply.jobs.length <= maxJobs && reply.jobs.every(id => typeof id === 'string' && idPattern.test(id)) && ['add','refresh','verify','delete'].includes(reply.kind)) {
         form.reset(); note.row.remove();
         const unique = [...new Set(reply.jobs)];
         unique.forEach((id, i) => showJob(id, reply.kind, unique.length > 1 ? `${label} (${i+1}/${unique.length})` : label));
-        if (path.endsWith('/source')) requestRefresh();
+        if (path.endsWith('/source')) follow = true;
       } else throw Error('unexpected answer; look at the current state before you try again');
     } catch (error) {
-      finishNote(note, `${label}: not confirmed — ${error.message}`, true);
+      if (error.status >= 400 && error.status < 500) {
+        // Refused: nothing was changed, and every entry is still on the page.
+        // After a conflict the page shows the current state around them.
+        const entered = hasDraft(form);
+        follow = error.status === 409;
+        const reason = follow ? error.message.replace(/ Reload the page[^.]*\./g, '') : error.message;
+        finishNote(note, [`${label}: not done.`, reason, follow && 'This page now shows the current state.', entered && (/reload/i.test(reason) ? 'What you entered is still here, but reloading removes it. Copy it first.' : 'What you entered is still here.')].filter(Boolean).join(' '), true);
+      } else finishNote(note, `${label}: not confirmed — ${error.message}`, true);
       // A lost response can follow a committed action. Do not resubmit or
       // imply that nothing changed. Preserve the draft until the user decides.
     } finally {
       for (const e of enabled) e.disabled = false;
-      submitting = false; schedule();
+      submitting = false;
+      if (follow) { keepEntries = true; requestRefresh(); } else schedule();
     }
   });
   // Repair remains a dedicated decision page. Refresh its read-only report

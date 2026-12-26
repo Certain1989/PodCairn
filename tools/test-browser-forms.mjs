@@ -542,23 +542,54 @@ try {
         assert.equal(await evaluate(entered), before, `${path}: input lost`);
       }
       if (path === detail) {
-        const asked = await evaluate(`window.answers`);
-        await evaluate(`document.querySelector('.overview-actions form[action$="/pause"]').requestSubmit(); true`);
-        await waitFor(`window.answers>${asked}+1 && !!document.querySelector('.overview-actions form[action$="/resume"]')`, 'pause followed in place');
-        assert.equal(await evaluate(entered), before, 'another action lost input');
-        await evaluate(`document.querySelector('.overview-actions form[action$="/resume"]').requestSubmit(); true`);
-        await waitFor(`!!document.querySelector('.overview-actions form[action$="/pause"]')`, 'resume followed in place');
-        assert.equal(await evaluate(entered), before, 'another action lost input');
-        // The section says that it waits, and follows once the entry is undone.
+        // Another change, as from a second window: the section says that it
+        // waits, and follows once the entry is undone.
+        const post = (action, state) => `fetch('${detail}/${action}',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams(new FormData(document.querySelector('.overview-actions form[action$="/${action}"]')))}).then(r=>{window.${state}=r.ok;}); true`;
+        await evaluate(post('pause', 'elsewhere'));
+        await waitFor(`window.elsewhere===true`, 'pause from elsewhere');
         const waiting = `document.querySelector('[data-view-region=filters] [data-live-paused]')`;
-        await waitFor(`${waiting}!==null`, 'note in a section with unsent input');
+        await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), ${waiting}!==null)`, 'note in a section with unsent input');
+        assert.equal(await evaluate(entered), before, 'a change from elsewhere lost input');
         await evaluate(`(() => {const region=document.querySelector('[data-view-region=filters]'); for(const f of region.querySelectorAll('input:not([type=hidden])')){f.value=f.defaultValue; f.dispatchEvent(new Event('change',{bubbles:true}));} return true;})()`);
         await waitFor(`${waiting}===null`, 'section follows after the entry was undone');
-        assert(await evaluate(`document.querySelector('#source-url').value==='unsent'`), 'undoing one entry lost another');
+        // An action on this page takes the other entries over into the state it
+        // leads to. What agrees to something has to be confirmed again.
+        await evaluate(`document.querySelector('.overview-actions form[action$="/resume"]').requestSubmit(); true`);
+        await waitFor(`!!document.querySelector('.overview-actions form[action$="/pause"]') && !document.querySelector('[data-live-paused]')`, 'resume followed in place');
+        assert(await evaluate(`document.querySelector('#source-url').value==='unsent' && document.querySelector('#feed-login-password').value==='unsent' && document.querySelector('#poll-interval-choice').selectedIndex===1 && document.querySelector('#delete-confirm').value==='' && !document.querySelector('.source-change-form [name=confirm]').checked`), 'entries after another action');
+        // Saving one setting leaves the entries in the others alone, twice in a row.
+        for (const choice of [2, 3]) {
+          await evaluate(`(() => {const f=document.querySelector('#poll-interval-choice'); f.selectedIndex=${choice}; f.form.querySelector('button').click(); return true;})()`);
+          await waitFor(`document.querySelector('#poll-interval-choice').options[${choice}].defaultSelected && document.querySelector('#management-feedback').innerText.includes('Save: saved')`, 'setting saved in place');
+          assert(await evaluate(`document.querySelector('#source-url').value==='unsent' && document.querySelector('#feed-login-username').value==='unsent' && document.querySelector('#feed-login-password').value==='unsent'`), 'saving one setting lost another entry');
+        }
+        // A save based on an old state is refused, shows the current one and
+        // keeps the entry, so that it can be saved after a second look.
+        await evaluate(`(() => {const f=document.querySelector('#poll-interval-choice'); f.selectedIndex=1; f.form.elements.generation.value='1'; f.form.querySelector('button').click(); return true;})()`);
+        await waitFor(`document.querySelector('#management-feedback').innerText.includes('Save: not done. The settings changed in the meantime. This page now shows the current state. What you entered is still here.')`, 'outdated save refused in place');
+        await waitFor(`document.querySelector('#poll-interval-choice').form.elements.generation.value!=='1' && document.querySelector('#poll-interval-choice').selectedIndex===1 && document.querySelector('#feed-login-password').value==='unsent'`, 'entry kept in the current state');
+        await evaluate(`document.querySelector('#poll-interval-choice').form.requestSubmit(); true`);
+        await waitFor(`document.querySelector('#poll-interval-choice').options[1].defaultSelected`, 'second try saved');
       }
       if (['/settings/resources','/settings/notifications','/settings/backups',detail].includes(path)) assert(count>0, `${path}: no field tried`);
     }
     await page('Page.removeScriptToEvaluateOnNewDocument', {identifier: fast});
+    // A refused save keeps every entry on the page, also a secret, which the
+    // server never sends back.
+    await navigate('/settings/storage','Free space settings');
+    await evaluate(`(() => {window.sameDocument=true; const f=document.querySelector('[name="value.DISK_RESERVE_BYTES"]').form; f.elements['change.DISK_RESERVE_BYTES'].value='save'; f.elements['value.DISK_RESERVE_BYTES'].value='3 G'; f.requestSubmit(); return true;})()`);
+    await waitFor(`document.querySelector('#management-feedback').innerText.includes('write the size with a unit') && document.querySelector('#management-feedback').innerText.includes('What you entered is still here.')`, 'refused size shown in place');
+    assert(await evaluate(`window.sameDocument && document.querySelector('[name="value.DISK_RESERVE_BYTES"]').value==='3 G' && document.querySelector('[name="change.DISK_RESERVE_BYTES"]').value==='save'`), 'refused save lost the entry');
+    await evaluate(`(() => {const f=document.querySelector('[name="value.DISK_RESERVE_BYTES"]'); f.value='3 GiB'; document.querySelector('#versions-newest').value='9'; f.form.requestSubmit(); return true;})()`);
+    await waitFor(`document.querySelector('[name="value.DISK_RESERVE_BYTES"]').defaultValue==='3 GiB' && document.querySelector('#settings-pending').innerText.includes('Restart required')`, 'corrected size saved in place');
+    assert(await evaluate(`window.sameDocument && document.querySelector('#versions-newest').value==='9'`), 'saving one form lost the entry of another');
+    // Where only a reload helps, the note warns that it removes the entry.
+    await evaluate(`(() => {const f=document.querySelector('#versions-newest').form; f.elements.csrf.value='outdated'; f.requestSubmit(); return true;})()`);
+    await waitFor(`document.querySelector('#management-feedback').innerText.includes('but reloading removes it. Copy it first.') && document.querySelector('#versions-newest').value==='9'`, 'entry kept when only a reload helps');
+    await navigate('/settings/notifications','Notifications');
+    await evaluate(`(() => {window.sameDocument=true; const f=document.querySelector('#notification-provider').form; f.elements.endpoint.type='text'; f.elements.endpoint.value='http://plain.invalid/hook'; f.elements.token.value='unsent-secret'; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
+    await waitFor(`document.querySelector('#management-feedback').innerText.includes('What you entered is still here.')`, 'refused receiver shown in place');
+    assert(await evaluate(`window.sameDocument && document.querySelector('[name=endpoint]').value==='http://plain.invalid/hook' && document.querySelector('[name=token]').value==='unsent-secret' && !document.documentElement.outerHTML.includes('unsent-secret')`), 'refused save lost the token or wrote it into the page');
     // These pages used to ask for a reload.
     const job = `/jobs/${await (async () => {
       await evaluate(`(() => {window.started=''; fetch('${detail}/verify',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({csrf:document.querySelector('input[name=csrf]').value})}).then(r=>r.json()).then(r=>{window.started=r.jobs[0];}); return true;})()`);
@@ -1044,7 +1075,7 @@ try {
   // Submit a setting without losing the unsubmitted private source draft.
   await inline('/download-after');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('saved')}`, 'inline filter saved');
-  await waitFor(`document.querySelector('#filters').open && document.querySelector('#feed-address').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && document.querySelector('[data-view-region=source] [data-live-paused]')!==null`, 'expanded details and unsaved draft retained');
+  await waitFor(`document.querySelector('#filters').open && document.querySelector('#feed-address').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && document.querySelector('[data-view-region=source] [data-live-paused]')===null`, 'expanded details and unsaved draft retained');
   await navigate('/', 'Podcasts');
   await navigate(detail, 'Example');
   await evaluate(`document.querySelector('#filters').open=true; document.querySelector('input[name=date]').value='2026-01-02'; true`);

@@ -1,5 +1,6 @@
 {{define "title"}}Backups — PodCairn{{end}}
 {{define "content"}}
+<div data-view-region="page">
 {{if .PolicyPage}}{{template "settings-nav" "backups"}}{{end}}
 <h1>Backups</h1>
 <p>A backup holds the database: podcasts, episodes, settings and logins. It is written to <code>/backup/catalogue</code>. <strong>It does not include media files</strong>; copy those yourself, with the private <code>podcairn-private</code> folder in the media directory. Container settings and secrets outside PodCairn are not included either. Keep backups private.</p>
@@ -20,7 +21,7 @@
 <p>{{if .Unfinished}}<strong>Not ready to move yet:</strong> some downloads, repairs or removals are unfinished. Let them finish or review them under <a href="/problems">Problems</a>, then make a new backup.{{else}}No unfinished file work is recorded, so a backup made now can be moved.{{end}}</p></details>
 </section>
 <section class="card management-panel"><h2>Schedule</h2>
-{{if .Available}}<form class="stacked-form" method="POST" action="/settings/backups"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
+{{if .Available}}<form data-inline class="stacked-form" method="POST" action="/settings/backups"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
 <label><input type="checkbox" name="enabled" value="yes" {{if .Enabled}}checked{{end}}> Back up automatically</label>
 <fieldset class="schedule-days"><legend>Days</legend>{{range .Days}}<label><input type="checkbox" name="day" value="{{.Value}}" {{if .Selected}}checked{{end}}> {{.Name}}</label>{{end}}</fieldset>
 <div class="schedule-fields"><div class="source-change-field"><label for="backup-clock">Local time</label><input id="backup-clock" name="clock" type="time" required value="{{.Clock}}"></div><div class="source-change-field">
@@ -28,6 +29,7 @@
 <label for="backup-keep">Backups to keep (0–3650)</label><input id="backup-keep" name="keep" type="number" min="0" max="3650" required value="{{.Keep}}"></div></div>
 <p class="form-hint">Older backups are removed only after a new scheduled one is written and verified. Zero turns the schedule off and removes nothing.</p><details class="fold"><summary>Details</summary><p>With the schedule off, a manual backup never removes older ones. If several backups were missed, one is made. When the clocks change, a time that doesn’t exist is skipped and a time that comes twice counts once. Cancel a running backup before you change the schedule.</p></details><button type="submit">Save schedule</button></form>{{else}}<p>Backups are not available right now.</p>{{end}}
 </section>{{end}}
+</div>
 {{end}}
-{{define "backup-now"}}{{if .Available}}<form class="confirmation-form" method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><input type="hidden" name="confirm" value="yes"><button type="submit">Backup now</button></form>
-{{if eq .Result "running"}}<form method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel backup</button></form>{{end}}{{else}}<p>Backups are not available right now.</p>{{end}}{{end}}
+{{define "backup-now"}}{{if .Available}}<form data-inline class="confirmation-form" method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><input type="hidden" name="confirm" value="yes"><button type="submit">Backup now</button></form>
+{{if eq .Result "running"}}<form data-inline method="POST" action="{{if .PolicyPage}}/settings/backups{{else}}/backup{{end}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel backup</button></form>{{end}}{{else}}<p>Backups are not available right now.</p>{{end}}{{end}}

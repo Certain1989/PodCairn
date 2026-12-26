@@ -63,7 +63,11 @@ Skip rules retain stable identities rather than list positions. Script-enhanced
 saved actions and completed jobs refresh the currently selected read-only
 view, including its query filters. A section that
 holds an entry you have not sent is kept as it is, and says so when there is something
-newer; it follows again once you send or undo the entry. Without
+newer; it follows again once you send or undo the entry. A refused save shows its reason
+on the same page, with everything you entered still there. If the reason is that something
+has changed in the meantime, the page shows the current state around your entries. Saving
+one form keeps the entries in the others, except for confirmations, which you give again.
+Passwords and tokens stay in the browser for this; PodCairn never sends them back. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results, the settings of a podcast, the
 page of an action and the result of a test notification keep themselves current as long as
