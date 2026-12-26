@@ -58,7 +58,7 @@ func TestDeletionDeclarationCascadeRollback(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, c, other)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCompanion(ctx, r, client, other, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, other, newPassBudget())
 	catMust(t, e)
 	var otherAsset string
 	catMust(t, c.read(ctx, func(q *sql.Conn) error {

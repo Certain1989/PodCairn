@@ -138,7 +138,7 @@ func sampleDownload(t *testing.T, r *archiveRoots, client HTTPClient, id string)
 		}
 	}
 	for range 40 {
-		_, e := acquireCompanion(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+		_, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 	}
 }
@@ -156,7 +156,7 @@ func TestWriteReleasedArchive(t *testing.T) {
 	client := followRedirects(sampleSource(t, &newer))
 	id, e := createCatalogueSubscription(ctx, r, client, sampleFeed)
 	catMust(t, e)
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	sampleDownload(t, r, client, id)
 	copies := promotionSweep{before: time.Now().Add(time.Minute).UnixMilli()}
@@ -173,7 +173,7 @@ func TestWriteReleasedArchive(t *testing.T) {
 	}))
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	for range 40 { // The new episode itself stays to be downloaded.
-		_, e = acquireCompanion(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+		_, e = acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 	}
 	g := newRSSNativeTLS(t, r)

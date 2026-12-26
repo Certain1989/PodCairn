@@ -415,7 +415,7 @@ func TestTrustedNetworkArchiveLifecycle(t *testing.T) {
 	}
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, next))
 	for i := 0; i < 5; i++ {
-		done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 		catMust(t, e)
 		if done {
 			break

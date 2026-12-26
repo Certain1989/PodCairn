@@ -53,7 +53,7 @@ func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
 	if _, e = nextCatalogueJob(ctx, r.catalogue, id); !errors.Is(e, sql.ErrNoRows) {
 		t.Fatal("superseded episode admitted", e)
 	}
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	if len(fetched) != 0 {
 		t.Fatal("unaccepted artwork contacted")
@@ -64,7 +64,7 @@ func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
 	catalogueCount(t, r.catalogue, "path_claims", 0)
 	catalogueCount(t, r.catalogue, "artwork_evidence", 0)
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
-	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	if !done || len(fetched) != 1 || fetched[0] != "/new-feed.png" {
 		t.Fatal("accepted replacement artwork not acquired")
@@ -75,7 +75,7 @@ func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
 	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
 	rotate("https://media.invalid/third-feed")
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	after, e := os.ReadFile(path)
 	catMust(t, e)
@@ -106,7 +106,7 @@ func TestNativeArtworkRechecksScopeAfterResponse(t *testing.T) {
 	catMust(t, e)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
-	if done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media)); done || !errors.Is(e, errAcquisitionHeld) {
+	if done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget()); done || !errors.Is(e, errAcquisitionHeld) {
 		t.Fatal("stale response accepted", done, e)
 	}
 	if _, e = os.Lstat(filepath.Join(media, folder, coverFilename)); !os.IsNotExist(e) {

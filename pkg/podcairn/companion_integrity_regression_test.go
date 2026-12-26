@@ -66,10 +66,10 @@ func TestTranscriptHTTPRegisteredCharset(t *testing.T) {
 			if got := mediaTool(t, "iconv", "-f", x.charset, "-t", "UTF-8", f); !bytes.Equal(got, []byte(x.text)) {
 				t.Fatal("independent encoding roundtrip failed")
 			}
-			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+			r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 			_, e := acquireCompanion(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 				return syntheticResponse(req, raw, "text/plain; charset="+x.charset), nil
-			}), testPodcastID, newPassBudget(media))
+			}), testPodcastID, newPassBudget())
 			var state string
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 				return q.QueryRowContext(ctx, "SELECT state FROM companion_assets WHERE kind='transcript'").Scan(&state)
@@ -84,7 +84,7 @@ func TestTranscriptHTTPRegisteredCharset(t *testing.T) {
 
 func TestTranscriptHTTPStructuredTypeWithoutCharset(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.vtt" type="application/octet-stream"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.vtt" type="application/octet-stream"/>`)
 	raw := []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary synthetic transcript.\n\n")
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -94,7 +94,7 @@ func TestTranscriptHTTPStructuredTypeWithoutCharset(t *testing.T) {
 		}
 		return syntheticResponse(req, raw, "text/vtt"), nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
@@ -130,10 +130,10 @@ func TestCompanionGIFCompleteFrames(t *testing.T) {
 		want string
 	}{{"complete", raw, "retained"}, {"truncated", cut, "pending"}} {
 		t.Run(x.name, func(t *testing.T) {
-			r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+			r, _ := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
 			_, e := acquireCompanion(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 				return syntheticResponse(req, x.body, "image/gif"), nil
-			}), testPodcastID, newPassBudget(media))
+			}), testPodcastID, newPassBudget())
 			var state string
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 				return q.QueryRowContext(ctx, "SELECT state FROM companion_assets WHERE kind='artwork'").Scan(&state)
@@ -175,7 +175,7 @@ func TestFileBackedGIFCompleteFrames(t *testing.T) {
 			r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
 			_, e := acquireCompanion(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 				return syntheticResponse(req, tc.body, "image/gif"), nil
-			}), testPodcastID, newPassBudget(media))
+			}), testPodcastID, newPassBudget())
 			if tc.want == 1 {
 				catMust(t, e)
 			}
@@ -200,7 +200,7 @@ func TestFileBackedGIFCompleteFrames(t *testing.T) {
 // each BLOB representation, not just inline notes or an isolated hash helper.
 func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/><itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/><itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	var art bytes.Buffer
@@ -224,7 +224,7 @@ func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	for range 3 {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("companion work missing")

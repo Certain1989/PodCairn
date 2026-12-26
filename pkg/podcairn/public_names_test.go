@@ -112,7 +112,7 @@ func TestPremiumSubscriptionLifecycle(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	mp3 := filepath.Join(media, folder, "2026-01-01-episode-1.mp3")
 	repairBytes(t, mp3, raw)

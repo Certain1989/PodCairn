@@ -224,7 +224,7 @@ func podcastLent(id string) bool {
 
 // A server that stops in the middle of a small picture blocks nobody.
 func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
-	r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+	r, _ := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
 	arriving, finish := make(chan struct{}, 1), make(chan struct{})
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		res := syntheticResponse(req, nil, "image/gif")
@@ -236,7 +236,7 @@ func TestReadersAdmittedWhilePictureArrives(t *testing.T) {
 	go func() {
 		defer close(done)
 		for finished := false; !finished; { // the picture is one of several extras
-			finished, _ = acquireCompanion(t.Context(), r, client, testPodcastID, newPassBudget(media))
+			finished, _ = acquireCompanion(t.Context(), r, client, testPodcastID, newPassBudget())
 		}
 	}()
 	<-arriving

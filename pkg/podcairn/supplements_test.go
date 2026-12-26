@@ -60,7 +60,7 @@ func TestPublisherSupplementSelection(t *testing.T) {
 
 func TestSupplementsAreArchivedAndDelivered(t *testing.T) {
 	ctx := t.Context()
-	r, _, media := syntheticArchive(t)
+	r, _, _ := syntheticArchive(t)
 	episode := readSemanticFixture(t, "media/plain.mp3")
 	trailer, german := taggedMP3(t, "Trailer"), taggedMP3(t, "Deutsche Fassung")
 	raster := readPNGFixture(t)
@@ -95,7 +95,7 @@ func TestSupplementsAreArchivedAndDelivered(t *testing.T) {
 	acquire := func() {
 		t.Helper()
 		for range 12 {
-			done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 			catMust(t, e)
 			if done {
 				return

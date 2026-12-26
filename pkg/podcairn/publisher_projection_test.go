@@ -58,7 +58,7 @@ func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 	drain := func() {
 		t.Helper()
 		for i := 0; i < 10; i++ {
-			done, e := acquireCompanion(ctx, r, client, podcast, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, podcast, newPassBudget())
 			catMust(t, e)
 			if done {
 				return

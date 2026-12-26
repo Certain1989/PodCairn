@@ -24,7 +24,7 @@ func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
 	path := filepath.Join(media, folder, coverFilename)
-	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("cover not acquired")
@@ -39,7 +39,7 @@ func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
 	}
 	check("integrity", notificationHealthy)
 	catMust(t, os.Remove(path))
-	done, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	done, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	if !done || !errors.Is(e, errAcquisitionHeld) {
 		t.Fatal("missing owned cover not held", done, e)
 	}

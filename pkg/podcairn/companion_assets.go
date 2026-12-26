@@ -1257,21 +1257,3 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 	})
 	return
 }
-
-// Complete collection for callers explicitly asking for the full due set.
-// The production scheduler uses the page API and yields between pages.
-func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]string, error) {
-	var ids []string
-	after := ""
-	for {
-		page, next, e := dueCompanionPodcastPage(ctx, c, now, after)
-		if e != nil {
-			return nil, e
-		}
-		ids = append(ids, page...)
-		if next == "" {
-			return ids, nil
-		}
-		after = next
-	}
-}

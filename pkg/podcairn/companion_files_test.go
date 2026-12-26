@@ -59,7 +59,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	})
 	acquire := func() {
 		t.Helper()
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("no companion acquired")
@@ -450,7 +450,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 		}
 	})
 	for range 2 {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("expected companion")

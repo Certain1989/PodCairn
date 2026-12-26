@@ -28,7 +28,7 @@ func companionPendingFixture(t *testing.T, item string) (*archiveRoots, string) 
 }
 func TestCompanionBeforeAudio(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	seen := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		seen++
@@ -36,7 +36,7 @@ func TestCompanionBeforeAudio(t *testing.T) {
 	})
 	ids, e := dueCompanionPodcasts(ctx, r.catalogue, time.Now())
 	catMust(t, e)
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if len(ids) != 1 || ids[0] != testPodcastID || seen != 1 || done {
 		t.Fatal("available companion blocked by pending audio")
@@ -78,7 +78,7 @@ func TestDuplicateCompanionDeclarations(t *testing.T) {
 
 func TestPrivateWebPOriginal(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.webp"/>`)
+	r, _ := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.webp"/>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	imagePath := filepath.Join(t.TempDir(), "art.webp")
@@ -95,7 +95,7 @@ func TestPrivateWebPOriginal(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var state, id, hash string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -152,7 +152,7 @@ func TestRSSObsoleteNoteHistory(t *testing.T) {
 
 func TestCompanionSharedRetry(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/a.txt" type="text/plain"/><podcast:transcript url="https://example.invalid/b.txt" type="text/plain"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/a.txt" type="text/plain"/><podcast:transcript url="https://example.invalid/b.txt" type="text/plain"/>`)
 	seen := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		seen++
@@ -161,7 +161,7 @@ func TestCompanionSharedRetry(t *testing.T) {
 		resp.Header.Set("Retry-After", "600")
 		return resp, nil
 	})
-	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	if e == nil || seen != 1 {
 		t.Fatal("failed response not observed", e, seen)
 	}
@@ -173,7 +173,7 @@ func TestCompanionSharedRetry(t *testing.T) {
 	if len(ids) != 0 {
 		t.Fatal("companion ready during shared retry")
 	}
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	if !errors.Is(e, errUpstreamDeferred) || seen != 1 {
 		t.Fatal("companion bypassed shared retry", e, seen)
 	}

@@ -105,7 +105,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 	for _, warmWithImage := range []bool{false, true} {
 		t.Run(fmt.Sprint(warmWithImage), func(t *testing.T) {
 			ctx := t.Context()
-			r, media := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening" image="chapter.png"/></psc:chapters>`)
+			r, _ := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening" image="chapter.png"/></psc:chapters>`)
 			raw, e := os.ReadFile("testdata/media/plain.mp3")
 			catMust(t, e)
 			art := independentArt(t, color.RGBA{R: 255, A: 255})
@@ -123,7 +123,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 			catMust(t, e)
 			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 			acquire := func() string {
-				_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+				_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 				catMust(t, e)
 				var id string
 				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -218,12 +218,12 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	for i := 0; i < 2; i++ {
-		_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 	}
 	// A real management sidecar is available, but cannot substitute for a
 	// publisher role when the role observation is absent.
-	complete, e := acquireCatalogueCover(ctx, r, client, testPodcastID, newPassBudget(media))
+	complete, e := acquireCatalogueCover(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if !complete {
 		t.Fatal("sidecar acquisition incomplete")
@@ -367,7 +367,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		t.Fatal("old source presented as new", a, b)
 	}
 	for range 2 {
-		_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 	}
 	if a, b := readRoles(); a != standard || b != itunes {
@@ -434,7 +434,7 @@ func TestIndependentSubtitleAndLargeText(t *testing.T) {
 	}{{"valid-vtt", "text/vtt", []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary subtitle.\n\n"), true}, {"invalid-vtt", "text/vtt", []byte("WEBVTTgarbage\n\nnot a time --> not a time\nOrdinary subtitle.\n\n"), false}, {"invalid-srt", "application/x-subrip", []byte("1\nnot a time --> not a time\nOrdinary subtitle.\n\n"), false}, {"large-reversed-vtt", "text/vtt", independentLargeSubtitle(true), false}, {"small-percent", "text/plain", []byte("Ordinary survey says 50% of listeners agree.\n"), true}, {"large-percent", "text/plain", []byte(strings.Repeat("Ordinary survey says 50% of listeners agree.\n", int(maxCompanionBytes)/44+1000)), true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			r, media := companionPendingFixture(t, fmt.Sprintf(`<podcast:transcript url="https://example.invalid/transcript" type="%s"/>`, tc.mime))
+			r, _ := companionPendingFixture(t, fmt.Sprintf(`<podcast:transcript url="https://example.invalid/transcript" type="%s"/>`, tc.mime))
 			audio, e := os.ReadFile("testdata/media/plain.mp3")
 			catMust(t, e)
 			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -446,7 +446,7 @@ func TestIndependentSubtitleAndLargeText(t *testing.T) {
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 			catMust(t, e)
 			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-			_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+			_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 			catMust(t, e)
 			var id, hash string
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

@@ -259,18 +259,6 @@ func readArchiveID(dir *os.File) (string, error) {
 	return id, nil
 }
 
-// Normal writer open never creates locks, directories, sentinel or catalogue.
-// It also refuses pending initialization/restore; recovery is explicit.
-func acquireArchiveRoots(ctx context.Context, configPath, mediaPath string, requireMount bool) (*archiveRoots, error) {
-	return acquireArchiveRootsMode(ctx, configPath, mediaPath, requireMount, false)
-}
-func acquireArchiveRootsMode(ctx context.Context, configPath, mediaPath string, requireMount, readOnly bool) (*archiveRoots, error) {
-	return acquireArchiveRootsPolicy(ctx, configPath, mediaPath, requireMount, readOnly, false)
-}
-func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string, requireMount, readOnly, refuseJournal bool) (*archiveRoots, error) {
-	return acquireConfiguredRoots(ctx, Config{ConfigDir: configPath, MediaDir: mediaPath, ManagementMode: "headless"}, requireMount, readOnly, refuseJournal)
-}
-
 // Acquire the two existing archive locks and establish independent binding
 // before any SQLite connection can replay a journal.
 func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, error) {
@@ -392,21 +380,6 @@ func writeArchiveID(dir *os.File, id string) error {
 		return errCatalogueUncertain
 	}
 	return nil
-}
-
-// Explicit initialization for a verified empty pair of roots only. No
-// retry automatically adopts partial state. Pending or partial initialization
-// is preserved, and ordinary startup refuses it.
-func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, requireMount bool, permissions archivePermissions) (*archiveRoots, error) {
-	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
-	if err != nil {
-		return nil, err
-	}
-	if !emptyDir(r.config) || !emptyDir(r.media) {
-		_ = r.Close()
-		return nil, errOccupied
-	}
-	return initializeVerifiedEmptyRoots(ctx, r, permissions)
 }
 
 // Consumes the validated, empty root descriptors; on success the caller owns

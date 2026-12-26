@@ -136,7 +136,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	g := newRSSNativeTLS(t, r)
 	g.action(t, "/settings/distribution", "enable", "", 303)

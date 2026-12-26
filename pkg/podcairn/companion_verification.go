@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-const maxCompanionVerificationRows = 16
-
 // Verify retained bytes independently of audio, including material without an
 // archived episode. Existing digests are never changed by an observation.
 func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64) (string, int64, error) {
@@ -74,32 +72,6 @@ func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, 
 	return status, size, e
 }
 
-type companionVerificationRow struct{ podcast, asset, kind string }
-
-// The canonical invariants prohibit an inline verification for a retained
-// file, and both observation tables have unique asset keys. Joining each
-// directly avoids materializing observations from unrelated podcasts.
-func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, olderThan time.Time) ([]companionVerificationRow, error) {
-	var rows []companionVerificationRow
-	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT podcast_id,asset_id,kind FROM (
-			SELECT a.podcast_id,a.asset_id,'companion' AS kind,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.state='retained' AND (?1='' OR a.podcast_id=?1) AND (?2='' OR a.episode_id=?2) AND (?3 IS NULL OR coalesce(v.checked_at,f.checked_at) IS NULL OR coalesce(v.checked_at,f.checked_at)<?3)
-			UNION ALL SELECT a.podcast_id,a.podcast_id,'cover',a.checked_at FROM artwork_evidence a WHERE (?1='' OR a.podcast_id=?1) AND ?2='' AND (?3 IS NULL OR a.checked_at IS NULL OR a.checked_at<?3)) ORDER BY checked_at IS NOT NULL,checked_at,asset_id,kind LIMIT ?4`, podcast, episode, verificationCutoff(olderThan), maxCompanionVerificationRows+1)
-		if e != nil {
-			return e
-		}
-		defer rs.Close()
-		for rs.Next() {
-			var v companionVerificationRow
-			if e = rs.Scan(&v.podcast, &v.asset, &v.kind); e != nil {
-				return e
-			}
-			rows = append(rows, v)
-		}
-		return rs.Err()
-	})
-	return rows, e
-}
 func verificationCutoff(t time.Time) any {
 	if t.IsZero() {
 		return nil

@@ -16,7 +16,7 @@ import (
 func TestCompanionVersionRefresh(t *testing.T) {
 	ctx := t.Context()
 	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain" language="en"/>`
-	r, media := companionPendingFixture(t, decl)
+	r, _ := companionPendingFixture(t, decl)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	content := []byte("First synthetic transcript")
@@ -49,7 +49,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	acquire := func() {
 		t.Helper()
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("expected companion work")
@@ -127,7 +127,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	if id, observedKey := declaration(); id != declarationID || observedKey != key {
 		t.Fatal("unchanged publisher tuple changed identity")
 	}
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if !done || requests != 1 {
 		t.Fatal("unnecessary fetch")
@@ -206,7 +206,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	// A failed refresh must not replace the current body or fetch continuously.
 	forceDue()
 	status = http.StatusNotFound
-	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	if e == nil || done {
 		t.Fatal("failure not reported")
 	}
@@ -235,7 +235,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_versions", 3)
 	forceDue()
 	refresh("Episode updated", "")
-	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("withdrawn originals re-fetched")
@@ -266,13 +266,13 @@ func TestCompanionVersionRefresh(t *testing.T) {
 
 func TestCompanionRefreshUnsolicited304(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		resp := syntheticResponse(req, nil, "text/plain")
 		resp.StatusCode = http.StatusNotModified
 		return resp, nil
 	})
-	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	if !errors.Is(e, errOutboundFetch) {
 		t.Fatal("unsolicited 304 accepted", e)
 	}
@@ -301,7 +301,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 		resp.Header.Set("ETag", `"current"`)
 		return resp, nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var oldID, declarationID, recognitionKey string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -320,7 +320,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 		_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0`)
 		return e
 	}))
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
 	// Reopen before source rotation; the old validator must not be used by a
@@ -331,7 +331,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 	defer r.Close()
 	catMust(t, rotateCatalogueSource(ctx, r.catalogue, testPodcastID, "https://example.invalid/new-feed"))
 	wantValidator = ""
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("unaccepted rotated source authorized acquisition")
@@ -339,7 +339,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, feedScope{requested: "https://example.invalid/new-feed", effective: "https://example.invalid/new-feed", source: int64(m.SourceGeneration), generation: int64(m.Generation)}, f))
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	check := func(r *archiveRoots) {
 		c := r.catalogue
@@ -383,7 +383,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 func TestCompanionRefreshGrowsWithAge(t *testing.T) {
 	const day = 24 * time.Hour
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	var body []byte
 	status := http.StatusOK
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -433,7 +433,7 @@ func TestCompanionRefreshGrowsWithAge(t *testing.T) {
 				catMust(t, os.Chtimes(testCompanionPath(t, r, id), at, at))
 			}
 			before := time.Now()
-			done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 			catMust(t, e)
 			if done {
 				t.Fatal("nothing was due")

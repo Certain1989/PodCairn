@@ -19,10 +19,6 @@ var errCover = errors.New("cover image invalid or exceeds limits")
 // comments and other metadata. The legacy cover.jpg name remains accurate.
 var coverDecode sync.Mutex
 
-func safeCover(data []byte) ([]byte, error) {
-	return safeCoverBounded(context.Background(), data, maxCoverBytes)
-}
-
 func safeCoverBounded(ctx context.Context, data []byte, inputLimit int64) ([]byte, error) {
 	if e := waitCoverDecode(ctx); e != nil {
 		return nil, e
@@ -100,23 +96,6 @@ func coverCopy(ctx context.Context, data []byte, inputLimit int64) ([]byte, erro
 		return nil, errCover
 	}
 	return buf.Bytes(), ctx.Err()
-}
-
-// Retention of a qualified original does not require the derivative encoder
-// to fit its output budget. Unrenderable originals remain private.
-func qualifyCoverOriginal(data []byte, inputLimit int64) error {
-	if !coverDecode.TryLock() {
-		return errBudget
-	}
-	defer coverDecode.Unlock()
-	if int64(len(data)) > inputLimit {
-		return errCover
-	}
-	if isWebP(bytes.NewReader(data), int64(len(data))) {
-		return inspectWebPStill(data)
-	}
-	_, err := decodeCoverReader(context.Background(), bytes.NewReader(data), int64(len(data)))
-	return err
 }
 
 // coverDimensions bounds the memory one decoded image may take. A larger

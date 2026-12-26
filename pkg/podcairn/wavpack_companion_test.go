@@ -107,7 +107,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 		t.Fatal("guessed locator")
 		return nil, nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var asset, hash string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -244,7 +244,7 @@ func TestWavPackCorrectionNegative(t *testing.T) {
 		t.Fatal("ambiguous correction fetched", req.URL.Path)
 		return nil, nil
 	})
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("unexpected job")
@@ -377,7 +377,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 		t.Fatal("unexpected fetch")
 		return nil, nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var asset, hash string
 	var n int64
@@ -407,7 +407,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 			_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0 WHERE kind='wavpack-correction'`)
 			return e
 		}))
-		_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			n, e := unmatchedWavPackCorrections(ctx, q, testPodcastID)

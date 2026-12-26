@@ -355,7 +355,7 @@ func TestCompanionStopLeavesNothing(t *testing.T) {
 		resp.Body = stoppingBody{resp.Body, func() { started = true; cancel() }}
 		return resp, nil
 	})
-	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media)); !started || e == nil {
+	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget()); !started || e == nil {
 		t.Fatal("not stopped", started, e)
 	}
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)

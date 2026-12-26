@@ -294,11 +294,6 @@ func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, ta
 	return count, nil
 }
 
-// Only a new pending catalogue may receive an import. The restore caller
-// must hold original in-flight identities before activating a copied archive.
-func importLogical(ctx context.Context, c *catalogue, reader io.Reader) error {
-	return importLogicalBounded(ctx, c, reader, 64<<20)
-}
 func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, maxDatabaseBytes int64) error {
 	s := bufio.NewScanner(reader)
 	s.Buffer(make([]byte, 64<<10), maxLogicalRecord+1)

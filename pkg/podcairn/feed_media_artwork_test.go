@@ -104,7 +104,7 @@ func TestMediaRSSArtworkRolesRestore(t *testing.T) {
 	acquire := func() {
 		t.Helper()
 		for i := 0; i < 8; i++ {
-			done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 			catMust(t, e)
 			if done {
 				return

@@ -14,7 +14,7 @@ import (
 // is stored nowhere else is forgotten after two days, everything else stays.
 func TestForgetUnusedLocators(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, "")
+	r, _ := companionPendingFixture(t, "")
 	token := func(n, check int) string { return fmt.Sprintf("Xk9%dQz7%dVw3Lm8", n, check) }
 	address := func(n, check int) string {
 		return fmt.Sprintf("https://example.invalid/%d.mp3?reader=Rt5Yh2Bn8Kp4&token=%s", n, token(n, check))
@@ -77,7 +77,7 @@ func TestForgetUnusedLocators(t *testing.T) {
 	})
 	for done := false; !done; {
 		var e error
-		done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 	}
 	accept(4, 1, 2, 3, 4, 5, 6)

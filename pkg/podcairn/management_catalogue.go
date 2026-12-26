@@ -354,7 +354,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		}
 	}
 	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
-	budget := newAcquisitionPassBudget(anchorDir(r.media), clientResourceBudgets(client))
+	budget := newAcquisitionPassBudget(clientResourceBudgets(client))
 	add := func(locator string) error {
 		if !budget.attempt() {
 			return errBudget

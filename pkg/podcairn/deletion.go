@@ -199,9 +199,6 @@ func checkDeletionInventory(ctx context.Context, d *os.File, p deletionPlan, obs
 	}
 	return nil
 }
-func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPlan, error) {
-	return loadDeletionPlanView(ctx, c, id, false)
-}
 
 // Removed rows remain durable authorization history. Mutation passes need
 // only remaining work: any reappearing removed name is unowned by this view
@@ -1079,9 +1076,6 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 	}
 	return true, nil
 }
-func beginDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int) error {
-	return beginConfirmedDeletion(ctx, r, id, generation, owned, false)
-}
 
 const deletionWait = 5 * time.Minute
 
@@ -1101,9 +1095,6 @@ func beginConfirmedDeletion(ctx context.Context, r *archiveRoots, id string, gen
 	}
 	defer p.close()
 	return commitDeletionPlan(ctx, r.catalogue, p)
-}
-func nextDeletion(ctx context.Context, c *catalogue) (string, error) {
-	return nextDeletionAfter(ctx, c, "")
 }
 
 func nextDeletionAfter(ctx context.Context, c *catalogue, after string) (string, error) {

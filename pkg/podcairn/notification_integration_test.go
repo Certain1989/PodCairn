@@ -230,7 +230,7 @@ func TestNotificationProducerRecovery(t *testing.T) {
 func TestNotificationCompanionProducer(t *testing.T) {
 	ctx := t.Context()
 	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`
-	r, media := companionPendingFixture(t, decl)
+	r, _ := companionPendingFixture(t, decl)
 	c := r.catalogue
 	status := http.StatusForbidden
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -240,7 +240,7 @@ func TestNotificationCompanionProducer(t *testing.T) {
 	})
 	acquire := func(wantError bool) {
 		t.Helper()
-		_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		if (e != nil) != wantError {
 			t.Fatalf("acquire: %v", e)
 		}

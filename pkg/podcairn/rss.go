@@ -105,10 +105,6 @@ type rssDelivery struct {
 	preparation      feedPreparation
 }
 
-func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return newRSSDeliveryWithBudgets(ctx, roots, origin, defaultResourceBudgets())
-}
-
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
 	d := &rssDelivery{

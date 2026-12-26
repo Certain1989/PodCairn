@@ -68,7 +68,7 @@ func TestAudioChangeStates(t *testing.T) {
 // One podcast through the whole life of a replaced recording.
 func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 	ctx := t.Context()
-	r, _, media := syntheticArchive(t)
+	r, _, _ := syntheticArchive(t)
 	original, newer := readSemanticFixture(t, "media/plain.mp3"), taggedMP3(t, "Corrected")
 	item := func(n int, path, title, notes string, length int) string {
 		return fmt.Sprintf(`<item><guid>g%d</guid><title>%s</title><description>%s</description><pubDate>Mon, 02 Jan 2023 15:04:0%d +0000</pubDate><enclosure url="https://media.invalid/%s" type="audio/mpeg" length="%d"/></item>`, n, title, notes, n, path, length)
@@ -148,7 +148,7 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 	acquire := func() {
 		t.Helper()
 		for range 8 {
-			done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+			done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 			catMust(t, e)
 			if done {
 				return

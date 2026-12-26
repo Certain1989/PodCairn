@@ -362,7 +362,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.runRepairJob(job)
 		return
 	}
-	budget := newAcquisitionPassBudget(anchorDir(s.app.Roots.media), s.app.budgets)
+	budget := newAcquisitionPassBudget(s.app.budgets)
 	success := false
 	var readyPodcastID string
 	switch job.kind {
@@ -713,7 +713,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if media == nil && s.mediaDue {
 			s.mediaDue = false
 			if pendingBudget == nil {
-				pendingBudget = newAcquisitionPassBudget(anchorDir(s.app.Roots.media), s.app.budgets)
+				pendingBudget = newAcquisitionPassBudget(s.app.budgets)
 			}
 			media = s.startMedia(pendingBudget)
 			pendingBudget = nil

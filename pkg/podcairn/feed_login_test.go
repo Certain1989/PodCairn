@@ -147,7 +147,7 @@ func TestFeedLoginSubscription(t *testing.T) {
 	if l := storedLogin(t, c, id); l == nil || *l != (feedLogin{"reader@mail.example", "correct-horse"}) || storedLogin(t, c, existing) != nil {
 		t.Fatal("login not stored for the new podcast only")
 	}
-	if !app.scheduler.refreshArchive(id, newPassBudget(t.TempDir()), nil) {
+	if !app.scheduler.refreshArchive(id, newPassBudget(), nil) {
 		t.Fatal("refresh without the stored login")
 	}
 	// The login is one of our own private values, like a secret address.

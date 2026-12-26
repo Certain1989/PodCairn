@@ -129,7 +129,7 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 // Exercise the real scoped validator and native catalogue path after rotation.
 func TestNativeUnsolicited304Heartbeat(t *testing.T) {
 	ctx := t.Context()
-	r, _, media := syntheticArchive(t)
+	r, _, _ := syntheticArchive(t)
 	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title><item><guid>synthetic-first</guid><title>Recording</title><enclosure url="https://example.invalid/audio" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
 	}), "https://example.invalid/feed")
@@ -145,7 +145,7 @@ func TestNativeUnsolicited304Heartbeat(t *testing.T) {
 	})
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
 	app.scheduler = newScheduler(ctx, app)
-	if app.scheduler.refreshArchive(id, newPassBudget(media), nil) || !app.Heartbeat.Failed(id) || calls != 1 {
+	if app.scheduler.refreshArchive(id, newPassBudget(), nil) || !app.Heartbeat.Failed(id) || calls != 1 {
 		t.Fatal("failed refresh reported successful")
 	}
 	if _, ok := app.Heartbeat.LastPolled(id); ok {
@@ -156,20 +156,7 @@ func TestNativeUnsolicited304Heartbeat(t *testing.T) {
 	catalogueCount(t, r.catalogue, "path_claims", 0)
 }
 func TestParallelResourceReservations(t *testing.T) {
-	b := &passBudget{space: func() (int64, int64, error) { return 16 << 30, 32 << 30, nil }}
-	release, err := b.reserveDisk(6 << 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := b.reserveDisk(6 << 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.reserveDisk(3 << 30); err == nil {
-		t.Fatal("disk overreserved")
-	}
-	release()
-	other()
+	b := newPassBudget()
 	r, err := b.reserveTransfer(maxPassBytes - 1)
 	if err != nil {
 		t.Fatal(err)

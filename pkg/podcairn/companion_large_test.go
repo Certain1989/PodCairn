@@ -41,7 +41,7 @@ func TestLargeCompanionBackupRestore(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if done {
 		t.Fatal("transcript not acquired")

@@ -207,7 +207,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	if s.jobStatus(ids[0]) != "complete" {
 		t.Fatal("catalogue add failed")
 	}
-	s.acquireReady(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget())
 	podcasts, e := catalogueIDs(ctx, r.catalogue)
 	catMust(t, e)
 	id := podcasts[0]
@@ -219,7 +219,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 		t.Fatal("transient failure not recorded")
 	}
 	// A 503 blocks other upstream operations until the shared deadline.
-	s.acquireReady(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget())
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 0 {
@@ -227,7 +227,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	}
 	// Advance only the test clock; retain both durable retry records.
 	now = sharedRetry.next.Add(time.Second)
-	s.acquireReady(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget())
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 2 {
@@ -235,7 +235,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	}
 	reject.Store(false)
 	now = now.Add(time.Hour + time.Second)
-	s.acquireReady(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget())
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 3 {

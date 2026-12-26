@@ -52,7 +52,7 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 		byPath[path] = v
 		fmt.Fprintf(&feed, `<podcast:transcript url="https://example.invalid%s" type="%s" language="en"/>`, path, v.mime)
 	}
-	r, media := companionPendingFixture(t, feed.String())
+	r, _ := companionPendingFixture(t, feed.String())
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -66,7 +66,7 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 		return syntheticResponse(req, v.raw, v.mime), nil
 	})
 	for range fixtures {
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("companion skipped")
@@ -142,7 +142,7 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 		}
 		return syntheticResponse(req, original, "text/plain; charset=utf-16le"), nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	catalogueCount(t, r.catalogue, "companion_representation_mimes", 1)
@@ -339,7 +339,7 @@ func TestLargeJSONTranscriptNative(t *testing.T) {
 		}
 		return syntheticResponse(req, raw.Bytes(), "application/json"), nil
 	})
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var id string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -448,7 +448,7 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	})
 	acquire := func() {
 		t.Helper()
-		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 		catMust(t, e)
 		if done {
 			t.Fatal("no work")
@@ -484,7 +484,7 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	}
 	due()
 	contentType = "text/plain; charset=windows-1252"
-	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media)); !errors.Is(e, errOutboundFetch) {
+	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget()); !errors.Is(e, errOutboundFetch) {
 		t.Fatal("304 accepted changed interpretation", e)
 	}
 	if check(r, "iso-8859-1") != first {

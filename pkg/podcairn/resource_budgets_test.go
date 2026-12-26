@@ -118,7 +118,7 @@ func TestResourceBudgetPassAndQueue(t *testing.T) {
 	b.PassMiB, b.PassAttempts, b.PollFeeds, b.EpisodeMiB, b.CompanionMiB, b.ArtworkKiB, b.FeedBytes, b.FeedItems, b.QueueJobs = 64, 4, 1, 16, 2, 64, 1<<20, 1000, 2
 	_, e := b.checked()
 	catMust(t, e)
-	pass := newAcquisitionPassBudget("", b)
+	pass := newAcquisitionPassBudget(b)
 	for i := 0; i < b.PassAttempts; i++ {
 		if !pass.attempt() {
 			t.Fatal("premature attempt refusal")
@@ -234,7 +234,7 @@ func TestResourceBudgetIncomingEpisode(t *testing.T) {
 		chunked.Store(chunk)
 		j, e := nextCatalogueJob(ctx, r.catalogue, id)
 		catMust(t, e)
-		pass := newAcquisitionPassBudget("", c.budgets)
+		pass := newAcquisitionPassBudget(c.budgets)
 		e = ingestCatalogueEpisode(ctx, r, scopedClient(ctx, c, pass), j)
 		if !errors.Is(e, errObjectCapacity) {
 			t.Fatalf("chunked=%v: %v", chunk, e)
@@ -280,7 +280,7 @@ func TestResourceBudgetEmptyArchive(t *testing.T) {
 	catMust(t, e)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
-	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	if !done {
 		t.Fatal("blank cover not complete")
@@ -404,7 +404,7 @@ func TestResourceBudgetAncillaryAcquisition(t *testing.T) {
 	}))
 	for _, chunk := range []bool{false, true} {
 		chunked.Store(chunk)
-		pass := newAcquisitionPassBudget(media, c.budgets)
+		pass := newAcquisitionPassBudget(c.budgets)
 		_, e = acquireCatalogueCover(ctx, r, scopedClient(ctx, c, pass), id, pass)
 		if !errors.Is(e, errObjectCapacity) {
 			t.Fatalf("artwork chunked=%v: %v", chunk, e)
@@ -425,7 +425,7 @@ func TestResourceBudgetAncillaryAcquisition(t *testing.T) {
 		}))
 	}
 	c.budgets.ArtworkKiB, c.budgets.CompanionMiB = 512, 2
-	pass := newAcquisitionPassBudget(media, c.budgets)
+	pass := newAcquisitionPassBudget(c.budgets)
 	done, e := acquireCatalogueCover(ctx, r, scopedClient(ctx, c, pass), id, pass)
 	catMust(t, e)
 	if !done {

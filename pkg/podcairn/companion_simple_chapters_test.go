@@ -42,7 +42,7 @@ func TestSimpleChaptersNative(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	if done {
 		t.Fatal("chapter artwork not acquired")
@@ -128,7 +128,7 @@ func TestSimpleChapterTime(t *testing.T) {
 
 func TestBothPublisherChapterForms(t *testing.T) {
 	ctx := t.Context()
-	r, media := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening"/></psc:chapters><podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
+	r, _ := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening"/></psc:chapters><podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -145,7 +145,7 @@ func TestBothPublisherChapterForms(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget())
 	catMust(t, e)
 	var external string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

@@ -108,7 +108,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: job.podcastID, episode: job.episode, backupRoot: root,
 			mode: spec.mode, sourceKind: spec.source, authority: spec.authority,
-		}, podcastClient(ctx, r.catalogue, app.Client, newPassBudget(anchorDir(r.media)), job.podcastID), qualifiedRepairExchange, nil)
+		}, podcastClient(ctx, r.catalogue, app.Client, newPassBudget(), job.podcastID), qualifiedRepairExchange, nil)
 		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-confirm":

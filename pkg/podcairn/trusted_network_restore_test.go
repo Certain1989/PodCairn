@@ -204,22 +204,22 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	}
 	redirectAssets.Store(1)
 	count := requests.Load()
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	assertDenied(e, count)
 	for range 5 {
 		count = requests.Load()
-		_, e = acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		_, e = acquireCompanion(ctx, r, client, id, newPassBudget())
 		assertDenied(e, count)
 	}
 	count = requests.Load()
-	done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+	done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	if !done || requests.Load() != count {
 		t.Fatal("denied companions retried before deadline")
 	}
 	advancePending(5)
 	redirectAssets.Store(2)
-	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget())
 	catMust(t, e)
 	chapterDenied := false
 	for i := 0; ; i++ {
@@ -227,7 +227,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 			t.Fatal("companion queue did not converge")
 		}
 		count = requests.Load()
-		done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		done, e := acquireCompanion(ctx, r, client, id, newPassBudget())
 		if errors.Is(e, errOutboundPolicy) && !chapterDenied {
 			assertDenied(e, count)
 			chapterDenied = true
@@ -437,7 +437,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		s := newScheduler(ctx, app)
 		now := time.Now()
 		s.retryClock = func() time.Time { return now }
-		if s.refreshArchive(id, newPassBudget(dst.MediaDir), nil) || requests.Load() != count {
+		if s.refreshArchive(id, newPassBudget(), nil) || requests.Load() != count {
 			t.Fatal("restored network trust admitted before review")
 		}
 		state, _, e := nativeRetryPair(ctx, rr.catalogue, id, "feed", now)
@@ -446,11 +446,11 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 			t.Fatal("policy failure lacked bounded native retry")
 		}
 		catMust(t, reviewTrustedNetworkPolicy(ctx, rr.catalogue, q.revision()))
-		if s.refreshArchive(id, newPassBudget(dst.MediaDir), nil) || requests.Load() != count {
+		if s.refreshArchive(id, newPassBudget(), nil) || requests.Load() != count {
 			t.Fatal("rule review bypassed ordinary retry deadline")
 		}
 		now = state.next.Add(time.Millisecond)
-		if !s.refreshArchive(id, newPassBudget(dst.MediaDir), nil) || requests.Load() != count+1 {
+		if !s.refreshArchive(id, newPassBudget(), nil) || requests.Load() != count+1 {
 			t.Fatal("native retry did not recover after review")
 		}
 		state, _, e = nativeRetryPair(ctx, rr.catalogue, id, "feed", now)

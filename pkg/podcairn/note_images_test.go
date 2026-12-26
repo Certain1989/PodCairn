@@ -83,7 +83,7 @@ func TestQualifiedNoteImagesCannotBeForged(t *testing.T) {
 // this server, and do not make anything of the podcast private.
 func TestNoteImagesInPrivateFeed(t *testing.T) {
 	ctx := t.Context()
-	r, _, media := syntheticArchive(t)
+	r, _, _ := syntheticArchive(t)
 	episode := readSemanticFixture(t, "media/plain.mp3")
 	const linked, tracked, gone = "https://cdn.invalid/a8f3c9d1e5b7204f6a8c/picture.png", "https://cdn.invalid/open?user=1", "https://cdn.invalid/gone.png"
 	embedded := "data:image/webp;base64," + webpFixtures["lossy"]
@@ -112,7 +112,7 @@ func TestNoteImagesInPrivateFeed(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	for range 8 {
-		if done, _ := acquireCompanion(ctx, r, client, id, newPassBudget(media)); done {
+		if done, _ := acquireCompanion(ctx, r, client, id, newPassBudget()); done {
 			break
 		}
 	}
