@@ -4,9 +4,7 @@
 
 **2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
-
-## Integrity verification
+[Review a restored archive](#review-a-restored-archive-before-resuming-service) · [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
 ## Review a restored archive before resuming service
 
@@ -55,6 +53,8 @@ cannot be confirmed by a catalogue checklist. Keep the writer stopped until
 the intended configuration and both archive roots have been checked. Start the
 service normally and let its checked recovery path resolve eligible journals.
 Never initialize a restored or incomplete archive to make it start.
+
+## Integrity verification
 
 Verification observes native, catalogue-owned archive paths without changing
 media, ownership or the original acquisition digest. A verified observation
@@ -124,8 +124,8 @@ for verification: that is a statement about age, not damage. Media and
 source locators are not exposed.
 
 The catalogue schema is checked against the exact embedded schema at open and
-restore. Provision only a fresh archive for this schema; earlier incompatible
-provisional schemas are refused rather than automatically converted.
+restore. The previous schema is upgraded at the first start, and all others are refused
+unchanged; see [older archives](installation.md#older-archives).
 
 Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 

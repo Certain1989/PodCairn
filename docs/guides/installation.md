@@ -45,8 +45,8 @@ file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 Stop and exclude every other writer, including older binaries which do not
 honor the new locks. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
-This is the initial supported archive format. There is no conversion or
-import of earlier Podstash data or any other incompatible archive format. Explicit `init-archive` refuses nonempty roots
+Podstash data and archives of PodCairn 1.0.0 can't be converted or imported; which
+beta archives can be updated is described under [older archives](#older-archives). Explicit `init-archive` refuses nonempty roots
 without modification. Normal startup without arguments never initializes missing state.
 For an explicitly approved first start, `--init-if-empty` provisions only when
 both validated roots are empty, then starts the writer with both locks held.

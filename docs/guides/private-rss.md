@@ -94,10 +94,8 @@ several podcasts at once in [Bulk actions](../operator-guide.md#bulk-actions-and
 distribution alone does not reactivate restored credentials. A backup may
 predate a later revocation or rotation: revoke or rotate any grant whose
 current trust is uncertain; explicitly reactivate only a known trusted grant.
-No backup can establish changes that happened after it was taken. Earlier
-provisional schemas and bundles are not admitted by this baseline. A future
-supported in-place forward transition must preserve the current archive's
-identities, grants and distribution state; that is distinct from copied restore.
+No backup can establish changes that happened after it was taken. An [update](installation.md#updating) in place is
+different: it keeps the archive's identities, credentials and distribution state.
 Use **Settings → Private RSS** to export local archive OPML. It contains
 local feed addresses without consumer grant secrets; authenticate the client
 separately. This export is distinct from sensitive upstream-subscription OPML.
@@ -271,8 +269,8 @@ with 16 concurrent stream slots by default and a 10-second write-idle deadline.
 Feed requests cannot occupy all request slots reserved for resource access.
 See [deployment resource budgets](installation.md#deployment-resource-budgets)
 for configurable request, stream, assembly, proof, rate and cache limits. Individual
-media/asset requests retain their 15-minute total and 25-second verification
-caps; admitted complete feed transfers are idle-bounded rather than capped by
+media and asset requests have 15 minutes in total. Of these, the checks before the first
+byte may take 55 seconds for a recording and 25 seconds for an image; admitted complete feed transfers are idle-bounded rather than capped by
 an aggregate feed duration. A response admitted before
 revocation or deletion may finish within those bounds. No playback state,
 tracking or client sync is implemented. Paused and unsubscribed archives can
