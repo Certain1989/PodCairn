@@ -102,6 +102,9 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 		_, e := tx.Exec(`DROP TABLE rss_scale_representations`)
 		return e
 	}))
+	// The temporary table made this handle fall back to complete checks;
+	// ordinary writes check what they changed.
+	r.catalogue.scopeDisabled = false
 	catalogueCount(t, r.catalogue, "companion_assets", episodes*representations)
 	catalogueCount(t, r.catalogue, "companion_declarations", episodes*representations)
 	return r, media

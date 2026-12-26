@@ -1030,6 +1030,9 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		if !meta.metadataClassified || !meta.descriptiveMetadata || meta.MetadataContextRestricted || !p.notes(doc.Version) {
 			return nil, "", errMediaHeld
 		}
+		// Whatever else is private is left out and does not hold back the
+		// document, so a stored result does not depend on it.
+		meta.compared = nil
 		for i := range doc.Chapters {
 			if e = projectChapter(ctx, r, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
 				return nil, "", e

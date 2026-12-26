@@ -166,8 +166,8 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		allowed, err := currentArchiveProof(work, &copy, item)
-		storeFileResults(work, true)
 		_, _ = finish(&copy, allowed, err)
+		storeFileResults(work, true)
 	}()
 	return false, pending
 }

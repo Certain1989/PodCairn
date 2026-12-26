@@ -233,7 +233,8 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 	var id string
 	var previous string
 	ctx = r.withPictureResults(ctx, podcast)
-	defer storePictureResults(ctx, false)
+	defer storeFileResults(ctx, false)
+	checks := feedChecksOf(ctx)
 	for {
 		var body []byte
 		var hash, storage string
@@ -259,26 +260,36 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			return "", e
 		}
 		if e == nil && storage == "file" {
+			if checks.unopenedExtra(ctx, id, hash, pictureFacts) {
+				return id, nil
+			}
+			start := time.Now()
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
 				d, ce := protectedDirectory(ctx, r, podcast, false)
 				if ce == nil {
-					f, ce := inspectIntentFile(d, companionFilename(id))
+					f, ce := checks.openPicture(d, v)
 					d.Close()
-					if ce == nil && v.hash == hash && exactCompanionFile(ctx, f, v.size, v.hash) {
+					exact := false
+					if ce == nil && v.hash == hash {
+						exact, ce = checks.exactPicture(ctx, f, v, start)
+					}
+					if exact {
 						ce = checkPicture(ctx, pictureServable, hash, errCover, func() error {
 							_, e := largeArtwork(ctx, f, true)
 							return e
 						})
-						f.close()
 						if ce == nil {
+							ce = checks.keepExactPicture(ctx, v, f)
+						}
+						if ce == nil {
+							f.close()
 							return id, nil
 						}
-						if !errors.Is(ce, errCover) {
-							return "", ce
-						}
-					} else {
-						f.close()
+					}
+					f.close()
+					if ce != nil && (exact || errors.Is(ce, errRSSVerificationIncomplete)) && !errors.Is(ce, errCover) {
+						return "", ce
 					}
 				}
 			} else if !errors.Is(ce, sql.ErrNoRows) {

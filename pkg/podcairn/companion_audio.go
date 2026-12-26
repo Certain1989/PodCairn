@@ -130,6 +130,7 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	if e != nil {
 		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
 			d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
+			checks.forget(id)
 		}
 		return item, false, nil
 	}
@@ -137,6 +138,7 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	d.trustStamp(f, item)
 	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
 		d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
+		checks.forget(id)
 		return item, false, nil
 	} else if e != nil {
 		return item, false, e

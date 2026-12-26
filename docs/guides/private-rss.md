@@ -188,7 +188,9 @@ off deletes the results; switching it on prepares them again.
 Directly after a start, a feed uses the stored results, and the files themselves
 are looked at in the background. For that time a feed can still list a file that
 was changed or removed while PodCairn was stopped. Its download is refused:
-every request for audio, artwork or an extra checks the file itself first.
+every request for audio, artwork or an extra checks the file itself first. The
+same applies to changes made to a running archive if it has more files than
+PodCairn can observe at a time; other changes are noticed at once.
 
 Podcast clients do not retry a failed subscription, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary

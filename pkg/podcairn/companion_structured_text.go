@@ -307,7 +307,7 @@ func projectSubtitle(ctx context.Context, meta *PodcastMeta, typ string, input i
 	if e != nil {
 		return e
 	}
-	raw := structuredTextProof{proof: transcriptWindowWriter{ctx: ctx, overlap: overlap, check: func(b []byte) bool {
+	raw := structuredTextProof{proof: transcriptWindowWriter{ctx: ctx, overlap: overlap, tokenAware: true, check: func(b []byte) bool {
 		for _, f := range noteDecodedForms(string(b)) {
 			if metadataContainsSecret(ctx, meta, strings.ToLower(f)) {
 				return false
@@ -371,10 +371,10 @@ func projectSubtitle(ctx context.Context, meta *PodcastMeta, typ string, input i
 			}
 			trim := bytes.TrimRight(line, "\r\n")
 			blank := len(bytes.TrimSpace(trim)) == 0
-			if er := raw.add(line); er != nil {
-				return er
-			}
-			filtered := line
+			// What is looked at as it is written. The arrow of a line that proves
+			// to be a valid timing holds nothing, and without it both texts are
+			// the same for a transcript without markup.
+			filtered, written := line, line
 			switch state {
 			case header:
 				if first {
@@ -405,6 +405,7 @@ func projectSubtitle(ctx context.Context, meta *PodcastMeta, typ string, input i
 				if vtt && cue.timing(string(trim), true, regions) {
 					state = cueText
 					filtered = bytes.Replace(line, []byte("-->"), []byte(" "), 1)
+					written = filtered
 					break
 				}
 				if (!vtt && !subtitleIndex.Match(trim)) || bytes.Contains(trim, []byte("-->")) {
@@ -417,6 +418,7 @@ func projectSubtitle(ctx context.Context, meta *PodcastMeta, typ string, input i
 				}
 				state = cueText
 				filtered = bytes.Replace(line, []byte("-->"), []byte(" "), 1)
+				written = filtered
 			case cueText:
 				if blank {
 					if er := finishCue(); er != nil {
@@ -456,6 +458,9 @@ func projectSubtitle(ctx context.Context, meta *PodcastMeta, typ string, input i
 				}
 			}
 			first = false
+			if er := raw.add(written); er != nil {
+				return er
+			}
 			if er := proof.add(filtered); er != nil {
 				return er
 			}

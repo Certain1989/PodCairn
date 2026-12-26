@@ -26,7 +26,10 @@ type rssWatchedName struct {
 	name string
 }
 
-type rssChangeToken struct{ name rssWatchedName }
+type rssChangeToken struct {
+	name    rssWatchedName
+	changed bool // an event named the file, rather than its observation ending
+}
 
 type rssChanges struct {
 	active bool
@@ -114,7 +117,11 @@ func (c *rssChanges) events(b []byte) bool {
 			if end <= 0 {
 				return false
 			}
-			c.names.remove(rssWatchedName{dir, string(name[:end])})
+			key := rssWatchedName{dir, string(name[:end])}
+			if token, ok := c.names.get(key); ok {
+				token.changed = true
+			}
+			c.names.remove(key)
 		}
 		b = b[next:]
 	}
@@ -180,7 +187,7 @@ func (c *rssChanges) observe(dir *os.File, name string) (*rssChangeToken, error)
 	if token, ok := c.names.get(key); ok {
 		return token, nil
 	}
-	token := &rssChangeToken{key}
+	token := &rssChangeToken{name: key}
 	c.names.put(key, token)
 	return token, nil
 }
