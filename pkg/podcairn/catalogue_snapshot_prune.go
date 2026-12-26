@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -51,7 +52,7 @@ func newerSnapshot(a, b snapshotManifest) bool {
 
 // Prune only after a new successful publication; always keep that copy even
 // if the wall clock moved backwards. Determine the remaining newest copies
-// using verified manifests/DBs, not filenames or timestamps alone. Memory
+// using verified manifests and contents, not filenames or timestamps alone. Memory
 // scales with configured retention, not with foreign/unmanaged directory size.
 func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep int, fault acquisitionFault) error {
 	if keep == 0 {
@@ -75,19 +76,22 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 		return e
 	}
 	survivors := make([]snapshotManifest, 0, keep-1)
-	held := false
+	unfinished, unverified := 0, 0
 	if e = s.scan(ctx, func(name string) error {
 		if strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "pruning-") ||
 			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") {
-			held = true
+			unfinished++
 			return nil
 		}
 		if !snapshotCandidateName(name) || name == newest.name() {
 			return nil
 		}
 		m, e := s.read(ctx, name)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if e != nil {
-			held = true
+			unverified++
 			return nil
 		}
 		if keep == 1 {
@@ -113,14 +117,17 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 	// bounded batch of verified victims and rescan after each batch.
 	batchFull := errors.New("snapshot retention batch full")
 	for {
-		victims := make([]snapshotManifest, 0, 64)
+		victims, changed := make([]snapshotManifest, 0, 64), 0
 		e = s.scan(ctx, func(name string) error {
 			if !snapshotCandidateName(name) || retain[name] {
 				return nil
 			}
 			m, e := s.read(ctx, name)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if e != nil {
-				held = true
+				changed++
 				return nil
 			}
 			victims = append(victims, m)
@@ -132,17 +139,21 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 		if e != nil && e != batchFull {
 			return errors.Join(errSnapshotPrune, e)
 		}
+		unverified = max(unverified, changed)
 		if len(victims) == 0 {
 			break
 		}
 		for _, m := range victims {
 			if e = s.pruneOne(ctx, m, fault); e != nil {
+				slog.Warn("older backup copy not removed")
 				return errors.Join(errSnapshotPrune, e)
 			}
 		}
 	}
 
-	if held {
+	if unfinished+unverified > 0 {
+		// Names of foreign entries stay out of the log.
+		slog.Warn("older backup copies kept", "unverified", unverified, "unfinished", unfinished)
 		return errSnapshotPrune
 	}
 	return nil
@@ -175,7 +186,7 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 			return errUnsafePath
 		}
 	}
-	checked, e := readCatalogueSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
+	checked, e := readRetainedSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
 	if e != nil || checked != m || m.TaskID != s.owner.TaskID {
 		return errSnapshotPrune
 	}

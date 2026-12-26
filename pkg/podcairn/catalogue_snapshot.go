@@ -344,6 +344,57 @@ func snapshotSettingsEvidence(ctx context.Context, dir *os.File, archiveID strin
 // Both the DB and its manifest must match. A filename is not evidence of
 // ownership; directories containing extra files are never managed copies.
 func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (snapshotManifest, error) {
+	m, e := readSnapshotManifest(dir, archiveID)
+	if e != nil {
+		return m, e
+	}
+	actual, e := snapshotDBEvidence(ctx, dir, archiveID, permissions)
+	if e == nil {
+		actual.Settings, e = snapshotSettingsEvidence(ctx, dir, archiveID)
+	}
+	if e != nil || actual.Settings != m.Settings || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
+		return m, errCatalogueSnapshot
+	}
+	return m, nil
+}
+
+// readRetainedSnapshot decides whether a copy takes part in the rotation. This
+// program cannot open the database of a copy that an earlier version wrote with
+// a schema it no longer reads. That version verified the copy before it wrote
+// the manifest, so unchanged bytes are the evidence here. Nothing is restored
+// from such a copy: restoring uses readCatalogueSnapshot.
+func readRetainedSnapshot(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (snapshotManifest, error) {
+	m, e := readSnapshotManifest(dir, archiveID)
+	if e != nil {
+		return m, e
+	}
+	if m.SchemaVersion <= 0 || m.SchemaVersion > catalogueVersion || supportedCatalogueVersion(m.SchemaVersion) {
+		return readCatalogueSnapshot(ctx, dir, archiveID, permissions)
+	}
+	f, e := openRegularAt(dir, catalogueName, unix.O_RDONLY, 0)
+	if e != nil {
+		return m, errCatalogueSnapshot
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if !privateRegular(f) || !catalogueHeaderOK(f) || unix.Fstat(int(f.Fd()), &st) != nil || st.Size != m.Size {
+		return m, errCatalogueSnapshot
+	}
+	if version, e := catalogueHeaderVersion(f); e != nil || version != m.SchemaVersion {
+		return m, errCatalogueSnapshot
+	}
+	if sum, e := hashInventoryFile(ctx, dir, catalogueName, st, nil); e != nil || sum != m.SHA256 {
+		return m, errCatalogueSnapshot
+	}
+	if data, e := privateInput(dir, settingsName, settingsMaxBytes); e != nil || catalogueDigest(data) != m.Settings {
+		return m, errCatalogueSnapshot
+	}
+	return m, nil
+}
+
+// readSnapshotManifest checks what a copy says about itself and that its
+// directory holds exactly the three expected names.
+func readSnapshotManifest(dir *os.File, archiveID string) (snapshotManifest, error) {
 	var m snapshotManifest
 	if !ownedPrivateDir(dir) || readSnapshotJSON(dir, catalogueSnapshotManifest, &m) != nil || m.Version != catalogueSnapshotVersion || m.ArchiveID != archiveID || !validRootBinding(m.TaskID) || !validRootBinding(m.SnapshotID) || m.CreatedAt <= 0 || m.CreatedAt > 253402300799999 {
 		return m, errCatalogueSnapshot
@@ -364,13 +415,6 @@ func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, 
 		if v.Name() != catalogueName && v.Name() != settingsName && v.Name() != catalogueSnapshotManifest {
 			return m, errCatalogueSnapshot
 		}
-	}
-	actual, e := snapshotDBEvidence(ctx, dir, archiveID, permissions)
-	if e == nil {
-		actual.Settings, e = snapshotSettingsEvidence(ctx, dir, archiveID)
-	}
-	if e != nil || actual.Settings != m.Settings || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
-		return m, errCatalogueSnapshot
 	}
 	return m, nil
 }
@@ -499,7 +543,7 @@ func (s *snapshotStore) read(ctx context.Context, name string) (snapshotManifest
 		return m, e
 	}
 	defer d.Close()
-	m, e = readCatalogueSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
+	m, e = readRetainedSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
 	if e != nil || m.TaskID != s.owner.TaskID || m.name() != name {
 		return m, errCatalogueSnapshot
 	}
@@ -530,7 +574,7 @@ func snapshotResultText(result string) string {
 	case "success":
 		return "Backup written and verified"
 	case "retention-incomplete":
-		return "Backup written and verified, but older copies could not all be removed"
+		return "Backup written and verified, but some older copies could not be checked or removed"
 	case "insufficient-space":
 		return "Failed: not enough free space on the backup volume"
 	case "unsafe-mount":

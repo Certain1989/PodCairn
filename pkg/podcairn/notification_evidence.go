@@ -360,7 +360,9 @@ func readGlobalNotificationEvidence(ctx context.Context, q catalogueQuery, physi
 	b := notificationSuppressed
 	if enabled {
 		switch result {
-		case "success":
+		case "success", "retention-incomplete":
+			// Both wrote and verified a new copy. The backup page and the log
+			// tell that older copies remain.
 			b = notificationHealthy
 		case "never", "running":
 			b = notificationUnknown
