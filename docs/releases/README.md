@@ -10,7 +10,8 @@
 | Published pre-release | [v2.0.0-beta.5](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.5) | [Beta notes](v2.0.0-beta.5.md). Schema 38; archives of beta 3 and beta 4 are upgraded at the first start. |
 | Published pre-release | [v2.0.0-beta.6](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.6) | [Beta notes](v2.0.0-beta.6.md). Schema 39; archives of beta 3 to beta 5 are upgraded at the first start. |
 | Published pre-release | [v2.0.0-beta.7](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.7) | [Beta notes](v2.0.0-beta.7.md). Schema 39 as in beta 6; archives of beta 5 are upgraded at the first start. |
-| Prepared pre-release | v2.0.0-beta.8 | [Beta notes](v2.0.0-beta.8.md). Schema 40; archives of beta 6 and beta 7 are upgraded at the first start. Changes since then: [unreleased](unreleased.md). |
+| Published pre-release | [v2.0.0-beta.8](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.8) | [Beta notes](v2.0.0-beta.8.md). Schema 40; archives of beta 6 and beta 7 are upgraded at the first start. |
+| Prepared pre-release | v2.0.0-beta.9 | [Beta notes](v2.0.0-beta.9.md). Schema 40 as in beta 8; archives of beta 6 and beta 7 are upgraded at the first start. Changes since then: [unreleased](unreleased.md). |
 
 For each publication, maintain versioned notes covering actual changes,
 supported platforms, compatibility, limitations and verified image identity.
