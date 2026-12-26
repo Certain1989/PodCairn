@@ -838,9 +838,16 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				if skipped(ep) {
 					phase = "skipped"
 				}
+				resume, e := addressRenewed(ctx, writes, m, ep.EnclosureURL, p.source)
+				if e != nil {
+					return e
+				}
 				// All known locators are retained in private_locators before
 				// committing the snapshot. Privacy holds remain sticky.
 				if _, e = writes.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,advisory_length=CASE WHEN current_locator IS ? THEN coalesce(advisory_length,?) ELSE ? END,current_locator=?,locator_source_generation=? WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, dbPositive(ep.EnclosureLength), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, m.id); e != nil {
+					return e
+				}
+				if e = resume(); e != nil {
 					return e
 				}
 				continue

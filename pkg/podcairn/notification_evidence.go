@@ -65,6 +65,27 @@ func recordEpisodeNotificationFailure(ctx context.Context, c *catalogue, j catal
 	})
 }
 
+// Some publishers sign the address of an episode anew at every feed check. The
+// catalogue marks the failures so far as stale when an address changes, which
+// is right for another feed: they say nothing about it. In the same feed the
+// download has been failing all along, so addressRenewed is asked before the
+// change, and the function it returns continues the count after it. A refusal
+// is not continued, because the new signature may be accepted.
+func addressRenewed(ctx context.Context, tx feedMutationQuery, m matchedEpisode, locator string, source int64) (func() error, error) {
+	none := func() error { return nil }
+	if m.currentLocator == locator || !m.source.Valid || m.source.Int64 != source {
+		return none, nil
+	}
+	var failing bool
+	if e := tx.QueryRowContext(ctx, `SELECT acquisition_failure_state='retry' FROM episodes WHERE episode_id=?`, m.id).Scan(&failing); e != nil || !failing {
+		return none, e
+	}
+	return func() error {
+		_, e := tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failure_state='retry' WHERE episode_id=? AND acquisition_failure_state='stale'`, m.id)
+		return e
+	}, nil
+}
+
 // failingEpisodeSQL holds for a waiting episode whose download fails for good
 // or for long; ?2 is the time of the latest first failure that counts as long.
 var failingEpisodeSQL = `p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + ` AND (e.acquisition_failure_state='blocked' OR (e.acquisition_failure_state='retry' AND e.acquisition_failures>=2 AND e.acquisition_failed_at<=?2))`
