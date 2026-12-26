@@ -230,6 +230,17 @@ func inspectOgg(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMet
 	pageCount := 0
 	continued := false
 	eos := false
+	// Where the audio of a single logical stream begins, after all its headers.
+	// The rest is pages of its audio only and need not be read again.
+	audioStart := int64(0)
+	finish := func(duration uint64) (mediaFamily, error) {
+		if e := p.validateChapters(duration, sampleRate); e != nil {
+			return mediaGeneric, e
+		}
+		addChainLength(duration, sampleRate)
+		noteAudioLength(ctx, chainMicros, 1_000_000)
+		return family, nil
+	}
 	var page [27 + 255 + 255*255]byte
 	for pos := int64(0); pos < size; {
 		if ctx.Err() != nil {
@@ -265,6 +276,12 @@ func inspectOgg(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMet
 			continued = false
 			eos = false
 			p.chapters = nil
+		}
+		if chainFamily == mediaGeneric && audioStart == 0 && !continued && packets > 1 && audioPackets == 0 && packets == oggHeaders(family, flac, speex) {
+			audioStart = pos
+			if duration, ok := knownAudioScan(ctx, pos, size); ok {
+				return finish(duration)
+			}
 		}
 		// Page framing and CRC precede any packet interpretation.
 		pageCount++
@@ -537,10 +554,23 @@ func inspectOgg(ctx context.Context, f io.ReaderAt, size int64, meta *PodcastMet
 	if family == mediaOpus {
 		lastGranule -= uint64(preskip)
 	}
-	if e := p.validateChapters(lastGranule, sampleRate); e != nil {
-		return mediaGeneric, e
+	if chainFamily == mediaGeneric && audioStart != 0 {
+		recordAudioScan(ctx, audioStart, size, lastGranule)
 	}
-	addChainLength(lastGranule, sampleRate)
-	noteAudioLength(ctx, chainMicros, 1_000_000)
-	return family, nil
+	return finish(lastGranule)
+}
+
+// oggHeaders is the number of packets before the first one of audio.
+func oggHeaders(family mediaFamily, flac *oggFLACStream, speex *speexStream) int {
+	switch family {
+	case mediaOpus:
+		return 2
+	case mediaVorbis:
+		return 3
+	case mediaOggFLAC:
+		return int(flac.headers) + 1
+	case mediaSpeex:
+		return speex.extra + 2
+	}
+	return 0
 }

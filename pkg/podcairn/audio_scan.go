@@ -58,17 +58,14 @@ func formatAudioScan(start, end int64, duration uint64) string {
 // result is known. offsets are the frame positions named by the file itself; a
 // result is only kept when all of them were found.
 func scanAudioOnce(ctx context.Context, start, end int64, offsets map[uint32]bool, scan func() (uint64, error)) (uint64, error) {
-	s, _ := ctx.Value(audioScanKey{}).(*audioScan)
-	if s != nil {
-		if a, b, duration, ok := parseAudioScan(s.known); ok && a == start && b == end {
-			for k := range offsets {
-				offsets[k] = true
-			}
-			return duration, ctx.Err()
+	if duration, ok := knownAudioScan(ctx, start, end); ok {
+		for k := range offsets {
+			offsets[k] = true
 		}
+		return duration, ctx.Err()
 	}
 	duration, e := scan()
-	if e != nil || s == nil {
+	if e != nil {
 		return duration, e
 	}
 	for _, found := range offsets {
@@ -76,8 +73,23 @@ func scanAudioOnce(ctx context.Context, start, end int64, offsets map[uint32]boo
 			return duration, nil
 		}
 	}
-	s.recorded = formatAudioScan(start, end, duration)
+	recordAudioScan(ctx, start, end, duration)
 	return duration, nil
+}
+
+func knownAudioScan(ctx context.Context, start, end int64) (duration uint64, ok bool) {
+	s, _ := ctx.Value(audioScanKey{}).(*audioScan)
+	if s == nil {
+		return 0, false
+	}
+	a, b, duration, ok := parseAudioScan(s.known)
+	return duration, ok && a == start && b == end
+}
+
+func recordAudioScan(ctx context.Context, start, end int64, duration uint64) {
+	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s != nil {
+		s.recorded = formatAudioScan(start, end, duration)
+	}
 }
 
 // playingTime formats milliseconds as h:mm:ss, empty when unknown.
