@@ -15,6 +15,7 @@ type notificationIncidentView struct {
 	First                                       time.Time
 }
 type notificationPage struct {
+	liveView
 	CSRF, Revision, Provider, Endpoint, Failure, TestResult            string
 	Enabled, Recovery, IncludeTitle, ReviewRequired, HasToken, CanTest bool
 	LastSuccess, LastFailure, TestAttempt, BlockedUntil                time.Time
@@ -77,7 +78,7 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 				return e
 			}
 			_, testErr := normalizeNotificationDestination(s.Destination)
-			view = notificationPage{Notices: s.Notices, NoticesTime: fmt.Sprintf("%02d:%02d", s.Notices.Minute/60, s.Notices.Minute%60), CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt), BlockedUntil: catalogueTime(s.BlockedUntil)}
+			view = notificationPage{liveView: newLiveView(false), Notices: s.Notices, NoticesTime: fmt.Sprintf("%02d:%02d", s.Notices.Minute/60, s.Notices.Minute%60), CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt), BlockedUntil: catalogueTime(s.BlockedUntil)}
 			view.Incidents, view.More, e = readNotificationViews(ctx, q, "", true)
 			return e
 		})

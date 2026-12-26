@@ -437,6 +437,7 @@ details[open] > summary::after { margin-top: .25rem; transform: rotate(-135deg);
 .settings-list summary span { display: inline-block; }
 .settings-list summary span::first-letter { text-transform: uppercase; }
 .settings-list details > div { margin: 1rem; max-width: 70ch; }
+.settings-list section > [data-live-paused] { margin: 1rem; }
 .settings-list h3 { margin-block: 1.25rem .4rem; font-size: 1rem; }
 .settings-list form + :is(form, p) { margin-top: .75rem; }
 .settings-list .danger > summary { color: var(--danger); }

@@ -11,7 +11,7 @@
 <section data-view-region="overview" data-live="{{.LiveSeconds}}" class="podcast-top">
 <div>
   <div class="podcast-heading">
-    <img src="{{$path}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="160" height="160">
+    <img src="{{$path}}/cover.jpg{{with .Meta.CoverVersion}}?v={{.}}{{end}}" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="160" height="160">
     <div class="archive-heading-text">
       <h1>{{.Meta.Title}}</h1>
       <p class="quiet">{{if .Meta.Author}}{{.Meta.Author}} · {{end}}{{range $i, $label := .Labels}}{{if $i}}, {{end}}{{$label.Name}}{{end}}{{if .Labels}} · {{end}}<a href="{{$path}}/labels">{{if .Labels}}Edit labels{{else}}Add labels{{end}}</a></p>
@@ -48,7 +48,7 @@
   {{template "observed" .Observed}}
 </aside>
 </section>
-{{if and .Integrity .Integrity.Choices (not .Meta.Deleting)}}<section class="card management-panel attention-panel" id="choices">
+<div data-view-region="choices" data-live="{{.LiveSeconds}}">{{if and .Integrity .Integrity.Choices (not .Meta.Deleting)}}<section class="card management-panel attention-panel" id="choices">
 {{if .ChangedAudioTotal}}<h2>New audio from the publisher ({{.ChangedAudioTotal}})</h2>
 <p>The feed names another audio file for these episodes. Your archived originals stay as they are, and nothing was downloaded. Open an episode to see what else changed.</p>
 <form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -58,7 +58,7 @@
 <form method="POST" action="{{$path}}/audio-changes"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="all" value="{{.ChangedAudioUntil}}"><button type="submit" name="action" value="dismiss" data-variant="secondary">Keep only the originals of all {{.ChangedAudioTotal}}</button></form>
 {{if gt .ChangedAudioTotal (len .ChangedAudio)}}<p>Showing the newest {{len .ChangedAudio}}.</p>{{end}}{{end}}
 {{if gt .Integrity.Choices .Integrity.ChangedAudio}}<h2>RSS logins from a restored backup</h2><p>They don’t work until you approve them. <a href="{{$path}}/distribution">Review the logins</a></p>{{end}}
-</section>{{end}}
+</section>{{end}}</div>
 
 <section data-view-region="episodes" data-live="{{.LiveSeconds}}">
 <div class="section-head"><h2 id="episodes">Episodes</h2><span><a href="/explorer?archive={{.Meta.Slug}}">Search and filter</a>{{if not .Meta.Deleting}} · <a href="#settings">Settings</a>{{end}}</span></div>
@@ -82,7 +82,7 @@
 {{if not .Meta.Deleting}}
 <div class="section-head"><h2 id="settings">Settings</h2></div>
 <div class="settings-list">
-<section data-view-region="source">
+<section data-view-region="source" data-live="{{.LiveSeconds}}">
 <details id="feed-address"><summary>Feed address<span>{{if .RelocationTarget}}The publisher names a new one{{else if .Meta.FeedLogin}}With login{{else}}From the publisher{{end}}</span></summary><div>
   {{if .RelocationMessage}}<p>{{.RelocationMessage}} PodCairn never changes the address on its own.</p>{{end}}
   {{if .RelocationTarget}}<form method="POST" action="{{$path}}/reconciliation">{{template "change-guard" .}}<button type="submit" name="selection" value="suggested">Preview the suggested address</button></form>{{end}}
@@ -148,7 +148,7 @@
   </form>
 </div></details>
 </section>
-<section data-view-region="filters">
+<section data-view-region="filters" data-live="{{.LiveSeconds}}">
 <details id="filters"><summary>Filters<span>{{if .Meta.DownloadAfter}}From {{formatDate .FilterDate}}{{if .Meta.SkipPatterns}}, {{end}}{{end}}{{if .Meta.SkipPatterns}}{{counted (len .Meta.SkipPatterns) "pattern" "patterns"}}{{else if not .Meta.DownloadAfter}}None{{end}}</span></summary><div>
   <p>Episodes that match a filter are listed but not downloaded. Episodes that are already archived always stay.{{if .Integrity}} <a href="{{$path}}/filters">Preview a change first</a>.{{end}}</p>
   <h3>Skip older episodes</h3>
@@ -171,7 +171,7 @@
   <p class="form-hint">A regular expression, compared with title and description.</p>
 </div></details>
 </section>
-{{if .Integrity}}<section data-view-region="subscription">
+{{if .Integrity}}<section data-view-region="subscription" data-live="{{.LiveSeconds}}">
 {{if not .Meta.Retired}}<details id="leaving"><summary>Ready to leave?<span>Compare feed and archive</span></summary><div>
   <p>Before a subscription ends, check whether everything the feed lists is archived.</p>
   <p><a class="action-link" href="{{$path}}/leaving">Open the check</a></p>

@@ -14,7 +14,7 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
     return allowance;
   };
   // Covers would use up most of that and are no buttons.
-  await page('Network.setBlockedURLs', {urls: ['*/cover.jpg']});
+  await page('Network.setBlockedURLs', {urls: ['*/cover.jpg*']});
   const requests = new Map();
   listeners.set('Network.requestWillBeSent', event => {
     const url = new URL(event.request.url);

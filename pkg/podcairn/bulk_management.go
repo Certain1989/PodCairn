@@ -239,6 +239,7 @@ type bulkRow struct {
 	Selected                              bool
 }
 type bulkView struct {
+	liveView
 	CSRF, Revision, Action, Label, After, Next, First string
 	Rows, Selected, Results                           []bulkRow
 	Labels                                            []labelOption
@@ -285,7 +286,7 @@ func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, aft
 }
 
 func captureBulkPage(ctx context.Context, s *managementCapture, state bulkState, label, after string) (bulkView, error) {
-	v := bulkView{Revision: state.Revision, Action: state.Action, Label: label, After: after, First: bulkURL(label, ""), Preview: state.Preview, Running: state.Running, Count: len(state.Targets), Limit: bulkTargetLimit, Credential: state.Credential}
+	v := bulkView{liveView: newLiveView(state.Running), Revision: state.Revision, Action: state.Action, Label: label, After: after, First: bulkURL(label, ""), Preview: state.Preview, Running: state.Running, Count: len(state.Targets), Limit: bulkTargetLimit, Credential: state.Credential}
 	var e error
 	v.Labels, e = labelOptions(ctx, s, label)
 	if e != nil {
@@ -541,7 +542,11 @@ func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
 	v.CSRF, v.Distribution = session, app.rss != nil
 	for i := range v.Results {
 		if id := v.Results[i].Job; id != "" {
-			status := jobWords(app.scheduler.jobStatus(id))
+			state := app.scheduler.jobStatus(id)
+			if state == "queued" || state == "running" {
+				v.liveView = newLiveView(true)
+			}
+			status := jobWords(state)
 			if status == "" {
 				status = "Started; the result is no longer known"
 				v.Results[i].Job = ""

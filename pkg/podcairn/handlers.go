@@ -36,6 +36,7 @@ type App struct {
 	reconciliations reconciliationStore
 	activity        acquisitionActivity
 	bulk            bulkSessions
+	ownerCount      atomic.Int64 // the last number beside Problems
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -117,6 +118,7 @@ type HomeData struct {
 	Label           string
 }
 type JobData struct {
+	liveView
 	CSRF, State, Back, ID, Kind, Summary string
 	Cancellable                          bool
 }
@@ -729,6 +731,16 @@ func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	actionSaved(w, r, "/jobs/"+id)
 }
+
+// jobLiveView lets the page of an action follow it until it has ended.
+func jobLiveView(state string) liveView {
+	v := newLiveView(true)
+	if state != "queued" && state != "running" && state != deletionContinues && !strings.HasPrefix(state, "Being deleted") {
+		v.LiveSeconds = 0
+	}
+	return v
+}
+
 func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
@@ -764,7 +776,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == verificationJob && (s == "queued" || s == "running")})
+		app.renderStatus(w, r, status, "job.html", JobData{liveView: jobLiveView(s), CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == verificationJob && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

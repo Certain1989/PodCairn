@@ -501,6 +501,79 @@ try {
     await captureStates('notification destination disabled');
     assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'credential reflected after clear');
     console.log('Real browser: no-script save, explicit tests, independent rejection and rate refusal, enable, stale revision, disable and credential clearing.');
+  } else if (mode === 'input') {
+    // The page's own waits pass twenty times faster here, so that the timed
+    // refresh comes within the test.
+    const {identifier: fast} = await page('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {const wait=window.setTimeout.bind(window); window.setTimeout=(f,ms,...a)=>wait(f,ms>=1000&&ms<=20000?ms/20:ms,...a);})()`});
+    // What was typed, chosen or ticked but not sent stays: on the timed refresh, on
+    // coming back to the page and when another action asks for the current state.
+    const fields = `[...document.querySelectorAll('main input, main select, main textarea')].filter(f=>!['hidden','submit','file'].includes(f.type)&&!f.disabled)`;
+    const entered = `JSON.stringify(${fields}.map(f=>[f.name,f.type==='checkbox'||f.type==='radio'?f.checked:f.value]))`;
+    async function fillIn() {
+      await evaluate(`(() => {for(const d of document.querySelectorAll('main details'))d.open=true; return true;})()`);
+      const kinds = await evaluate(`${fields}.map(f=>f.type)`);
+      for (const [i, kind] of kinds.entries()) {
+        await evaluate(`${fields}[${i}].focus(); true`);
+        if (kind === 'checkbox' || kind === 'radio') await evaluate(`${fields}[${i}].click(); true`);
+        else if (kind.startsWith('select')) await evaluate(`(() => {const f=${fields}[${i}]; f.selectedIndex=(f.selectedIndex+1)%f.options.length; for(const t of ['input','change'])f.dispatchEvent(new Event(t,{bubbles:true})); return true;})()`);
+        else if (['date','time','number'].includes(kind)) await evaluate(`(() => {const f=${fields}[${i}]; f.value={date:'2024-02-03',time:'04:05',number:'7'}[f.type]; for(const t of ['input','change'])f.dispatchEvent(new Event(t,{bubbles:true})); return true;})()`);
+        else await page('Input.insertText', {text: 'unsent'});
+      }
+      await evaluate(`document.activeElement.blur(); true`);
+      return kinds.length;
+    }
+    for (const [path, heading] of [[detail,'Example'],['/settings/resources','Resources settings'],['/settings','General settings'],['/settings/storage','Free space settings'],['/settings/backups','Backups'],['/settings/notifications','Notifications'],['/settings/network',null],['/storage','Storage'],['/explorer','Episodes'],['/add','Add podcast'],['/labels',null],['/bulk','Several podcasts at once'],[detail+'/distribution',null],[detail+'/labels',null],[detail+'/episode/'+episode,'Synthetic episode'],[detail+'/leaving','Ready to leave?'],['/','Podcasts'],['/problems','Problems'],['/activity','Activity']]) {
+      await settle();
+      await page('Page.navigate', {url: origin + path});
+      await waitFor(`location.pathname===${JSON.stringify(path)} && document.readyState==='complete'`, `${path} opened`);
+      if (heading) assert.equal(await evaluate(`document.querySelector('h1').textContent.trim()`), heading);
+      const count = await fillIn(), before = await evaluate(entered);
+      await evaluate(`(() => {const ask=window.fetch.bind(window); window.answers=0; window.fetch=(...a)=>ask(...a).then(r=>{setTimeout(()=>window.answers++,300);return r;}); return true;})()`);
+      const refreshes = await evaluate(`!!document.querySelector('[data-live], [data-activity-live]')`);
+      if (refreshes) {
+        await waitFor(`window.answers>0`, `${path} refreshed by its timer`);
+        assert.equal(await evaluate(entered), before, `${path}: the timed refresh lost input`);
+        const asked = await evaluate(`window.answers`);
+        await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
+        await waitFor(`window.answers>${asked}`, `${path} answered on return`);
+        assert.equal(await evaluate(entered), before, `${path}: coming back lost input`);
+      } else {
+        await delay(1200);
+        assert.equal(await evaluate(entered), before, `${path}: input lost`);
+      }
+      if (path === detail) {
+        const asked = await evaluate(`window.answers`);
+        await evaluate(`document.querySelector('.overview-actions form[action$="/pause"]').requestSubmit(); true`);
+        await waitFor(`window.answers>${asked}+1 && !!document.querySelector('.overview-actions form[action$="/resume"]')`, 'pause followed in place');
+        assert.equal(await evaluate(entered), before, 'another action lost input');
+        await evaluate(`document.querySelector('.overview-actions form[action$="/resume"]').requestSubmit(); true`);
+        await waitFor(`!!document.querySelector('.overview-actions form[action$="/pause"]')`, 'resume followed in place');
+        assert.equal(await evaluate(entered), before, 'another action lost input');
+        // The section says that it waits, and follows once the entry is undone.
+        const waiting = `document.querySelector('[data-view-region=filters] [data-live-paused]')`;
+        await waitFor(`${waiting}!==null`, 'note in a section with unsent input');
+        await evaluate(`(() => {const region=document.querySelector('[data-view-region=filters]'); for(const f of region.querySelectorAll('input:not([type=hidden])')){f.value=f.defaultValue; f.dispatchEvent(new Event('change',{bubbles:true}));} return true;})()`);
+        await waitFor(`${waiting}===null`, 'section follows after the entry was undone');
+        assert(await evaluate(`document.querySelector('#source-url').value==='unsent'`), 'undoing one entry lost another');
+      }
+      if (['/settings/resources','/settings/notifications','/settings/backups',detail].includes(path)) assert(count>0, `${path}: no field tried`);
+    }
+    await page('Page.removeScriptToEvaluateOnNewDocument', {identifier: fast});
+    // These pages used to ask for a reload.
+    const job = `/jobs/${await (async () => {
+      await evaluate(`(() => {window.started=''; fetch('${detail}/verify',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({csrf:document.querySelector('input[name=csrf]').value})}).then(r=>r.json()).then(r=>{window.started=r.jobs[0];}); return true;})()`);
+      await waitFor(`window.started!==''`, 'verification admitted');
+      return evaluate(`window.started`);
+    })()}`;
+    for (const [path, heading] of [[job,'Action status'],['/settings/notifications','Notifications'],[detail+'/distribution',null]]) {
+      await settle();
+      await page('Page.navigate', {url: origin + path});
+      await waitFor(`location.pathname===${JSON.stringify(path)} && document.readyState==='complete' && document.querySelector('[data-live]')!==null`, `${path} opened`);
+      if (heading) assert.equal(await evaluate(`document.querySelector('h1').textContent.trim()`), heading);
+      await evaluate(`document.querySelector('[data-live]').append('synthetic outdated status'); true`);
+      await waitFor(`!document.body.innerText.includes('synthetic outdated')`, `${path} follows without a reload`, 25);
+    }
+    console.log('Real browser: unsent input survives the timed refresh, coming back and other actions on every page.');
   } else if (mode === 'settings') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/settings','General settings');
@@ -854,7 +927,7 @@ try {
     await click('form[action$="/'+episode+'"] button[type=submit]',text('Trying the episode again'),'episode recheck admission');
     console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
   } else {
-  await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src$="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
+  await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src*="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
   for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
   await viewport(1440);
   await navigate(detail, 'Example');
@@ -971,7 +1044,7 @@ try {
   // Submit a setting without losing the unsubmitted private source draft.
   await inline('/download-after');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('saved')}`, 'inline filter saved');
-  await waitFor(`document.querySelector('#filters').open && document.querySelector('#feed-address').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && ${feedbackText('Unsaved fields were kept')}`, 'expanded details and unsaved draft retained');
+  await waitFor(`document.querySelector('#filters').open && document.querySelector('#feed-address').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && document.querySelector('[data-view-region=source] [data-live-paused]')!==null`, 'expanded details and unsaved draft retained');
   await navigate('/', 'Podcasts');
   await navigate(detail, 'Example');
   await evaluate(`document.querySelector('#filters').open=true; document.querySelector('input[name=date]').value='2026-01-02'; true`);
@@ -1058,10 +1131,10 @@ try {
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
   // Every page that shows a state follows it without a reload, also while a
   // link in it has the focus from an earlier click.
-  for (const [path, heading] of [['/problems','Problems'],['/explorer','Episodes'],['/storage','Storage'],['/activity','Activity'],[detail+'/episode/'+episode,'Synthetic episode']]) {
+  for (const [path, heading] of [['/problems','Problems'],['/explorer','Episodes'],['/storage','Storage'],['/activity','Activity'],[detail,'Example'],[detail+'/episode/'+episode,'Synthetic episode'],[detail+'/leaving','Ready to leave?'],['/bulk','Several podcasts at once']]) {
     await navigate(path, heading);
     await settle();
-    await evaluate(`(() => {for (const region of document.querySelectorAll('[data-live], [data-activity-live]')) {region.append('synthetic outdated status'); region.querySelector('a[href]')?.focus();} document.querySelector('[data-topnav] a[href="/problems"]').append('synthetic outdated count'); return true;})()`);
+    await evaluate(`(() => {for (const region of document.querySelectorAll('[data-live], [data-activity-live]')) {region.append('synthetic outdated status'); region.querySelector('a[href]')?.focus();} for (const d of document.querySelectorAll('main details')) d.open=true; document.querySelector('[data-topnav] a[href="/problems"]').append('synthetic outdated count'); return true;})()`);
     await waitFor(`(document.dispatchEvent(new Event('visibilitychange')), !!document.querySelector('[data-live]') && !document.body.innerText.includes('synthetic outdated'))`, `${path} follows without a reload`);
   }
   await navigate('/problems', 'Problems');

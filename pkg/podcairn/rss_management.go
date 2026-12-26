@@ -18,6 +18,7 @@ type rssGrantView struct {
 	RestorePending                  bool
 }
 type rssManagementView struct {
+	liveView
 	CSRF, Action, FeedURL, Title, PodcastPath, ArchiveID                  string
 	Global, Enabled, PerPodcast, ContextRestricted, Restricted            bool
 	Grants                                                                []rssGrantView
@@ -48,7 +49,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := app.Roots.catalogue
-	v := rssManagementView{CSRF: csrfToken(r), Action: "/settings/distribution", Title: "Private RSS settings"}
+	v := rssManagementView{liveView: newLiveView(false), CSRF: csrfToken(r), Action: "/settings/distribution", Title: "Private RSS settings"}
 	var id string
 	if r.PathValue("slug") != "" {
 		var ok bool
@@ -223,7 +224,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if id != "" {
 		if v.Enabled && v.Global && !v.Restricted {
 			if feed, e := app.rss.feedReadiness(r.Context(), id); e == nil && feed.Episodes > 0 {
-				v.Feed = &feed
+				v.Feed, v.liveView = &feed, newLiveView(!feed.Ready())
 			}
 		}
 		page = "podcast_distribution.html"

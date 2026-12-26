@@ -862,6 +862,33 @@ func TestRealBrowserSettings(t *testing.T) {
 	}
 }
 
+// Nothing that was entered but not sent may be lost, whatever refreshes a page.
+func TestRealBrowserUnsentInput(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, _, episode, _, _, _, _ := upstreamRepairFixture(t)
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	var app *App
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		app = a
+		a.scheduler = newScheduler(ctx, a)
+		a.backup = newSnapshotScheduler(ctx, r, path, false)
+	})
+	defer func() { cancel(); app.backup.wg.Wait() }()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 160*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "/podcasts/"+publicID(testPodcastID), episode, "", "input")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+}
+
 // dropResumeCheck removes the one feed check that Resume asked for.
 func dropResumeCheck(t *testing.T, s *archiveScheduler) {
 	t.Helper()

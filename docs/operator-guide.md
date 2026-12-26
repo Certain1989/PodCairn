@@ -61,14 +61,18 @@ same state is harmless; a stale form that would reverse a newer acquisition
 decision is refused. Reload the archive before changing the state again.
 Skip rules retain stable identities rather than list positions. Script-enhanced
 saved actions and completed jobs refresh the currently selected read-only
-view, including its query filters. A draft section is kept intact with an
-explicit stale-view notice; reload after saving or discarding it. Without
+view, including its query filters. A section that
+holds an entry you have not sent is kept as it is, and says so when there is something
+newer; it follows again once you send or undo the entry. Without
 JavaScript, use ordinary form submissions and the returned job details.
-Counts, episode states, verification and backup results keep themselves
-current as long as the page is visible: every five seconds while work is running,
-otherwise every 20 seconds, and less often if a page takes long to put together. A page in the background asks for nothing and catches up as
+Counts, episode states, verification and backup results, the settings of a podcast, the
+page of an action and the result of a test notification keep themselves current as long as
+the page is visible: every five seconds while work is running and for a minute after an
+action of yours, otherwise every 20 seconds, and less often if a page takes long to put
+together. A page in the background asks for nothing and catches up as
 soon as you return to it. When PodCairn does not answer, the page says so and keeps
-trying. A section is never replaced while you are typing or selecting text in it. A
+trying. A section is never replaced while you are typing or selecting text in it, or while it
+holds something you have not sent. The other settings pages don't refresh at all. A
 button or link keeps the focus when its section is updated. Each section shows the time it describes and a **Refresh** link,
 which is also how it works without JavaScript.
 

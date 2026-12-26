@@ -49,7 +49,7 @@
   const feedback = document.getElementById('management-feedback');
   if (!feedback || !window.fetch || !window.AbortController) return;
   const maxJobs = 200, maxFollowMs = 24 * 60 * 60 * 1000;
-  const jobs = new Map(), dirty = new WeakSet();
+  const jobs = new Map();
   let submitting = false, polling = false, timer = 0, refreshNeeded = false, revision = 0;
   const pagePath = location.pathname;
   const pageView = pagePath + location.search;
@@ -123,8 +123,25 @@
   const json = {Accept: 'application/json'};
   const html = {Accept: 'text/html'};
   const requestRefresh = () => { refreshNeeded = true; schedule(); };
-  function hasDraft(region) {
-    return [...region.querySelectorAll('form')].some(f => dirty.has(f));
+  // An entry differs from what the server sent. This also finds entries that a
+  // browser restored on its own, and ends when the entry is undone.
+  function edited(field) {
+    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
+    if (field.type === 'file') return field.files.length > 0;
+    if (field.tagName === 'SELECT') return field.selectedIndex !== Math.max(0, [...field.options].findIndex(o => o.defaultSelected));
+    return field.type !== 'hidden' && (field.value !== field.defaultValue || field.validity.badInput);
+  }
+  const hasDraft = region => [...region.querySelectorAll('input, select, textarea')].some(edited);
+  // A section with unsent entries stays as it is, and says so once the server
+  // has something newer.
+  function paused(region, on) {
+    const note = region.querySelector('[data-live-paused]');
+    if (!on) note?.remove();
+    else if (!note) {
+      const p = element('p', 'This section has changed in the meantime. It is not updated while it holds something you have not sent. Send or undo your entry to see the current state.');
+      p.className = 'observation-note'; p.dataset.livePaused = 'yes'; p.setAttribute('role', 'status');
+      region.prepend(p);
+    }
   }
   function replaceRegion(old, next) {
     const open = new Set([...old.querySelectorAll('details[open][id]')].map(d => d.id));
@@ -168,15 +185,13 @@
       const fresh = await send(pageView, {headers: html}, true);
       if (submitting || viewRevision !== revision) { refreshNeeded = true; return; }
       refreshCount(fresh);
-      let draftRetained = false;
       for (const old of regions) {
         if (!old.isConnected) continue;
-        if (hasDraft(old)) { draftRetained = true; continue; }
         const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
         if (!next) continue;
-        replaceRegion(old, next);
+        if (hasDraft(old)) paused(old, comparable(next) !== comparable(old));
+        else replaceRegion(old, next);
       }
-      if (draftRetained && !feedback.textContent.includes('Unsaved fields were kept.')) finishNote(notice(''), 'Unsaved fields were kept. The rest of their section may be out of date; reload after you save or discard them.', true);
     } catch {
       finishNote(notice(''), 'This page could not refresh. Reload it to see the current state.', true);
     }
@@ -250,6 +265,7 @@
     // Do not auto-dismiss even successful verification: a completed pass
     // can record missing or damaged media, rather than a healthy archive.
     stopMonitoring(item, message, !good(result.state), item.kind === 'add' || item.kind === 'verify');
+    hurry();
     if (item.kind === 'delete' && result.state === 'complete' && pagePath.startsWith('/podcasts/')) {
       location.assign('/'); return;
     }
@@ -270,11 +286,16 @@
       }
     } finally { polling = false; schedule(); }
   }
-  document.addEventListener('input', e => { if (e.target.form?.closest('[data-view-region]')) dirty.add(e.target.form); });
-  document.addEventListener('change', e => { if (e.target.form?.closest('[data-view-region]')) dirty.add(e.target.form); });
+  // An undone entry lets its section follow again at once.
+  document.addEventListener('change', e => {
+    const region = e.target.closest?.('[data-view-region]');
+    if (region?.querySelector('[data-live-paused]') && !hasDraft(region)) catchUp();
+  });
   document.addEventListener('submit', async event => {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement) || !form.matches('[data-inline]')) return;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.method === 'post' && form.closest('main')) hurry();
+    if (!form.matches('[data-inline]')) return;
     // A submitter with its own page target (such as a preview) navigates normally.
     if (event.submitter?.hasAttribute('formaction')) return;
     event.preventDefault();
@@ -300,12 +321,12 @@
       const body = path === '/opml/import' ? data : new URLSearchParams(data);
       const reply = await send(path, {method: 'POST', headers: json, body});
       if (reply.state === 'saved') {
-        dirty.delete(form); form.reset();
+        form.reset();
         if (path.endsWith('/remove-empty')) { location.assign('/'); return; }
         finishNote(note, `${label}: saved`, false);
         requestRefresh();
       } else if (Array.isArray(reply.jobs) && reply.jobs.length > 0 && reply.jobs.length <= maxJobs && reply.jobs.every(id => typeof id === 'string' && idPattern.test(id)) && ['add','refresh','verify','delete'].includes(reply.kind)) {
-        dirty.delete(form); form.reset(); note.row.remove();
+        form.reset(); note.row.remove();
         const unique = [...new Set(reply.jobs)];
         unique.forEach((id, i) => showJob(id, reply.kind, unique.length > 1 ? `${label} (${i+1}/${unique.length})` : label));
         if (path.endsWith('/source')) requestRefresh();
@@ -370,10 +391,24 @@
   // click, keeps it and doesn't hold the section back. Without this script the
   // same sections show their time and a refresh link.
   const live = () => [...document.querySelectorAll('[data-view-region][data-live]')];
-  const pace = () => Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
+  // For a minute after an action the page follows as if work were running,
+  // also the page that the action leads to.
+  const hurryKey = 'podcairn-follow-until';
+  let hurryUntil = 0;
+  try { hurryUntil = Number(sessionStorage.getItem(hurryKey)) || 0; } catch { /* storage is off */ }
+  function hurry() {
+    hurryUntil = Date.now() + 60000;
+    try { sessionStorage.setItem(hurryKey, hurryUntil); } catch { /* storage is off */ }
+    if (!liveBusy) { clearTimeout(liveTimer); liveTimer = 0; scheduleLive(); }
+  }
+  const pace = () => {
+    const wait = Math.min(...live().map(r => Number(r.dataset.live)).filter(n => n > 0)) * 1000;
+    return Date.now() < hurryUntil && wait < Infinity ? Math.min(wait, 5000) : wait;
+  };
   let liveFailures = 0, liveTimer = 0, liveBusy = false, liveCost = 0;
   const comparable = region => {
     const copy = region.cloneNode(true);
+    for (const node of copy.querySelectorAll('[data-live-paused]')) node.remove();
     for (const node of copy.querySelectorAll('[data-observed], [data-live-note]')) node.textContent = '';
     for (const node of copy.querySelectorAll('time')) { node.textContent = ''; node.removeAttribute('title'); }
     for (const d of copy.querySelectorAll('details')) d.removeAttribute('open');
@@ -408,8 +443,12 @@
         refreshCount(fresh);
         for (const old of submitting || seen !== revision ? [] : live()) {
           const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
-          if (!next || inUse(old)) continue;
-          if (comparable(next) === comparable(old)) {
+          if (!next) continue;
+          const same = comparable(next) === comparable(old);
+          if (hasDraft(old)) { paused(old, !same); continue; }
+          if (inUse(old)) continue;
+          if (same) {
+            paused(old, false);
             old.dataset.live = next.dataset.live || '0';
             const was = old.querySelector('[data-observed]'), is = next.querySelector('[data-observed]');
             if (was && is) { was.replaceChildren(...document.importNode(is, true).childNodes); localTimes(); }

@@ -202,7 +202,7 @@ func readNeedsOwner(ctx context.Context, q *sql.Conn) (n int, e error) {
 const needsOwnerWait = 250 * time.Millisecond
 
 // needsOwner supplies the number in the menu. A page never fails or waits
-// noticeably for it: without a prompt answer the number is left out.
+// noticeably for it: without a prompt answer it shows the last known number.
 func (app *App) needsOwner(ctx context.Context) (n int) {
 	if app.Roots == nil || app.Roots.catalogue == nil {
 		return 0
@@ -213,8 +213,9 @@ func (app *App) needsOwner(ctx context.Context) (n int) {
 		n, e = readNeedsOwner(ctx, q)
 		return e
 	}) != nil {
-		return 0
+		return int(app.ownerCount.Load())
 	}
+	app.ownerCount.Store(int64(n))
 	return n
 }
 
