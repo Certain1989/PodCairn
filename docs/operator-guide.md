@@ -3,11 +3,11 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 39), a pre-release for testing, not the published v1.0.0 release. For
+schema 40), a pre-release for testing, not the published v1.0.0 release. For
 v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
-Archives of beta 5 (schema 38) are [upgraded at the first
-start](guides/installation.md#updating); those of beta 3 and beta 4 need [one start with
+Archives of beta 6 and beta 7 (schema 39) are [upgraded at the first
+start](guides/installation.md#updating); those of beta 3 to beta 5 need [one start with
 beta 6](guides/installation.md#older-archives) first, and earlier formats are not admitted. Do not
 initialize over existing data or attempt an implicit conversion. Preserve both roots and their backups.
 
@@ -575,7 +575,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue schema 39. The previous schema 38 is
+Fresh archives use catalogue schema 40. The previous schema 39 is
 [upgraded at the first start](guides/installation.md#updating); which schemas a release
 covers is a [fixed rule](guides/installation.md#older-archives). PodCairn first
 writes a verified copy of the old catalogue, then changes it in one transaction

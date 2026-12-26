@@ -57,10 +57,19 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		d.mu.Unlock()
 		return false, errRSSVerificationIncomplete
 	}
+	checks := feedChecksOf(ctx)
+	if checks.allows(item) {
+		d.mu.Unlock()
+		return true, nil
+	}
+	if checks != nil {
+		item.compared = &comparedText{}
+	}
 	pending := errRSSProofIncomplete
 	if proof, ok := d.proofs.get(key); ok {
 		if proof.change == f.change && statStable(proof.stat, before) {
-			if proof.allowed || time.Since(proof.checked) < time.Minute {
+			// Read it once more to store the result while private RSS is on.
+			if proof.allowed && checks == nil || !proof.allowed && time.Since(proof.checked) < time.Minute {
 				d.mu.Unlock()
 				return proof.allowed, nil
 			}
@@ -78,6 +87,10 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	d.mu.Unlock()
 
 	finish := func(f *intentFile, allowed bool, e error) (bool, error) {
+		var found []byte
+		if allowed && e == nil && checks != nil {
+			found = item.compared.pack(item.guid)
+		}
 		var after unix.Stat_t
 		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 			e = errInspectionUncertain
@@ -92,6 +105,9 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 			return false, e
 		}
 		d.proofs.put(key, rssProofEvidence{after, f.change, allowed, time.Now()})
+		if allowed && checks != nil {
+			checks.keepRecording(item, found, f)
+		}
 		return allowed, nil
 	}
 
@@ -147,10 +163,10 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
-		work, cancel := context.WithTimeout(samePictureResults(d.ctx, ctx), 15*time.Minute)
+		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		allowed, err := currentArchiveProof(work, &copy, item)
-		storePictureResults(work, true)
+		storeFileResults(work, true)
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, pending
@@ -252,6 +268,7 @@ func (f rssFile) proofJob() catalogueJob {
 		return j
 	}
 	j.meta = *f.proofMeta
+	j.meta.compared = f.compared
 	if f.guid != "" {
 		j.ep = EpisodeEntry{GUID: f.guid, IdentityKind: "guid"}
 	}

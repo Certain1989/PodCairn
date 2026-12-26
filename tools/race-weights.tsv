@@ -67,6 +67,7 @@ TestAudioLength	2
 TestAudioScanReuse	2
 TestAuthBoundedBurst	5
 TestAvailableFolderFitsLimit	2
+TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
 TestBackupHealthReportBoundToVerifiedCopy	11
 TestBackupHealthReportPreservesFaithfulDegradedCopy	9
@@ -199,6 +200,7 @@ TestCompanionVersionsInterrupted	87
 TestCompanionVersionsLimited	85
 TestCompanionVersionsShared	15
 TestCompanionVersionsWithPictures	28
+TestComparedTextStorage	2
 TestCompileSkipPatterns	2
 TestCompleteRasterRepresentation	2
 TestConcurrentAddImportPauseDuringPoll	7
@@ -266,11 +268,15 @@ TestDeletionReleasesDirectoryForResubscription	11
 TestDeletionRemainingPlanAndFullCompletion	19
 TestDeletionRestoreJournalHeld	16
 TestDeletionWorkerCatalogueWaitAndCancellation	6
+TestDeliveryChecksGoWithDistributionNative	9
+TestDeliveryChecksNeverOutdatedNative	123
+TestDeliveryChecksSurviveRestartNative	11
 TestDeliveryCopiesNative	2
 TestDeliveryCopyLifecycleNative	2
 TestDeliveryCopyNeedsWholeEndNative	3
 TestDeliveryCopyOutOfTimeNative	4
 TestDeliveryRecipeBounds	2
+TestDeliveryRulesRevision	2
 TestDeploymentDiskReserveActualAdmission	2
 TestDeploymentDiskReservePolicy	2
 TestDeploymentOverlayBackupRestore	16
@@ -328,6 +334,7 @@ TestFeedAbsenceDated	4
 TestFeedBudgetAtomicAdmission	520
 TestFeedBudgetRich100000	2
 TestFeedCheckWaitsForMediaLane	6
+TestFeedCompleteWhilePreparedNative	13
 TestFeedContentCoding	2
 TestFeedContentCodingTransportKeepsDeclarations	2
 TestFeedEncodingCanonical	2
@@ -934,6 +941,7 @@ TestStorageDeviceLedgerAndSparseCatalogue	2
 TestStorageOverviewPaginationAndLargeHistory	76
 TestStorageOverviewProtectedAudio	5
 TestStorageOverviewRecordedOwnership	14
+TestStoredComparisonNeverAcceptsMore	3
 TestStoredTextForms	2
 TestStrayZeroPadding	2
 TestStrayZeroPaddingNative	7
@@ -977,11 +985,11 @@ TestUnresolvedAcquisitionRequiresRestart	40
 TestUnusedLocatorTables	2
 TestUnusualFeedsAreRead	7
 TestUpdateWhilePausedNative	41
-TestUpgradeReleased38	34
-TestUpgradeReleased38Interrupted	21
-TestUpgradeReleased38Refused	7
-TestUpgradeReleased38StoredButUnconfirmed	7
-TestUpgradeReleased38WritableAtOnce	10
+TestUpgradeReleased39	34
+TestUpgradeReleased39Interrupted	21
+TestUpgradeReleased39Refused	7
+TestUpgradeReleased39StoredButUnconfirmed	7
+TestUpgradeReleased39WritableAtOnce	10
 TestUpgradeReleasedArchives	7
 TestUpstreamExactRepair	9
 TestUpstreamPreviewInterruption	110

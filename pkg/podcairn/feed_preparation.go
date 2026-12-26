@@ -1,0 +1,317 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"encoding/xml"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+)
+
+// The first complete feed of a large archive can take minutes, far longer than
+// an app waits. PodCairn therefore does the same checks in the background: at
+// the start, when private RSS is turned on, after an app has given up, and when
+// episodes have arrived that nobody has asked for yet. This also looks at the
+// files that a feed listed as they were seen last, see feedChecks.
+//
+// It works in short steps and holds the podcast only during one, so that
+// downloads, integrity checks and changes by the operator get their turn; they
+// also end a running step. After each step it rests at least as long as the
+// step took, and it waits while an app is loading a feed.
+const (
+	preparationStep     = time.Second // of work; one file can take longer
+	preparationInterval = 5 * time.Minute
+	preparationTries    = 5
+)
+
+var errPrivateRSSOff = errors.New("private RSS is off")
+
+type feedPreparation struct {
+	mu      sync.Mutex
+	started bool
+	queue   []string
+	wake    chan struct{}
+	// Podcasts whose files were all looked at since the start, with the number
+	// of episodes that have no stored result nevertheless, for example because
+	// they hold something private.
+	finished map[string]int
+	current  string
+}
+
+// startPreparing begins the background work, which ends with the service.
+// busy reports that a download or check is using the disk.
+func (d *rssDelivery) startPreparing(busy func() bool) {
+	p := &d.preparation
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopping || p.started {
+		return
+	}
+	p.mu.Lock()
+	p.started, p.wake, p.finished = true, make(chan struct{}, 1), map[string]int{}
+	p.mu.Unlock()
+	d.proofDone.Go(func() {
+		d.prepareAll()
+		tick := time.NewTicker(preparationInterval)
+		defer tick.Stop()
+		for d.ctx.Err() == nil {
+			if podcast := p.next(); podcast != "" {
+				d.preparePodcast(podcast, busy)
+				continue
+			}
+			select {
+			case <-d.ctx.Done():
+			case <-p.wake:
+			case <-tick.C:
+				d.prepareAll()
+			}
+		}
+	})
+}
+
+// prepare queues a podcast. The empty name stands for all of them.
+func (d *rssDelivery) prepare(podcast string) {
+	p := &d.preparation
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.started || p.current == podcast || slices.Contains(p.queue, podcast) {
+		return
+	}
+	delete(p.finished, podcast)
+	p.queue = append(p.queue, podcast)
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *feedPreparation) next() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.current = ""
+	if len(p.queue) > 0 {
+		p.current, p.queue = p.queue[0], p.queue[1:]
+	}
+	return p.current
+}
+
+// prepareAll queues every podcast with private RSS that has something new.
+func (d *rssDelivery) prepareAll() {
+	var ids []string
+	e := d.roots.catalogue.read(d.ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(d.ctx, `SELECT podcast_id FROM rss_podcasts WHERE EXISTS(SELECT 1 FROM rss_global) ORDER BY podcast_id`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e = rows.Scan(&id); e != nil {
+				return e
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	if e != nil {
+		return
+	}
+	for _, id := range ids {
+		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) {
+			d.prepare(id)
+		}
+	}
+}
+
+// feedReadiness tells how far the checks for the feed of a podcast are.
+type feedReadiness struct {
+	Episodes, Checked int
+	looked            bool // all files were looked at since the start
+	left              int
+}
+
+// Ready reports that an app gets the feed without waiting for files.
+func (v feedReadiness) Ready() bool {
+	return v.Checked >= v.Episodes || v.looked && v.Episodes-v.Checked <= v.left
+}
+
+func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
+	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=? WHERE e.podcast_id=? AND `+rssEpisodeSQL, deliveryRules, podcast).Scan(&v.Episodes, &v.Checked)
+	})
+	p := &d.preparation
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v.left, v.looked = p.finished[podcast]
+	return v, e
+}
+
+func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
+	step := preparationCursor{podcast: podcast}
+	before, e := d.feedReadiness(d.ctx, podcast)
+	if e != nil {
+		return
+	}
+	for tries := 0; ; {
+		// An app that is loading a feed does the same work itself.
+		for len(d.feeds) > 0 {
+			if !rssPause(d.ctx, 250*time.Millisecond) {
+				return
+			}
+		}
+		start := time.Now()
+		e := d.prepareStep(&step)
+		rest := max(time.Since(start), 20*time.Millisecond)
+		switch {
+		case d.ctx.Err() != nil:
+			return
+		case errors.Is(e, errPrivateRSSOff):
+			return
+		case e != nil:
+			if tries++; tries == preparationTries {
+				slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(e), "action", "none; PodCairn tries again later")
+				return
+			}
+			rest = max(rest, time.Duration(tries)*time.Second)
+		case step.done:
+			d.finishPreparation(podcast, before.Episodes)
+			return
+		default:
+			tries = 0
+		}
+		if len(d.streams) > 0 || busy != nil && busy() {
+			rest *= 4
+		}
+		if !rssPause(d.ctx, rest) {
+			return
+		}
+	}
+}
+
+// finishPreparation ends a pass that began with the given number of episodes.
+func (d *rssDelivery) finishPreparation(podcast string, episodes int) {
+	// Results of files that are gone.
+	const stale = ` FROM delivery_checks WHERE podcast_id=?1 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`
+	var found bool
+	c := d.roots.catalogue
+	if e := c.read(d.ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(d.ctx, `SELECT EXISTS(SELECT 1`+stale+`)`, podcast).Scan(&found)
+	}); e == nil && found {
+		_ = c.write(d.ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(d.ctx, `DELETE`+stale, podcast); return e })
+	}
+	v, e := d.feedReadiness(d.ctx, podcast)
+	if e != nil || v.Episodes != episodes {
+		return // the pass may have missed what arrived meanwhile; the next one won't
+	}
+	p := &d.preparation
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.finished[podcast] = v.Episodes - v.Checked
+}
+
+type preparationCursor struct {
+	podcast string
+	show    bool // the podcast's own notes and pictures are done
+	after   uint32
+	done    bool
+}
+
+// prepareStep does what assembleFeed does for the next few episodes, without a
+// feed. What it finds out is kept like the results of a request.
+func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
+	podcast := cursor.podcast
+	ctx, cancel := context.WithCancel(context.WithValue(d.ctx, rssLongContextKey{}, true))
+	defer cancel()
+	unlock, ok := sharePodcastInBackground(ctx, podcast, cancel)
+	if !ok {
+		return errWriterBusy
+	}
+	defer func() {
+		if ctx.Err() != nil && result != nil {
+			result = errWriterBusy // somebody needs the podcast
+		}
+		unlock()
+	}()
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	var folder string
+	var meta PodcastMeta
+	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		var on bool
+		e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=? AND `+rssPublishedSQL+`1)`, podcast).Scan(&on)
+		if e == nil && !on {
+			return errPrivateRSSOff
+		}
+		if e = errors.Join(e, q.QueryRowContext(ctx, `SELECT p.folder_name FROM podcasts p WHERE p.podcast_id=? AND `+rssScopeSQL, podcast).Scan(&folder)); errors.Is(e, sql.ErrNoRows) {
+			return errWriterBusy // for now
+		}
+		if e != nil {
+			return e
+		}
+		if meta, e = catalogueMeta(ctx, q, podcast); e != nil {
+			return e
+		}
+		return d.roots.catalogue.classify(ctx, q, podcast, &meta)
+	}); e != nil {
+		return e
+	}
+	dir, e := d.roots.openMediaDirectory(folder)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	if e = checkFolderName(ctx, d.roots.media, folder); e != nil {
+		return e
+	}
+	private := &privateOriginals{}
+	defer private.close()
+	contextKey := archiveProofContext(&meta)
+	ctx, _ = d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, contextKey, time.Duration(1<<62))
+	defer storeFileResults(ctx, true)
+	base := d.origin + "/archive/" + podcast
+	if !cursor.show {
+		if _, _, _, e = d.showArtwork(ctx, podcast, base, &meta, contextKey); e != nil {
+			return e
+		}
+		if _, e = d.supplements(ctx, podcast, base, []string{""}, &meta, contextKey); e != nil {
+			return e
+		}
+		cursor.show = true
+	}
+	files, e := d.rssFilePage(ctx, podcast, folder, &meta, contextKey, cursor.after)
+	if e != nil {
+		return e
+	}
+	if len(files) == 0 {
+		cursor.done = true
+		return nil
+	}
+	after := cursor.after
+	batch := make([]rssFile, 0, len(files))
+	for start := time.Now(); len(files) > 0 && (after == cursor.after || time.Since(start) < preparationStep); files = files[1:] {
+		item, dir, mode := files[0], dir, d.roots.permissions.fileMode(false)
+		if item.copy != nil {
+			if e = private.open(ctx, d.roots, podcast); e != nil {
+				return e
+			}
+			dir, mode = private.dir, privateFileMode
+		}
+		allowed, reason := d.episodeAllowed(ctx, podcast, dir, item, mode)
+		if reason != "" {
+			return errRSSProofIncomplete
+		}
+		after = item.ordinal
+		if allowed {
+			batch = append(batch, item)
+		}
+	}
+	if e = d.encodeRSSBatch(ctx, xml.NewEncoder(io.Discard), podcast, base, batch, &meta, contextKey); e != nil {
+		return e
+	}
+	cursor.after = after
+	return nil
+}

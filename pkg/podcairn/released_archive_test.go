@@ -25,8 +25,8 @@ var releasedArchives = []struct {
 	release string
 	schema  int
 }{
-	{"v2.0.0-beta.5", 38},
 	{"v2.0.0-beta.6", 39},
+	{"v2.0.0-beta.7", 39},
 }
 
 const (

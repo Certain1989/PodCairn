@@ -75,6 +75,7 @@ type rssDigestKey struct {
 type rssDelivery struct {
 	hint             func(context.Context, verificationHint)
 	feedPatience     time.Duration // rssFeedPatience
+	feedLook         time.Duration // rssFeedLook
 	grantWait        time.Duration // sharePodcastWait
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -100,6 +101,8 @@ type rssDelivery struct {
 	proofWorkerLimit int
 	beforeBody       func() // tests change the archive here
 	companionProofs  companionProofCache
+	checks           deliveryArchive
+	preparation      feedPreparation
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
@@ -109,7 +112,7 @@ func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rs
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
 	d := &rssDelivery{
-		feedPatience: rssFeedPatience, grantWait: sharePodcastWait,
+		feedPatience: rssFeedPatience, feedLook: rssFeedLook, grantWait: sharePodcastWait,
 		ctx: work, cancel: cancel, roots: roots, origin: origin, budgets: budgets,
 		requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams),
 		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
@@ -551,8 +554,9 @@ type rssFile struct {
 	restricted                          bool
 	proofMeta                           *PodcastMeta
 	proofContext                        string
-	stamp                               string // file state when the bytes last matched hash
-	scan                                string // audio frame result for the delivered bytes
+	compared                            *comparedText // see archiveProof
+	stamp                               string        // file state when the bytes last matched hash
+	scan                                string        // audio frame result for the delivered bytes
 	copy                                *deliveryCopy
 }
 
@@ -759,8 +763,12 @@ func fileStamp(v unix.Stat_t) string {
 // while the opened file is unchanged since then, so that a restart or a first
 // subscription does not read a whole archive again.
 func (d *rssDelivery) trustStamp(f *intentFile, item rssFile) bool {
+	return d.trustState(f, item.hash, item.stamp)
+}
+
+func (d *rssDelivery) trustState(f *intentFile, hash, stamp string) bool {
 	var v unix.Stat_t
-	if item.stamp == "" || unix.Fstat(int(f.file.Fd()), &v) != nil || fileStamp(v) != item.stamp || v.Size != item.size {
+	if stamp == "" || unix.Fstat(int(f.file.Fd()), &v) != nil || fileStamp(v) != stamp || v.Size != f.size {
 		return false
 	}
 	d.mu.Lock()
@@ -768,7 +776,7 @@ func (d *rssDelivery) trustStamp(f *intentFile, item rssFile) bool {
 	if !d.changes.valid(f.change) {
 		return false
 	}
-	key := rssDigestKey{f.id, item.hash}
+	key := rssDigestKey{f.id, hash}
 	if old, ok := d.verified.get(key); !ok || old.change != f.change || !statStable(old.stat, v) {
 		d.verified.put(key, rssDigestEvidence{v, f.change})
 	}
@@ -1031,6 +1039,11 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 // in that slot is not limited by it.
 const rssFeedPatience = 2 * time.Minute
 
+// How long a feed request looks at files whose result is stored. On a slow disk
+// the remaining ones are listed as they were seen last; the preparation looks
+// at them afterwards. A file without a result is always read before it is listed.
+const rssFeedLook = 3 * time.Second
+
 // feed answers with the complete feed. Podcast clients do not retry a failed
 // subscription, so an assembly that exceeds the short ordinary budget goes on
 // in the cancellable long slot within the same request.
@@ -1054,12 +1067,55 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			waited += time.Since(start)
 		}
 	}
+	// The next attempt of the app then finds a prepared feed.
+	d.prepare(podcast)
 	if r.Context().Err() != nil {
-		slog.Warn("private feed request ended before the feed was ready", "podcast", publicID(podcast), "waiting", reason, "action", "the finished checks are kept; retry in the podcast client")
+		slog.Warn("private feed request ended before the feed was ready", "podcast", publicID(podcast), "waiting", reason, "action", "PodCairn goes on preparing the feed; retry in the podcast client")
 		return
 	}
 	slog.Warn("private feed not delivered", "podcast", publicID(podcast), "reason", reason, "action", "retry in the podcast client later")
 	rssUnavailable(w, reason)
+}
+
+// episodeAllowed reports whether an episode is listed in a complete feed, or why
+// that is not known yet. dir holds its file. The caller holds the podcast.
+func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *os.File, item rssFile, mode uint32) (allowed bool, reason string) {
+	checks := feedChecksOf(ctx)
+	if checks.unopened(item) {
+		return true, ""
+	}
+	start := time.Now()
+	f, e := d.openRSSFileAt(dir, item, mode)
+	if errors.Is(e, errInspectionUncertain) {
+		return false, "archive feed unavailable"
+	}
+	if e != nil {
+		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
+			d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 1)
+		}
+		return false, ""
+	}
+	defer f.close()
+	d.trustStamp(f, item)
+	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
+		d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
+		return false, ""
+	}
+	if e != nil {
+		// A deadline or failed verification is not permission to emit a
+		// partial history. Successful digests and stable incomplete prefixes survive the retry.
+		return false, "archive feed verification incomplete"
+	}
+	allowed, e = d.archiveProof(ctx, f, item)
+	storeFileResults(ctx, false)
+	if e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
+		return false, "archive feed qualification incomplete"
+	}
+	checks.looked(item.id, start, f)
+	return allowed, ""
 }
 
 // assembleFeed makes one attempt. It returns "" once a response was written,
@@ -1185,15 +1241,15 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 	private := &privateOriginals{}
 	defer private.close()
 
-	ctx = d.roots.withPictureResults(ctx, podcast)
-	defer storePictureResults(ctx, true)
+	companionContext := archiveProofContext(&meta)
+	ctx, checks := d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, companionContext, d.feedLook)
+	defer storeFileResults(ctx, true)
 	base := cred.base(d.origin, podcast)
 	title := podcastLabel(&meta)
 	if titleWithheld(&meta) && d.limiter.logDue(podcast+"/title", 24*time.Hour) {
 		noteWithheldTitle(podcast)
 	}
 	doc := rssDocument{Version: "2.0", PodcastNS: podcastNamespace, ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Block: "Yes"}}
-	companionContext := archiveProofContext(&meta)
 	roles, rssGeneration, knownRoles, e := d.showArtwork(ctx, podcast, base, &meta, companionContext)
 	if e != nil {
 		if errors.Is(e, errRSSProofIncomplete) {
@@ -1301,44 +1357,12 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 			if n != 1 {
 				continue
 			}
-			f, e := d.openRSSFileAt(dir, item, mode)
-			if errors.Is(e, errInspectionUncertain) {
-				return "archive feed unavailable"
+			allowed, reason := d.episodeAllowed(ctx, podcast, dir, item, mode)
+			if reason != "" {
+				return reason
 			}
-			if e != nil {
-				if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
-					d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 1)
-				}
+			if !allowed {
 				continue
-			}
-			d.trustStamp(f, item)
-			e = d.verify(ctx, f, item.hash)
-			if errors.Is(e, errRSSDigestMismatch) {
-				d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
-			}
-			if e == nil {
-				allowed, proofErr := d.archiveProof(ctx, f, item)
-				storePictureResults(ctx, false)
-				if proofErr != nil {
-					if errors.Is(proofErr, errRSSProofIncomplete) {
-						d.noteLongFeed(podcast)
-					}
-					f.close()
-					return "archive feed qualification incomplete"
-				}
-				if !allowed {
-					f.close()
-					continue
-				}
-			}
-			f.close()
-			if errors.Is(e, errRSSDigestMismatch) {
-				continue
-			}
-			if e != nil {
-				// A deadline or failed verification is not permission to emit a
-				// partial history. Successful digests and stable incomplete prefixes survive the retry.
-				return "archive feed verification incomplete"
 			}
 			batch = append(batch, item)
 			if len(batch) == rssEpisodeBatch {
@@ -1391,6 +1415,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 		d.clearLongFeedHint(podcast)
 	}
 	finishAssembly()
+	if checks != nil && checks.unseen {
+		d.prepare(podcast)
+	}
 	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.FormatInt(spool.size, 10))
 	if r.Method != http.MethodHead {

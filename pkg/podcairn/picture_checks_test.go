@@ -15,7 +15,7 @@ import (
 // decoding any, also right after a restart.
 func TestPicturesDecodedOnceNative(t *testing.T) {
 	ctx := t.Context()
-	config, media, _ := unpackReleasedArchive(t, "v2.0.0-beta.5")
+	config, media, _ := unpackReleasedArchive(t, "v2.0.0-beta.7")
 	cfg := remapConfig(config, media, "shared")
 	open := func() (*archiveRoots, *rssTestGateway) {
 		r, _, e := openStartupArchive(ctx, cfg, false, false)

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
@@ -52,7 +52,7 @@ a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v38. These three identities
+kind `v4`, and the first supported source schema is v39. These three identities
 are independent. The separately versioned SQLite local settings store is format 3. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
@@ -75,7 +75,7 @@ DDL before any supported forward transition; no backup-supplied SQL runs.
 A release must retain each source schema that it admits and its complete table
 inventory, verify a private pre-transition database copy, and validate the
 exact destination schema and preserved records before committing. Schema
-38 upgrades to schema 39 this way, also when an older backup is restored. For a backup of
+39 upgrades to schema 40 this way, also when an older backup is restored. For a backup of
 an earlier schema, see [older archives](installation.md#older-archives). Keep this entire bundle private.
 
 The sibling `backup-health/v1` report is separate from the sealed bundle and

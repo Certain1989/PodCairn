@@ -501,6 +501,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	// Cached/background proof work never receives a credential-bearing base.
 	base = d.origin + "/archive/" + podcast
+	checks := feedChecksOf(ctx)
+	picture := a.file && pictureKind(a.kind)
+	if picture && checks.unopenedPicture(ctx, a.id, a.hash) {
+		return companionProof{allowed: true, mime: "image/jpeg"}, nil
+	}
+	start := time.Now()
 	var current companionFilePresentation
 	if a.file {
 		var e error
@@ -520,6 +526,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		physicalKey = current.key
 		defer current.f.close()
+		if picture {
+			d.trustState(current.f, a.hash, checks.pictureStamp(a.id, a.hash))
+			checks.looked(a.id, start, current.f)
+		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
 	if a.file {
@@ -574,7 +584,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 					return p, errRSSProofIncomplete
 				}
 				_, p.mime, e = d.qualifyCompanionFile(work, v, io.Discard, base)
-				storePictureResults(work, false)
+				storeFileResults(work, false)
 			}
 			if work.Err() != nil {
 				return p, work.Err()
@@ -587,6 +597,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				return p, e
 			}
 			p.allowed = true
+			if picture {
+				feedChecksOf(work).keepPicture(a.id, a.hash, fileStamp(v.stat), v.f)
+			}
 			return p, nil
 		}
 
@@ -613,7 +626,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if pictureKind(a.kind) {
 				m = "image/jpeg"
 				e = checkPicture(work, pictureServable, a.hash, errCover, project)
-				storePictureResults(work, false)
+				storeFileResults(work, false)
 			} else {
 				e = project()
 			}
@@ -682,7 +695,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer releaseMetadata()
 		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
-		work, cancel := context.WithTimeout(samePictureResults(d.ctx, ctx), 2*time.Minute)
+		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)

@@ -107,9 +107,12 @@ func catalogueLogicalTables(version int) []string {
 		"picture_checks",
 		"unused_locators",
 		"companion_version_policy",
+		"acknowledged_problems",
+		"server_answers",
+		"publisher_item_facts",
 	}
-	if version >= 39 {
-		tables = append(tables, "acknowledged_problems", "server_answers", "publisher_item_facts")
+	if version >= 40 {
+		tables = append(tables, "delivery_checks")
 	}
 	return tables
 }

@@ -125,8 +125,9 @@ type archiveScheduler struct {
 	companionRepairCursor                            string
 	mediaDue                                         bool
 	mediaResults                                     chan mediaWorkResult
-	mediaActive                                      string // coordinator-owned active acquisition podcast ID
-	mediaPromotes                                    string // podcast of the original that the active promotion examines
+	mediaActive                                      string      // coordinator-owned active acquisition podcast ID
+	mediaWorking                                     atomic.Bool // a download or check is running
+	mediaPromotes                                    string      // podcast of the original that the active promotion examines
 	pollRecoveryDue                                  bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string

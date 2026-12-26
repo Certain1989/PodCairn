@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 39).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Optional private archive RSS](#optional-private-archive-rss)
 
@@ -37,10 +37,10 @@ Tested apps:
 AntennaPod sends the login only for the feed and the audio, not for pictures, so PodCairn refuses
 those. Chapters can be missing too while an episode is streamed. Use a private address there.
 
-**The first load of a large podcast can take longer than an app waits**, with either kind of access.
-AntennaPod gives up after 30 seconds. Try again: finished checks are kept, so each attempt gets
-further. Or open the feed address in a browser first and wait until it appears. This can happen
-again after PodCairn was restarted or updated.
+**Load a large podcast when its feed is ready.** After you turn on private RSS, PodCairn checks
+every file once in the background. The podcast's *Private RSS* page shows how far it is. An app
+that asks earlier may give up, AntennaPod for example after 30 seconds; try again when the page
+says *Ready*. See [when a feed is ready](#when-a-feed-is-ready).
 
 ### Choose a credential type
 
@@ -164,10 +164,31 @@ stamped when they are published. The first feed after files were restored or
 touched reads them once: allow roughly the time of copying them.
 The stamp shows only that the bytes are unchanged. Tags, pictures and chapters
 are qualified against the current private values before a feed lists the file,
-and an episode that no longer qualifies is left out. For MP3 and
-FLAC the result of reading through the audio frames is kept with the digest, so
-that this comparison reads little more than the tags. Other formats are read
-again when the private values of a podcast have changed.
+and an episode that no longer qualifies is left out.
+
+#### When a feed is ready
+
+Reading the tags and pictures of a whole archive takes time, longer than many
+apps wait. PodCairn therefore prepares each distributed podcast in the
+background: when private RSS is switched on, at every start and after changes.
+Preparation gives way to downloads, checks and apps that are loading something.
+The podcast's *Private RSS* page says how many episodes are checked and when the
+feed is ready. If an app asks earlier, the feed is completed in its request, and
+preparation continues if the app gives up.
+
+The results are stored in the catalogue: for each file its recorded digest, its
+state on disk, and the texts in it that were compared with private values. The
+stored texts may contain private values, like the rest of the catalogue. The
+finished feed is not stored. When private values change, for example after a
+new episode or a new address, the stored texts are compared again with all
+current values. A file is read again if it changed, if a comparison finds
+anything, or if a new version has different rules. Switching RSS distribution
+off deletes the results; switching it on prepares them again.
+
+Directly after a start, a feed uses the stored results, and the files themselves
+are looked at in the background. For that time a feed can still list a file that
+was changed or removed while PodCairn was stopped. Its download is refused:
+every request for audio, artwork or an extra checks the file itself first.
 
 Podcast clients do not retry a failed subscription, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -92,7 +93,8 @@ func TestFeedNeedsCurrentDisclosureProof(t *testing.T) {
 		t.Fatal("proof without time", allowed, e)
 	}
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.Exec(`UPDATE episodes SET final_scan=NULL WHERE episode_id=?`, j.id))
+		_, e := tx.Exec(`DELETE FROM delivery_checks`) // a stored result would be compared again
+		return errors.Join(e, exactlyOne(tx.Exec(`UPDATE episodes SET final_scan=NULL WHERE episode_id=?`, j.id)))
 	}))
 	g.delivery.mu.Lock()
 	g.delivery.proofBusy = busyProofs(g.delivery, item)
