@@ -101,6 +101,7 @@ type catalogue struct {
 	scopeDisabled      bool         // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	requestWait        time.Duration // catalogueRequestWait
+	recordWait         time.Duration // recordingWait
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
 	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
@@ -258,7 +259,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	// Opening SQLite and parsing the schema costs more than most reads.
 	// Every use still checks the file identity and all connection settings.
 	reads.SetMaxIdleConns(1)
-	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{}), stopping: make(chan struct{})}
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, recordWait: recordingWait, poisoned: make(chan struct{}), stopping: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -460,7 +461,7 @@ func (c *catalogue) lockRecording(ctx context.Context) bool {
 	if c.mu.TryLock() {
 		return true
 	}
-	limit := time.NewTimer(recordingWait)
+	limit := time.NewTimer(c.recordWait)
 	defer limit.Stop()
 	for stopping := c.stopping; ; {
 		select {
