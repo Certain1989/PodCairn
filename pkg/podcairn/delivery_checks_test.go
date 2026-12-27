@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -604,9 +605,14 @@ func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
 		defer checks.mu.Unlock()
 		return checks.known[id] != nil
 	}
-	large := &deliveryChecks{podcast: "large", known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
+	large := newDeliveryChecks(v.r.catalogue, deliveryScope{podcast: "large"})
 	for i := range maxDeliveryChecks {
 		large.known[fmt.Sprint(i)] = nil
+	}
+	held := func() int {
+		d.checks.mu.Lock()
+		defer d.checks.mu.Unlock()
+		return len(d.checks.podcasts)
 	}
 	reader, end := use()
 	if !known(reader) {
@@ -616,16 +622,22 @@ func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
 	if !known(reader) {
 		t.Fatal("results unloaded while a feed uses them")
 	}
+	// Work that outlives its feed still uses them and can drop a result.
+	work, done := outlive(t.Context(), context.WithValue(t.Context(), feedChecksKey{}, reader), time.Minute)
+	end = func(end func()) func() { return func() { done(); end() } }(end)
+	d.checks.makeRoom(large)
+	if held() != 1 {
+		t.Fatal("results removed while work uses them")
+	}
+	feedChecksOf(work).forget(id)
 	end()
 	d.checks.makeRoom(large)
-	if reader.size() != 0 {
-		t.Fatal("unused results stay in memory")
+	if held() != 1 {
+		t.Fatal("a dropped result forgotten before it was deleted")
 	}
-	// Work that outlives its feed can still drop a result.
-	reader.forget(id)
 	again, end := use()
 	if again.deliveryChecks != reader.deliveryChecks || known(again) || again.size() == 0 {
-		t.Fatal("a result dropped after unloading came back")
+		t.Fatal("a dropped result came back")
 	}
 	again.store(t.Context(), true)
 	if v.rows() != rows-1 {
@@ -648,21 +660,13 @@ func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
 	<-busy
 	stored := make(chan struct{})
 	go func() { again.store(t.Context(), true); close(stored) }()
-	loaded := make(chan error, 1)
-	for n, waiting := 0, true; waiting; n++ {
+	for waiting := true; waiting; {
 		select {
 		case <-stored:
 			waiting = false
 		case <-time.After(20 * time.Millisecond):
 			d.checks.makeRoom(large)
-			if n == 10 { // the next feed reads the results while the old row is still there
-				go func() { loaded <- again.load(t.Context()) }()
-			}
 		}
-	}
-	catMust(t, <-loaded)
-	if known(again) {
-		t.Fatal("a result came back while it was being deleted")
 	}
 	d.checks.makeRoom(large)
 	close(release)
@@ -671,14 +675,68 @@ func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
 		t.Fatal("the deletion was meant to fail")
 	}
 	last, end := use()
-	defer end()
 	if known(last) || last.size() == 0 {
 		t.Fatal("a result came back because it could not be deleted")
 	}
-	last.store(t.Context(), true)
+	end()
+
+	// Nobody asks for the feed any more until the next start.
+	v.restart(0)
+	d = v.g.delivery
 	if v.rows() != rows-1 {
-		t.Fatal("the deletion was not repeated")
+		t.Fatal("the deletion was not repeated at the end")
 	}
+	fresh, end := use()
+	if known(fresh) || fresh.size() == 0 {
+		t.Fatal("a result came back after a restart")
+	}
+	end()
+	d.checks.makeRoom(large)
+	if held() != 0 {
+		t.Fatal("unused results stay in memory")
+	}
+}
+
+// Turning private RSS off and on leaves nothing behind, also if something of
+// the earlier activation could not be stored.
+func TestEarlierActivationsAreForgottenNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	for n := range 40 {
+		v.write(`UPDATE rss_podcasts SET activation_id=? WHERE podcast_id=?`, fmt.Sprintf("%032x", n+1), v.id)
+		ctx, end := context.WithCancel(t.Context())
+		checks, e := d.deliveryChecks(ctx, v.id)
+		catMust(t, e)
+		(&feedChecks{deliveryChecks: checks, d: d}).forget("synthetic")
+		end()
+	}
+	for range 400 {
+		d.checks.settle(t.Context(), false)
+		d.checks.makeRoom(newDeliveryChecks(v.r.catalogue, deliveryScope{podcast: v.id}))
+		d.checks.mu.Lock()
+		n := len(d.checks.podcasts)
+		d.checks.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("results of earlier activations stay")
+}
+
+// Storing can take as long as the disk needs. A feed that has the results does
+// not wait for it, and one that needs them can give up.
+func TestFeedDoesNotWaitForStoring(t *testing.T) {
+	checks := newDeliveryChecks(nil, deliveryScope{})
+	checks.saving <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if e := checks.load(ctx); !errors.Is(e, context.DeadlineExceeded) {
+		t.Fatal("waited for longer than the feed", e)
+	}
+	checks.loaded = true
+	catMust(t, checks.load(t.Context()))
 }
 
 // What is left to store of an earlier activation of private RSS has no effect

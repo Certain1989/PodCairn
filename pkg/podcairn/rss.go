@@ -133,6 +133,10 @@ func (d *rssDelivery) stopAndWait() {
 	d.changes.reset()
 	d.mu.Unlock()
 	d.proofDone.Wait()
+	// A dropped result must not be found again after the next start.
+	ctx, cancel := context.WithTimeout(context.Background(), deliverySettle)
+	defer cancel()
+	d.checks.settle(ctx, true)
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))

@@ -709,11 +709,11 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		d.proofDone.Done()
 		return finish(zero, errRSSProofIncomplete)
 	}
+	work, cancel := outlive(d.ctx, ctx, 2*time.Minute)
 	go func() {
 		defer releaseMetadata()
 		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
-		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)

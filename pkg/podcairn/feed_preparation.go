@@ -103,6 +103,7 @@ func (p *feedPreparation) next() string {
 
 // prepareAll queues every podcast with private RSS that has something new.
 func (d *rssDelivery) prepareAll() {
+	d.checks.settle(d.ctx, false)
 	var ids []string
 	e := d.roots.catalogue.read(d.ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(d.ctx, `SELECT podcast_id FROM rss_podcasts WHERE EXISTS(SELECT 1 FROM rss_global) ORDER BY podcast_id`)
