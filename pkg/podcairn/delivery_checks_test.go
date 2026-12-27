@@ -420,8 +420,14 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
 	_, _, b = v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
-	if !bytes.Contains(b, []byte(`Being prepared</span> 4 of 5 episodes and 5 of 5 extras checked`)) {
-		t.Fatal("the page does not show the progress")
+	if !bytes.Contains(b, []byte(`Not ready yet</span> 4 of 5 episodes and 5 of 5 extras checked`)) || !bytes.Contains(b, []byte(`data-live="20"`)) {
+		t.Fatal("the page does not show that files are left", string(b))
+	}
+	d.preparation.mu.Lock()
+	d.preparation.queue = append(d.preparation.queue, v.id)
+	d.preparation.mu.Unlock()
+	if s, _ := d.feedReadiness(t.Context(), v.id); !s.Working() {
+		t.Fatal("a queued podcast is not shown as being prepared")
 	}
 }
 
@@ -437,9 +443,39 @@ func TestFeedReadyFromEarlierResultsNative(t *testing.T) {
 		_, _, b := v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
 		return string(b)
 	}
-	if b := page(); !strings.Contains(b, `Ready</span> Being rechecked</dd>`) || !strings.Contains(b, `data-view-region="rss-status" data-live="5"`) {
+	d := v.g.delivery
+	waits := func(b string) bool {
+		return strings.Contains(b, `Ready</span> Not rechecked yet</dd>`) && strings.Contains(b, `data-view-region="rss-status" data-live="20"`)
+	}
+	if !waits(page()) {
 		t.Fatal("results from before the start shown as current")
 	}
+	// While the files can't be reached, the page follows closely only during an
+	// attempt, and afterwards says that the check is still missing.
+	var folder string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT folder_name FROM podcasts WHERE podcast_id=?`, v.id).Scan(&folder)
+	}))
+	folder = filepath.Join(v.media, folder)
+	catMust(t, os.Rename(folder, folder+"-away"))
+	d.startPreparing(nil)
+	d.prepare(v.id)
+	if b := page(); !strings.Contains(b, `Ready</span> Being rechecked</dd>`) || !strings.Contains(b, `data-view-region="rss-status" data-live="5"`) {
+		t.Fatal("a running check is not shown")
+	}
+	for tries := 0; ; tries++ {
+		if s, e := d.feedReadiness(t.Context(), v.id); e == nil && !s.Working() {
+			break
+		}
+		if tries == 600 {
+			t.Fatal("the failing check does not end")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !waits(page()) {
+		t.Fatal("a failed check shown as running")
+	}
+	catMust(t, os.Rename(folder+"-away", folder))
 	v.prepared()
 	if b := page(); !strings.Contains(b, `Ready</span></dd>`) || strings.Contains(b, "looking at the files again") {
 		t.Fatal("the finished check is not shown")
@@ -502,6 +538,62 @@ func TestFeedChecksDroppedMeanwhile(t *testing.T) {
 	other.forget("extra")
 	if reader.unopened(item) || reader.unopenedExtra(t.Context(), "extra", "hash", facts) {
 		t.Fatal("a dropped result is still used")
+	}
+}
+
+// A reader that is about to use a result must not do so once it was dropped.
+// The lock that it needs for its decision is held here until then.
+func TestDroppedFeedCheckEndsRunningDecision(t *testing.T) {
+	shared := &deliveryChecks{known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
+	reader := &feedChecks{deliveryChecks: shared, d: &rssDelivery{}, context: "context", overlap: 1}
+	item := rssFile{id: "recording", hash: "hash", stamp: "stamp", proofMeta: &PodcastMeta{}, proofContext: "context"}
+	facts := reader.textFacts(companionRSSRef{kind: "transcript"}, "text/plain", 1)
+	for name, decide := range map[string]func() bool{
+		"recording": func() bool { return reader.unopened(item) },
+		"extra":     func() bool { return reader.unopenedExtra(t.Context(), "extra", "hash", facts) },
+	} {
+		reader.keepRecording(item, []byte("compared"), &intentFile{})
+		reader.keepText("extra", "hash", facts, "stamp", &comparedText{}, &intentFile{})
+		if !decide() {
+			t.Fatal(name, "result not used")
+		}
+		reader.d.mu.Lock()
+		listed := make(chan bool)
+		go func() { listed <- decide() }()
+		time.Sleep(100 * time.Millisecond)
+		reader.forget("recording")
+		reader.forget("extra")
+		reader.d.mu.Unlock()
+		if <-listed {
+			t.Fatal(name, "listed with a dropped result")
+		}
+	}
+}
+
+// Results leave the memory when others need the room. A dropped one must not
+// come back from the catalogue then.
+func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d, rows := v.g.delivery, v.rows()
+	checks, e := d.deliveryChecks(t.Context(), v.id)
+	catMust(t, e)
+	var id string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN episodes ON episode_id=object_id LIMIT 1`).Scan(&id)
+	}))
+	reader := &feedChecks{deliveryChecks: checks, d: d}
+	reader.forget("unknown")
+	reader.forget(id)
+	checks.store(t.Context(), true)
+	d.checks.mu.Lock()
+	clear(d.checks.podcasts)
+	d.checks.mu.Unlock()
+	if checks, e = d.deliveryChecks(t.Context(), v.id); e != nil || checks.known[id] != nil || v.rows() != rows-1 {
+		t.Fatal("a dropped result came back", e)
+	}
+	if n := strings.Count(v.list(), "<item>"); n != 5 || v.rows() != rows {
+		t.Fatal("the file was not looked at again", n)
 	}
 }
 

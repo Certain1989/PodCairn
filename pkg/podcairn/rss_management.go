@@ -224,7 +224,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if id != "" {
 		if v.Enabled && v.Global && !v.Restricted {
 			if feed, e := app.rss.feedReadiness(r.Context(), id); e == nil && feed.Episodes > 0 {
-				v.Feed, v.liveView = &feed, newLiveView(!feed.Ready() || feed.Rechecking())
+				v.Feed, v.liveView = &feed, newLiveView(feed.Working())
 			}
 		}
 		page = "podcast_distribution.html"

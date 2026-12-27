@@ -408,52 +408,63 @@ func deliveredTextMIME(kind, representation string) string {
 // Its row says in which state the file had these bytes.
 var pictureFacts = catalogueDigest([]byte("picture"))
 
-// find returns a copy of the result for a file with these bytes and facts, if
-// it holds for what is private now. Another feed or the preparation can replace
-// or drop the result at any time, so decide everything with one copy.
+// current returns the result for a file with these bytes and facts, if it holds
+// for what is private now. The caller holds v.mu.
+func (v *feedChecks) current(id, hash, facts string) *deliveryCheck {
+	if c := v.known[id]; c != nil && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
+		return c
+	}
+	return nil
+}
+
+// find returns a copy, because another feed or the preparation can replace or
+// drop the result at any time.
 func (v *feedChecks) find(id, hash, facts string) (deliveryCheck, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if c := v.known[id]; c != nil && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
+	if c := v.current(id, hash, facts); c != nil {
 		return *c, true
 	}
 	return deliveryCheck{}, false
 }
 
-// recording returns the result for a recording with the bytes and circumstances
-// of item, if it passed its inspection and still does with what is private now.
-func (v *feedChecks) recording(item rssFile) (deliveryCheck, bool) {
-	if v == nil || item.restricted || item.proofMeta == nil || item.proofContext != v.context {
-		return deliveryCheck{}, false
-	}
-	return v.find(item.id, item.hash, recordingFacts(item))
+// covers reports whether a result for item can be used in this feed at all.
+func (v *feedChecks) covers(item rssFile) bool {
+	return v != nil && !item.restricted && item.proofMeta != nil && item.proofContext == v.context
 }
 
+// allows reports whether a recording with the bytes and circumstances of item
+// passed its inspection and still does with what is private now.
 func (v *feedChecks) allows(item rssFile) bool {
-	_, ok := v.recording(item)
+	if !v.covers(item) {
+		return false
+	}
+	_, ok := v.find(item.id, item.hash, recordingFacts(item))
 	return ok
 }
 
 // unopened reports whether an allowed recording can be listed without looking
 // at its file. Its bytes were complete when the file had its recorded state.
 func (v *feedChecks) unopened(item rssFile) bool {
-	if v == nil || v.look > 0 || item.stamp == "" {
-		return false
-	}
-	c, ok := v.recording(item)
-	return ok && v.skip(c)
+	return v.covers(item) && v.look <= 0 && item.stamp != "" && v.skip(item.id, item.hash, recordingFacts(item), false)
 }
 
-// skip leaves out the look at a file, unless it is known to have changed since
-// the last one.
-func (v *feedChecks) skip(c deliveryCheck) bool {
-	v.d.mu.Lock()
+// skip leaves out the look at a file that has a result, unless the file is
+// known to have changed since the last one. It finds and uses the result in one
+// step: once another reader has dropped it, nobody may still act on a copy.
+func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
+	v.d.mu.Lock() // before v.mu, as in archiveProof
 	defer v.d.mu.Unlock()
-	change := c.change
-	if change != nil && v.d.changes.valid(change) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	c := v.current(id, hash, facts)
+	if c == nil || stamped && c.stamp == "" {
+		return false
+	}
+	if c.change != nil && v.d.changes.valid(c.change) {
 		return true
 	}
-	if change != nil && change.changed {
+	if c.change != nil && c.change.changed {
 		return false
 	}
 	v.unseen = true
@@ -477,13 +488,20 @@ func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 }
 
 // forget drops the result for a file that is missing or no longer in the state
-// it was checked in, so that no feed lists it without another look.
+// it was checked in, so that no feed lists it without another look. The stored
+// result goes too, because results are read again after others took their place
+// in memory.
 func (v *feedChecks) forget(id string) {
-	if v != nil {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		delete(v.known, id)
+	if v == nil {
+		return
 	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.known[id] == nil {
+		return
+	}
+	delete(v.known, id)
+	v.wait(id, deliveryRow{})
 }
 
 // extraStamp returns the state in which the file of an extra had its bytes, if
@@ -501,8 +519,7 @@ func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) 
 	if v == nil || v.look > 0 || facts == "" {
 		return false
 	}
-	c, ok := v.find(id, hash, facts)
-	return ok && c.stamp != "" && (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(c)
+	return (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id, hash, facts, true)
 }
 
 func (v *feedChecks) keepPicture(id, hash, stamp string, f *intentFile) {
@@ -583,10 +600,16 @@ func (v *feedChecks) keep(id string, row deliveryRow, private bool, f *intentFil
 	if private && row.compared == nil {
 		return
 	}
+	v.wait(id, row)
+}
+
+// wait adds a row to the ones to be stored. A row without a hash stands for a
+// dropped result. The caller holds v.mu.
+func (v *deliveryChecks) wait(id string, row deliveryRow) {
 	if len(v.pending) == 0 {
 		v.since = time.Now()
 	}
-	v.bytes += len(row.compared)
+	v.bytes += len(row.compared) - len(v.pending[id].compared)
 	v.pending[id] = row
 }
 
@@ -610,6 +633,12 @@ func (v *deliveryChecks) store(ctx context.Context, all bool) {
 		}
 		defer stmt.Close()
 		for id, row := range batch {
+			if row.hash == "" {
+				if _, e = tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=? AND object_id=?`, v.podcast, id); e != nil {
+					return e
+				}
+				continue
+			}
 			if _, e = stmt.ExecContext(ctx, v.podcast, v.active, v.global, id, row.hash, deliveryRules, row.facts, row.stamp, row.compared); e != nil {
 				return e
 			}
@@ -624,13 +653,9 @@ func (v *deliveryChecks) store(ctx context.Context, all bool) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if len(v.pending) == 0 {
-		v.since = time.Now()
-	}
 	for id, row := range batch {
 		if _, newer := v.pending[id]; !newer {
-			v.bytes += len(row.compared)
-			v.pending[id] = row
+			v.wait(id, row)
 		}
 	}
 }

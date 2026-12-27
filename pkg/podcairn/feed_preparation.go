@@ -135,6 +135,7 @@ type feedReadiness struct {
 	Episodes, Checked     int
 	Extras, CheckedExtras int
 	looked                bool // all files were looked at since the start
+	working               bool // they are being looked at, or are next in line
 	left                  unchecked
 }
 
@@ -150,6 +151,10 @@ func (v feedReadiness) Ready() bool {
 // fits then makes the feed read its file.
 func (v feedReadiness) Rechecking() bool { return v.Ready() && !v.looked }
 
+// Working reports that this is going on. It is not after a pass that did not
+// reach every file, until the next attempt.
+func (v feedReadiness) Working() bool { return v.working }
+
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=? WHERE a.podcast_id=? AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
@@ -161,6 +166,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v.left, v.looked = p.finished[podcast]
+	v.working = p.current == podcast || slices.Contains(p.queue, podcast)
 	return v, e
 }
 

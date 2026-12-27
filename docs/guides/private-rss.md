@@ -179,7 +179,11 @@ The podcast's *Private RSS* page says how many episodes and extras (transcripts,
 chapter files and chapter pictures) are checked and when the feed is ready.
 *Ready* with *Being rechecked* means that the results come from an earlier check, for
 example before a restart, and the files are being looked at again: apps can load the
-feed, but it can take longer where a result no longer fits. If an app asks before the
+feed, but it can take longer where a result no longer fits. *Not rechecked yet* or *Not ready
+yet* means that nothing is running at the moment, because the last attempt did not get through
+all files or new ones have arrived. PodCairn tries again every few minutes. Until it succeeds,
+the feed can lack episodes whose files can't be read, or an app gets no feed; if it
+stays like this, look at **Problems** and the log. If an app asks before the
 feed is ready, the feed is completed in its request, and preparation continues if the
 app gives up.
 
@@ -199,7 +203,7 @@ every request for audio, artwork or an extra checks the file itself first. The
 same applies to changes made to a running archive if it has more files than
 PodCairn can observe at a time; other changes are noticed at once.
 
-Podcast clients do not retry a failed subscription, so a feed request is
+Some podcast apps do not repeat a failed subscription by themselves, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary
 assembly has eight seconds. A longer one continues in the same request, in one
 of two separate large-assembly slots by default. That slot uses client/service

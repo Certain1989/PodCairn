@@ -41,25 +41,34 @@ roots and incomplete restore markers are refused, not migrated or deleted.
 > preserve the complete original database and journal together before
 > attempting recovery; do not delete, substitute or mix journal files.
 
-For example with Docker, in the directory of the Compose file. The user, the image and the
-two directories are those of your installation; the backup directory belongs to the same user:
+**With Docker Compose**, in the directory of the Compose file. The command runs in the service's
+own configuration, with its user, directories, credentials and secret files, so that the backup
+checks and records what your installation really uses. Only the backup directory is added; it
+belongs to the same user:
 
 ```bash
 docker compose stop podcairn
 sudo install -d -m 0700 -o 12345 -g 12345 /mnt/backup/podcairn /mnt/backup/podcairn/2026-01-31
-docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --pids-limit 512 --network none \
-  --mount "type=bind,src=$PWD/config,dst=/config" \
-  --mount "type=bind,src=$PWD/media,dst=/media" \
-  --mount type=bind,src=/mnt/backup/podcairn,dst=/backups \
-  -e MANAGEMENT_MODE=headless "$image" backup /backups/2026-01-31
+docker compose run --rm --no-deps -v /mnt/backup/podcairn:/backups podcairn \
+  backup /backups/2026-01-31 && echo "Backup complete and verified"
+```
+
+Look at the result before you go on. The line `Backup complete and verified` must be there. The
+report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`, counts files that
+are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
+was there before. Then start PodCairn again, also if you want to repeat a failed backup later:
+
+```bash
 docker compose start podcairn
 ```
 
-`$image` is the image from your Compose file. Mount the directory **above** the backup, as here:
-the report is written beside it, as `/backups/2026-01-31.health.json`. If only the backup
-directory itself is mounted, the report can't be written, and the command ends with an
-error although the backup is complete.
+- Mount the directory **above** the backup, as here, because the report is written beside it. If
+  only the backup directory itself is mounted, the command ends with an error although the
+  backup is complete.
+- Passwords in the environment and secret files outside the two archive directories are not in
+  the backup. It records only which ones were in use, so keep them separately.
+- A one-off container with `MANAGEMENT_MODE=headless` can also write a complete backup of both
+  directories. It then neither checks nor records the sign-in and certificate files.
 
 In general: with the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
 empty, private service-owned external directory, separate from both archive
@@ -339,29 +348,51 @@ of 2 to 101 MB, 16.7 GB together, on a local SSD.
 | Complete backup | Written and verified | 93 s |
 | Complete restore into empty directories | All 821 recordings identical, all episodes archived | 114 s |
 
-A hard disk or a network share takes much longer: every file is read completely, some
-steps read it more than once.
+A hard disk takes much longer: every file is read completely, some steps read it more than
+once.
 
 **Not tested:** archives of several hundred gigabytes, and restoring on every kind of
 storage. A test elsewhere also says nothing about your copy.
 
 ### Try your own backup
 
-Restore a backup once into two empty directories on another disk, with a container name and
-port of its own, and look at **Problems** and a few episodes. Don't approve its logins, and
-remove it afterwards.
+Restore a backup once into two empty directories on another disk, and look at **Problems** and a
+few episodes. Don't approve its logins, and remove it afterwards.
 
 **A complete restore keeps active podcasts active.** At its first start it would load their
 feeds and download beside the original. So pause them after the restore and **before** the
-first start, with the same mounts and user:
+first start. Create a new directory with empty `config` and `media` directories for the same user as
+in the [quickstart](quickstart.md#1-create-the-directories), and this `compose.yaml`, with the image,
+the user and, if you set one, the permission profile of your installation (a shared archive needs mode
+0750 for `media`):
 
-```bash
-printf '%s\n' '{"action":"list"}' | docker run -i --rm … "$image" manage
-printf '%s\n' '{"action":"pause","archive":"p-…"}' | docker run -i --rm … "$image" manage
+```yaml
+name: podcairn-trial
+services:
+  podcairn:
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    user: "12345:12345"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    volumes:
+      - ./config:/config
+      - ./media:/media
+      - /mnt/backup/podcairn:/backups:ro
+    environment:
+      MANAGEMENT_MODE: headless
+      VERIFY_INTERVAL: "off" # no scheduled checks of the copy
 ```
 
-`…` stands for the options of the [backup example](#complete-backup), with the restored
-directories and without `/backups`. `list` names the `id` of every podcast and shows
-`"paused":true` afterwards. Repeat the second command for each one. Start the copy with
-`VERIFY_INTERVAL=off` if it should not check its files on a schedule. After a catalogue-only
-restore or a move, all podcasts are paused already.
+```bash
+docker compose run --rm podcairn restore /backups/2026-01-31
+printf '%s\n' '{"action":"list"}' | docker compose run --rm -T podcairn manage
+printf '%s\n' '{"action":"pause","archive":"p-…"}' | docker compose run --rm -T podcairn manage
+```
+
+`list` names the `id` of every podcast. Repeat the last command for each one, until `list` shows
+`"paused":true` everywhere. These commands need the headless mode without any sign-in settings.
+Only then replace `MANAGEMENT_MODE: headless` with the sign-in and address settings for the copy,
+with a port or host name of its own, and start it. After a catalogue-only restore
+or a move, all podcasts are paused already.

@@ -20,7 +20,9 @@ Only development needs this; published images contain the decoder.
 
 For synthetic development, run `task docker:init` once as a non-root host user
 from a clean checkout on qualified local storage. It first runs `task
-docker:build` to build the revision-tagged local image on the Debian builder,
+docker:build` to build the revision-tagged local image on the Debian builder
+(this refuses to replace an existing image; remove it with `docker image rm` to build the same
+revision again),
 then creates the `config` and `media` directories under
 `${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev` with mode 0700 for the
 default private profile, and runs `init-archive` headlessly, without network

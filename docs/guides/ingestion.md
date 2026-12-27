@@ -294,14 +294,14 @@ again. The episodes that were not shown do not count as withdrawn. When the feed
 one of these limits, or PodCairn itself ends the refresh, because it is being stopped or its
 transfer budget is used up, nothing of that refresh is accepted and the earlier state stays. A feed's validators cover only
 its first page. If they say that nothing changed, the older pages are not
-requested, except once a day and after a start, so that a correction on an
-older page arrives within a day, as long as the feed can be loaded. Page addresses are kept as private as the
+requested, except about once a day and after a start, so that a correction on an
+older page arrives too. That takes longer while the podcast is paused or its feed can't be loaded. Page addresses are kept as private as the
 feed's own address.
 
 #### Images in show notes
 
-Every image that the show notes of a podcast or an episode link to is archived
-once per podcast as the unchanged original, after the audio. An image embedded
+The images that the show notes of a podcast or an episode link to are archived
+once per podcast as unchanged originals, after the audio, with the exceptions below. An image embedded
 in the notes themselves is kept with them. The private feed shows both in their
 original place as re-encoded copies from this server, so a podcast app contacts
 nobody else. See [private RSS](private-rss.md#images-in-show-notes).
