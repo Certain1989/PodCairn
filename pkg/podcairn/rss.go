@@ -102,24 +102,30 @@ type rssDelivery struct {
 	beforeBody       func() // tests change the archive here
 	companionProofs  companionProofCache
 	checks           deliveryArchive
+	storing          map[any]bool // results stored in the background; true to do it once more
 	preparation      feedPreparation
 }
+
+// rssDeliveryKey marks the contexts of requests and of the work for them, see
+// storeFileResults.
+type rssDeliveryKey struct{}
 
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
 	d := &rssDelivery{
 		feedPatience: rssFeedPatience, feedLook: rssFeedLook, grantWait: sharePodcastWait,
-		ctx: work, cancel: cancel, roots: roots, origin: origin, budgets: budgets,
+		cancel: cancel, roots: roots, origin: origin, budgets: budgets,
 		requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams),
 		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
 		proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly),
 		limiter: authGate{clients: make(map[netip.Addr]*clientLimit), requestBurst: max(32, budgets.RSSRequests), requestRate: budgets.RSSRequestsPerSecond},
-		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool),
+		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool), storing: make(map[any]bool),
 		changes:   rssChanges{dirs: rssEvidenceCache[[2]uint64, *rssWatchedDir]{limit: budgets.RSSCacheEntries}, names: rssEvidenceCache[rssWatchedName, *rssChangeToken]{limit: budgets.RSSCacheEntries + budgets.RSSPartialEntries + budgets.RSSProofWorkers}},
 		verified:  rssEvidenceCache[rssDigestKey, rssDigestEvidence]{limit: budgets.RSSCacheEntries},
 		proofs:    rssEvidenceCache[rssProofKey, rssProofEvidence]{limit: budgets.RSSCacheEntries},
 		longHints: rssEvidenceCache[string, bool]{limit: budgets.RSSCacheEntries},
 	}
+	d.ctx = context.WithValue(work, rssDeliveryKey{}, d)
 	context.AfterFunc(work, func() { d.mu.Lock(); d.changes.reset(); d.mu.Unlock() })
 	return d
 }
@@ -127,6 +133,8 @@ func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin 
 // Join bounded proof workers before closing archive descriptors. Admission and
 // WaitGroup.Add share the mutex so shutdown cannot race a late worker start.
 func (d *rssDelivery) stopAndWait() {
+	ctx, cancel := context.WithTimeout(context.Background(), deliveryStoreLimit)
+	defer cancel()
 	d.mu.Lock()
 	d.stopping = true
 	d.cancel()
@@ -134,7 +142,7 @@ func (d *rssDelivery) stopAndWait() {
 	d.mu.Unlock()
 	d.proofDone.Wait()
 	// So that dropped results are not found again after the next start.
-	d.checks.settle(context.Background(), true)
+	d.checks.storeAll(ctx)
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))
@@ -336,9 +344,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		}
 		// Complete feed assembly is admitted separately and cancellable. A
 		// fixed total deadline cannot bound an arbitrarily large history.
-		ctx, cancel = context.WithCancel(r.Context())
+		ctx, cancel = context.WithCancel(context.WithValue(r.Context(), rssDeliveryKey{}, d))
 	} else {
-		ctx, cancel = context.WithTimeout(r.Context(), 15*time.Minute)
+		ctx, cancel = context.WithTimeout(context.WithValue(r.Context(), rssDeliveryKey{}, d), 15*time.Minute)
 	}
 	defer cancel()
 	stop := context.AfterFunc(d.ctx, cancel)
@@ -474,7 +482,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	var allowed bool
 	proofCtx := d.roots.withPictureResults(checkCtx, p[2])
-	defer storePictureResults(proofCtx, true)
+	defer d.storeSoon(proofCtx, true)
 	proofErr := d.awaitEvidence(checkCtx, func() (e error) {
 		allowed, e = d.archiveProof(proofCtx, f, item)
 		return e
@@ -1243,7 +1251,7 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 
 	companionContext := archiveProofContext(&meta)
 	ctx, checks := d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, companionContext, d.feedLook)
-	defer storeFileResults(ctx, true)
+	defer d.storeSoon(ctx, true)
 	base := cred.base(d.origin, podcast)
 	title := podcastLabel(&meta)
 	if titleWithheld(&meta) && d.limiter.logDue(podcast+"/title", 24*time.Hour) {

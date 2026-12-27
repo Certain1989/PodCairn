@@ -78,9 +78,21 @@ func samePictureResults(work, ctx context.Context) context.Context {
 // storePictureResults stores what was found out, unless all is false and so
 // little is new that it can wait. The caller has no transaction open.
 func storePictureResults(ctx context.Context, all bool) {
-	if v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults); v != nil {
-		v.store(ctx, all)
+	pictureResultsOf(ctx).store(ctx, all)
+}
+
+func pictureResultsOf(ctx context.Context) *pictureResults {
+	v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults)
+	return v
+}
+
+func (v *pictureResults) due(all bool) bool {
+	if v == nil {
+		return false
 	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.pending) > 0 && (all || len(v.pending) >= pictureFlushCount || time.Since(v.since) >= pictureFlushDelay)
 }
 
 func (p *pictureArchive) get(podcast string) *pictureResults {
@@ -134,11 +146,10 @@ func loadPictureResults(ctx context.Context, c *catalogue, podcast string) (*pic
 }
 
 func (v *pictureResults) store(ctx context.Context, all bool) {
-	v.mu.Lock()
-	if len(v.pending) == 0 || !all && len(v.pending) < pictureFlushCount && time.Since(v.since) < pictureFlushDelay {
-		v.mu.Unlock()
+	if !v.due(all) {
 		return
 	}
+	v.mu.Lock()
 	batch := make(map[string]pictureResult, len(v.pending))
 	for hash := range v.pending {
 		batch[hash] = v.known[hash]

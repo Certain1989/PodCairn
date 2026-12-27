@@ -36,6 +36,8 @@ type feedPreparation struct {
 	mu      sync.Mutex
 	started bool
 	queue   []string
+	all     bool // look for podcasts that have something new
+	looking bool // that is going on
 	wake    chan struct{}
 	// Podcasts whose files were all looked at since the start, with the number
 	// of files that have no stored result nevertheless, for example because
@@ -61,7 +63,12 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 		tick := time.NewTicker(preparationInterval)
 		defer tick.Stop()
 		for d.ctx.Err() == nil {
-			if podcast := p.next(); podcast != "" {
+			podcast, all := p.next()
+			if all {
+				d.prepareAll()
+				continue
+			}
+			if podcast != "" {
 				d.preparePodcast(podcast, busy)
 				continue
 			}
@@ -69,15 +76,26 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 			case <-d.ctx.Done():
 			case <-p.wake:
 			case <-tick.C:
-				d.checks.settle(d.ctx, false)
-				d.checks.makeRoom()
 				d.prepareAll()
 			}
 		}
 	})
 }
 
-// prepare queues a podcast. The empty name stands for all of them.
+// prepareSoon queues every podcast that has something new, without waiting for
+// the catalogue.
+func (d *rssDelivery) prepareSoon() {
+	p := &d.preparation
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.started {
+		return
+	}
+	p.all = true
+	p.notify()
+}
+
+// prepare queues a podcast.
 func (d *rssDelivery) prepare(podcast string) {
 	p := &d.preparation
 	p.mu.Lock()
@@ -87,20 +105,25 @@ func (d *rssDelivery) prepare(podcast string) {
 	}
 	delete(p.finished, podcast)
 	p.queue = append(p.queue, podcast)
+	p.notify()
+}
+
+func (p *feedPreparation) notify() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (p *feedPreparation) next() string {
+// next returns what to prepare, or that all podcasts are to be looked at first.
+func (p *feedPreparation) next() (podcast string, all bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.current = ""
-	if len(p.queue) > 0 {
+	p.current, p.looking, p.all = "", p.all, false
+	if !p.looking && len(p.queue) > 0 {
 		p.current, p.queue = p.queue[0], p.queue[1:]
 	}
-	return p.current
+	return p.current, p.looking
 }
 
 // prepareAll queues every podcast with private RSS that has something new.
@@ -168,7 +191,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v.left, v.looked = p.finished[podcast]
-	v.working = p.current == podcast || slices.Contains(p.queue, podcast)
+	v.working = p.all || p.looking || p.current == podcast || slices.Contains(p.queue, podcast)
 	return v, e
 }
 
@@ -292,8 +315,16 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 	private := &privateOriginals{}
 	defer private.close()
 	contextKey := archiveProofContext(&meta)
-	ctx, _ = d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, contextKey, time.Duration(1<<62))
-	defer storeFileResults(ctx, true)
+	ctx, checks := d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, contextKey, time.Duration(1<<62))
+	defer func() {
+		// The state of the preparation is read from the catalogue.
+		storePictureResults(ctx, true)
+		if checks != nil {
+			store, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryStoreLimit)
+			defer cancel()
+			checks.store(store)
+		}
+	}()
 	base := d.origin + "/archive/" + podcast
 	if !cursor.show {
 		if _, _, _, e = d.showArtwork(ctx, podcast, base, &meta, contextKey); e != nil {
