@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -43,17 +44,17 @@ func problemDetailQuery(issue string) string {
 	case "recovery":
 		// UNION ALL preserves overlapping held and repair-phase observations.
 		return `SELECT i.txn_id AS key,i.episode_id AS episode,'' AS asset,'episode' AS kind,i.phase AS reason FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1 AND i.phase IN ('repair_preview','repair_approved','repair_exchanged','published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup') UNION ALL
- SELECT i.txn_id,i.episode_id,'','episode','An unfinished step needs a look' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1 AND i.held_reason IS NOT NULL UNION ALL
+ SELECT i.txn_id,i.episode_id,'','episode','An unfinished step needs a look' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1 AND i.held_reason IS NOT NULL AND i.held_reason NOT IN ` + mediaProtectionStatesSQL + ` UNION ALL
  SELECT pr.episode_id,pr.episode_id,'','episode',CASE WHEN pr.restored=0 THEN 'An episode is being moved into the podcast’s folder' ELSE 'This step was unfinished when the backup was made' END FROM protected_promotions pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?1 UNION ALL
- SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'An interrupted download is being cleaned up' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 UNION ALL
+ SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'An interrupted download is being cleaned up' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 AND i.restored=1 UNION ALL
  SELECT r.txn_id,coalesce(a.episode_id,''),r.asset_id,a.kind,'A repair is being finished' FROM companion_file_repairs r JOIN companion_assets a ON a.asset_id=r.asset_id WHERE r.podcast_id=?1`
 	case "incomplete":
-		return asset + `'extra-'||a.state AS reason FROM companion_assets a WHERE a.podcast_id=?1 AND a.state!='retained' AND NOT ` + missingNoteImageSQL("a") + ` UNION ALL
+		return asset + `'extra-'||a.state AS reason FROM companion_assets a WHERE a.podcast_id=?1 AND a.state!='retained' AND NOT (a.state='pending' AND a.failures=0) AND NOT ` + missingNoteImageSQL("a") + ` UNION ALL
  SELECT podcast_id,'','','declaration','The feed names more extras than PodCairn records' FROM companion_limits WHERE podcast_id=?1 UNION ALL
  SELECT d.declaration_id,coalesce(d.episode_id,''),d.current_id,d.kind,'Will be fetched again' FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=?1 AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.kind!='note-image' AND d.source_generation=p.source_generation AND d.generation=p.generation UNION ALL
  SELECT fingerprint,episode_id,'','declaration','Not recorded one by one, because the episode has too many' FROM companion_overflow WHERE podcast_id=?1 UNION ALL
  SELECT d.declaration_id,coalesce(d.episode_id,''),d.current_id,d.kind,'A correction file that belongs to no archived recording'` + unmatchedWavPackFrom + ` UNION ALL
- SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'An interrupted download is being cleaned up' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 UNION ALL
+ SELECT i.declaration_id,coalesce(d.episode_id,''),coalesce(d.current_id,''),d.kind,'An interrupted download is being cleaned up' FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE i.podcast_id=?1 AND i.restored=1 UNION ALL
  SELECT r.txn_id,coalesce(a.episode_id,''),r.asset_id,a.kind,'A repair is being finished' FROM companion_file_repairs r JOIN companion_assets a ON a.asset_id=r.asset_id WHERE r.podcast_id=?1 UNION ALL ` + companion(`'file-'||v.status`, `v.status!='verified'`)
 	}
 	return ""
@@ -113,8 +114,8 @@ func captureProblemDetail(ctx context.Context, capture *managementCapture, app *
 		if e := q.QueryRowContext(ctx, base+`SELECT count(*) FROM detail`, args...).Scan(&v.Total); e != nil {
 			return e
 		}
-		if v.Total != int64(p.count(issue)) {
-			return errCatalogue
+		if n := p.count(issue); v.Total != int64(n) {
+			slog.Warn("a list of problems does not match its number", "issue", issue, "listed", v.Total, "counted", n)
 		}
 		rows, e := q.QueryContext(ctx, base+`SELECT episode,asset,kind,reason FROM detail ORDER BY kind,key,reason LIMIT ?4 OFFSET ?5`, append(args, problemPageSize, offset)...)
 		if e != nil {
@@ -175,6 +176,7 @@ func (app *App) handleProblemDetail(w http.ResponseWriter, r *http.Request, q ur
 		case errors.Is(e, errArchiveNotFound):
 			http.NotFound(w, r)
 		default:
+			slog.Warn("details of a problem not shown", "issue", q.Get("issue"), "reason", failureReason(e))
 			app.unavailablePage(w, r, "The details could not be read.")
 		}
 		return

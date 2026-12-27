@@ -204,7 +204,11 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 		v.Missing = append(v.Missing, leavingGroup{Text: "The cover is not downloaded yet.", Detail: commonAnswer(problemsOf(p.items, problemCover), "it")})
 	}
 	add(a.CompanionPending, leavingGroup{Detail: extras}, "extra is not downloaded yet.", "extras are not downloaded yet.")
-	add(a.CompanionIncomplete, leavingGroup{Detail: strings.TrimSpace(commonAnswer(problemsOf(p.items, problemExtra), "them") + " " + extras), Link: incomplete, Next: "Show extras"}, "extra is not complete.", "extras are not complete.")
+	failing, them := problemsOf(p.items, problemExtra), "them"
+	if len(failing) == 1 {
+		them = "it"
+	}
+	add(a.CompanionIncomplete, leavingGroup{Detail: strings.TrimSpace(commonAnswer(failing, them) + " " + extras), Link: incomplete, Next: "Show extras"}, "extra is not complete.", "extras are not complete.")
 	add(a.NoteImagesMissing, leavingGroup{Detail: "The feed names them, but their server does not deliver them."}, "picture in the show notes could not be fetched.", "pictures in the show notes could not be fetched.")
 	due := a.Unchecked + a.Stale + a.CompanionUnchecked + a.CompanionStale
 	if a.CoverStatus == "unchecked" || a.CoverStatus == "stale" || a.CoverStatus == "future" {

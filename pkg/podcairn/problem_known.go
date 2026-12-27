@@ -200,18 +200,25 @@ func (app *App) handleKnownProblem(w http.ResponseWriter, r *http.Request) {
 // known. it is the thing that was asked for.
 func answerText(cause string, status int, it string) string {
 	server := "The publisher’s server "
+	missing, address := it+" doesn’t exist", "the address of "+it+": it is not encrypted, or it is not a public one."
+	switch it {
+	case "it":
+		address = "its address: it is not encrypted, or it is not a public one."
+	case "them":
+		missing, address = "they don’t exist", "their addresses: they are not encrypted, or they are not public ones."
+	}
 	switch cause {
 	case causeRefused:
 		return fmt.Sprintf(server+"refuses access to %s (HTTP %d).", it, status)
 	case causeGone:
-		return fmt.Sprintf(server+"says that %s doesn’t exist (HTTP %d).", it, status)
+		return fmt.Sprintf(server+"says that %s (HTTP %d).", missing, status)
 	case causeServer:
 		if status == http.StatusTooManyRequests {
 			return server + "asks for fewer requests (HTTP 429)."
 		}
 		return fmt.Sprintf(server+"reports a fault of its own (HTTP %d).", status)
 	case causeBlocked:
-		return "PodCairn may not use the address of " + it + ": it is not encrypted, or it is not a public one."
+		return "PodCairn may not use " + address
 	case causeFailing:
 		return "The connection failed, or the answer was not usable."
 	}
