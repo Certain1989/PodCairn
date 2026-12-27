@@ -160,11 +160,11 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		releaseWorker()
 		return finish(f, false, errRSSProofIncomplete)
 	}
-	work, cancel := outlive(d.ctx, ctx, 15*time.Minute)
 	go func() {
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
+		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)

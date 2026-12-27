@@ -118,6 +118,75 @@ func TestProblemDetailsMatchTheirNumber(t *testing.T) {
 	}
 }
 
+// The card of a podcast counts only what is new. Its link says how much the
+// list holds if there is more, because something was acknowledged.
+func TestPodcastCardNamesLongerList(t *testing.T) {
+	v := newCheckedArchive(t)
+	_, e := verifyPodcast(t.Context(), v.r, v.id, "")
+	catMust(t, e)
+	var extras []string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		var one, two string
+		e := q.QueryRowContext(t.Context(), `SELECT min(asset_id),max(asset_id) FROM companion_file_observations JOIN companion_assets USING(asset_id) WHERE podcast_id=?`, v.id).Scan(&one, &two)
+		extras = []string{one, two}
+		return e
+	}))
+	app := &App{Roots: v.r, Heartbeat: NewPollHeartbeat()}
+	// card is the status on the card and the length of the list that it links to.
+	card := func(kind string) (line statusLine, items []problemItem) {
+		t.Helper()
+		p, e := captureStable(t.Context(), v.r.catalogue, func(ctx context.Context, s *managementCapture) (problemArchive, error) {
+			return readProblemArchive(ctx, app, s, v.id, time.Now(), true)
+		})
+		catMust(t, e)
+		return podcastStatusLine(&PodcastMeta{Slug: publicID(v.id)}, &p.Integrity, false), openProblems(p.items, kind, "")
+	}
+	damage := func(n int) {
+		v.write(`UPDATE companion_file_observations SET status='mismatch',observed_sha256=? WHERE asset_id=?`, strings.Repeat("f", 64), extras[n])
+	}
+	hold := func(n int) {
+		if n == 0 {
+			return // the sample archive holds one back
+		}
+		v.write(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','held')`, fmt.Sprintf("%032x", n+1), v.id, fmt.Sprint("synthetic-", n))
+	}
+	for _, c := range []struct {
+		kind, one, next, more string
+		add                   func(int)
+	}{
+		{problemHeld, "1 episode is held back", "See why", "Show all 2", hold},
+		{problemExtraFile, "1 extra file is damaged or missing", "See the problem", "Show all 2", damage},
+	} {
+		c.add(0)
+		line, items := card(c.kind)
+		if line.Text != c.one || line.Next != c.next {
+			t.Errorf("%s: %+v", c.kind, line)
+		}
+		catMust(t, setAcknowledged(t.Context(), v.r.catalogue, v.id, c.kind, "", problemsSeen(items), false, time.Now()))
+		c.add(1)
+		line, items = card(c.kind)
+		if line.Text != c.one || line.Next != c.more {
+			t.Errorf("%s, one of two acknowledged: %+v", c.kind, line)
+		}
+		target, e := url.Parse(line.Link)
+		catMust(t, e)
+		total := 0
+		if q := target.Query(); target.Path == "/explorer" {
+			x, e := readArchiveExplorer(t.Context(), v.r.catalogue, explorerFilters{Archive: q.Get("archive"), Integrity: q.Get("integrity"), Sort: "date"})
+			catMust(t, e)
+			total = x.Total
+		} else {
+			d, e := readProblemDetail(t.Context(), app, q.Get("archive"), q.Get("issue"), 0)
+			catMust(t, e)
+			total = int(d.Total)
+		}
+		if total != 2 {
+			t.Errorf("%s: %d on the list of %s", c.kind, total, line.Link)
+		}
+		catMust(t, setAcknowledged(t.Context(), v.r.catalogue, v.id, c.kind, "", problemsSeen(items), false, time.Now()))
+	}
+}
+
 func TestAnswerTextIsASentence(t *testing.T) {
 	for _, v := range []struct {
 		cause, it, want string

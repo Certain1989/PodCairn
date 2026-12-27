@@ -67,23 +67,23 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 	if a == nil {
 		return statusLine{Kind: "wait", Text: "Status not available"}
 	}
-	open := a.open()
+	all, open := *a, a.open()
 	a, feedFailed = &open, feedFailed && a.Known.Feed == 0
 	switch broken := a.Missing + a.Damaged + a.Unreadable; {
 	case broken > 0 && broken == a.Missing:
-		return statusLine{"bad", counted(broken, "episode file is missing", "episode files are missing"), episodes("Missing"), "See the problem"}
+		return statusLine{"bad", counted(broken, "episode file is missing", "episode files are missing"), episodes("Missing"), nextOf("See the problem", a.Missing, all.Missing)}
 	case broken > 0 && broken == a.Damaged:
-		return statusLine{"bad", counted(broken, "damaged episode", "damaged episodes"), episodes("Damaged"), "See the problem"}
+		return statusLine{"bad", counted(broken, "damaged episode", "damaged episodes"), episodes("Damaged"), nextOf("See the problem", a.Damaged, all.Damaged)}
 	case broken > 0 && broken == a.Unreadable:
-		return statusLine{"bad", counted(broken, "episode file can’t be read", "episode files can’t be read"), episodes("Unreadable"), "See the problem"}
+		return statusLine{"bad", counted(broken, "episode file can’t be read", "episode files can’t be read"), episodes("Unreadable"), nextOf("See the problem", a.Unreadable, all.Unreadable)}
 	case broken > 0:
 		return statusLine{"bad", counted(broken, "", "episodes are damaged or missing"), page + "#status", "See the problems"}
 	case a.coverFault():
 		return statusLine{"bad", "The cover image is damaged or missing", page + "#status", "See the problem"}
 	case a.CompanionDamaged > 0:
-		return statusLine{"bad", counted(a.CompanionDamaged, "extra file is damaged or missing", "extra files are damaged or missing"), problemDetailLink(m.Slug, "companion-damaged", 0), "See the problem"}
+		return statusLine{"bad", counted(a.CompanionDamaged, "extra file is damaged or missing", "extra files are damaged or missing"), problemDetailLink(m.Slug, "companion-damaged", 0), nextOf("See the problem", a.CompanionDamaged, all.CompanionDamaged)}
 	case a.Held > 0:
-		return statusLine{"warn", counted(a.Held, "episode is held back", "episodes are held back"), episodes("Held"), "See why"}
+		return statusLine{"warn", counted(a.Held, "episode is held back", "episodes are held back"), episodes("Held"), nextOf("See why", a.Held, all.Held)}
 	case a.needsOwner() && a.Choices == 0:
 		return statusLine{"warn", "Needs a look", page + "#status", "See why"}
 	case a.ChangedAudio > 0:

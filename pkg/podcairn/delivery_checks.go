@@ -13,6 +13,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -183,100 +184,101 @@ type deliveryRow struct {
 	compared           []byte
 }
 
-// deliveryChecks is what is known about the files of one podcast since private
-// RSS was turned on for it.
+// deliveryActivation is what private RSS was turned on with, for all podcasts and
+// for one. Results belong to it and end with it.
+type deliveryActivation struct{ global, podcast string }
+
+// deliveryChecks is what is known about the files of one podcast. There is one
+// for each podcast until PodCairn stops, so everybody who drops a result drops
+// it for all others. Its results can be unloaded at any time: a file without one
+// is looked at again.
 type deliveryChecks struct {
-	podcast, global, active string // the podcast and its activations
-	c                       *catalogue
-	comparing               sync.Mutex // held while stored texts are compared
-	// saving is held while results are read from the catalogue or written to it.
-	// So what is read has either been written before or still waits in pending.
-	saving  chan struct{}
-	mu      sync.Mutex
-	users   int    // feeds and other work that use the results
-	loaded  bool   // known holds all stored results
-	context string // what every result was compared with last
-	known   map[string]*deliveryCheck
-	pending map[string]deliveryRow
-	bytes   int
-	since   time.Time // of the first pending result
+	podcast   string
+	c         *catalogue
+	comparing sync.Mutex // held while stored texts are compared
+	// saving is held while results are read from the catalogue or written to it,
+	// and by whoever unloads them or changes the activation. So what is read has
+	// either been written before or still waits in pending.
+	saving     chan struct{}
+	mu         sync.Mutex
+	activation deliveryActivation
+	used       time.Time // by a feed or the preparation
+	loaded     bool      // known holds all stored results
+	loads      int       // counts how often they were loaded
+	context    string    // what every result was compared with last
+	known      map[string]*deliveryCheck
+	pending    map[string]deliveryRow
+	bytes      int
+	since      time.Time // of the first pending result
 }
 
-// deliveryArchive holds the results of the podcasts used last. There is only
-// one deliveryChecks for an activation as long as anything uses it or it has
-// something to store, so a feed that drops a result drops it for all feeds.
+// deliveryArchive holds the results of all podcasts.
 type deliveryArchive struct {
 	mu       sync.Mutex
-	podcasts map[deliveryScope]*deliveryChecks
+	podcasts map[string]*deliveryChecks
 }
 
-type deliveryScope struct{ podcast, global, active string }
-
-func newDeliveryChecks(c *catalogue, scope deliveryScope) *deliveryChecks {
-	return &deliveryChecks{podcast: scope.podcast, global: scope.global, active: scope.active, c: c, saving: make(chan struct{}, 1), known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
+func newDeliveryChecks(c *catalogue, podcast string) *deliveryChecks {
+	return &deliveryChecks{podcast: podcast, c: c, saving: make(chan struct{}, 1), known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
 }
 
-// use returns the results of a podcast, which are perhaps not loaded, and holds
-// them until ctx ends.
-func (a *deliveryArchive) use(ctx context.Context, c *catalogue, scope deliveryScope) *deliveryChecks {
+func (a *deliveryArchive) of(c *catalogue, podcast string) *deliveryChecks {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	v := a.podcasts[scope]
+	v := a.podcasts[podcast]
 	if v == nil {
-		v = newDeliveryChecks(c, scope)
+		v = newDeliveryChecks(c, podcast)
 		if a.podcasts == nil {
-			a.podcasts = map[deliveryScope]*deliveryChecks{}
+			a.podcasts = map[string]*deliveryChecks{}
 		}
-		a.podcasts[scope] = v
+		a.podcasts[podcast] = v
 	}
-	v.hold(ctx)
 	return v
 }
 
-func (v *deliveryChecks) hold(ctx context.Context) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.users++
-	context.AfterFunc(ctx, func() {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		v.users--
-	})
-}
-
-// makeRoom removes unused results if there are too many, and those of earlier
-// activations.
-func (a *deliveryArchive) makeRoom(used *deliveryChecks) {
+func (a *deliveryArchive) all() (out []*deliveryChecks) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	total := used.size()
-	for scope, v := range a.podcasts {
-		if v == used {
-			continue
-		}
-		n := v.size()
-		if (total+n > maxDeliveryChecks || v.podcast == used.podcast) && v.idle() {
-			delete(a.podcasts, scope)
-			continue
-		}
+	for _, v := range a.podcasts {
+		out = append(out, v)
+	}
+	return out
+}
+
+// makeRoom unloads the results that were not used for the longest time if there
+// are too many, except those of the podcast in use.
+func (a *deliveryArchive) makeRoom(used *deliveryChecks) {
+	type held struct {
+		v     *deliveryChecks
+		count int
+		used  time.Time
+	}
+	var others []held
+	total := 0
+	for _, v := range a.all() {
+		v.mu.Lock()
+		n, at := len(v.known), v.used
+		v.mu.Unlock()
 		total += n
+		if v != used && n > 0 {
+			others = append(others, held{v, n, at})
+		}
+	}
+	if total <= maxDeliveryChecks {
+		return
+	}
+	slices.SortFunc(others, func(x, y held) int { return x.used.Compare(y.used) })
+	for _, o := range others {
+		if total > maxDeliveryChecks && o.v.unload() {
+			total -= o.count
+		}
 	}
 }
 
 // settle stores what is left of a time when the catalogue was busy. Later there
-// is perhaps no feed that does it. all includes results that are in use.
-func (a *deliveryArchive) settle(ctx context.Context, all bool) {
-	var left []*deliveryChecks
-	a.mu.Lock()
-	for _, v := range a.podcasts {
-		v.mu.Lock()
-		if len(v.pending) > 0 && (all || v.users == 0) {
-			left = append(left, v)
-		}
-		v.mu.Unlock()
-	}
-	a.mu.Unlock()
-	for _, v := range left {
+// is perhaps no feed that does it.
+func (a *deliveryArchive) settle(ctx context.Context) {
+	for _, v := range a.all() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -284,48 +286,75 @@ func (a *deliveryArchive) settle(ctx context.Context, all bool) {
 	}
 }
 
-func (v *deliveryChecks) size() int {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return len(v.known)
-}
-
-// idle reports that nothing uses the results and all of them are stored.
-func (v *deliveryChecks) idle() bool {
+// begin waits for its turn with the stored results until ctx ends.
+func (v *deliveryChecks) begin(ctx context.Context) bool {
+	if v.tryBegin() {
+		return true
+	}
 	select {
 	case v.saving <- struct{}{}:
-		defer func() { <-v.saving }()
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (v *deliveryChecks) tryBegin() bool {
+	select {
+	case v.saving <- struct{}{}:
+		return true
 	default:
 		return false
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.users == 0 && len(v.pending) == 0
 }
 
-// load reads the stored results. What this process has found out since they
-// were stored takes precedence.
-func (v *deliveryChecks) load(ctx context.Context) error {
-	complete := func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.loaded
+func (v *deliveryChecks) end() { <-v.saving }
+
+// unload frees the memory, unless something is not stored yet.
+func (v *deliveryChecks) unload() bool {
+	if !v.tryBegin() {
+		return false
 	}
-	if complete() {
-		return nil
+	defer v.end()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.pending) > 0 {
+		return false
 	}
-	select {
-	case v.saving <- struct{}{}:
-		defer func() { <-v.saving }()
-	case <-ctx.Done():
-		return ctx.Err()
+	v.known, v.context, v.loaded = map[string]*deliveryCheck{}, "", false
+	return true
+}
+
+func (v *deliveryChecks) ready(now deliveryActivation) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.used = time.Now()
+	return v.loaded && v.activation == now
+}
+
+func readDeliveryActivation(ctx context.Context, q *sql.Conn, podcast string) (now deliveryActivation, e error) {
+	e = q.QueryRowContext(ctx, `SELECT g.activation_id,p.activation_id FROM rss_global g JOIN rss_podcasts p WHERE p.podcast_id=?`, podcast).Scan(&now.global, &now.podcast)
+	return now, e
+}
+
+// load reads the stored results of the current activation, which it returns.
+// What this process has found out since they were stored takes precedence.
+func (v *deliveryChecks) load(ctx context.Context) (now deliveryActivation, e error) {
+	if !v.begin(ctx) {
+		return now, ctx.Err()
 	}
-	if complete() {
-		return nil
-	}
-	stored := map[string]*deliveryCheck{}
-	if e := v.c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=?1 AND rules=?2 AND `+deliveryActiveSQL, v.podcast, deliveryRules, v.active, v.global)
+	defer v.end()
+	stored, current := map[string]*deliveryCheck{}, false
+	if e = v.c.read(ctx, func(q *sql.Conn) error {
+		// Read in here, so that an earlier activation never follows a later one.
+		var e error
+		if now, e = readDeliveryActivation(ctx, q, v.podcast); e != nil {
+			return e
+		}
+		if current = v.ready(now); current {
+			return nil
+		}
+		rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=?1 AND rules=?2`, v.podcast, deliveryRules)
 		if e != nil {
 			return e
 		}
@@ -339,11 +368,14 @@ func (v *deliveryChecks) load(ctx context.Context) error {
 			stored[id] = &c
 		}
 		return rows.Err()
-	}); e != nil {
-		return e
+	}); e != nil || current {
+		return now, e
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.activation != now {
+		v.known, v.pending, v.bytes = map[string]*deliveryCheck{}, map[string]deliveryRow{}, 0
+	}
 	for id, c := range stored {
 		_, waiting := v.pending[id]
 		if v.known[id] == nil && !waiting {
@@ -351,19 +383,17 @@ func (v *deliveryChecks) load(ctx context.Context) error {
 		}
 	}
 	// The stored ones are still to be compared with what is private now.
-	v.context, v.loaded = "", true
-	return nil
+	v.activation, v.context, v.loaded = now, "", true
+	v.loads++
+	return now, nil
 }
-
-// deliveryActiveSQL holds while private RSS is on as it was when the results
-// were found out. ?1 is the podcast, ?3 and ?4 are its activations.
-const deliveryActiveSQL = `EXISTS(SELECT 1 FROM rss_podcasts WHERE podcast_id=?1 AND activation_id=?3) AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?4)`
 
 // feedChecks is the use of those results for one feed, which is built with one
 // state of what is private. A nil value knows nothing.
 type feedChecks struct {
 	*deliveryChecks
 	d       *rssDelivery
+	began   deliveryActivation // with another one, nothing is used or added
 	context string
 	look    time.Duration // left for looking at files whose result is stored
 	unseen  bool          // a file was listed without looking at it
@@ -384,28 +414,33 @@ func (d *rssDelivery) withFeedChecks(ctx context.Context, podcast string, meta *
 	if meta.MetadataContextRestricted || !meta.metadataClassified {
 		return ctx, nil
 	}
-	v, e := d.deliveryChecks(ctx, podcast)
+	v, began, e := d.deliveryChecks(ctx, podcast)
 	if e != nil || v.compare(ctx, meta, contextKey) != nil {
 		return ctx, nil
 	}
-	checks := &feedChecks{deliveryChecks: v, d: d, context: contextKey, look: look, overlap: disclosureOverlap(meta)}
+	checks := &feedChecks{deliveryChecks: v, d: d, began: began, context: contextKey, look: look, overlap: disclosureOverlap(meta)}
 	return context.WithValue(ctx, feedChecksKey{}, checks), checks
 }
 
-// deliveryChecks returns the results of a podcast for use until ctx ends.
-func (d *rssDelivery) deliveryChecks(ctx context.Context, podcast string) (*deliveryChecks, error) {
-	c, scope := d.roots.catalogue, deliveryScope{podcast: podcast}
-	if e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT g.activation_id,p.activation_id FROM rss_global g JOIN rss_podcasts p WHERE p.podcast_id=?`, podcast).Scan(&scope.global, &scope.active)
+// deliveryChecks returns the results of a podcast and what they belong to.
+func (d *rssDelivery) deliveryChecks(ctx context.Context, podcast string) (*deliveryChecks, deliveryActivation, error) {
+	c := d.roots.catalogue
+	var now deliveryActivation
+	if e := c.read(ctx, func(q *sql.Conn) (e error) {
+		now, e = readDeliveryActivation(ctx, q, podcast)
+		return e
 	}); e != nil {
-		return nil, e
+		return nil, now, e
 	}
-	v := d.checks.use(ctx, c, scope)
-	if e := v.load(ctx); e != nil {
-		return nil, e
+	v := d.checks.of(c, podcast)
+	if !v.ready(now) {
+		var e error
+		if now, e = v.load(ctx); e != nil {
+			return nil, now, e
+		}
+		d.checks.makeRoom(v)
 	}
-	d.checks.makeRoom(v)
-	return v, nil
+	return v, now, nil
 }
 
 // compare repeats every stored comparison if something else is private now. A
@@ -414,7 +449,7 @@ func (v *deliveryChecks) compare(ctx context.Context, meta *PodcastMeta, context
 	v.comparing.Lock()
 	defer v.comparing.Unlock()
 	v.mu.Lock()
-	same := v.context == contextKey
+	same, loads := v.context == contextKey, v.loads
 	waiting := make(map[string]deliveryRow, len(v.pending))
 	for id, row := range v.pending {
 		waiting[id] = row
@@ -474,8 +509,10 @@ func (v *deliveryChecks) compare(ctx context.Context, meta *PodcastMeta, context
 		return e
 	}
 	v.mu.Lock()
-	v.context = contextKey
-	v.mu.Unlock()
+	defer v.mu.Unlock()
+	if v.loaded && v.loads == loads {
+		v.context = contextKey
+	}
 	return nil
 }
 
@@ -522,7 +559,7 @@ var pictureFacts = catalogueDigest([]byte("picture"))
 // current returns the result for a file with these bytes and facts, if it holds
 // for what is private now. The caller holds v.mu.
 func (v *feedChecks) current(id, hash, facts string) *deliveryCheck {
-	if c := v.known[id]; c != nil && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
+	if c := v.known[id]; c != nil && v.activation == v.began && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
 		return c
 	}
 	return nil
@@ -590,7 +627,7 @@ func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if c := v.known[id]; c != nil {
+	if c := v.known[id]; c != nil && v.activation == v.began {
 		v.look -= time.Since(start)
 		if f != nil {
 			c.change = f.change
@@ -608,7 +645,7 @@ func (v *feedChecks) forget(id string) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.loaded && v.known[id] == nil {
+	if v.activation != v.began || v.loaded && v.known[id] == nil {
 		return
 	}
 	delete(v.known, id)
@@ -707,6 +744,9 @@ func (v *feedChecks) keepRecording(item rssFile, compared []byte, f *intentFile)
 func (v *feedChecks) keep(id string, row deliveryRow, private bool, f *intentFile) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.activation != v.began {
+		return
+	}
 	v.known[id] = &deliveryCheck{hash: row.hash, facts: row.facts, stamp: row.stamp, private: private, context: v.context, change: f.change}
 	if private && row.compared == nil {
 		return
@@ -724,23 +764,19 @@ func (v *deliveryChecks) wait(id string, row deliveryRow) {
 	v.pending[id] = row
 }
 
+// store writes the pending results, unless all is false and they can wait. If
+// ctx ends while others write, they stay pending.
 func (v *deliveryChecks) store(ctx context.Context, all bool) {
-	if all {
-		v.saving <- struct{}{}
-	} else {
-		select {
-		case v.saving <- struct{}{}:
-		default:
-			return // somebody is at it, and the rest can wait
-		}
+	if !v.tryBegin() && (!all || !v.begin(ctx)) {
+		return
 	}
-	defer func() { <-v.saving }()
+	defer v.end()
 	v.mu.Lock()
 	if len(v.pending) == 0 || !all && len(v.pending) < deliveryFlushCount && v.bytes < deliveryFlushBytes && time.Since(v.since) < deliveryFlushDelay {
 		v.mu.Unlock()
 		return
 	}
-	batch := v.pending
+	batch, active := v.pending, v.activation
 	v.pending, v.bytes = map[string]deliveryRow{}, 0
 	v.mu.Unlock()
 	// The work these results come from may have been cancelled meanwhile.
@@ -755,12 +791,12 @@ func (v *deliveryChecks) store(ctx context.Context, all bool) {
 		defer stmt.Close()
 		for id, row := range batch {
 			if row.hash == "" {
-				if _, e = tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=?1 AND object_id=?2 AND `+deliveryActiveSQL, v.podcast, id, v.active, v.global); e != nil {
+				if _, e = tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=?1 AND object_id=?2 AND EXISTS(SELECT 1 FROM rss_podcasts WHERE podcast_id=?1 AND activation_id=?3) AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?4)`, v.podcast, id, active.podcast, active.global); e != nil {
 					return e
 				}
 				continue
 			}
-			if _, e = stmt.ExecContext(ctx, v.podcast, v.active, v.global, id, row.hash, deliveryRules, row.facts, row.stamp, row.compared); e != nil {
+			if _, e = stmt.ExecContext(ctx, v.podcast, active.podcast, active.global, id, row.hash, deliveryRules, row.facts, row.stamp, row.compared); e != nil {
 				return e
 			}
 		}
@@ -791,14 +827,9 @@ func storeFileResults(ctx context.Context, all bool) {
 	}
 }
 
-// outlive starts the context of work that goes on after the request of ctx, with
-// its results. It is called while the request still runs.
-func outlive(parent, ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-	work, cancel := context.WithTimeout(context.WithValue(samePictureResults(parent, ctx), feedChecksKey{}, ctx.Value(feedChecksKey{})), limit)
-	if v := feedChecksOf(ctx); v != nil {
-		v.hold(work)
-	}
-	return work, cancel
+// sameFileResults hands them on to work that outlives its request.
+func sameFileResults(work, ctx context.Context) context.Context {
+	return context.WithValue(samePictureResults(work, ctx), feedChecksKey{}, ctx.Value(feedChecksKey{}))
 }
 
 // deleteDeliveryChecks forgets the results of every podcast when private RSS is
