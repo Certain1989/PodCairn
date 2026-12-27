@@ -589,13 +589,16 @@ archives still require repeated scans, real I/O and time, rather than a fixed
 aggregate limit. Preflight is cancellable on service shutdown. Unknown files,
 aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
-removed. Native approved deletion journals are rechecked automatically when
+removed. A file that is already gone, or a reserved name that never got a file, counts
+as removed. Native approved deletion journals are rechecked automatically when
 their original namespace and remaining exact evidence can be established.
 A changed or copied identity does not authorize removal.
 After all owned files are removed, PodCairn removes the verified empty
 podcast directory (never recursively), synchronizes the media root, and
 releases its name reservation. A new subscription can reuse that name.
-Restored deletion journals are held, never automatically replayed on a clone.
+Deletion journals of a complete restore are held, never automatically replayed on a clone.
+A catalogue-only restore ends a confirmed deletion without removing files; what is still
+there stays as unknown files.
 Artwork without recorded digest evidence blocks deletion.
 
 Fresh archives use catalogue schema 40. The previous schema 39 is

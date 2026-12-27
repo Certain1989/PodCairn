@@ -48,7 +48,9 @@ What runs again by itself depends on the way of restoring:
 
 - **A complete restore** (`restore`, `restore-logical`) keeps every podcast as it was. Active
   ones load their feeds and download at the first start.
-- **A catalogue-only restore or a move** pauses all podcasts.
+- **A catalogue-only restore or a move** pauses all podcasts and ends the work that was
+  under way during the backup, see
+  [what happens to it](backup-and-restore.md#explicit-catalogue-only-recovery).
 
 After either, scheduled verification follows the saved settings and the environment; if
 neither says anything, it runs daily. Scheduled catalogue backups, notifications and private

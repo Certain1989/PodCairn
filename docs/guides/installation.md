@@ -373,6 +373,11 @@ docker run --user 12345:12345 --stop-timeout 30 --read-only --cap-drop ALL --sec
 Keep `--pids-limit`, or `pids_limit` with Compose. The audio decoder reads files from
 publishers and sets no process limit of its own, so this is the only one.
 
+Keep `--stop-timeout`, or `stop_grace_period` with Compose, too. When it stops, PodCairn
+ends open requests and saves what it has just found out. Docker's usual ten seconds can be
+too short for that. A container that is killed loses no archived file, but some work is
+done again.
+
 ### Docker Compose
 
 For an explicitly approved fresh archive, the optional startup argument also
