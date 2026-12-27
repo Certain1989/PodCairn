@@ -114,6 +114,7 @@ type archiveScheduler struct {
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
 	mediaReady                                       map[string]bool
 	mediaAfter                                       map[string]uint32
+	mediaRest                                        map[string]time.Time // see restAfter
 	nativePollAfter, nativeMediaAfter                string
 	deletionCursor, deletionRecoveryCursor           string
 	deletionResults                                  chan deletionWorkResult // coordinator-owned; one worker, joined on shutdown
@@ -140,7 +141,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *archiveScheduler {
-	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed), promotions: promotionSweep{started: time.Now().UnixMilli(), before: time.Now().UnixMilli()}}
+	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), mediaRest: make(map[string]time.Time), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed), promotions: promotionSweep{started: time.Now().UnixMilli(), before: time.Now().UnixMilli()}}
 }
 
 // Only the already-admitted native coordinator and its two bounded worker

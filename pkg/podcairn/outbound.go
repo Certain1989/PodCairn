@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -372,12 +373,20 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		}
 		return nil, safeFetchFailure(err)
 	}
-	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second, began: time.Now()}
 	observeAcquisitionResponse(c.ctx, resp)
 	return resp, nil
 }
 
-// Each blocked read has an idle deadline; the overall context limits trickles.
+// Far below what any recording needs to be heard while it loads. Only after
+// some minutes, so that a server may begin slowly or pause.
+const (
+	slowBodyGrace = 5 * time.Minute
+	slowBodyRate  = 4 << 10 // Bytes per second, on average
+)
+
+// Each blocked read has an idle deadline, a body has to keep up a low average
+// speed, and the overall context limits the rest.
 // Closing a body releases its request context on every exit path.
 type boundedBody struct {
 	io.ReadCloser
@@ -386,6 +395,7 @@ type boundedBody struct {
 	remaining, used int64
 	release         func(int64)
 	idle            time.Duration
+	began           time.Time
 	once            sync.Once
 	closeErr        error
 }
@@ -405,6 +415,11 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	// Cancellation can make the peer close cleanly before the transport
 	// reports the context error. EOF in that case is not a complete body.
 	if expired || b.ctx.Err() != nil || err != nil && err != io.EOF {
+		return n, errBodyRead
+	}
+	if d := time.Since(b.began); err == nil && !b.began.IsZero() && d > slowBodyGrace && b.used < int64(d.Seconds()*slowBodyRate) {
+		b.cancel()
+		slog.Warn("a transfer was too slow and was stopped", "bytes", b.used, "after", d.Round(time.Second).String())
 		return n, errBodyRead
 	}
 	return n, err

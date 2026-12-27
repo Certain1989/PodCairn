@@ -968,6 +968,20 @@ type nativeMediaPass struct {
 	progress, finished                             bool
 	blocked, coverDone, inventoried, companionDone map[string]bool
 	budget                                         *passBudget
+	rested                                         bool // A podcast that rests was passed over in this round
+	resting                                        bool // Those that rest have their turn in this round
+}
+
+// Podcasts share one lane for downloads. One whose turn took long, whatever
+// the reason, lets the others go first for a while. It never waits for
+// nothing: if no other podcast has work, it goes on at once.
+const longMediaTurn = 5 * time.Minute
+
+func restAfter(turn time.Duration) time.Duration {
+	if turn < longMediaTurn {
+		return 0
+	}
+	return 3 * turn
 }
 
 func (s *archiveScheduler) startMedia(budget *passBudget) *nativeMediaPass {
@@ -1016,6 +1030,7 @@ type mediaWorkResult struct {
 	caughtUp                 catchUpCursor
 	examined                 promotionOutcome
 	unexamined               bool // the new original, for now
+	took                     time.Duration
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -1059,6 +1074,8 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		v.verificationWindow, v.verificationErr = s.executeScheduledVerification(ctx)
 		return
 	}
+	began := time.Now()
+	defer func() { v.took = time.Since(began) }()
 	r, id := s.app.Roots, w.podcastID
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil {
@@ -1284,6 +1301,10 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	p.blocked[id] = v.disposition == mediaDeferPodcast
 	p.progress = p.progress || v.progress
 	p.finished = v.disposition == mediaFinishPass
+	delete(s.mediaRest, id)
+	if rest := restAfter(v.took); rest > 0 {
+		s.mediaRest[id] = time.Now().Add(rest)
+	}
 	if v.unexamined {
 		s.promotions.soon(time.Now())
 	}
@@ -1307,11 +1328,13 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 		}
 		id, e := p.walk.next(s.turnContext(), r.catalogue)
 		if errors.Is(e, sql.ErrNoRows) {
-			if !p.progress {
+			// Those that rest have their turn once the others have none.
+			p.resting = !p.progress && p.rested && !p.resting
+			if !p.progress && !p.resting {
 				return true
 			}
 			p.walk.reset()
-			p.progress = false
+			p.progress, p.rested = false, false
 			continue
 		}
 		if e != nil {
@@ -1322,6 +1345,10 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 			p.first = false
 		}
 		if p.blocked[id] || !s.mediaReady[id] {
+			continue
+		}
+		if !p.resting && time.Now().Before(s.mediaRest[id]) {
+			p.rested = true
 			continue
 		}
 		s.dispatchMedia(p, mediaWork{podcastID: id, budget: p.budget, coverDone: p.coverDone[id], inventoried: p.inventoried[id], companionDone: p.companionDone[id], afterOrdinal: s.mediaAfter[id]})

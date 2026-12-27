@@ -18,10 +18,10 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer; adjustable |
 | Incoming episode | 2 GiB; adjustable from 1 MiB up to the supported 4 GiB episode ceiling; worst-case disk reservation three times the configured limit |
 | Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
-| Feed | 64 MiB / 100,000 items; adjustable |
+| Feed | 64 MiB / 100,000 items; adjustable. Elements and attributes also count with what they take in memory, up to 24 MiB for one item; an item beyond that is left out |
 | OPML import | 2 MiB / 200 feeds; adjustable |
 | Incoming cover / external companion | 64 MiB / 256 MiB; adjustable downward |
-| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A larger original is archived without a delivered copy |
+| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A JPEG can take as many passes as are common for the largest picture. An original beyond that is archived without a delivered copy |
 | Tags inside audio | 64 MiB for one ID3 tag, 32 MiB for one item, 4096 chapters; fixed |
 | Show notes | Archived up to the size of the feed; up to 1 MiB of visible text is delivered; 4096 linked images per episode; fixed |
 | RSS XML | Depth 64, 1024 attributes per element, addresses 32 KiB; text, attributes and comments only by the feed size; token budget max(1,048,576, configured feed bytes / 8); fixed |
@@ -31,12 +31,14 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
 | HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
 | Password hashing | Two Argon2id slots; adjustable; fixed 64 MiB, 3 passes, 2 lanes per hash |
-| Rate limiting | Finite global/client limits, 256 client buckets; RSS rate adjustable |
+| Rate limiting | Finite global/client limits, 256 client buckets, one for each IPv4 address or IPv6 /64 network; RSS rate adjustable |
 
 Episodes above the 2 GiB default are supported up to 4 GiB. To accept them, raise
 `ACQUISITION_MAX_EPISODE_MIB` and, if needed, `ACQUISITION_PASS_MIB` so that one
 pass still covers its feed refreshes plus one full acquisition turn. Each episode
-transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB). The
+transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB) and, after five
+minutes, have kept up 4 KiB per second on average. A podcast whose turn took longer than
+five minutes lets others with work go first, for three times as long. The
 structure check and the complete decoding each have five minutes plus one second
 for every 128 KiB, at most one hour; the wait for another file's decoding does not
 count. A fully received original that runs out of this time is kept privately and
