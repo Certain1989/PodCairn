@@ -37,13 +37,14 @@ type archiveRoots struct {
 	conflictsRead                                       sync.Map // podcast ID, if its feed was read again because of an ID conflict
 	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 	covers                                              coverCache
-	pictures                                            pictureArchive
+	results                                             resultStore
 	heldRetried                                         sync.Map // podcast ID to the ordinal up to which held episodes without a current assessment were retried since the start
 }
 
 func (r *archiveRoots) Close() error {
 	var result error
 	if r.catalogue != nil {
+		r.results.close()
 		result = r.catalogue.Close()
 		r.catalogue = nil
 	}

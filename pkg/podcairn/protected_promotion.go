@@ -220,7 +220,6 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 	ctx, _ = withAudioScan(ctx, "")
 	ctx = r.withPictureResults(ctx, v.podcast)
 	q, e := examineProtected(ctx, r, v, f)
-	storePictureResults(ctx, true)
 	if e != nil {
 		return nil, e
 	}

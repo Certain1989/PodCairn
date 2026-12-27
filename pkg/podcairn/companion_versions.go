@@ -233,7 +233,6 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 	var id string
 	var previous string
 	ctx = r.withPictureResults(ctx, podcast)
-	defer storeFileResults(ctx, false)
 	checks := feedChecksOf(ctx)
 	for {
 		var body []byte

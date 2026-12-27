@@ -521,7 +521,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
-			checks.forget(a.id)
+			checks.rejectKnown(a.id)
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -539,7 +539,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				return listed, nil
 			}
 		} else {
-			checks.forget(a.id)
+			checks.rejectKnown(a.id)
 		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
@@ -564,7 +564,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	if entry := c.entries[key]; entry != nil {
 		p := entry.Value.(companionProof)
 		// Check it once more to store the result while private RSS is on.
-		unstored := a.file && p.allowed && checks != nil && facts != "" && fileStamp(current.stat) != "" && checks.extraStamp(a.id, a.hash, facts) == ""
+		unstored := a.file && p.allowed && checks != nil && facts != "" && fileStamp(current.stat) != "" && checks.stamp(a.id, a.hash, facts) == ""
 		if p.allowed && !unstored || !p.allowed && time.Since(p.checked) < time.Minute {
 			c.list(p).MoveToFront(entry)
 			d.mu.Unlock()
@@ -631,7 +631,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			} else if p.mime == listed.mime {
 				feedChecksOf(work).keepText(a.id, a.hash, facts, fileStamp(v.stat), v.meta.compared, v.f)
 			}
-			storeFileResults(work, false)
 			return p, nil
 		}
 
@@ -658,7 +657,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if pictureKind(a.kind) {
 				m = "image/jpeg"
 				e = checkPicture(work, pictureServable, a.hash, errCover, project)
-				storeFileResults(work, false)
 			} else {
 				e = project()
 			}
@@ -731,11 +729,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer release()
 		var fault error
 		defer contained("extra", errRSSProofIncomplete, &fault)
-		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 2*time.Minute)
+		work, cancel := context.WithTimeout(withResultsOf(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)
-		storeFileResults(work, true)
 	}()
 	return zero, errRSSProofIncomplete
 }

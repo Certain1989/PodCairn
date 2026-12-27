@@ -277,7 +277,6 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 			_, e := largeArtwork(checked, f, true)
 			return e
 		})
-		storePictureResults(checked, true)
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e

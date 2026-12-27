@@ -64,6 +64,11 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 		tick := time.NewTicker(preparationInterval)
 		defer tick.Stop()
 		for d.ctx.Err() == nil {
+			select {
+			case <-tick.C:
+				d.prepareSoon() // also between two podcasts
+			default:
+			}
 			podcast, all := p.next()
 			if all {
 				d.prepareAll()
@@ -211,6 +216,10 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 		}
 		start := time.Now()
 		e := d.prepareStep(&step)
+		// The page reads the state of the preparation from the catalogue.
+		if saved := d.roots.results.finish(d.ctx); e == nil && !saved {
+			e = errWriterBusy
+		}
 		rest := max(time.Since(start), 20*time.Millisecond)
 		switch {
 		case d.ctx.Err() != nil:
@@ -241,13 +250,25 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 // finishPreparation ends a pass that began with the given numbers.
 func (d *rssDelivery) finishPreparation(podcast string, episodes, extras int) {
 	// Results of files that are gone.
-	const stale = ` FROM delivery_checks WHERE podcast_id=?1 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`
-	var found bool
-	c := d.roots.catalogue
-	if e := c.read(d.ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(d.ctx, `SELECT EXISTS(SELECT 1`+stale+`)`, podcast).Scan(&found)
-	}); e == nil && found {
-		_ = c.write(d.ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(d.ctx, `DELETE`+stale, podcast); return e })
+	var gone []string
+	if e := d.roots.catalogue.read(d.ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(d.ctx, `SELECT object_id FROM delivery_checks WHERE podcast_id=? AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`, podcast)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e = rows.Scan(&id); e != nil {
+				return e
+			}
+			gone = append(gone, id)
+		}
+		return rows.Err()
+	}); e == nil {
+		for _, id := range gone {
+			d.roots.results.drop(d.roots.catalogue, podcast, id)
+		}
 	}
 	v, e := d.feedReadiness(d.ctx, podcast)
 	if e != nil || v.Episodes != episodes || v.Extras != extras {
@@ -318,16 +339,7 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 	private := &privateOriginals{}
 	defer private.close()
 	contextKey := archiveProofContext(&meta)
-	ctx, checks := d.withFeedChecks(d.roots.withPictureResults(ctx, podcast), podcast, &meta, contextKey, time.Duration(1<<62))
-	defer func() {
-		// The state of the preparation is read from the catalogue.
-		storePictureResults(ctx, true)
-		if checks != nil {
-			store, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryStoreLimit)
-			defer cancel()
-			checks.store(store)
-		}
-	}()
+	ctx, _ = d.withFeedChecks(ctx, podcast, &meta, contextKey, time.Duration(1<<62))
 	base := d.origin + "/archive/" + podcast
 	if !cursor.show {
 		if _, _, _, e = d.showArtwork(ctx, podcast, base, &meta, contextKey); e != nil {

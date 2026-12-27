@@ -182,14 +182,13 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer release()
 		var fault error
 		defer contained("recording", errRSSProofIncomplete, &fault)
-		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
+		work, cancel := context.WithTimeout(withResultsOf(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)
 		if allowed, err = finish(&copy, allowed, err); allowed && err == nil && item.copy == nil {
 			d.keepAudioScan(work, item, scan.recorded)
 		}
-		storeFileResults(work, true)
 	}()
 	return false, pending
 }

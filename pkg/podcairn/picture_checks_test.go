@@ -33,6 +33,9 @@ func TestPicturesDecodedOnceNative(t *testing.T) {
 	// The archive had no results, so this feed had to find them out.
 	results := func(use string) (n int) {
 		t.Helper()
+		if !r.results.finish(ctx) {
+			t.Fatal("not stored")
+		}
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			return q.QueryRowContext(ctx, `SELECT count(`+use+`) FROM picture_checks WHERE podcast_id=? AND rules=?`, id, pictureRules).Scan(&n)
 		}))
@@ -97,24 +100,27 @@ func TestPictureResults(t *testing.T) {
 	if calls != 5 {
 		t.Fatal(calls)
 	}
-	storePictureResults(work, false)
 	catalogueCount(t, r.catalogue, "picture_checks", 0) // waits for more
-	storePictureResults(cancelled, true)
+	stored := func() {
+		t.Helper()
+		if !r.results.finish(ctx) {
+			t.Fatal("not stored")
+		}
+	}
+	stored()
 	catalogueCount(t, r.catalogue, "picture_checks", 2)
 
-	r.pictures = pictureArchive{} // a restart
 	work = r.withPictureResults(ctx, testPodcastID)
 	if check(work, pictureServable, "a", errCover) != nil || !errors.Is(check(work, pictureServable, "b", nil), errCover) || calls != 5 {
 		t.Fatal("results lost")
 	}
 	// Results of other checks do not count.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE picture_checks SET rules=rules+1`); return e }))
-	r.pictures = pictureArchive{}
 	work = r.withPictureResults(ctx, testPodcastID)
 	if check(work, pictureServable, "b", nil) != nil || calls != 6 {
 		t.Fatal("outdated result used")
 	}
-	storePictureResults(work, true)
+	stored()
 	catalogueCount(t, r.catalogue, "picture_checks", 2)
 	// Without an archive at hand every picture is examined.
 	if check(ctx, pictureServable, "b", nil) != nil || calls != 7 {

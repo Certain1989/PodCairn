@@ -186,7 +186,6 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 		return nil, errInspectionUncertain
 	}
 	ctx = r.withPictureResults(ctx, w.target.podcast)
-	defer storePictureResults(ctx, true)
 	within := func(size int64, run func(context.Context) error) error {
 		_, e := inspectMediaWithin(ctx, mediaCheckLimit(size), func(ctx context.Context) (qualifiedMedia, error) { return qualifiedMedia{}, run(ctx) })
 		return e

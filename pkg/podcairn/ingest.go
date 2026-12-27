@@ -417,7 +417,6 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
 	reclaim()
-	storePictureResults(ctx, true)
 	if e != nil {
 		return e
 	}

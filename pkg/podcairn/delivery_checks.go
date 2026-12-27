@@ -9,12 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"maps"
 	"mime"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -36,16 +33,9 @@ import (
 const deliveryRules = 1
 
 const (
-	// The texts of one file; a file with more is read again each time.
+	// The texts of one file. The result for a file with more is not stored.
 	maxComparedText = 1 << 20
-	// Results held in memory for all podcasts together. The podcast in use is
-	// always held completely.
-	maxDeliveryChecks  = 200_000
-	deliveryFlushCount = 256
-	deliveryFlushBytes = 8 << 20
-	deliveryFlushDelay = 2 * time.Second
-	deliveryRowPage    = 64
-	deliveryStoreLimit = 5 * time.Second // for one write, and for all of them at the end
+	comparedRowPage = 64
 )
 
 // comparedText records what an inspection compares with private values. An
@@ -173,187 +163,47 @@ func stillPublic(ctx context.Context, meta *PodcastMeta, packed []byte) bool {
 	return ctx.Err() == nil
 }
 
-type deliveryCheck struct {
+// fileResult says that a file with these bytes passed its inspection.
+type fileResult struct {
 	hash, facts, stamp string
-	private            bool            // depends on what is private
-	context            string          // what was private when it was compared last
-	change             *rssChangeToken // the file as it was looked at last by this process
+	private            bool   // depends on what is private
+	context            string // then: what was private when it was compared last
+	compared           []byte // then: the compared texts, unless there are too many
+	activation         rssActivation
 }
 
-type deliveryRow struct {
-	hash, facts, stamp string
-	compared           []byte
+// rssActivation is what private RSS was turned on with, for all podcasts and
+// for one. Stored results end with it.
+type rssActivation struct{ global, podcast string }
+
+// fileLook is what this process knows about a file, whoever looked at it.
+type fileLook struct {
+	change   *rssChangeToken // its state at the last finished look
+	rejected bool            // missing or changed; only a newer result clears that
+	large    *fileResult     // a result whose texts are too many to be stored
 }
 
-// deliveryActivation is what private RSS was turned on with, for all podcasts and
-// for one. Results belong to it and end with it.
-type deliveryActivation struct{ global, podcast string }
-
-// deliveryChecks is what is known about the files of one podcast. There is one
-// for each podcast until PodCairn stops, so everybody who drops a result drops
-// it for all others. Its results can be unloaded at any time: a file without one
-// is looked at again.
+// feedChecks is what one feed, or one step of the preparation, knows about the
+// files of its podcast: what was stored when it began and what it found out
+// itself. Others may find out at any time that a file has changed. So whether
+// a result can be used is decided in one step in usable, together with what
+// the whole process knows. A nil value knows nothing.
 //
-// What is still to be stored stays in pending until it is in the catalogue, and
-// takes precedence over what is read from there. The catalogue does one thing
-// at a time, and load and store take or merge pending while they have it. So
-// nothing that was dropped or replaced can come back, in whatever order they
-// run, and nobody has to wait for them to finish.
-type deliveryChecks struct {
-	podcast    string
-	c          *catalogue
-	comparing  chan struct{} // full while stored texts are compared
-	mu         sync.Mutex    // may be taken while using the catalogue, not the other way round
-	activation deliveryActivation
-	used       time.Time // by a feed or the preparation
-	loaded     bool      // known holds all stored results
-	loads      int       // counts how often they were loaded
-	context    string    // what every result was compared with last
-	known      map[string]*deliveryCheck
-	pending    map[string]*deliveryRow
-	bytes      int
-	since      time.Time // of the first pending result, or the last attempt to store
-}
-
-// deliveryArchive holds the results of all podcasts.
-type deliveryArchive struct {
-	mu       sync.Mutex
-	podcasts map[string]*deliveryChecks
-}
-
-func newDeliveryChecks(c *catalogue, podcast string) *deliveryChecks {
-	return &deliveryChecks{podcast: podcast, c: c, comparing: make(chan struct{}, 1), known: map[string]*deliveryCheck{}, pending: map[string]*deliveryRow{}}
-}
-
-func (a *deliveryArchive) of(c *catalogue, podcast string) *deliveryChecks {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	v := a.podcasts[podcast]
-	if v == nil {
-		v = newDeliveryChecks(c, podcast)
-		if a.podcasts == nil {
-			a.podcasts = map[string]*deliveryChecks{}
-		}
-		a.podcasts[podcast] = v
-	}
-	return v
-}
-
-func (a *deliveryArchive) all() (out []*deliveryChecks) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, v := range a.podcasts {
-		out = append(out, v)
-	}
-	return out
-}
-
-// makeRoom unloads the results that were not used for the longest time if there
-// are too many, except those of the podcast used last.
-func (a *deliveryArchive) makeRoom() {
-	type held struct {
-		v     *deliveryChecks
-		count int
-		used  time.Time
-	}
-	var list []held
-	total := 0
-	for _, v := range a.all() {
-		v.mu.Lock()
-		n, at := len(v.known), v.used
-		v.mu.Unlock()
-		total += n
-		list = append(list, held{v, n, at})
-	}
-	if total <= maxDeliveryChecks {
-		return
-	}
-	slices.SortFunc(list, func(x, y held) int { return x.used.Compare(y.used) })
-	for _, h := range list[:len(list)-1] {
-		if total > maxDeliveryChecks {
-			h.v.unload()
-			total -= h.count
-		}
-	}
-}
-
-// storeAll stores what is left when PodCairn stops, as far as ctx allows.
-func (a *deliveryArchive) storeAll(ctx context.Context) {
-	for _, v := range a.all() {
-		if ctx.Err() != nil {
-			return
-		}
-		v.store(ctx)
-	}
-}
-
-// unload frees the memory. What is still to be stored stays.
-func (v *deliveryChecks) unload() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.known, v.context, v.loaded = map[string]*deliveryCheck{}, "", false
-}
-
-func (v *deliveryChecks) ready(now deliveryActivation) bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.used = time.Now()
-	return v.loaded && v.activation == now
-}
-
-// load reads the stored results of the current activation if they are not in
-// memory. What this process has found out since they were stored takes
-// precedence. It is called while using the catalogue with q.
-func (v *deliveryChecks) load(ctx context.Context, q *sql.Conn, now deliveryActivation) error {
-	if v.ready(now) {
-		return nil
-	}
-	rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=?1 AND rules=?2`, v.podcast, deliveryRules)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	stored := map[string]*deliveryCheck{}
-	for rows.Next() {
-		var id string
-		var c deliveryCheck
-		if e = rows.Scan(&id, &c.hash, &c.facts, &c.stamp, &c.private); e != nil {
-			return e
-		}
-		stored[id] = &c
-	}
-	if e = rows.Err(); e != nil {
-		return e
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.activation != now {
-		v.known, v.pending, v.bytes = map[string]*deliveryCheck{}, map[string]*deliveryRow{}, 0
-	}
-	for id, row := range v.pending {
-		if delete(stored, id); row.hash != "" {
-			stored[id] = &deliveryCheck{hash: row.hash, facts: row.facts, stamp: row.stamp, private: row.compared != nil}
-		}
-	}
-	for id, c := range v.known {
-		stored[id] = c
-	}
-	// They are still to be compared with what is private now.
-	v.activation, v.known, v.context, v.loaded = now, stored, "", true
-	v.loads++
-	return nil
-}
-
-// feedChecks is the use of those results for one feed, which is built with one
-// state of what is private. A nil value knows nothing.
+// Locks are taken in this order: the podcast, the comparison of its texts,
+// d.mu, the result store. Nobody waits for the catalogue with one of the last
+// two.
 type feedChecks struct {
-	*deliveryChecks
 	d       *rssDelivery
-	began   deliveryActivation // with another one, nothing is used or added
-	context string
-	look    time.Duration // left for looking at files whose result is stored
-	unseen  bool          // a file was listed without looking at it
-	overlap int           // see disclosureOverlap
+	podcast string
+	began   rssActivation
+	context string // what is private in this feed
+	overlap int    // see disclosureOverlap
+
+	// The rest needs d.mu.
+	stored map[string]fileResult
+	own    map[string]fileResult
+	look   time.Duration // left for looking at files whose result is stored
+	unseen bool          // a file was listed without looking at it
 }
 
 type feedChecksKey struct{}
@@ -367,107 +217,106 @@ func feedChecksOf(ctx context.Context) *feedChecks {
 // with what meta says is private. look limits the time for opening files that
 // have one; after that they are listed as they were seen last.
 func (d *rssDelivery) withFeedChecks(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string, look time.Duration) (context.Context, *feedChecks) {
-	if meta.MetadataContextRestricted || !meta.metadataClassified {
-		return ctx, nil
+	var v *feedChecks
+	if !meta.MetadataContextRestricted && meta.metadataClassified && d.compareTexts(ctx, podcast, meta, contextKey) == nil {
+		v = &feedChecks{d: d, podcast: podcast, context: contextKey, overlap: disclosureOverlap(meta), stored: map[string]fileResult{}, own: map[string]fileResult{}, look: look}
 	}
-	v, began, e := d.deliveryChecks(ctx, podcast)
-	if e != nil || v.compare(ctx, meta, contextKey) != nil {
-		return ctx, nil
+	pictures := &pictureResults{roots: d.roots, podcast: podcast, known: map[string]pictureResult{}}
+	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		if v != nil {
+			if e := v.load(ctx, q); e != nil {
+				return e
+			}
+		}
+		return pictures.load(ctx, q)
+	}); e != nil {
+		return d.roots.withPictureResults(ctx, podcast), nil
 	}
-	checks := &feedChecks{deliveryChecks: v, d: d, began: began, context: contextKey, look: look, overlap: disclosureOverlap(meta)}
-	return context.WithValue(ctx, feedChecksKey{}, checks), checks
+	ctx = context.WithValue(ctx, pictureResultsKey{}, pictures)
+	if v != nil {
+		ctx = context.WithValue(ctx, feedChecksKey{}, v)
+	}
+	return ctx, v
 }
 
-// deliveryChecks returns the results of a podcast and what they belong to.
-func (d *rssDelivery) deliveryChecks(ctx context.Context, podcast string) (v *deliveryChecks, now deliveryActivation, e error) {
-	c := d.roots.catalogue
-	if e = c.read(ctx, func(q *sql.Conn) error {
-		if e := q.QueryRowContext(ctx, `SELECT g.activation_id,p.activation_id FROM rss_global g JOIN rss_podcasts p WHERE p.podcast_id=?`, podcast).Scan(&now.global, &now.podcast); e != nil {
+// load reads what is stored. Texts that hold something private now are left
+// out, and all of them if another comparison has begun meanwhile.
+func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
+	if e := q.QueryRowContext(ctx, `SELECT g.activation_id,p.activation_id FROM rss_global g JOIN rss_podcasts p WHERE p.podcast_id=?`, v.podcast).Scan(&v.began.global, &v.began.podcast); e != nil {
+		return e
+	}
+	rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=? AND rules=?`, v.podcast, deliveryRules)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		r := fileResult{activation: v.began}
+		if e = rows.Scan(&id, &r.hash, &r.facts, &r.stamp, &r.private); e != nil {
 			return e
 		}
-		v = d.checks.of(c, podcast)
-		return v.load(ctx, q, now)
-	}); e != nil {
-		return nil, now, e
+		if r.private {
+			r.context = v.context
+		}
+		v.stored[id] = r
 	}
-	d.checks.makeRoom()
-	return v, now, nil
+	if e = rows.Err(); e == nil {
+		v.d.roots.results.withoutPrivate(v.podcast, v.context, v.stored)
+	}
+	return e
 }
 
-// compare repeats every stored comparison if something else is private now. A
-// result that does not pass keeps its earlier context, so its file is read.
-func (v *deliveryChecks) compare(ctx context.Context, meta *PodcastMeta, contextKey string) error {
+// compareTexts compares every stored text with what is private now, unless
+// that was done. Results with texts can't be used until it has ended.
+func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string) error {
+	store := &d.roots.results
+	busy := store.comparison(podcast)
 	select {
-	case v.comparing <- struct{}{}:
-		defer func() { <-v.comparing }()
+	case busy <- struct{}{}:
+		defer func() { <-busy }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	v.mu.Lock()
-	same, loads := v.context == contextKey, v.loads
-	waiting := make(map[string]*deliveryRow, len(v.pending))
-	for id, row := range v.pending {
-		waiting[id] = row
-	}
-	v.mu.Unlock()
-	if same {
+	if !store.beginComparison(podcast, contextKey) {
 		return nil
 	}
-	check := func(id string, row *deliveryRow) {
-		if row.compared == nil || !stillPublic(ctx, meta, row.compared) {
-			return
-		}
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		if c := v.known[id]; c != nil && c.hash == row.hash && c.facts == row.facts {
-			c.context = contextKey
-		}
-	}
-	type storedRow struct {
+	type row struct {
 		id string
-		deliveryRow
+		fileResult
 	}
-	for after := ""; ; {
-		var page []storedRow
-		e := v.c.read(ctx, func(q *sql.Conn) error {
-			rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,compared FROM delivery_checks WHERE podcast_id=? AND rules=? AND object_id>? AND compared IS NOT NULL ORDER BY object_id LIMIT ?`, v.podcast, deliveryRules, after, deliveryRowPage)
+	for after, more := "", true; more; {
+		var page []row
+		if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+			rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,compared FROM delivery_checks WHERE podcast_id=? AND rules=? AND object_id>? AND compared IS NOT NULL ORDER BY object_id LIMIT ?`, podcast, deliveryRules, after, comparedRowPage)
 			if e != nil {
 				return e
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var r storedRow
+				var r row
 				if e = rows.Scan(&r.id, &r.hash, &r.facts, &r.compared); e != nil {
 					return e
 				}
 				page = append(page, r)
 			}
 			return rows.Err()
-		})
-		if e != nil {
+		}); e != nil {
 			return e
 		}
 		for _, r := range page {
-			if _, newer := waiting[r.id]; !newer {
-				check(r.id, &r.deliveryRow)
+			public := stillPublic(ctx, meta, r.compared)
+			if e := ctx.Err(); e != nil {
+				return e
 			}
+			if !public {
+				store.notPublic(podcast, r.id, r.fileResult)
+			}
+			after = r.id
 		}
-		if len(page) < deliveryRowPage {
-			break
-		}
-		after = page[len(page)-1].id
+		more = len(page) == comparedRowPage
 	}
-	for id, row := range waiting {
-		check(id, row)
-	}
-	if e := ctx.Err(); e != nil {
-		return e
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.loaded && v.loads == loads {
-		v.context = contextKey
-	}
+	store.endComparison(podcast)
 	return nil
 }
 
@@ -511,24 +360,92 @@ func deliveredTextMIME(kind, representation string) string {
 // Its row says in which state the file had these bytes.
 var pictureFacts = catalogueDigest([]byte("picture"))
 
-// current returns the result for a file with these bytes and facts, if it holds
-// for what is private now. The caller holds v.mu.
-func (v *feedChecks) current(id, hash, facts string) *deliveryCheck {
-	if c := v.known[id]; c != nil && v.activation == v.began && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
-		return c
+// usable returns the result for a file with these bytes and facts if it can be
+// used now, and whether the file is known to be unchanged since the last look.
+// If nobody knows that, the result can be used, but the file is still to be
+// looked at. With opened, the caller has checked the bytes of the open file
+// itself. The caller holds d.mu.
+func (v *feedChecks) usable(id, hash, facts string, opened bool) (r fileResult, seen, ok bool) {
+	look := v.d.looks[id]
+	if look.rejected {
+		return r, false, false
 	}
-	return nil
+	if !opened && look.change != nil {
+		if seen = v.d.changes.valid(look.change); !seen && look.change.changed {
+			return r, false, false
+		}
+	}
+	store := &v.d.roots.results
+	fits := func(r fileResult) bool {
+		return r.hash == hash && r.facts == facts && r.activation == v.began && (!r.private || r.context == v.context)
+	}
+	if r = v.own[id]; fits(r) {
+		return r, seen, true
+	}
+	if unsaved := store.file(v.podcast, id); unsaved != nil && fits(*unsaved) {
+		return *unsaved, seen, true
+	}
+	if look.large != nil && fits(*look.large) {
+		return *look.large, seen, true
+	}
+	if r = v.stored[id]; fits(r) {
+		return r, seen, true
+	}
+	return fileResult{}, false, false
 }
 
-// find returns a copy, because another feed or the preparation can replace or
-// drop the result at any time.
-func (v *feedChecks) find(id, hash, facts string) (deliveryCheck, bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if c := v.current(id, hash, facts); c != nil {
-		return *c, true
+// knows reports whether there is a result for a file, whether it can be used
+// or not. The caller holds d.mu.
+func (v *feedChecks) knows(id string) bool {
+	return v.own[id].hash != "" || v.stored[id].hash != "" || v.d.looks[id].large != nil || v.d.roots.results.file(v.podcast, id) != nil
+}
+
+// reject ends the use of every result for a file that is missing or has other
+// bytes, for all feeds at once and until a newer look accepts the file.
+func (d *rssDelivery) reject(podcast, id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	look := d.looks[id]
+	if look.rejected {
+		return
 	}
-	return deliveryCheck{}, false
+	look.rejected, look.large = true, nil
+	d.looks[id] = look
+	d.roots.results.drop(d.roots.catalogue, podcast, id)
+}
+
+// rejectKnown does so for a file that is no longer as its result says.
+func (v *feedChecks) rejectKnown(id string) {
+	if v == nil {
+		return
+	}
+	v.d.mu.Lock()
+	known := v.knows(id)
+	v.d.mu.Unlock()
+	if known {
+		v.d.reject(v.podcast, id)
+	}
+}
+
+// accept takes a positive result for the open file f, unless the file has
+// changed meanwhile. The caller holds d.mu.
+func (v *feedChecks) accept(id string, r fileResult, f *intentFile) {
+	d := v.d
+	if !d.changes.valid(f.change) {
+		return
+	}
+	r.activation = v.began
+	if r.private {
+		r.context = v.context
+	}
+	look := fileLook{change: f.change}
+	if r.private && r.compared == nil {
+		look.large = &r
+	}
+	d.looks[id] = look
+	d.roots.results.keepFile(d.roots.catalogue, v.podcast, id, r)
+	r.compared = nil
+	v.own[id] = r
 }
 
 // covers reports whether a result for item can be used in this feed at all.
@@ -536,99 +453,87 @@ func (v *feedChecks) covers(item rssFile) bool {
 	return v != nil && !item.restricted && item.proofMeta != nil && item.proofContext == v.context
 }
 
-// allows reports whether a recording with the bytes and circumstances of item
-// passed its inspection and still does with what is private now.
+// allows reports whether an open recording with the bytes and circumstances of
+// item passed its inspection and still does with what is private now. The
+// caller holds d.mu.
 func (v *feedChecks) allows(item rssFile) bool {
 	if !v.covers(item) {
 		return false
 	}
-	_, ok := v.find(item.id, item.hash, recordingFacts(item))
+	_, _, ok := v.usable(item.id, item.hash, recordingFacts(item), true)
 	return ok
 }
 
 // unopened reports whether an allowed recording can be listed without looking
 // at its file. Its bytes were complete when the file had its recorded state.
 func (v *feedChecks) unopened(item rssFile) bool {
-	return v.covers(item) && v.look <= 0 && item.stamp != "" && v.skip(item.id, item.hash, recordingFacts(item), false)
+	return v.covers(item) && item.stamp != "" && !v.hasTime() && v.skip(item.id, item.hash, recordingFacts(item), false)
 }
 
-// skip leaves out the look at a file that has a result, unless the file is
-// known to have changed since the last one. It finds and uses the result in one
-// step: once another reader has dropped it, nobody may still act on a copy.
-func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
-	v.d.mu.Lock() // before v.mu, as in archiveProof
+// hasTime reports whether files that have a result are still looked at.
+func (v *feedChecks) hasTime() bool {
+	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	c := v.current(id, hash, facts)
-	if c == nil || stamped && c.stamp == "" {
+	return v.look > 0
+}
+
+// skip leaves out the look at a file that has a result.
+func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	r, seen, ok := v.usable(id, hash, facts, false)
+	if !ok || stamped && r.stamp == "" {
 		return false
 	}
-	if c.change != nil && v.d.changes.valid(c.change) {
-		return true
-	}
-	if c.change != nil && c.change.changed {
-		return false
-	}
-	v.unseen = true
+	v.unseen = v.unseen || !seen
 	return true
 }
 
-// looked takes the time for one opened file from what is left, and remembers
-// the state in which it was seen.
+// looked takes the time for one opened file with a result from what is left,
+// and remembers the state in which it was seen.
 func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 	if v == nil {
 		return
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if c := v.known[id]; c != nil && v.activation == v.began {
-		v.look -= time.Since(start)
-		if f != nil {
-			c.change = f.change
-		}
-	}
-}
-
-// forget drops the result for a file that is missing or no longer in the state
-// it was checked in, so that no feed lists it without another look. The stored
-// result goes too, because results are read again after others took their place
-// in memory. Until it is gone, the row in pending keeps it from being used.
-func (v *feedChecks) forget(id string) {
-	if v == nil {
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	if !v.knows(id) {
 		return
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.activation != v.began || v.loaded && v.known[id] == nil {
-		return
+	v.look -= time.Since(start)
+	if v.d.changes.valid(f.change) {
+		look := v.d.looks[id]
+		look.change = f.change
+		v.d.looks[id] = look
 	}
-	delete(v.known, id)
-	v.wait(id, deliveryRow{})
 }
 
 // extraStamp returns the state in which the file of an extra had its bytes, if
 // these passed their check under the same circumstances.
 func (v *feedChecks) extraStamp(id, hash, facts string) string {
+	if v == nil {
+		return ""
+	}
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	return v.stamp(id, hash, facts)
+}
+
+// stamp is extraStamp for a caller that holds d.mu.
+func (v *feedChecks) stamp(id, hash, facts string) string {
 	if v == nil || facts == "" {
 		return ""
 	}
-	c, _ := v.find(id, hash, facts)
-	return c.stamp
+	r, _, _ := v.usable(id, hash, facts, true)
+	return r.stamp
 }
 
 // unopenedExtra is unopened for a picture, transcript or chapter document.
 func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) bool {
-	if v == nil || v.look > 0 || facts == "" {
+	if v == nil || facts == "" || v.hasTime() {
 		return false
 	}
 	return (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id, hash, facts, true)
-}
-
-func (v *feedChecks) keepPicture(id, hash, stamp string, f *intentFile) {
-	if v != nil && stamp != "" && v.extraStamp(id, hash, pictureFacts) != stamp {
-		v.keep(id, deliveryRow{hash: hash, facts: pictureFacts, stamp: stamp}, false, f)
-	}
 }
 
 // openPicture, exactPicture and keepExactPicture are for the pictures of
@@ -653,15 +558,18 @@ func (v *feedChecks) exactPicture(ctx context.Context, f *intentFile, c companio
 		return exactCompanionFile(ctx, f, c.size, c.hash), nil
 	}
 	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != c.size {
-		v.forget(c.id)
+		v.d.reject(v.podcast, c.id)
 		return false, nil
 	}
 	if v.d.trustState(f, c.hash, v.extraStamp(c.id, c.hash, pictureFacts)) {
 		v.looked(c.id, start, f)
 	} else {
-		v.forget(c.id)
+		v.rejectKnown(c.id)
 	}
 	e := v.d.verify(ctx, f, c.hash)
+	if errors.Is(e, errRSSDigestMismatch) {
+		v.d.reject(v.podcast, c.id)
+	}
 	return e == nil, e
 }
 
@@ -681,168 +589,39 @@ func (v *feedChecks) keepExactPicture(ctx context.Context, c companionFileClaim,
 	return e
 }
 
-// keepText keeps the result for a transcript or chapter document like
-// keepRecording does.
+func (v *feedChecks) keepPicture(id, hash, stamp string, f *intentFile) {
+	if v == nil || stamp == "" {
+		return
+	}
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	if v.stamp(id, hash, pictureFacts) != stamp {
+		v.accept(id, fileResult{hash: hash, facts: pictureFacts, stamp: stamp}, f)
+	}
+}
+
+// keepText keeps the result for a transcript or chapter document.
 func (v *feedChecks) keepText(id, hash, facts, stamp string, compared *comparedText, f *intentFile) {
-	if v != nil && facts != "" && stamp != "" {
-		v.keep(id, deliveryRow{hash: hash, facts: facts, stamp: stamp, compared: compared.pack("")}, true, f)
+	if v == nil || facts == "" || stamp == "" {
+		return
 	}
+	packed := compared.pack("")
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	v.accept(id, fileResult{hash: hash, facts: facts, stamp: stamp, private: true, compared: packed}, f)
 }
 
-// keepRecording keeps a result without compared texts, which were too many,
-// only in memory and only for what is private now.
+// keepRecording keeps the result for a recording. The caller holds d.mu.
 func (v *feedChecks) keepRecording(item rssFile, compared []byte, f *intentFile) {
-	v.keep(item.id, deliveryRow{hash: item.hash, facts: recordingFacts(item), compared: compared}, true, f)
+	v.accept(item.id, fileResult{hash: item.hash, facts: recordingFacts(item), private: true, compared: compared}, f)
 }
 
-// keep adds a positive result, which storeFileResults writes later.
-func (v *feedChecks) keep(id string, row deliveryRow, private bool, f *intentFile) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.activation != v.began {
-		return
+// withResultsOf hands the results on to work that outlives its request.
+func withResultsOf(work, ctx context.Context) context.Context {
+	for _, key := range []any{pictureResultsKey{}, feedChecksKey{}} {
+		work = context.WithValue(work, key, ctx.Value(key))
 	}
-	v.known[id] = &deliveryCheck{hash: row.hash, facts: row.facts, stamp: row.stamp, private: private, context: v.context, change: f.change}
-	if private && row.compared == nil {
-		return
-	}
-	v.wait(id, row)
-}
-
-// wait adds a row to the ones to be stored. A row without a hash stands for a
-// dropped result. The caller holds v.mu.
-func (v *deliveryChecks) wait(id string, row deliveryRow) {
-	if len(v.pending) == 0 {
-		v.since = time.Now()
-	}
-	v.settled(id)
-	v.pending[id] = &row
-	v.bytes += len(row.compared)
-}
-
-// settled takes a row off the ones to be stored. The caller holds v.mu.
-func (v *deliveryChecks) settled(id string) {
-	if row := v.pending[id]; row != nil {
-		v.bytes -= len(row.compared)
-		delete(v.pending, id)
-	}
-}
-
-// due reports whether something is to be stored now. Unless all is set, a
-// little can wait.
-func (v *deliveryChecks) due(all bool) bool {
-	if v == nil {
-		return false
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return len(v.pending) > 0 && (all || len(v.pending) >= deliveryFlushCount || v.bytes >= deliveryFlushBytes || time.Since(v.since) >= deliveryFlushDelay)
-}
-
-// store writes the pending results and reports whether that succeeded.
-func (v *deliveryChecks) store(ctx context.Context) bool {
-	if !v.due(true) {
-		return true
-	}
-	var batch map[string]*deliveryRow
-	e := v.c.write(ctx, func(tx *sql.Tx) error {
-		// Taken only now, so that a later write never has older results.
-		v.mu.Lock()
-		active := v.activation
-		batch = maps.Clone(v.pending)
-		v.mu.Unlock()
-		// Nothing is stored or deleted once private RSS was turned off.
-		const on = ` WHERE podcast_id=?1 AND activation_id=?2 AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?3)`
-		stmt, e := tx.PrepareContext(ctx, `INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp,compared) SELECT podcast_id,?4,?5,?6,?7,?8,?9 FROM rss_podcasts`+on+` ON CONFLICT(podcast_id,object_id) DO UPDATE SET sha256=excluded.sha256,rules=excluded.rules,facts=excluded.facts,stamp=excluded.stamp,compared=excluded.compared`)
-		if e != nil {
-			return e
-		}
-		defer stmt.Close()
-		for id, row := range batch {
-			if row.hash == "" {
-				_, e = tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=?1 AND object_id=?4 AND EXISTS(SELECT 1 FROM rss_podcasts`+on+`)`, v.podcast, active.podcast, active.global, id)
-			} else {
-				_, e = stmt.ExecContext(ctx, v.podcast, active.podcast, active.global, id, row.hash, deliveryRules, row.facts, row.stamp, row.compared)
-			}
-			if e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-	if e != nil && !errors.Is(e, errWriterBusy) {
-		slog.Warn("feed check results not stored", "podcast", publicID(v.podcast), "reason", failureReason(e))
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.since = time.Now()
-	for id, row := range batch {
-		if e == nil && v.pending[id] == row {
-			v.settled(id)
-		}
-	}
-	return e == nil
-}
-
-// storeFileResults stores what the checks of files found out, unless all is
-// false and so little is new that it can wait. For podcast apps that happens in
-// the background: they don't wait for the disk, or for what others found out.
-// What can't be stored then waits for the next feed or preparation of the
-// podcast, or for the end.
-func storeFileResults(ctx context.Context, all bool) {
-	if d, _ := ctx.Value(rssDeliveryKey{}).(*rssDelivery); d != nil {
-		d.storeSoon(ctx, all)
-	} else {
-		storePictureResults(ctx, all)
-	}
-}
-
-func (d *rssDelivery) storeSoon(ctx context.Context, all bool) {
-	var v *deliveryChecks
-	if checks := feedChecksOf(ctx); checks != nil {
-		v = checks.deliveryChecks
-	}
-	pictures := pictureResultsOf(ctx)
-	if !v.due(all) && !pictures.due(all) {
-		return
-	}
-	key := any(pictures)
-	if v != nil {
-		key = v
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, running := d.storing[key]; running {
-		d.storing[key] = true
-		return
-	}
-	if d.stopping {
-		return
-	}
-	d.storing[key] = false
-	d.proofDone.Go(func() {
-		for again := true; again; {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(d.ctx), deliveryStoreLimit)
-			if pictures != nil {
-				pictures.store(ctx, true)
-			}
-			stored := v.store(ctx)
-			cancel()
-			d.checks.makeRoom()
-			d.mu.Lock()
-			if again = d.storing[key] && stored && !d.stopping; again {
-				d.storing[key] = false
-			} else {
-				delete(d.storing, key)
-			}
-			d.mu.Unlock()
-		}
-	})
-}
-
-// sameFileResults hands them on to work that outlives its request.
-func sameFileResults(work, ctx context.Context) context.Context {
-	return context.WithValue(samePictureResults(work, ctx), feedChecksKey{}, ctx.Value(feedChecksKey{}))
+	return work
 }
 
 // deleteDeliveryChecks forgets the results of every podcast when private RSS is

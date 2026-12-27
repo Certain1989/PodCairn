@@ -1,0 +1,681 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// useWith takes the results of the podcast as a feed does whose time for
+// looking at files is used up.
+func (v *checkedArchive) useWith(ctx context.Context, meta *PodcastMeta, contextKey string) *feedChecks {
+	v.t.Helper()
+	_, checks := v.g.delivery.withFeedChecks(ctx, v.id, meta, contextKey, 0)
+	if checks == nil {
+		v.t.Fatal("no results")
+	}
+	return checks
+}
+
+func (v *checkedArchive) use() *feedChecks {
+	v.t.Helper()
+	var meta PodcastMeta
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) (e error) {
+		if meta, e = catalogueMeta(v.t.Context(), q, v.id); e == nil {
+			e = v.r.catalogue.classify(v.t.Context(), q, v.id, &meta)
+		}
+		return e
+	}))
+	return v.useWith(v.t.Context(), &meta, archiveProofContext(&meta))
+}
+
+// episode is one of the podcast with a stored result.
+func (v *checkedArchive) episode() (id string) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(v.t.Context(), `SELECT object_id FROM delivery_checks JOIN episodes ON episode_id=object_id LIMIT 1`).Scan(&id)
+	}))
+	return id
+}
+
+// row is what is stored for a file.
+func (v *checkedArchive) row(id string) (hash string) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(v.t.Context(), `SELECT coalesce(max(sha256),'') FROM delivery_checks WHERE object_id=?`, id).Scan(&hash)
+	}))
+	return hash
+}
+
+// watched is an open file whose changes are noticed.
+func (v *checkedArchive) watched(name string) *intentFile {
+	v.t.Helper()
+	dir, e := os.Open(privateTestDir(v.t, filepath.Join(v.t.TempDir(), "watched")))
+	catMust(v.t, e)
+	defer dir.Close()
+	catMust(v.t, os.WriteFile(filepath.Join(dir.Name(), name), []byte(name), 0600))
+	change, e := v.g.delivery.watchName(dir, name)
+	catMust(v.t, e)
+	return &intentFile{change: change}
+}
+
+func (v *feedChecks) take(id string, r fileResult, f *intentFile) {
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	v.accept(id, r, f)
+}
+
+func (v *feedChecks) uses(id string, r fileResult) bool { return v.skip(id, r.hash, r.facts, false) }
+
+// block keeps the catalogue busy.
+func (v *checkedArchive) block() (release func()) {
+	v.t.Helper()
+	held, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- v.r.catalogue.write(context.Background(), func(*sql.Tx) error { close(held); <-end; return nil })
+	}()
+	<-held
+	return func() { v.t.Helper(); close(end); catMust(v.t, <-done) }
+}
+
+func soon(t *testing.T, what string, limit time.Duration, do func()) {
+	t.Helper()
+	start := time.Now()
+	if do(); time.Since(start) > limit {
+		t.Fatal(what, "took", time.Since(start))
+	}
+}
+
+func syntheticResult(digit string) fileResult {
+	return fileResult{hash: strings.Repeat(digit, 64), facts: strings.Repeat("0", 64), stamp: "1:1:1.1:1.1"}
+}
+
+// A file found missing or changed is listed by nobody any more: not by feeds
+// that found it fit themselves, that are just deciding, or that began earlier.
+// Work that has outlived its request says so like everybody else.
+func TestRejectionReachesEveryFeedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	id, d, rows := v.episode(), v.g.delivery, v.rows()
+	stored := v.use().stored[id]
+	feeds := []*feedChecks{v.use(), v.use()}
+	feeds[0].take(id, stored, v.watched("own"))
+	for _, feed := range feeds {
+		if !feed.uses(id, stored) {
+			t.Fatal("result not used")
+		}
+	}
+	listed := make(chan bool)
+	d.mu.Lock()
+	for _, feed := range feeds {
+		go func() { listed <- feed.uses(id, stored) }()
+	}
+	time.Sleep(50 * time.Millisecond) // both wait for their decision
+	look := d.looks[id]
+	look.rejected = true
+	d.looks[id] = look
+	d.mu.Unlock()
+	if <-listed || <-listed {
+		t.Fatal("listed although the file was rejected meanwhile")
+	}
+	delete(d.looks, id)
+
+	request, end := context.WithCancel(context.WithValue(t.Context(), feedChecksKey{}, feeds[1]))
+	end()
+	late := feedChecksOf(withResultsOf(t.Context(), request))
+	late.rejectKnown(id)
+	for _, feed := range append(feeds, v.use()) {
+		if feed.uses(id, stored) || feed.extraStamp(id, stored.hash, stored.facts) != "" {
+			t.Fatal("a rejected file is still used")
+		}
+	}
+	v.stored()
+	if v.rows() != rows-1 || v.use().uses(id, stored) {
+		t.Fatal("the stored result is left")
+	}
+	// Only a new look brings it back.
+	if v.g.delivery.feedLook = 0; v.list() != first || v.rows() != rows {
+		t.Fatal("the file was not looked at again")
+	}
+	if !feeds[1].uses(id, stored) {
+		t.Fatal("a newer result doesn't count")
+	}
+}
+
+// Both a missing file and other bytes end the use of a result, also if a
+// download notices them and no feed has looked at the file.
+func TestRefusedDownloadLeavesFeedNative(t *testing.T) {
+	for name, change := range map[string]func(path string) error{
+		"missing": os.Remove,
+		"shorter": func(path string) error { return os.Truncate(path, 2000) },
+		"other bytes": func(path string) error {
+			b, e := os.ReadFile(path)
+			if e != nil {
+				return e
+			}
+			b[len(b)-1] ^= 1
+			return os.WriteFile(path, b, 0640)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			v.t = t
+			_ = v.list()
+			id := v.episode()
+			var folder, file string
+			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+				return q.QueryRowContext(t.Context(), `SELECT p.folder_name,n.exact_name FROM episodes e JOIN podcasts p USING(podcast_id) JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=?`, id).Scan(&folder, &file)
+			}))
+			v.close()
+			catMust(t, change(filepath.Join(v.media, folder, file)))
+			v.open()
+			v.g.delivery.feedLook = 0
+			// Without a look, only a missing name is noticed.
+			if n := strings.Count(v.list(), "<item>"); n != 5 && name != "missing" {
+				t.Fatal("not listed as it was seen last", n)
+			}
+			if code, _, _ := v.g.exchange(t, "GET", "/archive/"+v.id+"/media/"+id, v.credential, nil, nil); code == http.StatusOK {
+				t.Fatal("changed file sent")
+			}
+			if n := strings.Count(v.list(), "<item>"); n != 4 || v.row(id) != "" {
+				t.Fatal("still listed after a refused download", n)
+			}
+		})
+	}
+}
+
+// A deletion that could not be saved stays queued, also until the end.
+func TestRejectionSurvivesBusyCatalogueNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, rows, store := v.episode(), v.rows(), &v.r.results
+	stored := v.use().stored[id]
+	release := v.block()
+	v.g.delivery.reject(v.id, id)
+	limit, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if store.save(limit, v.r.catalogue) || store.empty() {
+		t.Fatal("saved although the catalogue was busy")
+	}
+	release()
+	if v.use().uses(id, stored) {
+		t.Fatal("a rejected file came back")
+	}
+	v.restart(0) // right away
+	if v.rows() != rows-1 {
+		t.Fatal("the deletion was not saved at the end")
+	}
+}
+
+// Results belong to the time from turning private RSS on to turning it off.
+// That a file is missing or changed is true at any time.
+func TestEarlierActivationKeepsOffNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, earlier := v.episode(), v.use()
+	stored := earlier.stored[id]
+	v.write(`UPDATE rss_podcasts SET activation_id=? WHERE podcast_id=?`, strings.Repeat("a", 32), v.id)
+	other := stored
+	other.hash = strings.Repeat("b", 64)
+	earlier.take(id, other, v.watched("earlier"))
+	current := v.use()
+	if current.uses(id, other) {
+		t.Fatal("a result of the earlier activation used")
+	}
+	v.stored()
+	if v.row(id) != stored.hash {
+		t.Fatal("the earlier activation changed a current result")
+	}
+	earlier.rejectKnown(id)
+	if current.uses(id, stored) {
+		t.Fatal("a file listed that was found to have changed")
+	}
+	v.stored()
+	if v.row(id) != "" {
+		t.Fatal("the rejection was not saved")
+	}
+	// What was not saved ends with private RSS and does not stay in memory.
+	release := v.block()
+	current.take(id, stored, v.watched("current"))
+	release()
+	v.g.action(t, v.page(), "disable", "", http.StatusSeeOther)
+	v.stored()
+	if v.rows() != 0 || !v.r.results.empty() || v.r.results.bytes != 0 {
+		t.Fatal("something is left")
+	}
+}
+
+// The catalogue can be busy for long. Whoever finds something out goes on, and
+// the end has one limit for everything.
+func TestNobodyWaitsForSavingNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	id, d, feed := v.episode(), v.g.delivery, v.use()
+	stored, file := feed.stored[id], v.watched("file")
+	d.startPreparing(nil)
+	release := v.block()
+	soon(t, "finding something out", time.Second, func() {
+		feed.rejectKnown(id)
+		feed.take(id, stored, file)
+		v.r.results.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Bool: true, Valid: true}})
+		d.prepareSoon()
+	})
+	asked, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	soon(t, "a wait that was given up", time.Second, func() {
+		if v.r.results.finish(asked) {
+			t.Error("saved although the catalogue is busy")
+		}
+	})
+	// A request waits for the catalogue, and then gets everything or nothing.
+	list := make(chan string)
+	go func() { list <- v.list() }()
+	time.Sleep(300 * time.Millisecond)
+	release()
+	if got := <-list; got != first && got != "later" {
+		t.Fatal("part of a feed delivered")
+	}
+	v.stored()
+
+	release = v.block()
+	feed.rejectKnown(id)
+	d.stopAndWait()
+	soon(t, "the end", resultSaveLimit+time.Second, v.r.results.close)
+	soon(t, "asking after the end", time.Second, func() { _ = v.r.results.finish(t.Context()) })
+	release()
+}
+
+// PodCairn can stop at any moment of a preparation. What it found out is saved
+// or found out again, and the next feed is the same.
+func TestStopDuringPreparationNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	for n := range 6 {
+		v.write(`DELETE FROM delivery_checks`)
+		v.write(`DELETE FROM picture_checks`)
+		v.restart(0)
+		v.g.delivery.startPreparing(nil)
+		time.Sleep(time.Duration(n*n) * 8 * time.Millisecond)
+		soon(t, "stopping", resultSaveLimit, func() { v.restart(rssFeedLook) })
+		if v.list() != first {
+			t.Fatal("another feed")
+		}
+	}
+}
+
+// Saving takes what is newest when it gets the catalogue, and what replaces an
+// entry while it is being saved stays.
+func TestSavingTakesTheNewestNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, feed, file, store := v.episode(), v.use(), v.watched("file"), &v.r.results
+	release := v.block()
+	feed.take(id, syntheticResult("a"), file)
+	saved := make(chan bool)
+	go func() { saved <- store.finish(t.Context()) }()
+	time.Sleep(50 * time.Millisecond)
+	feed.take(id, syntheticResult("b"), file)
+	release()
+	if !<-saved || v.row(id) != syntheticResult("b").hash {
+		t.Fatal("an earlier result saved after a later one")
+	}
+	feed.take(id, syntheticResult("a"), file)
+	files, pictures := store.batch()
+	feed.take(id, syntheticResult("c"), file)
+	store.saved(files, pictures)
+	v.stored()
+	if v.row(id) != syntheticResult("c").hash {
+		t.Fatal("a later result lost")
+	}
+	// What belongs to a podcast that is gone does not keep others waiting.
+	store.drop(v.r.catalogue, strings.Repeat("9", 32), id)
+	store.keepFile(v.r.catalogue, strings.Repeat("9", 32), id, syntheticResult("a"))
+	store.keepPicture(v.r.catalogue, strings.Repeat("9", 32), strings.Repeat("a", 64), pictureResult{{Valid: true}})
+	feed.take(id, syntheticResult("d"), file)
+	v.stored()
+	if v.row(id) != syntheticResult("d").hash || !store.empty() {
+		t.Fatal("not saved")
+	}
+}
+
+// While nothing can be saved, results are left out above a limit. Rejections
+// are kept, and a newer result still takes the place of an earlier one.
+func TestUnsavedResultsKeepToTheLimitNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	feed, file, store := v.use(), v.watched("file"), &v.r.results
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	release := v.block()
+	for n := range maxUnsavedResults + 100 {
+		feed.take(name(n), syntheticResult("a"), file)
+	}
+	store.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Valid: true}})
+	feed.take(name(0), syntheticResult("b"), file)
+	const rejected = 3000
+	for n := range rejected {
+		v.g.delivery.reject(v.id, name(n+100))
+	}
+	if store.accepted != 100 || len(store.pictures) != 0 || len(store.files) != rejected+100 {
+		t.Fatal(store.accepted, len(store.pictures), len(store.files))
+	}
+	// What was left out counts for the feed that found it out.
+	feed.take(name(5000), syntheticResult("a"), file)
+	if !feed.uses(name(5000), syntheticResult("a")) || !feed.uses(name(0), syntheticResult("b")) || feed.uses(name(150), syntheticResult("a")) {
+		t.Fatal("wrong results used")
+	}
+	text := syntheticResult("a")
+	text.private, text.compared = true, make([]byte, 1<<20)
+	for n := range 40 {
+		feed.take(name(6000+n), text, file)
+	}
+	if store.bytes > maxUnsavedBytes {
+		t.Fatal("too many texts in memory", store.bytes)
+	}
+	release()
+	v.stored()
+	if store.accepted != 0 || store.bytes != 0 || v.row(name(0)) != syntheticResult("b").hash || v.row(name(150)) != "" {
+		t.Fatal("not saved")
+	}
+}
+
+// A file whose texts are too many to be stored is not read again for each
+// feed, but is when something else is private.
+func TestLargeTextsCountWhileRunningNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, rows := v.episode(), v.rows()
+	large := v.use().stored[id]
+	large.hash = strings.Repeat("e", 64)
+	v.use().take(id, large, v.watched("large"))
+	v.stored()
+	if v.rows() != rows || v.row(id) == large.hash || !v.use().uses(id, large) {
+		t.Fatal("the result was stored or lost")
+	}
+	v.write(`INSERT INTO private_locators(podcast_id,value,role) VALUES(?,'https://media.invalid/x?token=nowhere-0001','link')`, v.id)
+	if v.use().uses(id, large) {
+		t.Fatal("used without being compared again")
+	}
+	v.write(`DELETE FROM private_locators WHERE value LIKE '%nowhere-0001'`)
+	if !v.use().uses(id, large) {
+		t.Fatal("not used with the private values it was compared with")
+	}
+	v.g.delivery.reject(v.id, id)
+	if v.use().uses(id, large) {
+		t.Fatal("used after a rejection")
+	}
+}
+
+// Two uses of a picture can be found out at the same time by work that does
+// not know of each other, and be saved in any order.
+func TestPictureResultsMerge(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	hash := strings.Repeat("a", 64)
+	whole := pictureResult{{Bool: true, Valid: true}}
+	servable := pictureResult{{}, {Bool: true, Valid: true}}
+	stored := func() (v pictureResult) {
+		t.Helper()
+		if !r.results.finish(t.Context()) {
+			t.Fatal("not stored")
+		}
+		catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT whole,servable FROM picture_checks WHERE sha256=?`, hash).Scan(&v[pictureWhole], &v[pictureServable])
+		}))
+		return v
+	}
+	clean := func() {
+		catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM picture_checks`); return e }))
+	}
+	keep := func(v pictureResult) { r.results.keepPicture(r.catalogue, testPodcastID, hash, v) }
+	for _, order := range [][2]pictureResult{{whole, servable}, {servable, whole}} {
+		keep(order[0])
+		keep(order[1])
+		if stored() != whole.merge(servable) {
+			t.Fatal("a result lost before saving")
+		}
+		clean()
+		keep(order[0])
+		_ = stored()
+		keep(order[1])
+		if stored() != whole.merge(servable) {
+			t.Fatal("a stored result lost")
+		}
+		// One of an earlier revision says nothing about the current one.
+		catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE picture_checks SET rules=rules+1`); return e }))
+		keep(order[0])
+		if stored() != order[0] {
+			t.Fatal("results of two revisions mixed")
+		}
+		clean()
+	}
+}
+
+// Whatever happens at the same time, and in whatever order: no feed lists a
+// file that is known to have changed or that was rejected, or relies on texts
+// that were not compared with what is private in it. No result from before
+// private RSS was turned off is stored after that, no rejected one stays
+// stored, and no part of a picture's result is lost.
+func TestResultsInAnyOrderNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.write(`DELETE FROM delivery_checks`)
+	d, store := v.g.delivery, &v.r.results
+	seed := time.Now().UnixNano()
+	t.Log("seed", seed)
+	const versions, contexts = 4, 5
+	dir, e := os.Open(privateTestDir(t, filepath.Join(t.TempDir(), "files")))
+	catMust(t, e)
+	defer dir.Close()
+	word := func(file, version int) string { return fmt.Sprintf("word-%d-%d-synthetic", file, version) }
+	body := func(file, version int) []byte { return []byte(strings.Repeat(word(file, version)+"\n", 20)) }
+	metas := make([]PodcastMeta, contexts)
+	private := func(file, version, context int) bool { return (file*7+version*3+context)%4 == 0 }
+	type file struct {
+		mu       sync.Mutex // the world changes it, or a feed decides
+		id       string
+		version  int
+		changes  int
+		looked   int // changes at the last finished look, or -1
+		rejected bool
+	}
+	files := make([]*file, 6)
+	for i := range files {
+		files[i] = &file{id: fmt.Sprintf("%032x", i+1), looked: -1}
+		catMust(t, os.WriteFile(filepath.Join(dir.Name(), files[i].id), body(i, 0), 0600))
+	}
+	for c := range metas {
+		secrets := []string{"nowhere-0001"}
+		for i := range files {
+			for version := range versions {
+				if private(i, version, c) {
+					secrets = append(secrets, word(i, version))
+				}
+			}
+		}
+		metas[c] = PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: secrets, metadataMatcher: newSecretMatcher(secrets)}
+	}
+	facts := strings.Repeat("0", 64)
+	var values, activation, listed, saves atomic.Int64
+	name := func(n int64) string { return fmt.Sprintf("%032x", n) }
+	v.write(`UPDATE rss_podcasts SET activation_id=? WHERE podcast_id=?`, name(0), v.id)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	begin := time.Now()
+	enough := func() bool { return listed.Load() >= 60 && saves.Load() >= 20 && time.Since(begin) > 4*time.Second }
+	pause := func(r *rand.Rand) { time.Sleep(time.Duration(r.Intn(300)) * time.Microsecond) }
+	var work sync.WaitGroup
+	run := func(n int64, step func(r *rand.Rand)) {
+		work.Go(func() {
+			for r := rand.New(rand.NewSource(seed + n)); ctx.Err() == nil && !t.Failed() && !enough(); {
+				step(r)
+				pause(r)
+			}
+		})
+	}
+	feed := func(r *rand.Rand) {
+		c := int(values.Load())
+		_, checks := d.withFeedChecks(t.Context(), v.id, &metas[c], fmt.Sprint("context-", c), 0)
+		if checks == nil {
+			t.Error("no results")
+			return
+		}
+		var began int64
+		_, _ = fmt.Sscanf(checks.began.podcast, "%x", &began)
+		for _, i := range r.Perm(len(files)) {
+			pause(r)
+			f := files[i]
+			f.mu.Lock()
+			version := f.version
+			if r.Intn(4) == 0 {
+				version = r.Intn(versions) // what the catalogue says is not what is there
+			}
+			hash := catalogueDigest(body(i, version))
+			if r.Intn(2) == 0 {
+				if checks.skip(f.id, hash, facts, false) {
+					listed.Add(1)
+					if f.rejected || f.looked >= 0 && f.looked != f.changes {
+						t.Error("listed although it is known to have changed")
+					}
+					if private(i, version, c) {
+						t.Error("listed although its texts are private")
+					}
+				}
+				f.mu.Unlock()
+				continue
+			}
+			change, e := d.watchName(dir, f.id)
+			changes := f.changes
+			f.mu.Unlock()
+			if e != nil {
+				continue
+			}
+			pause(r)
+			b, e := os.ReadFile(filepath.Join(dir.Name(), f.id))
+			catMust(t, e)
+			pause(r)
+			f.mu.Lock()
+			if catalogueDigest(b) != hash {
+				d.reject(v.id, f.id)
+				f.rejected = true
+			} else if !private(i, version, c) {
+				compared := &comparedText{}
+				compared.text(word(i, version))
+				// The stamp tells what the result belongs to.
+				result := fileResult{hash: hash, facts: facts, stamp: fmt.Sprintf("%d:1:1.1:1.1", began), private: true, compared: compared.pack("")}
+				open := &intentFile{change: change}
+				valid := d.currentChange(open)
+				if checks.take(f.id, result, open); valid {
+					f.rejected, f.looked = false, changes
+				}
+			}
+			f.mu.Unlock()
+		}
+	}
+	for n := range int64(4) {
+		run(n, feed)
+	}
+	run(10, func(r *rand.Rand) { // files
+		i := r.Intn(len(files))
+		f := files[i]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.version = r.Intn(versions)
+		f.changes++
+		if e := os.WriteFile(filepath.Join(dir.Name(), f.id), body(i, f.version), 0600); e != nil {
+			t.Error(e)
+		}
+		time.Sleep(time.Millisecond)
+	})
+	run(11, func(r *rand.Rand) { // everything else that changes
+		time.Sleep(10 * time.Millisecond)
+		switch r.Intn(4) {
+		case 0, 1:
+			values.Store(int64(r.Intn(contexts)))
+		case 2:
+			catMust(t, v.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+				_, e := tx.Exec(`DELETE FROM delivery_checks`)
+				if e == nil {
+					_, e = tx.Exec(`UPDATE rss_podcasts SET activation_id=? WHERE podcast_id=?`, name(activation.Add(1)), v.id)
+				}
+				return e
+			}))
+		case 3: // files are no longer watched
+			for _, f := range files {
+				f.mu.Lock()
+			}
+			d.mu.Lock()
+			d.changes.reset()
+			d.mu.Unlock()
+			for _, f := range files {
+				f.looked = -1
+				f.mu.Unlock()
+			}
+		}
+	})
+	run(12, func(r *rand.Rand) { // saving, also without success
+		if r.Intn(3) == 0 {
+			limit, cancel := context.WithTimeout(t.Context(), time.Duration(r.Intn(2000))*time.Microsecond)
+			defer cancel()
+			_ = store.finish(limit)
+		} else if store.finish(t.Context()) {
+			saves.Add(1)
+		}
+		var act string
+		catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			var wrong int
+			if e := q.QueryRowContext(t.Context(), `SELECT activation_id FROM rss_podcasts WHERE podcast_id=?`, v.id).Scan(&act); e != nil {
+				return e
+			}
+			var n int64
+			_, _ = fmt.Sscanf(act, "%x", &n)
+			e := q.QueryRowContext(t.Context(), `SELECT count(*) FROM delivery_checks WHERE podcast_id=? AND stamp NOT LIKE ?`, v.id, fmt.Sprint(n, ":%")).Scan(&wrong)
+			if wrong != 0 {
+				t.Error("a result from before private RSS was turned off is stored")
+			}
+			return e
+		}))
+	})
+	var pictures sync.Map
+	run(13, func(r *rand.Rand) {
+		var result pictureResult
+		use, hash := r.Intn(int(pictureUses)), fmt.Sprintf("%064x", r.Intn(200))
+		result[use] = sql.NullBool{Bool: true, Valid: true}
+		store.keepPicture(v.r.catalogue, v.id, hash, result)
+		pictures.Store(fmt.Sprint(hash, use), true)
+	})
+	work.Wait()
+	if t.Failed() {
+		return
+	}
+	v.stored()
+	for _, f := range files {
+		if d.looks[f.id].rejected && v.row(f.id) != "" {
+			t.Error("a rejected result is still stored")
+		}
+	}
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		pictures.Range(func(key, _ any) bool {
+			k := key.(string)
+			var known bool
+			if e := q.QueryRowContext(t.Context(), `SELECT coalesce(CASE ? WHEN '0' THEN whole ELSE servable END,0) FROM picture_checks WHERE podcast_id=? AND sha256=?`, k[64:], v.id, k[:64]).Scan(&known); e != nil || !known {
+				t.Error("part of a picture's result lost", e)
+				return false
+			}
+			return true
+		})
+		return nil
+	}))
+	t.Log(listed.Load(), "listed,", saves.Load(), "times saved")
+	if !enough() {
+		t.Fatal("too little happened")
+	}
+}

@@ -46,7 +46,6 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 		return v, e
 	}
 	ctx, scan := withAudioScan(r.withPictureResults(ctx, podcast), "")
-	defer storePictureResults(ctx, true)
 	inspect := func(work context.Context) (qualifiedMedia, error) {
 		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
 	}
@@ -129,22 +128,19 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	}
 	if e != nil {
 		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
-			d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
-			checks.forget(id)
+			d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
 		}
 		return item, false, nil
 	}
 	defer f.close()
 	d.trustStamp(f, item)
 	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
-		d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
-		checks.forget(id)
+		d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
 		return item, false, nil
 	} else if e != nil {
 		return item, false, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
-	storeFileResults(ctx, false)
 	checks.looked(id, start, f)
 	return item, allowed, e
 }
