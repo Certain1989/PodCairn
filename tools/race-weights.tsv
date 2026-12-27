@@ -10,6 +10,7 @@ TestAMRNative	2
 TestASFVideoNotAudio	2
 TestASFWindowsMediaEncoderForms	2
 TestAcceptedFeedDigestCompatibility	2
+TestAccessIsRemembered	7
 TestAcknowledgementOutlastsRetries	190
 TestAcquisitionCancellationDuringScratchOwnership	11
 TestAcquisitionFilterPreviewDocuments	5
@@ -25,6 +26,7 @@ TestAcquisitionPrepublicationKillStage	107
 TestAcquisitionProcessKill	53
 TestAcquisitionPublicationRestarts	78
 TestAcquisitionRuleIdentityAcrossStaleForms	4
+TestActivityLinksMatchTheirNumbers	7
 TestActivityNativeAcquisitionAndPolling	29
 TestActivityOverviewJobScopeAndRetry	5
 TestActivityResponseLengthAndBoundedHistory	2
@@ -34,12 +36,14 @@ TestAdminLabelsBackupAndBounds	16
 TestAdminLabelsDeletionCascade	10
 TestAdminLabelsManagementAndFilters	8
 TestAdminLabelsOPMLUnchangedAndObserver	4
+TestAdmittedDownloadIsSaved	9
 TestAdverseMediaNative	56
 TestAdvisoryEnclosureLength	2
 TestAlternateAudioFallbackNative	32
 TestAlternateDeclarationPrivateFidelity	4
 TestAmbiguousStandardEnclosures	2
 TestAncillaryProtectionCompletionContention	9
+TestAnswerTextIsASentence	2
 TestApplicationSRTTranscriptDeclaration	2
 TestApplyAudioFormat	2
 TestApprovedRepairRecoversResolvedAlias	9
@@ -51,6 +55,7 @@ TestArchiveInventoryBeyondHistoricalLimits	6
 TestArchivePathAliases	2
 TestArchiveStatusCompanionObservationCounts	5
 TestArchiveStatusOwnedCoverFreshness	6
+TestArchiveStaysUsableBelowReserve	10
 TestArchiveVerificationCoverageAndOutcomes	45
 TestArchivedEpisodeKeepsReusedGUIDVisible	2
 TestArchivedTimeAndLength	7
@@ -69,6 +74,7 @@ TestAuthBoundedBurst	5
 TestAvailableFolderFitsLimit	2
 TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
+TestBackupEndsDespiteFrequentSaves	23
 TestBackupHealthReportBoundToVerifiedCopy	11
 TestBackupHealthReportPreservesFaithfulDegradedCopy	9
 TestBackupHealthReportPreservesObservedAudioMismatch	12
@@ -84,6 +90,7 @@ TestBlankGUIDCapacityRequalificationAndRepair	8
 TestBlankGUIDConflictingScopeAndLiteral	2
 TestBlankGUIDExistingIdentityAndAmbiguity	3
 TestBlankGUIDFreshAndRestart	3
+TestBodyKeepsUpAverageSpeed	2
 TestBothPublisherChapterForms	10
 TestBoundMediaProfiles	32
 TestBoundedParsers	2
@@ -95,6 +102,7 @@ TestBulkPrivateFeedsAndApproval	18
 TestBulkSessionBoundsAndConcurrentConfirmation	2
 TestBusyCommitDiscard	8
 TestCancelledBodyEOFIsNotCompletion	2
+TestCancelledWriteIsUndone	4
 TestCapacityLimitedConflictRecovery	88
 TestCapacityNeutralIdentitySnapshot	77
 TestCarriedItemsEqualRecorded	125
@@ -157,6 +165,8 @@ TestCheckedDNSDialsVettedLiteralOnce	2
 TestCheckedDNSRejectsMixedAndPrivate	2
 TestCheckedTransportTLSAndRedirect	2
 TestClaimWaitsForReaders	2
+TestClientTableHasRoom	2
+TestClientsAreCountedByThemselves	2
 TestCollisionScansBeyondHistoricalDirectoryLimit	2
 TestCombinedNativePressure	50
 TestCompactCombinedPartialWitnessScope	10
@@ -261,6 +271,7 @@ TestDeletionOwnedArchiveAndUnknownRefusal	8
 TestDeletionReleasesDirectoryForResubscription	11
 TestDeletionRemainingPlanAndFullCompletion	19
 TestDeletionRestoreJournalHeld	16
+TestDeletionWithoutFiles	20
 TestDeletionWorkerCatalogueWaitAndCancellation	6
 TestDeliveryChecksGoWithDistributionNative	9
 TestDeliveryChecksNeverOutdatedNative	123
@@ -289,9 +300,11 @@ TestDistinctCompanionOverflowRecovery	7
 TestDownloadEpisodeEmptyURL	4
 TestDownloadEpisodeNetworkError	4
 TestDownloadEpisodeSkipsExisting	5
+TestDownloadInProgressIsNoProblem	11
 TestDueCompanionDiscoveryAcrossPages	38
 TestDuplicateCompanionDeclarations	3
 TestDurableFileStamp	11
+TestEarlierActivationKeepsOffNative	8
 TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
@@ -324,6 +337,13 @@ TestFLACPictureAdvisoryFieldsZero	2
 TestFailedCommitDiscard	2
 TestFailedDocumentDoesNotIssueSession	4
 TestFailedRepairPreviewsReleaseReservations	23
+TestFaultEndsBackupAndBulk	10
+TestFaultHoldsDownload	19
+TestFaultInCatalogueUse	3
+TestFaultInRequest	2
+TestFaultLeavesFeedUsableNative	33
+TestFaultRefusesOnlyWhatIsChecked	2
+TestFaultStopsUnknownWork	2
 TestFeedAbsenceDated	4
 TestFeedBudgetAtomicAdmission	520
 TestFeedBudgetRich100000	2
@@ -339,6 +359,7 @@ TestFeedFailedTransactionKeepsAcceptedSnapshot	7
 TestFeedHistoricalNamespaceRoles	2
 TestFeedLoginStaysAtItsOrigin	2
 TestFeedLoginSubscription	7
+TestFeedMarkupBudget	2
 TestFeedNamespaceAttributeAuthority	2
 TestFeedNeedsCurrentDisclosureProof	10
 TestFeedPatienceCountsWaiting	31
@@ -349,6 +370,7 @@ TestFeedPrivacySemicolonQueryKeepsTitles	3
 TestFeedPublisherReferenceIncomplete	9
 TestFeedPublisherReferencePrivacyLifecycle	56
 TestFeedPublisherReferenceRoles	2
+TestFeedReadyFromEarlierResultsNative	30
 TestFeedRedirectPrivacyBeforeAllocationAndQuietRefresh	4
 TestFeedRedirectPrivacyFailedRefresh	15
 TestFeedRelativeNoteScopeArchive	9
@@ -449,6 +471,7 @@ TestLargeRestoredFileVerificationPasses	13
 TestLargeStructuredProjectionRejectsIncomplete	2
 TestLargeSubtitleTranscriptsNative	2
 TestLargeTagsAreArchived	4
+TestLargeTextsCountWhileRunningNative	7
 TestLargeWavPackCorrectionNative	21
 TestLargeWebPCompanionNative	2
 TestLoadConfigRecordsExplicitDeploymentPresence	2
@@ -464,6 +487,7 @@ TestLockPodcastReleasesOnPanic	2
 TestLockPodcastUnlockIsIdempotent	2
 TestLogicalCatalogueRoundtrip	6
 TestLongRecordingTables	2
+TestLongTurnsLetOthersGoFirst	12
 TestLostAudioLimit	2
 TestMP4ChapterOutOfDuration	2
 TestMP4HighSampleRateProof	2
@@ -540,6 +564,7 @@ TestNativeTLSSessionAndForm	3
 TestNativeUnsolicited304Heartbeat	3
 TestNativeVerificationObservations	21
 TestNearCapNativePressureAndAdmission	14
+TestNobodyWaitsForSavingNative	16
 TestNoteImageRetryGrows	4
 TestNoteImageSelection	2
 TestNoteImagesInPrivateFeed	12
@@ -576,6 +601,7 @@ TestOIDCNativeLoginLifecycle	3
 TestOIDCRSSIndependenceAndAutoLogin	9
 TestOIDCRefusalDiagnostics	2
 TestOIDCReplacementAtCapacity	3
+TestOIDCRoomForSignIns	2
 TestOIDCSignedTokenRejections	2
 TestOIDCTransportReasons	2
 TestOPMLCaptureObserverScope	2
@@ -630,6 +656,7 @@ TestPassthroughUpstreamExactRepair	25
 TestPausedAndRetiredNamespaceRecovery	19
 TestPictureDecodingStops	5
 TestPictureResults	2
+TestPictureResultsMerge	4
 TestPicturesDecodedOnceNative	21
 TestPlainHTTPFallback	2
 TestPlainHTTPLocator	2
@@ -638,6 +665,7 @@ TestPlainHTTPSubscriptionChoice	4
 TestPlausibleFormats	2
 TestPlausibleMediaRetention	2
 TestPlayableMP3Native	26
+TestPodcastCardNamesLongerList	18
 TestPodcastChaptersHrefFallback	2
 TestPodcastLockLending	2
 TestPoisonedCatalogueSignalsSupervisor	4
@@ -667,6 +695,7 @@ TestPrivateProtectedPromotionRecovery	75
 TestPrivateRSSNative	8
 TestPrivateWebPOriginal	5
 TestProblemDetailExactCompanionAndRecoveryObservations	7
+TestProblemDetailsMatchTheirNumber	43
 TestProblemNextActionUsesConservativePriority	2
 TestProblemOverviewClearsRecordedFaults	9
 TestProblemOverviewWhileCatalogueChanges	50
@@ -774,6 +803,7 @@ TestRSSURLCredentialLifecycle	25
 TestRSSURLRotationAdmission	10
 TestRSSUnlinkedStaging	2
 TestRSSWithheldNoteDiagnostic	7
+TestRasterWork	2
 TestReadableErrorPages	4
 TestReadableFeedKeyStaysPrivate	4
 TestReadableName	2
@@ -787,6 +817,7 @@ TestReconciliationHistoricalProjectionAndCompanions	53
 TestReconciliationPagingAndQueryScope	4
 TestReconciliationRedirectPrivacy	4
 TestReconnectConstraintsBackup	2
+TestRecordingEndsWithTheStop	10
 TestRecoveryAcquisitionJournalRechecked	8
 TestRecoveryApprovedDeletion	12
 TestRecoveryApprovedRepairRechecked	17
@@ -804,6 +835,9 @@ TestRecoveryRootInventoryProvenance	4
 TestRecoveryStaleAcquisitionPreAndPost	5
 TestRecoveryUnallocatedIdentityCapacity	6
 TestRedirectAndTransportPolicy	2
+TestRefusedDownloadLeavesFeedNative	26
+TestRejectionReachesEveryFeedNative	8
+TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
 TestRemainingHeldEpisodesContinueAtOnce	7
 TestRepairArbitraryDamage	2
@@ -839,6 +873,7 @@ TestRestartResolvedPreparedAcquisition	19
 TestRestartStaleStagingHold	5
 TestRestartUnknownScratchScoped	14
 TestRestoreAdmissionIncludesFinalJournal	18
+TestRestoreAfterTheArchiveMovedOn	125
 TestRestoreForwardBaseline	45
 TestRestoreNativeAcquiredMedia	13
 TestRestoreNeverCreatedAcquisition	12
@@ -854,9 +889,11 @@ TestRestoreReviewChoicesAndStoppedProjection	4
 TestRestoredJournalKeepsMount	8
 TestRestoredReviewStatePreservesUncertainMarkers	2
 TestRestoredReviewStateUsesCanonicalReviewFlagsAfterMarkerRemoval	3
+TestResultsInAnyOrderNative	29
 TestRetainableImage	2
 TestRootInventoryCaptureObservation	5
 TestSavedPauseSurvivesConcurrentSettings	6
+TestSavingTakesTheNewestNative	7
 TestScheduledCompanionDuringRepairAndDeletion	13
 TestScheduledCompanionVerificationWithoutAudio	4
 TestScheduledFileCompanionRespectsPodcastLock	7
@@ -928,6 +965,7 @@ TestStartupInitializationRefusesIncompleteArchive	11
 TestStartupInitializationRefusesUnsafeRoots	2
 TestStartupInvalidInitialManagement	18
 TestStartupRefusesEarlierBrandedArchive	2
+TestStopDuringPreparationNative	28
 TestStoppedAdministratorRecoveryPreservesArchive	14
 TestStoppedCompanionRecoveryAdmission	12
 TestStoppedLocalRecoveryAdmission	209
@@ -976,6 +1014,7 @@ TestUnprovenTransferKeepsItsReason	5
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
+TestUnsavedResultsKeepToTheLimitNative	8
 TestUnusedLocatorTables	2
 TestUnusualFeedsAreRead	7
 TestUpdateWhilePausedNative	41
