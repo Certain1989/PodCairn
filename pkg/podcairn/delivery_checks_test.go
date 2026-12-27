@@ -571,29 +571,139 @@ func TestDroppedFeedCheckEndsRunningDecision(t *testing.T) {
 }
 
 // Results leave the memory when others need the room. A dropped one must not
-// come back from the catalogue then.
+// come back from the catalogue then, whatever happens while it is deleted there.
 func TestDroppedFeedCheckStaysDroppedNative(t *testing.T) {
 	v := newCheckedArchive(t)
 	_ = v.list()
 	d, rows := v.g.delivery, v.rows()
-	checks, e := d.deliveryChecks(t.Context(), v.id)
-	catMust(t, e)
 	var id string
 	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
 		return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN episodes ON episode_id=object_id LIMIT 1`).Scan(&id)
 	}))
-	reader := &feedChecks{deliveryChecks: checks, d: d}
-	reader.forget("unknown")
-	reader.forget(id)
-	checks.store(t.Context(), true)
-	d.checks.mu.Lock()
-	clear(d.checks.podcasts)
-	d.checks.mu.Unlock()
-	if checks, e = d.deliveryChecks(t.Context(), v.id); e != nil || checks.known[id] != nil || v.rows() != rows-1 {
-		t.Fatal("a dropped result came back", e)
+	// use takes the results as a feed does, which ends with the returned function.
+	use := func() (*feedChecks, func()) {
+		ctx, end := context.WithCancel(t.Context())
+		checks, e := d.deliveryChecks(ctx, v.id)
+		catMust(t, e)
+		return &feedChecks{deliveryChecks: checks, d: d}, func() {
+			end()
+			for range 400 {
+				checks.mu.Lock()
+				n := checks.users
+				checks.mu.Unlock()
+				if n == 0 {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatal("results stay in use")
+		}
 	}
-	if n := strings.Count(v.list(), "<item>"); n != 5 || v.rows() != rows {
+	known := func(checks *feedChecks) bool {
+		checks.mu.Lock()
+		defer checks.mu.Unlock()
+		return checks.known[id] != nil
+	}
+	large := &deliveryChecks{podcast: "large", known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
+	for i := range maxDeliveryChecks {
+		large.known[fmt.Sprint(i)] = nil
+	}
+	reader, end := use()
+	if !known(reader) {
+		t.Fatal("no stored result")
+	}
+	d.checks.makeRoom(large)
+	if !known(reader) {
+		t.Fatal("results unloaded while a feed uses them")
+	}
+	end()
+	d.checks.makeRoom(large)
+	if reader.size() != 0 {
+		t.Fatal("unused results stay in memory")
+	}
+	// Work that outlives its feed can still drop a result.
+	reader.forget(id)
+	again, end := use()
+	if again.deliveryChecks != reader.deliveryChecks || known(again) || again.size() == 0 {
+		t.Fatal("a result dropped after unloading came back")
+	}
+	again.store(t.Context(), true)
+	if v.rows() != rows-1 {
+		t.Fatal("a dropped result stays stored")
+	}
+	if n := strings.Count(v.list(), "<item>"); n != 5 || v.rows() != rows || !known(again) {
 		t.Fatal("the file was not looked at again", n)
+	}
+	again.forget("unknown")
+	again.forget(id)
+	end()
+
+	// The catalogue is busy for longer than storing waits. Others need the room
+	// before, meanwhile and afterwards.
+	d.checks.makeRoom(large)
+	busy, release, written := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		written <- v.r.catalogue.write(t.Context(), func(*sql.Tx) error { close(busy); <-release; return nil })
+	}()
+	<-busy
+	stored := make(chan struct{})
+	go func() { again.store(t.Context(), true); close(stored) }()
+	loaded := make(chan error, 1)
+	for n, waiting := 0, true; waiting; n++ {
+		select {
+		case <-stored:
+			waiting = false
+		case <-time.After(20 * time.Millisecond):
+			d.checks.makeRoom(large)
+			if n == 10 { // the next feed reads the results while the old row is still there
+				go func() { loaded <- again.load(t.Context()) }()
+			}
+		}
+	}
+	catMust(t, <-loaded)
+	if known(again) {
+		t.Fatal("a result came back while it was being deleted")
+	}
+	d.checks.makeRoom(large)
+	close(release)
+	catMust(t, <-written)
+	if v.rows() != rows {
+		t.Fatal("the deletion was meant to fail")
+	}
+	last, end := use()
+	defer end()
+	if known(last) || last.size() == 0 {
+		t.Fatal("a result came back because it could not be deleted")
+	}
+	last.store(t.Context(), true)
+	if v.rows() != rows-1 {
+		t.Fatal("the deletion was not repeated")
+	}
+}
+
+// What is left to store of an earlier activation of private RSS has no effect
+// on the results of the current one.
+func TestEarlierActivationKeepsOffNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	var id string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN episodes ON episode_id=object_id LIMIT 1`).Scan(&id)
+	}))
+	checks, e := d.deliveryChecks(t.Context(), v.id)
+	catMust(t, e)
+	(&feedChecks{deliveryChecks: checks, d: d}).forget(id)
+	v.write(`UPDATE rss_podcasts SET activation_id=? WHERE podcast_id=?`, strings.Repeat("a", 32), v.id)
+	rows := v.rows()
+	checks.store(t.Context(), true)
+	if v.rows() != rows {
+		t.Fatal("a new result deleted")
+	}
+	current, e := d.deliveryChecks(t.Context(), v.id)
+	catMust(t, e)
+	if current == checks || current.known[id] == nil {
+		t.Fatal("the current activation uses the earlier one's results")
 	}
 }
 
