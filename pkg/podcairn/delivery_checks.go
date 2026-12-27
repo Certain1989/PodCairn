@@ -246,43 +246,57 @@ func (a *deliveryArchive) all() (out []*deliveryChecks) {
 }
 
 // makeRoom unloads the results that were not used for the longest time if there
-// are too many, except those of the podcast in use.
-func (a *deliveryArchive) makeRoom(used *deliveryChecks) {
+// are too many, except those of the podcast used last.
+func (a *deliveryArchive) makeRoom() {
 	type held struct {
 		v     *deliveryChecks
 		count int
 		used  time.Time
 	}
-	var others []held
+	var list []held
 	total := 0
 	for _, v := range a.all() {
 		v.mu.Lock()
 		n, at := len(v.known), v.used
 		v.mu.Unlock()
 		total += n
-		if v != used && n > 0 {
-			others = append(others, held{v, n, at})
-		}
+		list = append(list, held{v, n, at})
 	}
 	if total <= maxDeliveryChecks {
 		return
 	}
-	slices.SortFunc(others, func(x, y held) int { return x.used.Compare(y.used) })
-	for _, o := range others {
-		if total > maxDeliveryChecks && o.v.unload() {
-			total -= o.count
+	slices.SortFunc(list, func(x, y held) int { return x.used.Compare(y.used) })
+	for _, h := range list[:len(list)-1] {
+		if total > maxDeliveryChecks && h.count > 0 && h.v.unload() {
+			total -= h.count
 		}
 	}
 }
 
 // settle stores what is left of a time when the catalogue was busy. Later there
-// is perhaps no feed that does it.
-func (a *deliveryArchive) settle(ctx context.Context) {
+// is perhaps no feed that does it. Unless wait is set, it leaves out results
+// that somebody is reading or storing.
+func (a *deliveryArchive) settle(ctx context.Context, wait bool) {
+	ctx, cancel := context.WithTimeout(ctx, deliverySettle)
+	defer cancel()
+	var busy []*deliveryChecks
 	for _, v := range a.all() {
 		if ctx.Err() != nil {
 			return
 		}
-		v.store(ctx, true)
+		if v.tryBegin() {
+			v.write(ctx)
+			v.end()
+		} else if wait {
+			busy = append(busy, v)
+		}
+	}
+	for _, v := range busy {
+		if !v.begin(ctx) {
+			return
+		}
+		v.write(ctx)
+		v.end()
 	}
 }
 
@@ -438,8 +452,8 @@ func (d *rssDelivery) deliveryChecks(ctx context.Context, podcast string) (*deli
 		if now, e = v.load(ctx); e != nil {
 			return nil, now, e
 		}
-		d.checks.makeRoom(v)
 	}
+	d.checks.makeRoom() // also if they are loaded, because they grow
 	return v, now, nil
 }
 
@@ -767,12 +781,20 @@ func (v *deliveryChecks) wait(id string, row deliveryRow) {
 // store writes the pending results, unless all is false and they can wait. If
 // ctx ends while others write, they stay pending.
 func (v *deliveryChecks) store(ctx context.Context, all bool) {
-	if !v.tryBegin() && (!all || !v.begin(ctx)) {
+	v.mu.Lock()
+	later := len(v.pending) == 0 || !all && len(v.pending) < deliveryFlushCount && v.bytes < deliveryFlushBytes && time.Since(v.since) < deliveryFlushDelay
+	v.mu.Unlock()
+	if later || !v.tryBegin() && (!all || !v.begin(ctx)) {
 		return
 	}
 	defer v.end()
+	v.write(ctx)
+}
+
+// write stores the pending results between begin and end.
+func (v *deliveryChecks) write(ctx context.Context) {
 	v.mu.Lock()
-	if len(v.pending) == 0 || !all && len(v.pending) < deliveryFlushCount && v.bytes < deliveryFlushBytes && time.Since(v.since) < deliveryFlushDelay {
+	if len(v.pending) == 0 {
 		v.mu.Unlock()
 		return
 	}

@@ -597,9 +597,9 @@ func (v *checkedArchive) crowd() func() {
 	}
 	return func() {
 		large.mu.Lock()
-		large.known = known // it has to make room as well
+		large.known, large.used = known, time.Now()
 		large.mu.Unlock()
-		a.makeRoom(large)
+		a.makeRoom()
 	}
 }
 
@@ -808,7 +808,7 @@ func TestFeedDoesNotWaitForStoringNative(t *testing.T) {
 	}
 	checks.forget(id)
 	settled := make(chan struct{})
-	go func() { v.g.delivery.checks.settle(soon()); close(settled) }()
+	go func() { v.g.delivery.checks.settle(t.Context(), true); close(settled) }()
 	select {
 	case <-settled:
 	case <-time.After(5 * time.Second):
@@ -824,10 +824,105 @@ func TestFeedDoesNotWaitForStoringNative(t *testing.T) {
 		t.Fatal("waited for longer than the feed", e)
 	}
 	rows := v.rows()
-	release()
-	v.g.delivery.checks.settle(t.Context())
+	time.AfterFunc(50*time.Millisecond, release)
+	v.g.delivery.checks.settle(t.Context(), true)
 	if v.rows() != rows-1 {
 		t.Fatal("not stored afterwards")
+	}
+}
+
+// Podcasts whose results stay loaded grow with every new file. Together they
+// keep to the limit all the same, and only the one in use is spared.
+func TestLoadedFeedChecksKeepToTheLimitNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	total := func() (n int) {
+		for _, c := range d.checks.all() {
+			c.mu.Lock()
+			n += len(c.known)
+			c.mu.Unlock()
+		}
+		return n
+	}
+	var others []*deliveryChecks
+	for n := range 2 {
+		c := d.checks.of(v.r.catalogue, fmt.Sprint("synthetic-", n))
+		c.used, c.loaded = time.Now(), true
+		others = append(others, c)
+	}
+	grow := func(c *deliveryChecks, n int) {
+		feed := &feedChecks{deliveryChecks: c, d: d}
+		for i := range n {
+			feed.keep(fmt.Sprint(len(c.known), "-", i), deliveryRow{}, true, &intentFile{})
+		}
+	}
+	for _, c := range others {
+		grow(c, maxDeliveryChecks/2-10)
+	}
+	feed := v.use(t.Context())
+	if n := total(); n < maxDeliveryChecks-20 {
+		t.Fatal("results unloaded although there is room", n)
+	}
+	grow(others[1], 100)
+	if again := v.use(t.Context()); again.loads != feed.loads || len(again.known) == 0 {
+		t.Fatal("the podcast in use was unloaded")
+	}
+	if n := total(); n > maxDeliveryChecks || others[0].loaded || !others[1].loaded {
+		t.Fatal("a feed left too many results in memory", n)
+	}
+	grow(others[0], maxDeliveryChecks/2)
+	d.checks.makeRoom()
+	if n := total(); n > maxDeliveryChecks || len(feed.known) == 0 {
+		t.Fatal("too many results in memory without a request", n)
+	}
+	others[1].used = time.Now()
+	grow(others[1], maxDeliveryChecks+1)
+	d.checks.makeRoom()
+	if n := total(); n != len(others[1].known) || n <= maxDeliveryChecks {
+		t.Fatal("the podcast used last is not held completely", n)
+	}
+}
+
+// Turning on private RSS answers at once, whatever is going on with the results
+// of a podcast. The same goes for a feed that has nothing to store.
+func TestStoringDoesNotDelayOthersNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	checks := v.use(t.Context())
+	checks.store(t.Context(), true)
+	other := d.checks.of(v.r.catalogue, "synthetic")
+	other.wait("synthetic", deliveryRow{})
+	checks.saving <- struct{}{}
+	release := sync.OnceFunc(func() { <-checks.saving })
+	defer release()
+	soon := func(what string, do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); do() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			release()
+			<-done
+			t.Fatal(what, "waits for the results of a podcast")
+		}
+	}
+	soon("a feed without anything new", func() { checks.store(t.Context(), true) })
+	d.startPreparing(nil)
+	soon("turning private RSS off and on", func() {
+		v.g.action(t, "/settings/distribution", "disable", "", http.StatusSeeOther)
+		v.g.action(t, "/settings/distribution", "enable", "", http.StatusSeeOther)
+	})
+	if len(other.pending) == 0 {
+		t.Fatal("the request stored the results of other podcasts")
+	}
+	checks.wait("synthetic", deliveryRow{})
+	start := time.Now()
+	soon("the background work", func() { d.checks.settle(t.Context(), false) })
+	if time.Since(start) > deliverySettle/2 || len(checks.pending) == 0 || len(other.pending) != 0 {
+		t.Fatal("the background work waited, or left out more than it had to")
 	}
 }
 
