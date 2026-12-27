@@ -316,10 +316,15 @@ func (s *resultStore) finish(ctx context.Context) bool {
 	select {
 	case saved := <-done:
 		return saved
-	case <-ended: // PodCairn stops
+	case <-ended:
 	case <-ctx.Done():
 	}
-	return false
+	select {
+	case saved := <-done: // the writer answered before it ended
+		return saved
+	default:
+		return false
+	}
 }
 
 // close ends the writer and saves what is left, within one time limit. It is
