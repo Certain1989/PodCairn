@@ -1207,6 +1207,12 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	s.setMediaState(id, failureReason(e))
 	logAcquisitionFailure(id, j.id, e)
 	if errors.Is(e, errCatalogueUncertain) || errors.Is(e, errBudget) {
+		var denied *diskReservationDenied
+		if errors.As(e, &denied) {
+			// The download itself was admitted, so it may have arrived in full.
+			// Don't fetch it again every minute.
+			s.recordRetryContext(ctx, id, "media", e)
+		}
 		v.disposition = mediaFinishPass
 		return
 	}

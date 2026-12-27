@@ -522,18 +522,9 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		catMust(t, e)
 		binding := rr.id
 		snapshotRemoveSyntheticDB(t, rr, dst)
-		// A foreign hidden file is evidence, not an owned path that recovery
-		// may ignore, adopt, or remove to make the snapshot fit.
+		// A foreign hidden file is neither adopted nor removed.
 		foreign := filepath.Join(dst.MediaDir, ".foreign")
 		catMust(t, os.WriteFile(foreign, []byte("synthetic foreign evidence"), 0600))
-		if e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, nil); !errors.Is(e, errSnapshotMediaMismatch) {
-			t.Fatal("foreign path admitted to catalogue-only recovery", e)
-		}
-		assertUpgradeBytes(t, foreign, []byte("synthetic foreign evidence"))
-		if _, e = os.Stat(filepath.Join(dst.ConfigDir, restoreMarker)); !errors.Is(e, os.ErrNotExist) {
-			t.Fatal("failed snapshot preflight wrote a marker", e)
-		}
-		catMust(t, os.Rename(foreign, filepath.Join(t.TempDir(), "foreign-evidence")))
 		stop := errors.New("synthetic interruption")
 		e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, func(step string) error {
 			if step == "snapshot-restore-sealed" {
@@ -552,6 +543,8 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		if e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, nil); e == nil {
 			t.Fatal("interrupted snapshot overwritten")
 		}
+		assertUpgradeBytes(t, foreign, []byte("synthetic foreign evidence"))
+		catMust(t, os.Remove(foreign))
 		assertUpgradeBytes(t, filepath.Join(dst.MediaDir, originalMedia.folder, originalMedia.name), audio)
 		assertVisibleOwnedTree(t, dst.ConfigDir)
 		assertVisibleOwnedTree(t, dst.MediaDir)

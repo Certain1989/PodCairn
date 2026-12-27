@@ -215,6 +215,7 @@ interrupted attempt.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.
+If frequent saves keep it from ending, they wait for a moment until the copy is complete.
 It is not a copy of a live database file. The worker checks the dedicated
 mount, distinct root identity and private task ownership; it never falls back
 into `/config`, `/media` or the container root. Failed or unconfigured backup
@@ -248,7 +249,7 @@ A move takes one backup folder and a copy of the media directory.
 
 1. On the old installation, pause all podcasts and let the current episode
    finish. Open **Settings → Backups**: if it says **Not ready to move yet**,
-   wait for the listed file work.
+   it is better to wait for the listed file work, because that isn't moved.
 2. Press **Backup now**, wait for the result, then stop the old container. Do
    not start it again: two running copies of one archive drift apart.
 3. Copy the complete media directory, including `podcairn-private`, with
@@ -270,11 +271,12 @@ A move takes one backup folder and a copy of the media directory.
    paused until then so that nothing happens unseen.
    Afterwards you can delete the backup folder from the config directory.
 
-If a file is missing or different, the move is refused, the log names the
+If an archived file is missing or different, the move is refused, the log names the
 reason and nothing in the media directory is changed. Correct the copy and
-start again. If the log says the move had already begun, first remove
-everything except the backup folder from the new config directory; the old installation
-still has the original. Never do this with a config directory that was in use.
+start again. If the files are really gone or were replaced since the backup, accept that
+as described [below](#explicit-catalogue-only-recovery). If the log says the move had
+already begun, first remove everything except the backup folder from the new config
+directory; the old installation still has the original. Never do this with a config directory that was in use.
 
 ### Explicit catalogue-only recovery
 
@@ -298,11 +300,31 @@ make this command succeed.
 The executable verifies the snapshot, both root bindings and locks, current
 configuration, then the complete expected archived audio, sidecar artwork and
 file-backed companion inventory including digests, permissions and topology.
-An older snapshot may be used only when independently retained media matches
-that inventory exactly and no unfinished physical intent or unaccounted-for
-path exists. Newer unmatched media, missing or modified files, foreign names,
-and in-flight physical state cause conservative refusal rather than adoption,
-deletion or automatic reacquisition. Refusal before copy does not alter media
+The archive may have gone on after the backup:
+
+- **Files written since then** stay where they are. The backup doesn't know them, so they are
+  listed as unknown and no new file takes their name. Newer episodes are downloaded again,
+  under another name, if the publisher still offers them. A newer cover in the folder keeps
+  a new one from being stored, and a podcast with unknown files in its folder can't be deleted
+  until you have moved them away. `podcairn inventory-report` names all such files.
+- **Archived files that are missing or have other bytes**, for example because they were
+  deleted or replaced by a repair since then, cause a refusal, because an incomplete copy of
+  the media directory looks the same. If the media directory is complete, run the command
+  with `--accept-missing` before the folder. The files are then marked as missing or changed and
+  listed under **Problems**:
+
+  ```bash
+  podcairn restore-catalogue --accept-missing /backup/catalogue/snapshot-EXAMPLE
+  ```
+
+- **Work that was under way during the backup** ends. Downloads start again, repairs and
+  changes of covers are dropped, and a podcast whose deletion was confirmed is gone. If some of its files
+  are still there, they stay as unknown files.
+
+Another owner or type, other permissions, or a second name of a file are mistakes of the
+copy and always cause a refusal. No media file is changed, moved or deleted, except for the
+second, private name that an interrupted download can leave of an archived file.
+Refusal before copy does not alter media
 or create a destination catalogue; an interruption after copy begins leaves a
 pending marker and refuses startup or another overwrite. Preserve all partial
 state and return to separate qualified recovery copies. The command does not
@@ -330,8 +352,10 @@ Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.11
 - A backup made by each of these versions is restored with the current one.
 - A move with a backup folder and a copied media directory, the complete backup and its
   restore, also for another user or permission profile, and the catalogue-only recovery.
-- Refusals: a missing, changed or additional file, a backup that is incomplete or was made
-  during unfinished work, and interruptions at many points.
+- Restoring a backup after the archive went on: new, missing and changed files, a deleted
+  podcast, and backups made during a download or a deletion.
+- Refusals: a missing or changed file without `--accept-missing`, a backup that is
+  incomplete, and interruptions at many points.
 
 **With a published image**, by hand: a real podcast with several gigabytes of recordings
 was moved with the 2.0.0-beta.9 image into a fresh installation, as described under

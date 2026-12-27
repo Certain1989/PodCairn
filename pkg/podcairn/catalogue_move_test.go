@@ -65,16 +65,16 @@ func TestMoveArchiveWithBackupFolder(t *testing.T) {
 	catMust(t, os.WriteFile(filepath.Join(next.ConfigDir, snapshotOwnerFile), []byte("{}\n"), 0600))
 
 	// A refused move changes nothing, so it can be corrected and repeated.
-	extra := filepath.Join(next.MediaDir, filepath.Dir(f.Audio), "extra.mp3")
-	catMust(t, os.WriteFile(extra, []byte("synthetic"), 0600))
+	audio, away := filepath.Join(next.MediaDir, f.Audio), filepath.Join(base, "away.mp3")
+	catMust(t, os.Rename(audio, away))
 	_, _, e = openStartupArchive(ctx, next, false, true)
-	if !errors.Is(e, errSnapshotMediaMismatch) || !strings.Contains(StartupDiagnostic(startupError("open", e)), "media directory differs from the backup") {
+	if !errors.Is(e, errSnapshotMediaMissing) || !strings.Contains(StartupDiagnostic(startupError("open", e)), "archived files are missing or changed") {
 		t.Fatal("mismatching media admitted", e)
 	}
 	if entries, e := os.ReadDir(next.ConfigDir); e != nil || len(entries) != 2 {
 		t.Fatal("refused move changed the config directory", entries, e)
 	}
-	catMust(t, os.Remove(extra))
+	catMust(t, os.Rename(away, audio))
 
 	moved, effective, e := openStartupArchive(ctx, next, false, true)
 	catMust(t, e)

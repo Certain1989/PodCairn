@@ -140,10 +140,10 @@ func restoreRefusal(cause error) string {
 	switch {
 	case errors.Is(cause, errPlacedSnapshot):
 		return "the config directory must hold exactly one backup folder (snapshot-…) and nothing else"
-	case errors.Is(cause, errSnapshotUnfinished):
-		return "downloads or repairs were unfinished when the backup was made; finish them on the original installation and make a new backup"
+	case errors.Is(cause, errSnapshotMediaMissing):
+		return "archived files are missing or changed. If the media directory was not copied completely, copy it again. Otherwise run restore-catalogue with --accept-missing"
 	case errors.Is(cause, errSnapshotMediaMismatch):
-		return "the media directory differs from the backup: files are missing, changed or additional, or have a different owner or permissions"
+		return "the media directory differs from the backup: files have another owner, other permissions, a second name or another type"
 	case errors.Is(cause, errUnsafePath):
 		return "a directory or file has the wrong owner or permissions, or config and media are not separate mounts"
 	case errors.Is(cause, errWriterBusy):

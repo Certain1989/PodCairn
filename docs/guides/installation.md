@@ -364,7 +364,7 @@ docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image" init-archive
-docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
+docker run --user 12345:12345 --stop-timeout 30 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image"
@@ -387,6 +387,7 @@ services:
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -503,6 +504,7 @@ services:
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

@@ -171,7 +171,7 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	if err = sharedDisk.setDeploymentPolicy(effective.reserve); err != nil {
 		return err
 	}
-	release, err := reserveSharedDisk(r.config, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(r.config, settingsWriteHeadroom)
 	if err != nil {
 		return err
 	}

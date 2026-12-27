@@ -56,6 +56,7 @@ services:
     user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

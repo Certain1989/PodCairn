@@ -20,7 +20,9 @@ const usage = `Without a command, PodCairn starts the server.
   podcairn backup FOLDER                write a full backup
   podcairn restore FOLDER               restore a full backup
   podcairn restore-logical FOLDER       restore a full backup and write its database anew
-  podcairn restore-catalogue FOLDER     restore a database backup beside the media folder
+  podcairn restore-catalogue [--accept-missing] FOLDER
+                                        restore a database backup beside the media folder;
+                                        with the option also if archived files are missing or changed
   podcairn inventory-report DATABASE MEDIA REPORT
                                         compare a database backup with a media folder`
 
@@ -68,7 +70,9 @@ func main() {
 		case len(os.Args) == 3 && os.Args[1] == "restore":
 			offlineErr = podcairn.RestoreArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-catalogue":
-			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[2])
+			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[2], false)
+		case len(os.Args) == 4 && os.Args[1] == "restore-catalogue" && os.Args[2] == "--accept-missing":
+			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[3], true)
 		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
 			offlineErr = podcairn.RestoreLogicalArchive(cfg, os.Args[2])
 		case len(os.Args) == 4 && (os.Args[1] == "restore" || os.Args[1] == "restore-logical") && os.Args[2] == "--reuse-local-settings":

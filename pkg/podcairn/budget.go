@@ -50,9 +50,12 @@ func (e *diskReservationDenied) Unwrap() error { return errBudget }
 // in a portable backup do not automatically select a destination reserve.
 type diskReservePolicy struct {
 	absolute, percent int64
+	rest              int64 // what even essential work leaves free; 0 is the default
 }
 
-func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{defaultEpisodeBytes, 5} }
+func defaultDiskReserve() diskReservePolicy {
+	return diskReservePolicy{absolute: defaultEpisodeBytes, percent: 5}
+}
 
 func (p diskReservePolicy) effective() diskReservePolicy {
 	if p.absolute == 0 {
@@ -65,6 +68,13 @@ func (p diskReservePolicy) floor(total int64) int64 {
 	p = p.effective()
 	// Split the product to avoid overflowing the signed byte count.
 	return max(p.absolute, total/100*p.percent+(total%100)*p.percent/100)
+}
+
+func (p diskReservePolicy) essential(total int64) int64 {
+	if p.rest != 0 {
+		return p.rest
+	}
+	return min(essentialDiskRest, p.floor(total))
 }
 
 type diskDeferral struct {
@@ -155,14 +165,33 @@ func (l *diskLedger) waitLock() bool {
 }
 
 func reserveSharedDisk(d *os.File, n int64) (func(), error) {
+	return reserveDisk(d, n, false)
+}
+
+// essentialDiskRest stays free even for work that may use the reserve.
+const essentialDiskRest int64 = 64 << 20
+
+// reserveEssentialDisk is for what keeps the archive usable when space runs
+// out: saving what happened, starting, deleting and sending feeds. That is what
+// the reserve is kept for. It ignores the space promised to downloads, which
+// they count again while they write.
+func reserveEssentialDisk(d *os.File, n int64) (func(), error) {
+	return reserveDisk(d, n, true)
+}
+
+func reserveDisk(d *os.File, n int64, essential bool) (func(), error) {
 	var st unix.Stat_t
 	if unix.Fstat(int(d.Fd()), &st) != nil {
 		return nil, errBudget
 	}
-	return sharedDisk.reserveDevice(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n)
+	return sharedDisk.reserveDeviceFor(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n, essential)
 }
 
 func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (func(), error) {
+	return l.reserveDeviceFor(device, space, n, false)
+}
+
+func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, essential bool) (func(), error) {
 	if !l.waitLock() {
 		return nil, errBudget
 	}
@@ -171,7 +200,11 @@ func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (fun
 	if n <= 0 {
 		return nil, errBudget
 	}
-	if err != nil || !l.policy.fits(avail, total, l.reserved[device], n) {
+	fits := l.policy.fits(avail, total, l.reserved[device], n)
+	if essential {
+		fits = total >= avail && n <= avail-l.policy.essential(total)
+	}
+	if err != nil || !fits {
 		reason := "insufficient-headroom"
 		if err != nil || avail < 0 || total < avail {
 			reason = "capacity-unknown"

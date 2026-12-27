@@ -67,23 +67,18 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 				t.Fatal("live restore admitted")
 			}
 			snapshotRemoveSyntheticDB(t, r, cfg)
-			// A stale snapshot with newer media must not create even a pending marker.
+			// A file written after the backup stays and doesn't prevent the restore.
 			newer := filepath.Join(cfg.MediaDir, filepath.Dir(f.Audio), "newer.mp3")
 			catMust(t, os.WriteFile(newer, []byte("newer synthetic file"), 0600))
-			if e = restoreCatalogueSnapshot(ctx, cfg, path, false, nil); !errors.Is(e, errSnapshotMediaMismatch) {
-				t.Fatal("newer media admitted", e)
-			}
-			if _, e = os.Stat(filepath.Join(cfg.ConfigDir, restoreMarker)); !errors.Is(e, os.ErrNotExist) {
-				t.Fatal("preflight wrote marker")
-			}
-			repairBytes(t, newer, []byte("newer synthetic file"))
-			catMust(t, os.Remove(newer))
 			// Missing and damaged baseline media are likewise refused, without mutation.
 			audio := filepath.Join(cfg.MediaDir, f.Audio)
 			saved := filepath.Join(t.TempDir(), "audio")
 			catMust(t, os.Rename(audio, saved))
 			if e = restoreCatalogueSnapshot(ctx, cfg, path, false, nil); !errors.Is(e, errSnapshotMediaMismatch) {
 				t.Fatal("missing media admitted", e)
+			}
+			if _, e = os.Stat(filepath.Join(cfg.ConfigDir, restoreMarker)); !errors.Is(e, os.ErrNotExist) {
+				t.Fatal("preflight wrote marker")
 			}
 			catMust(t, os.Rename(saved, audio))
 			data, e := os.ReadFile(audio)
@@ -94,6 +89,8 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 			}
 			catMust(t, os.WriteFile(audio, data, os.FileMode(currentArchivePermissions(profile).fileMode(false))))
 			catMust(t, restoreCatalogueSnapshot(ctx, cfg, path, false, nil))
+			repairBytes(t, newer, []byte("newer synthetic file"))
+			catMust(t, os.Remove(newer))
 			dst, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)
 			defer dst.Close()
@@ -184,24 +181,23 @@ func TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent(t *testing.T) {
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&asset)
 	}))
-	path := snapshotRecoveryCopy(t, r)
-	// A second snapshot with an interrupted acquisition must fail closed even
-	// if a newer physical name has not yet been published.
+	// The backup is made during a download. Only the record of that is dropped.
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	_, e = beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
 	catMust(t, e)
 	pending := snapshotRecoveryCopy(t, r)
 	snapshotRemoveSyntheticDB(t, r, cfg)
-	if e = restoreCatalogueSnapshot(ctx, cfg, pending, false, nil); !errors.Is(e, errSnapshotMediaMismatch) {
-		t.Fatal("in-flight state admitted", e)
-	}
-	catMust(t, restoreCatalogueSnapshot(ctx, cfg, path, false, nil))
+	catMust(t, restoreCatalogueSnapshot(ctx, cfg, pending, false, nil))
 	repairBytes(t, companionRepairPath(cfg, asset), body)
 	dst, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
 	defer dst.Close()
 	catalogueCount(t, dst.catalogue, "companion_files", 1)
+	catalogueCount(t, dst.catalogue, "intents", 0)
+	if again, e := nextCatalogueJob(ctx, dst.catalogue, testPodcastID); e != nil && !errors.Is(e, sql.ErrNoRows) || e == nil && again.id != j.id {
+		t.Fatal("the interrupted download was lost", e)
+	}
 	assertVisibleOwnedTree(t, cfg.ConfigDir)
 	assertVisibleOwnedTree(t, cfg.MediaDir)
 }

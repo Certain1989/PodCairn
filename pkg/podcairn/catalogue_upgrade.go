@@ -102,7 +102,7 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 		if e != nil {
 			return errUpgradeBackup
 		}
-		release, e := reserveSharedDisk(d, need)
+		release, e := reserveEssentialDisk(d, need)
 		if e != nil {
 			return errUpgradeBackup
 		}

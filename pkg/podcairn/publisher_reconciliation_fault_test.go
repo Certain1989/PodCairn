@@ -51,7 +51,7 @@ func TestPublisherReconciliationAtomicFailures(t *testing.T) {
 		t.Fatal("canceled confirmation committed")
 	}
 	check()
-	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: math.MaxInt64}))
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: math.MaxInt64, rest: math.MaxInt64}))
 	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
 	e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm)
 	catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve()))

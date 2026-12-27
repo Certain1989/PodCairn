@@ -208,7 +208,7 @@ func TestSettingsStoreReserveRefusal(t *testing.T) {
 	path := filepath.Join(anchorDir(dir), settingsName)
 	before, err := os.ReadFile(path)
 	catMust(t, err)
-	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: 1 << 62}))
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: 1 << 62, rest: 1 << 62}))
 	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
 	two := "2m"
 	if _, err := s.save(ctx, initial.revision, map[string]*string{"POLL_INTERVAL": &two}, nil); err == nil {

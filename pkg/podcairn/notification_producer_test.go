@@ -181,7 +181,7 @@ func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
 	catalogueCount(t, r.catalogue, "notification_incidents", 0)
 	// If the catalogue itself cannot reserve its transaction, fail closed and
 	// explicitly report that persistence is unavailable rather than bypass it.
-	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: available + 1}))
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: available + 1, rest: available + 1}))
 	_, e = reserveArchiveDisk(ctx, r, r.media, 512*mib)
 	if !errors.Is(e, errBudget) || !errors.Is(e, errStorageEvidenceUnavailable) {
 		t.Fatal("unrecordable denial was not explicit", e)

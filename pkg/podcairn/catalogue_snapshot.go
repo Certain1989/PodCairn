@@ -223,12 +223,34 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		if !ok {
 			return errCatalogueSnapshot
 		}
-		backup, e := b.NewBackup(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"))
+		backup, e := b.NewBackup(strings.Replace(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"), "EXTRA", "OFF", 1))
 		if e != nil {
 			return e
 		}
+		// Every save starts the copy again from the beginning. After a few times,
+		// saves wait until it is complete, though for less time than a step that
+		// is only recorded can wait. Everybody can read meanwhile.
+		held, restarts, before, patience := false, 0, 0, 20*time.Second
+		var until time.Time
+		letGo := func() {
+			if held {
+				c.saving.Unlock()
+				held = false
+			}
+		}
+		defer letGo()
 		defer func() { result = errors.Join(result, backup.Finish()) }()
 		for {
+			if held && time.Now().After(until) {
+				letGo()
+				restarts, patience = 0, min(2*patience, 80*time.Second)
+			}
+			if !held && restarts >= 5 {
+				if !c.saving.lock(ctx) {
+					return ctx.Err()
+				}
+				held, until = true, time.Now().Add(patience)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -248,6 +270,11 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 					continue
 				}
 			}
+			left := backup.Remaining()
+			if before != 0 && left >= before {
+				restarts++
+			}
+			before = left
 			if int64(backup.PageCount()) > limit/pageSize {
 				return errBudget
 			}

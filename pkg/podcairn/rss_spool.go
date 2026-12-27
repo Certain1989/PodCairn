@@ -47,11 +47,11 @@ func (s *rssSpool) reserve(n int64) error {
 		amount = need
 		end = n
 	}
-	release, e := reserveSharedDisk(s.dir, amount)
+	release, e := reserveEssentialDisk(s.dir, amount)
 	if e != nil && amount != need {
 		amount = need
 		end = n
-		release, e = reserveSharedDisk(s.dir, amount)
+		release, e = reserveEssentialDisk(s.dir, amount)
 	}
 	if e != nil {
 		return e

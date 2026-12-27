@@ -283,7 +283,7 @@ func initSettingsStore(ctx context.Context, dir *os.File, id string) (*settingsS
 	if !validRootBinding(id) || !ownedPrivateDir(dir) || !settingsJournalSafe(dir, true) {
 		return nil, errLocalSettings
 	}
-	release, err := reserveSharedDisk(dir, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(dir, settingsWriteHeadroom)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +496,7 @@ func (s *settingsStore) save(ctx context.Context, expected string, patch map[str
 	if maps.Equal(current.saved, next) {
 		return current, nil
 	}
-	release, err := reserveSharedDisk(s.dir, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(s.dir, settingsWriteHeadroom)
 	if err != nil {
 		return settingsRecord{}, err
 	}

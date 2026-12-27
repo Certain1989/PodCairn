@@ -182,7 +182,7 @@ func (b *metadataBuilder) reserve(n int64) error {
 		b.releaseDisk = nil
 	}
 	amount := max(int64(metadataSpillChunk), n)
-	release, e := reserveSharedDisk(b.dir, amount)
+	release, e := reserveEssentialDisk(b.dir, amount)
 	if e != nil {
 		return e
 	}

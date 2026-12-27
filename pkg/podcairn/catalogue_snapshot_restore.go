@@ -9,15 +9,16 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 var errSnapshotMediaMismatch = errors.New("retained media does not match catalogue snapshot; preserve all evidence")
-var errSnapshotUnfinished = fmt.Errorf("unfinished file work in catalogue snapshot: %w", errSnapshotMediaMismatch)
+var errSnapshotMediaMissing = fmt.Errorf("archived files are missing or changed: %w", errSnapshotMediaMismatch)
 
-// Physical changes in progress. They cannot be reconstructed from a database
-// alone, even if the remaining names happen to match the snapshot.
+// File work in progress. A restore settles it; see settleRestoredWork.
 var snapshotUnfinishedTables = []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"}
 
 func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
@@ -30,33 +31,34 @@ func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
 	return false, nil
 }
 
-// A catalogue-only snapshot does not contain media or in-flight physical
-// evidence. Only admit an independently retained, exactly matching inventory.
-// A newer or incomplete tree is never adopted, cleaned up, or re-downloaded.
-// Use a disposable disk-backed path index rather than a history-sized map.
-func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p archivePermissions) error {
-	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT) WITHOUT ROWID`)
+// A catalogue backup contains no media, and the archive usually went on after
+// it. Compare every file with the backup: files written since then are counted
+// and left alone, missing and changed ones are reported to the caller, and
+// anything that a corrected copy would solve is refused. The index is on disk,
+// so a long history doesn't fill the memory.
+func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p archivePermissions) (result *snapshotMedia, e error) {
+	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT,owner TEXT NOT NULL,id TEXT NOT NULL,moved TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'missing') WITHOUT ROWID; CREATE INDEX expected_state ON expected(state,owner,id); CREATE INDEX expected_moved ON expected(moved)`)
 	if e != nil {
-		return e
+		return nil, e
 	}
-	defer expected.Close()
+	result = &snapshotMedia{index: expected}
+	defer func() {
+		if e != nil {
+			expected.Close()
+		}
+	}()
 	tx, e := expected.BeginTx(ctx, nil)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer tx.Rollback()
-	add := func(path, kind string, mode uint32, size int64, hash string) error {
-		_, e := tx.ExecContext(ctx, `INSERT INTO expected VALUES(?,?,?,?,?)`, path, kind, mode, size, hash)
+	add := func(path, kind string, mode uint32, size int64, hash, owner, id, moved string) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO expected(path,kind,mode,size,sha256,owner,id,moved) VALUES(?,?,?,?,?,?,?,?)`, path, kind, mode, size, hash, owner, id, moved)
 		return e
 	}
 	if e = c.read(ctx, func(q *sql.Conn) error {
-		if unfinished, e := snapshotUnfinished(ctx, q); e != nil {
-			return e
-		} else if unfinished {
-			return errSnapshotUnfinished
-		}
 		for _, name := range []string{archivePrivate, archivePrivate + "/" + archiveStaging, archivePrivate + "/" + archiveRecovery} {
-			if e := add(name, "dir", privateDirMode, 0, ""); e != nil {
+			if e := add(name, "dir", privateDirMode, 0, "", "archive", "", ""); e != nil {
 				return e
 			}
 		}
@@ -83,7 +85,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 					rows.Close()
 					return e
 				} else if ok {
-					if e = add(v.path, "dir", v.mode, 0, ""); e != nil {
+					if e = add(v.path, "dir", v.mode, 0, "", "folder", id, ""); e != nil {
 						rows.Close()
 						return e
 					}
@@ -95,18 +97,15 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 			return e
 		}
 		rows.Close()
-		// A complete expected set: every archived original, sidecar and
-		// file-backed companion must match in both directions. No unknown path
-		// is implicitly adopted by a snapshot (including foreign aliases).
-		rows, e = q.QueryContext(ctx, `SELECT p.folder_name,p.podcast_id,n.exact_name,e.final_size,e.final_sha256,EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.phase='archived'`)
+		rows, e = q.QueryContext(ctx, `SELECT p.folder_name,p.podcast_id,n.exact_name,e.episode_id,coalesce(i.prepared_size,e.final_size),coalesce(i.prepared_sha256,e.final_sha256),EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id),CASE e.phase WHEN 'archived' THEN 'episode' ELSE 'prepared' END FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id AND i.kind='acquire' AND i.phase='prepared' AND e.phase='prepared' LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.phase='archived' OR i.phase='prepared'`)
 		if e != nil {
 			return e
 		}
 		for rows.Next() {
-			var folder, id, name, hash string
+			var folder, id, name, episode, hash, owner, moved string
 			var size int64
 			var protected bool
-			if e = rows.Scan(&folder, &id, &name, &size, &hash, &protected); e != nil {
+			if e = rows.Scan(&folder, &id, &name, &episode, &size, &hash, &protected, &owner); e != nil {
 				rows.Close()
 				return e
 			}
@@ -115,9 +114,11 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 				return errSnapshotMediaMismatch
 			}
 			if protected {
+				// A private original may have been moved to its public folder since.
+				moved = folder + "/" + name
 				folder = archivePrivate + "/" + protectedFolder(id)
 			}
-			if e = add(folder+"/"+name, "file", p.fileMode(protected), size, hash); e != nil {
+			if e = add(folder+"/"+name, "file", p.fileMode(protected), size, hash, owner, episode, moved); e != nil {
 				rows.Close()
 				return e
 			}
@@ -127,14 +128,14 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 			return e
 		}
 		rows.Close()
-		rows, e = q.QueryContext(ctx, `SELECT p.folder_name,n.exact_name,a.size,a.sha256,n.reason FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key`)
+		rows, e = q.QueryContext(ctx, `SELECT p.podcast_id,p.folder_name,n.exact_name,a.size,a.sha256,n.reason FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key`)
 		if e != nil {
 			return e
 		}
 		for rows.Next() {
-			var folder, name, hash, reason string
+			var id, folder, name, hash, reason string
 			var size int64
-			if e = rows.Scan(&folder, &name, &size, &hash, &reason); e != nil {
+			if e = rows.Scan(&id, &folder, &name, &size, &hash, &reason); e != nil {
 				rows.Close()
 				return e
 			}
@@ -142,7 +143,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 				rows.Close()
 				return errSnapshotMediaMismatch
 			}
-			if e = add(folder+"/"+name, "file", p.fileMode(false), size, hash); e != nil {
+			if e = add(folder+"/"+name, "file", p.fileMode(false), size, hash, "cover", id, ""); e != nil {
 				rows.Close()
 				return e
 			}
@@ -166,27 +167,24 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 			if !validRootBinding(id) || !safeComponent(companionFilename(asset)) {
 				return errSnapshotMediaMismatch
 			}
-			if e = add(archivePrivate+"/"+protectedFolder(id)+"/"+companionFilename(asset), "file", privateFileMode, size, hash); e != nil {
+			if e = add(archivePrivate+"/"+protectedFolder(id)+"/"+companionFilename(asset), "file", privateFileMode, size, hash, "extra", asset, ""); e != nil {
 				return e
 			}
 		}
 		return rows.Err()
 	}); e != nil {
-		return e
+		return nil, e
 	}
 	if e = tx.Commit(); e != nil {
-		return e
+		return nil, e
 	}
-	var n, seen int64
-	if e = expected.QueryRowContext(ctx, `SELECT count(*) FROM expected`).Scan(&n); e != nil {
-		return e
+	staged, e := inv.stagedNames(ctx)
+	if e != nil {
+		return nil, e
 	}
 	if e = inv.each(ctx, false, func(v inventoryEntry) error {
-		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" {
-			return errSnapshotMediaMismatch
-		}
 		if v.Path == archivePrivate+"/"+archiveLock || v.Path == archivePrivate+"/"+archiveSentinel {
-			if v.Kind != "file" || v.Mode != privateFileMode || v.Links != 1 {
+			if v.Kind != "file" || v.Mode != privateFileMode || v.Links != 1 || v.UID != p.uid || v.GID != p.gid {
 				return errSnapshotMediaMismatch
 			}
 			return nil
@@ -194,21 +192,238 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 		var kind, hash string
 		var mode uint32
 		var size int64
-		if e := expected.QueryRowContext(ctx, `SELECT kind,mode,size,sha256 FROM expected WHERE path=?`, v.Path).Scan(&kind, &mode, &size, &hash); e != nil {
+		e := expected.QueryRowContext(ctx, `SELECT kind,mode,size,sha256 FROM expected WHERE path=?`, v.Path).Scan(&kind, &mode, &size, &hash)
+		if errors.Is(e, sql.ErrNoRows) {
+			// Written after the backup. It stays where it is; the start lists it
+			// as unknown and no new file takes its name.
+			moved, e := expected.ExecContext(ctx, `UPDATE expected SET state='moved' WHERE moved=? AND kind=? AND size=? AND sha256=? AND ?`, v.Path, v.Kind, v.Size, v.SHA256, v.Links == 1 && v.Mode == p.fileMode(false) && v.UID == p.uid && v.GID == p.gid && v.Alias == "")
+			if e != nil {
+				return e
+			}
+			if n, _ := moved.RowsAffected(); n == 0 && v.Kind == "file" {
+				result.newer++
+			}
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		// Wrong owners, permissions, types or second names are mistakes of the
+		// copy, not changes since the backup. They can be corrected.
+		second := ""
+		if kind == "file" && v.Links == 2 {
+			// A kill while a file is put in place leaves its private name behind.
+			second = staged[[2]string{v.Device, v.Inode}]
+		}
+		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" && v.Alias != second || v.Kind != kind || v.Mode != mode || kind == "file" && v.Links != 1 && second == "" {
 			return errSnapshotMediaMismatch
 		}
-		if v.Kind != kind || v.Mode != mode || kind == "file" && (v.Links != 1 || v.Size != size || v.SHA256 != hash) {
-			return errSnapshotMediaMismatch
+		state := "same"
+		if kind == "file" && (v.Size != size || v.SHA256 != hash) {
+			state = "changed"
 		}
-		seen++
+		if second != "" {
+			result.leftovers = append(result.leftovers, snapshotLeftover{filepath.Base(second), v.Device, v.Inode})
+		}
+		_, e = expected.ExecContext(ctx, `UPDATE expected SET state=? WHERE path=?`, state, v.Path)
+		return e
+	}); e != nil {
+		return nil, e
+	}
+	var folders int
+	if e = expected.QueryRowContext(ctx, `SELECT coalesce(sum(state='missing' AND kind='file' AND owner!='prepared'),0),coalesce(sum(state='changed' AND owner!='prepared'),0),coalesce(sum(state='missing' AND kind='dir'),0) FROM expected`).Scan(&result.missing, &result.changed, &folders); e != nil {
+		return nil, e
+	}
+	if folders != 0 {
+		return nil, errSnapshotMediaMismatch
+	}
+	return result, nil
+}
+
+// snapshotMedia tells how the media folder differs from a backup.
+type snapshotMedia struct {
+	index                   *sql.DB
+	newer, missing, changed int
+	leftovers               []snapshotLeftover
+}
+
+type snapshotLeftover struct{ name, device, inode string }
+
+// stagedNames finds the private names of files that have a second one. It runs
+// before the comparison because the index serves one question at a time.
+func (inv treeInventory) stagedNames(ctx context.Context) (map[[2]string]string, error) {
+	names := map[[2]string]string{}
+	e := inv.each(ctx, false, func(v inventoryEntry) error {
+		if v.Kind == "file" && v.Links == 2 && filepath.Dir(v.Path) == archivePrivate+"/"+archiveStaging {
+			names[[2]string{v.Device, v.Inode}] = v.Path
+		}
 		return nil
+	})
+	return names, e
+}
+
+// removeRestoredLeftovers removes only the second name of an archived file
+// whose bytes were just compared. The file itself stays.
+func removeRestoredLeftovers(r *archiveRoots, m *snapshotMedia) error {
+	for _, v := range m.leftovers {
+		var st unix.Stat_t
+		if unix.Fstatat(int(r.staging.Fd()), v.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			return errSnapshotMediaMismatch
+		}
+		if now := inventoryStat(v.name, "file", st); now.Device != v.device || now.Inode != v.inode || st.Nlink != 2 {
+			return errSnapshotMediaMismatch
+		}
+		if e := unix.Unlinkat(int(r.staging.Fd()), v.name, 0); e != nil {
+			return e
+		}
+	}
+	return r.staging.Sync()
+}
+
+func (m *snapshotMedia) each(ctx context.Context, owner string, fn func(id, state string) error) error {
+	after := ""
+	for {
+		var id, state string
+		e := m.index.QueryRowContext(ctx, `SELECT id,state FROM expected WHERE state!='same' AND owner=? AND id>? ORDER BY id LIMIT 1`, owner, after).Scan(&id, &state)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		after = id
+		if e = fn(id, state); e != nil {
+			return e
+		}
+	}
+}
+
+// settleRestoredWork drops the records of file work that was under way during
+// the backup. It ended or was interrupted long ago, and only this database
+// restore knows nothing about its outcome. No file is touched: leftovers are
+// listed as unknown, and an episode without an archived file is fetched again.
+func settleRestoredWork(ctx context.Context, r *archiveRoots, m *snapshotMedia) error {
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`UPDATE episodes SET phase='pending',error_code=NULL WHERE final_sha256 IS NULL AND episode_id IN (SELECT episode_id FROM intents WHERE kind='acquire' AND phase='acquiring')`,
+			// A checked download that was about to get its name counts as
+			// archived. If its file isn't there, it is missing like any other
+			// and can be downloaded again. Its name can't be given up.
+			`UPDATE episodes SET phase='archived',format=i.prepared_format,final_size=i.prepared_size,final_sha256=i.prepared_sha256,hash_origin='acquired_final',archived_at=i.now,verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' FROM (SELECT *,CAST(strftime('%s','now') AS INTEGER)*1000 AS now FROM intents WHERE kind='acquire' AND phase='prepared') i WHERE i.episode_id=episodes.episode_id AND episodes.phase='prepared'`,
+			`DELETE FROM intents WHERE kind='acquire'`,
+			`DELETE FROM repair_alternate_sources`,
+			`DELETE FROM intents WHERE kind='repair'`,
+			`DELETE FROM artwork_intents`,
+			`DELETE FROM path_claims WHERE reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=path_claims.podcast_id AND a.claim_key=path_claims.claim_key)`,
+			`DELETE FROM protected_promotions`,
+			`DELETE FROM companion_file_intents`,
+			`DELETE FROM companion_file_repairs`,
+			`DELETE FROM companion_removals`,
+			`DELETE FROM staging_holds`,
+		} {
+			if _, e := tx.ExecContext(ctx, q); e != nil {
+				return fmt.Errorf("%s: %w", q, e)
+			}
+		}
+		if e := settleRestoredDeletions(ctx, tx); e != nil {
+			return e
+		}
+		now := time.Now().UnixMilli()
+		status := func(state string) string {
+			if state == "changed" {
+				return "mismatch"
+			}
+			return "missing"
+		}
+		for _, owner := range []string{"episode", "prepared"} {
+			if e := m.each(ctx, owner, func(id, state string) error {
+				if state == "moved" {
+					_, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, id)
+					return e
+				}
+				_, e := tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=?,final_stamp=NULL WHERE episode_id=? AND phase='archived'`, status(state), now, id)
+				return e // a deleted podcast has none any more
+			}); e != nil {
+				return e
+			}
+		}
+		if e := m.each(ctx, "cover", func(id, state string) error {
+			_, e := tx.ExecContext(ctx, `UPDATE artwork_evidence SET verification_status=?,checked_at=? WHERE podcast_id=?`, status(state), now, id)
+			return e
+		}); e != nil {
+			return e
+		}
+		return m.each(ctx, "extra", func(id, state string) error {
+			// The changed bytes are read again by the next check.
+			_, e := tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT asset_id,NULL,'missing',?2 FROM companion_files WHERE asset_id=?1 ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=NULL,status='missing',checked_at=excluded.checked_at`, id, now)
+			return e
+		})
+	})
+}
+
+// settleRestoredDeletions ends confirmed deletions that were under way. The
+// podcast goes, as it was asked for. Files that are still there stay and are
+// listed as unknown, because their old identities prove nothing any more.
+func settleRestoredDeletions(ctx context.Context, tx *sql.Tx) error {
+	for {
+		p := deletionPlan{}
+		e := tx.QueryRowContext(ctx, `SELECT d.podcast_id,p.folder_name,d.generation FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.held_reason IS NOT 'restored-identity-unverified' ORDER BY d.podcast_id LIMIT 1`).Scan(&p.id, &p.folder, &p.generation)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		for _, q := range []string{
+			`UPDATE deletion_intents SET held_reason=NULL WHERE podcast_id=? AND held_reason IS NOT NULL`,
+			`UPDATE deletion_files SET phase='unlinking' WHERE podcast_id=? AND phase='pending'`,
+			`UPDATE deletion_files SET phase='removed' WHERE podcast_id=? AND phase='unlinking'`,
+			`UPDATE deletion_intents SET phase='catalogue' WHERE podcast_id=? AND phase='files'`,
+			`DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=?)`,
+		} {
+			if _, e = tx.ExecContext(ctx, q, p.id); e != nil {
+				return e
+			}
+		}
+		if e = forgetDeletedPodcast(ctx, tx, p, nil); e != nil {
+			return e
+		}
+	}
+}
+
+// createRestoredFolders gives a podcast whose complete folder is gone an empty
+// one, so that it can be used or deleted like any other.
+func createRestoredFolders(ctx context.Context, r *archiveRoots) error {
+	var folders []string
+	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT folder_name FROM podcasts p WHERE EXISTS(SELECT 1 FROM path_claims c WHERE c.podcast_id=p.podcast_id)`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v string
+			if e = rows.Scan(&v); e != nil {
+				return e
+			}
+			folders = append(folders, v)
+		}
+		return rows.Err()
 	}); e != nil {
 		return e
 	}
-	if seen != n {
-		return errSnapshotMediaMismatch
+	for _, v := range folders {
+		if pathExistsAt(r.media, v) {
+			continue
+		}
+		if e := unix.Mkdirat(int(r.media.Fd()), v, r.permissions.dirMode()); e != nil {
+			return e
+		}
+		if e := unix.Fchmodat(int(r.media.Fd()), v, r.permissions.dirMode(), 0); e != nil {
+			return e
+		}
 	}
-	return nil
+	return r.media.Sync()
 }
 
 func snapshotRestoreVacant(d *os.File) bool {
@@ -225,10 +440,15 @@ func snapshotRestoreVacant(d *os.File) bool {
 
 // RestoreCatalogueSnapshot restores to stopped archive roots: either to the
 // original config root, whose binding, lock and settings are kept, or to a new
-// config root that holds nothing but the snapshot itself. The media root must
-// match the snapshot exactly in both cases. Never replace a live database.
-func RestoreCatalogueSnapshot(cfg Config, path string) error {
-	return restoreCatalogueSnapshot(context.Background(), cfg, path, true, nil)
+// config root that holds nothing but the snapshot itself. Files written after
+// the snapshot stay as they are. Missing and changed ones are accepted only on
+// request. Never replace a live database.
+func RestoreCatalogueSnapshot(cfg Config, path string, acceptMissing bool) error {
+	var options []snapshotRestoreOption
+	if acceptMissing {
+		options = append(options, acceptMissingMedia)
+	}
+	return restoreCatalogueSnapshot(context.Background(), cfg, path, true, nil, options...)
 }
 
 // errPlacedSnapshot reports a backup folder next to other files, but without an
@@ -269,7 +489,11 @@ func placedSnapshot(config *os.File) (string, error) {
 	return name, nil
 }
 
-func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requireMount bool, fault acquisitionFault) error {
+type snapshotRestoreOption int
+
+const acceptMissingMedia snapshotRestoreOption = 1
+
+func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requireMount bool, fault acquisitionFault, options ...snapshotRestoreOption) error {
 	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if e != nil {
 		return e
@@ -355,8 +579,14 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return e
 	}
 	defer inv.close()
-	if e = verifySnapshotMedia(ctx, source, inv, r.permissions); e != nil {
+	media, e := compareSnapshotMedia(ctx, source, inv, r.permissions)
+	if e != nil {
 		return e
+	}
+	defer media.index.Close()
+	slog.Info("compared the archived files with the backup", "written_since", media.newer, "missing", media.missing, "changed", media.changed)
+	if media.missing+media.changed != 0 && !slices.Contains(options, acceptMissingMedia) {
+		return errSnapshotMediaMissing
 	}
 	need, e := checkedArchiveBytes(m.Size, m.Size, snapshotGrowth)
 	if e != nil {
@@ -419,6 +649,9 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return e
 	}
 	release() // the checked catalogue transaction reserves its own journal space
+	if e = settleRestoredWork(ctx, r, media); e != nil {
+		return e
+	}
 	if e = sealRestoredCatalogue(ctx, r.catalogue, true); e != nil {
 		return e
 	}
@@ -434,6 +667,14 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return e
 	}
 	if e = restampVerifiedMedia(ctx, r, inv); e != nil {
+		return e
+	}
+	if len(media.leftovers) != 0 {
+		if e = removeRestoredLeftovers(r, media); e != nil {
+			return e
+		}
+	}
+	if e = createRestoredFolders(ctx, r); e != nil {
 		return e
 	}
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
@@ -497,7 +738,7 @@ func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventor
 		after := ""
 		for {
 			var id, folder, name string
-			e := tx.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id>? AND e.phase='archived' AND NOT EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) ORDER BY e.episode_id LIMIT 1`, after).Scan(&id, &folder, &name)
+			e := tx.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id>? AND e.phase='archived' AND e.verification_status NOT IN ('missing','mismatch') AND NOT EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) ORDER BY e.episode_id LIMIT 1`, after).Scan(&id, &folder, &name)
 			if errors.Is(e, sql.ErrNoRows) {
 				return nil
 			}
@@ -508,6 +749,9 @@ func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventor
 			checked, ok, e := inv.entry(ctx, folder+"/"+name)
 			if e != nil || !ok {
 				return errSnapshotMediaMismatch
+			}
+			if checked.Links != 1 {
+				continue // its second name goes later, so it is checked again
 			}
 			dir, e := r.openMediaDirectory(folder)
 			if e != nil {
