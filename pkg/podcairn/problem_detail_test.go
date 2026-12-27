@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,5 +106,66 @@ func TestAnswerTextIsASentence(t *testing.T) {
 		if s := answerText(v.cause, v.status, v.it); s != v.want {
 			t.Errorf("%q, want %q", s, v.want)
 		}
+	}
+}
+
+// While PodCairn downloads something, it holds the podcast for a moment. The
+// episodes stay as they are, and no page says that they need a look.
+func TestDownloadInProgressIsNoProblem(t *testing.T) {
+	v := newCheckedArchive(t)
+	show := func() (out []string) {
+		t.Helper()
+		x, e := readArchiveExplorer(t.Context(), v.r.catalogue, explorerFilters{Archive: publicID(v.id), Sort: "date"})
+		catMust(t, e)
+		for _, row := range x.Rows {
+			i, e := readEpisodeInspection(t.Context(), v.r.catalogue, v.id, row.ID, "")
+			catMust(t, e)
+			out = append(out, strings.Join([]string{row.Integrity, row.Hold, row.RSS, i.RSSState}, ", "))
+		}
+		return out
+	}
+	idle := show()
+	if len(idle) != 7 || !strings.Contains(idle[1], "not-held, eligible, Can be offered") {
+		t.Fatal("unexpected start", idle)
+	}
+	v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
+	if got := show(); !slices.Equal(got, idle) {
+		t.Errorf("while an extra is downloaded: %q, before: %q", got, idle)
+	}
+	v.write(`UPDATE podcasts SET held_reason='synthetic-reason'`)
+	if got := show(); slices.Equal(got, idle) || !strings.Contains(got[1], "Held, held, ineligible, Not offered: the podcast needs a look") {
+		t.Errorf("a podcast that needs a look: %q", got)
+	}
+}
+
+// The links beside the numbers of a podcast open lists of as many episodes.
+func TestActivityLinksMatchTheirNumbers(t *testing.T) {
+	v := newCheckedArchive(t)
+	for n, phase := range []string{"pending", "held", "held"} {
+		v.write(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,locator_source_generation,current_locator) SELECT ?,podcast_id,1767225600000,'guid',?,'Synthetic episode',?,source_generation,? FROM podcasts WHERE podcast_id=?`,
+			fmt.Sprintf("%032x", n+1), fmt.Sprint("synthetic-", n), phase, fmt.Sprintf("https://media.invalid/%d.mp3", n), v.id)
+	}
+	app := &App{Roots: v.r, Heartbeat: NewPollHeartbeat(), Tmpl: loadTemplates()}
+	a, e := readActivityOverview(t.Context(), app, "", "")
+	catMust(t, e)
+	var out strings.Builder
+	catMust(t, app.Tmpl["activity.html"].ExecuteTemplate(&out, "content", a))
+	waiting := 0
+	for _, row := range a.Rows {
+		for integrity, n := range map[string]int{"Pending": row.Pending, "Held": row.Held} {
+			x, e := readArchiveExplorer(t.Context(), v.r.catalogue, explorerFilters{Archive: row.Meta.Slug, Integrity: integrity, Sort: "date"})
+			catMust(t, e)
+			link := "/explorer?archive=" + row.Meta.Slug + "&amp;integrity=" + integrity
+			if x.Total != n || strings.Contains(out.String(), link) != (n > 0) {
+				t.Errorf("%s: %d counted, %d on the list, %s", integrity, n, x.Total, link)
+			}
+		}
+		waiting += row.Pending + row.Held
+	}
+	if waiting < 3 {
+		t.Error("synthetic episodes not counted", waiting)
+	}
+	if one, many := (problemCategory{Unit: "extras"}).Counted(1), (problemCategory{Unit: "extras"}).Counted(2); one != "1 extra" || many != "2 extras" {
+		t.Error(one, many)
 	}
 }

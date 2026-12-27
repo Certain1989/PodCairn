@@ -118,6 +118,10 @@ type explorerView struct {
 	Labels                   []labelOption
 }
 
+// A download in progress holds the podcast or the episode for a moment. That is
+// no reason to look at an episode, and it does not end what private RSS offers.
+const explorerHeldSQL = `(e.phase='held' OR e.error_code IS NOT NULL OR coalesce(p.held_reason,'ancillary-fetch')!='ancillary-fetch' OR (i.held_reason IS NOT NULL AND i.held_reason NOT IN ` + mediaProtectionStatesSQL + `))`
+
 // Derive a separate companion axis. An absence of recorded assets is never
 // advertised as a complete companion inventory. Include failed declarations,
 // overflow, integrity and recovery evidence, including unmatched corrections.
@@ -135,7 +139,7 @@ func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exac
 		}
 		args := []any{catalogueDeadline(now.Add(-s.c.freshness())), now.UnixMilli(), id}
 		integrity := integrityBucket() + `,coalesce(e.format,''),coalesce(n.exact_name,'')`
-		state := `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssArchiveScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL + ` AND ` + rssEpisodeSQL + `),(e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR i.held_reason IS NOT NULL OR ` + undeliveredOriginalSQL + `),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained')`
+		state := `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssOpenScopeSQL + ` AND ` + rssEpisodeSQL + `),(` + explorerHeldSQL + ` OR ` + undeliveredOriginalSQL + `),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained')`
 		if !withState {
 			// Without the evidence columns a row costs a fraction, which a
 			// scan of every episode needs. See explorerFilters.needsState.

@@ -6,12 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
 const problemPageSize = 20
 
 type problemCategory struct{ Key, Label, Unit, Integrity string }
+
+// Counted is the number with its unit.
+func (k problemCategory) Counted(n int64) string {
+	return counted(int(n), strings.TrimSuffix(k.Unit, "s"), k.Unit)
+}
 
 var problemCategories = []problemCategory{
 	{"degraded", "Podcasts with a problem", "podcasts", ""},
