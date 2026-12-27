@@ -290,12 +290,12 @@ upstream history can be downloaded again.
 
 ### What is tested
 
-Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.10:
+Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.11:
 
 **With every change to the code**, automated tests with small synthetic archives:
 
 - Archives that the released versions themselves wrote, at present 2.0.0-beta.6 to
-  2.0.0-beta.9, are upgraded and used afterwards: new episodes, extras and private
+  2.0.0-beta.10, are upgraded and used afterwards: new episodes, extras and private
   RSS. Every recorded detail and every file is compared before and after.
 - A backup made by each of these versions is restored with the current one.
 - A move with a backup folder and a copied media directory, the complete backup and its

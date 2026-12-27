@@ -408,38 +408,48 @@ func deliveredTextMIME(kind, representation string) string {
 // Its row says in which state the file had these bytes.
 var pictureFacts = catalogueDigest([]byte("picture"))
 
-func (v *feedChecks) find(id, hash, facts string) *deliveryCheck {
-	if c := v.known[id]; c != nil && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
-		return c
-	}
-	return nil
-}
-
-// allows reports whether a recording with the bytes and circumstances of item
-// passed its inspection, and still does with what is private now.
-func (v *feedChecks) allows(item rssFile) bool {
-	if v == nil || item.restricted || item.proofMeta == nil || item.proofContext != v.context {
-		return false
-	}
+// find returns a copy of the result for a file with these bytes and facts, if
+// it holds for what is private now. Another feed or the preparation can replace
+// or drop the result at any time, so decide everything with one copy.
+func (v *feedChecks) find(id, hash, facts string) (deliveryCheck, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.find(item.id, item.hash, recordingFacts(item)) != nil
+	if c := v.known[id]; c != nil && c.hash == hash && c.facts == facts && (!c.private || c.context == v.context) {
+		return *c, true
+	}
+	return deliveryCheck{}, false
+}
+
+// recording returns the result for a recording with the bytes and circumstances
+// of item, if it passed its inspection and still does with what is private now.
+func (v *feedChecks) recording(item rssFile) (deliveryCheck, bool) {
+	if v == nil || item.restricted || item.proofMeta == nil || item.proofContext != v.context {
+		return deliveryCheck{}, false
+	}
+	return v.find(item.id, item.hash, recordingFacts(item))
+}
+
+func (v *feedChecks) allows(item rssFile) bool {
+	_, ok := v.recording(item)
+	return ok
 }
 
 // unopened reports whether an allowed recording can be listed without looking
 // at its file. Its bytes were complete when the file had its recorded state.
 func (v *feedChecks) unopened(item rssFile) bool {
-	return v != nil && v.look <= 0 && item.stamp != "" && v.allows(item) && v.skip(item.id)
+	if v == nil || v.look > 0 || item.stamp == "" {
+		return false
+	}
+	c, ok := v.recording(item)
+	return ok && v.skip(c)
 }
 
 // skip leaves out the look at a file, unless it is known to have changed since
 // the last one.
-func (v *feedChecks) skip(id string) bool {
-	v.mu.Lock()
-	change := v.known[id].change
-	v.mu.Unlock()
+func (v *feedChecks) skip(c deliveryCheck) bool {
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
+	change := c.change
 	if change != nil && v.d.changes.valid(change) {
 		return true
 	}
@@ -482,17 +492,17 @@ func (v *feedChecks) extraStamp(id, hash, facts string) string {
 	if v == nil || facts == "" {
 		return ""
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if c := v.find(id, hash, facts); c != nil {
-		return c.stamp
-	}
-	return ""
+	c, _ := v.find(id, hash, facts)
+	return c.stamp
 }
 
 // unopenedExtra is unopened for a picture, transcript or chapter document.
 func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) bool {
-	return v != nil && v.look <= 0 && v.extraStamp(id, hash, facts) != "" && (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id)
+	if v == nil || v.look > 0 || facts == "" {
+		return false
+	}
+	c, ok := v.find(id, hash, facts)
+	return ok && c.stamp != "" && (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(c)
 }
 
 func (v *feedChecks) keepPicture(id, hash, stamp string, f *intentFile) {

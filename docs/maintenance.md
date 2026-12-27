@@ -173,7 +173,8 @@ An upgrade does not lead through every schema there has ever been:
 
 - **2.0.0 betas** open archives and backups of the current and the previous schema.
 - **From 2.0.0 on**, a release opens every schema that was current in a stable release
-  during the last 12 months, and always at least the previous one.
+  during the last 12 months, and always at least the previous one. This counts from
+  2.0.0: the storage format of 1.0.0 is a different one and can't be converted.
 - **An older archive** is refused unchanged, and the refusal names the release to start
   once in between. The images and sources of releases stay available for that.
 

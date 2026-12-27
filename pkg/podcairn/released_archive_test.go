@@ -29,6 +29,7 @@ var releasedArchives = []struct {
 	{"v2.0.0-beta.7", 39},
 	{"v2.0.0-beta.8", 40},
 	{"v2.0.0-beta.9", 40},
+	{"v2.0.0-beta.10", 40},
 }
 
 const (

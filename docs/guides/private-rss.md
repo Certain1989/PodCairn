@@ -155,11 +155,14 @@ Relevant changes or loss of observation invalidate affected evidence even when
 timestamps match. If observation cannot be established, file admission fails
 closed rather than falling back to stat metadata alone. This avoids rehashing
 or reinspecting unchanged files while their evidence remains valid.
-Every audio file is checked against its recorded digest before a feed names it.
+Every audio file is checked against its recorded digest once before a feed names it.
 A completed check is stamped in the catalogue, so later feeds, also after a
-restart, do not read an unchanged file again. What was found out about the audio
-itself is kept in the same way, so playback after a restart reads only the tags
-and pictures again before it starts. Newly archived files are
+restart, do not read an unchanged file again. Being listed and being sent are
+separate: directly after a start, a feed can still list a file that was changed or
+removed meanwhile, but every request for a file checks it again first and
+refuses such a file. See [when a feed is ready](#when-a-feed-is-ready). What was
+found out about the audio itself is kept in the same way, so playback after a
+restart reads only the tags and pictures again before it starts. Newly archived files are
 stamped when they are published. The first feed after files were restored or
 touched reads them once: allow roughly the time of copying them.
 The stamp shows only that the bytes are unchanged. Tags, pictures and chapters
@@ -173,9 +176,12 @@ apps wait. PodCairn therefore prepares each distributed podcast in the
 background: when private RSS is switched on, at every start and after changes.
 Preparation gives way to downloads, checks and apps that are loading something.
 The podcast's *Private RSS* page says how many episodes and extras (transcripts,
-chapter files and chapter pictures) are checked and when the feed is ready. If an
-app asks earlier, the feed is completed in its request, and
-preparation continues if the app gives up.
+chapter files and chapter pictures) are checked and when the feed is ready.
+*Ready* with *Being rechecked* means that the results come from an earlier check, for
+example before a restart, and the files are being looked at again: apps can load the
+feed, but it can take longer where a result no longer fits. If an app asks before the
+feed is ready, the feed is completed in its request, and preparation continues if the
+app gives up.
 
 The results are stored in the catalogue: for each file its recorded digest, its
 state on disk, and the texts in it that were compared with private values. The

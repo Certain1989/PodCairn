@@ -347,7 +347,7 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.10
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.11
 ```
 
 To fix the exact bytes, use the digest instead of the tag; the
@@ -381,7 +381,7 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -497,7 +497,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -567,12 +567,12 @@ Podcasts may stay paused during the update.
    media directory as it is now, see below.
 4. Select the new image in the Compose file, then run
    `docker compose pull podcairn` and `docker compose up -d podcairn`.
-5. Look at `docker compose logs podcairn`. The line `database upgraded` names the
-   old and the new schema.
+5. Look at `docker compose logs podcairn`. If the update changes the database, the line
+   `database upgraded` names the old and the new schema.
 6. Resume paused podcasts. Episodes that were held are only downloaded again once
    their podcast is active.
 
-Before it changes anything, PodCairn writes a verified copy of the old catalogue to
+Before it upgrades the database, PodCairn writes a verified copy of the old catalogue to
 `config/backups/catalogue-v39-to-v40`. If the start is
 interrupted or ends with an error, start the same version again: it continues or
 repeats the upgrade by itself.
@@ -581,10 +581,16 @@ After the update, PodCairn checks the archived files of podcasts with private RS
 the background. Until the podcast's *Private RSS* page says that the feed is ready, an app
 may have to wait for it, see [private RSS](private-rss.md#when-a-feed-is-ready).
 
-**Going back.** Whether the old version still fits depends on the directory
-`config/backups/catalogue-v39-to-v40`, not on the log:
+**Going back without a database change.** 2.0.0-beta.8 to 2.0.0-beta.11 use the same
+database schema, 40. Between them, stop the container, select the old image and start it. The
+archive stays as it is now, with everything that was added since the update. A directory
+`config/backups/catalogue-v39-to-v40` comes from an earlier update then and doesn't matter.
 
-- **The directory does not exist:** nothing was changed.
+**Going back to beta 6 or beta 7.** These versions can't open an upgraded database. Whether the
+upgrade has begun depends on the directory `config/backups/catalogue-v39-to-v40`, not on
+the log:
+
+- **The directory does not exist:** the database was not upgraded.
   Select the old image again and start it.
 - **It exists:** the upgrade has begun and may be complete, even if the log has no
   line `database upgraded`. Do not start the old version. If the new one keeps
@@ -606,8 +612,8 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.10 therefore opens archives of beta 6 to beta 10. |
-| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.11 therefore opens archives of beta 6 to beta 11. |
+| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. This counts from 2.0.0; archives of 1.0.0 are not included. |
 
 An older archive is refused and nothing in it is changed. The message names the release to
 start once in between; its image stays available. For an archive of 2.0.0-beta.3,
@@ -615,5 +621,5 @@ start once in between; its image stays available. For an archive of 2.0.0-beta.3
 `ghcr.io/certain1989/podcairn:2.0.0-beta.6` once with the archive, wait for
 `catalogue upgraded` with the new schema 39 in its log, stop it, then start the current
 version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and
-earlier can't be upgraded. How upgrades and restores are
+earlier, also those of 1.0.0, can't be upgraded. How upgrades and restores are
 tried out is described under [What is tested](backup-and-restore.md#what-is-tested).

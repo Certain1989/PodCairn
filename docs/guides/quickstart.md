@@ -10,6 +10,10 @@ recommended setup only; every choice left out here is in the [installation guide
 ## You need
 
 - A Linux server (amd64 or arm64) with Docker Compose and a local ext4 or XFS disk.
+- Free space on that disk: a little more than 8 GiB before the first download starts, and on
+  disks above 40 GiB a little more than 6 GiB plus 5% of the disk. PodCairn sets this aside
+  because one recording may have 2 GiB. If it is missing, episodes wait. **Storage**
+  shows what is left for downloads. Both limits [can be changed](ingestion.md#acquisition-and-interface-limits).
 - A domain name that points to it, with ports 80 and 443 reachable from the internet.
   Podcast apps need HTTPS, and Caddy obtains the certificate through these ports.
 
@@ -48,7 +52,7 @@ PODCAIRN_PASSWORD='choose-a-long-password'
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
     user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped

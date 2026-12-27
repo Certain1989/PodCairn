@@ -176,7 +176,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 			case "insufficient-space":
 				avail, total, err := availableDisk(r.config)
 				catMust(t, err)
-				n := avail - max(maxEpisodeBytes, total/20) - (16 << 20)
+				n := avail - sharedDisk.policy.floor(total) - (16 << 20)
 				if n <= 0 {
 					t.Skip("fixture lacks space to simulate reservation")
 				}

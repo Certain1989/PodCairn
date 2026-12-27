@@ -13,8 +13,8 @@ Never change a file here. After a release, add the archive of that
 version and list it in `releasedArchives`:
 
 ```sh
-git switch --detach v2.0.0-beta.9
-PODCAIRN_WRITE_SAMPLE_ARCHIVE=/tmp/v2.0.0-beta.9.tar.gz \
+git switch --detach v2.0.0-beta.10
+PODCAIRN_WRITE_SAMPLE_ARCHIVE=/tmp/v2.0.0-beta.10.tar.gz \
   go test -count=1 -run '^TestWriteReleasedArchive$' ./pkg/podcairn
 ```
 

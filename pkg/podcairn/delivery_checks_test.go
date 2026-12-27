@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -403,6 +404,9 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	if !bytes.Contains(b, []byte(`<dt>Feed for apps</dt><dd><span class="badge success">Ready</span>`)) {
 		t.Fatalf("the page does not show that the feed is ready: %s", b)
 	}
+	if bytes.Contains(b, []byte(`Being rechecked`)) {
+		t.Fatal("the page still announces a finished check")
+	}
 	// An episode that arrived during a pass was perhaps not reached by it.
 	d.preparation.mu.Lock()
 	clear(d.preparation.finished)
@@ -418,6 +422,86 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	_, _, b = v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
 	if !bytes.Contains(b, []byte(`Being prepared</span> 4 of 5 episodes and 5 of 5 extras checked`)) {
 		t.Fatal("the page does not show the progress")
+	}
+}
+
+// Results from before a start can belong to other circumstances. Until the files
+// were looked at again, the page says so and does not promise a quick feed.
+func TestFeedReadyFromEarlierResultsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	// The result of the first episode no longer passes.
+	v.write(`INSERT INTO private_locators(podcast_id,value,role) VALUES(?,'https://media.invalid/x?token=Synthetic+title','link')`, v.id)
+	v.restart(0)
+	page := func() string {
+		_, _, b := v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
+		return string(b)
+	}
+	if b := page(); !strings.Contains(b, `Ready</span> Being rechecked</dd>`) || !strings.Contains(b, `data-view-region="rss-status" data-live="5"`) {
+		t.Fatal("results from before the start shown as current")
+	}
+	v.prepared()
+	if b := page(); !strings.Contains(b, `Ready</span></dd>`) || strings.Contains(b, "looking at the files again") {
+		t.Fatal("the finished check is not shown")
+	}
+	opened := v.opened()
+	if n := strings.Count(v.list(), "<item>"); n != 4 || v.opened() != opened {
+		t.Fatal("a feed had to look at files after the check", n)
+	}
+}
+
+// Several feeds and the preparation use the same results. One of them can drop
+// a result that another one has just found.
+func TestFeedChecksDroppedMeanwhile(t *testing.T) {
+	shared := &deliveryChecks{known: map[string]*deliveryCheck{}, pending: map[string]deliveryRow{}}
+	reader := &feedChecks{deliveryChecks: shared, d: &rssDelivery{}, context: "context"}
+	other := &feedChecks{deliveryChecks: shared, d: reader.d, context: "context"}
+	item := rssFile{id: "recording", hash: "hash", stamp: "stamp", proofMeta: &PodcastMeta{}, proofContext: "context"}
+	facts := reader.textFacts(companionRSSRef{kind: "transcript"}, "text/plain", 1)
+	if facts != "" {
+		t.Fatal("facts without an overlap")
+	}
+	reader.overlap = 1
+	facts = reader.textFacts(companionRSSRef{kind: "transcript"}, "text/plain", 1)
+	keep := func() {
+		other.keepRecording(item, []byte("compared"), &intentFile{})
+		other.keepText("extra", "hash", facts, "stamp", &comparedText{}, &intentFile{})
+	}
+	keep()
+	if !reader.unopened(item) || !reader.unopenedExtra(t.Context(), "extra", "hash", facts) {
+		t.Fatal("results not used")
+	}
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				other.forget(item.id)
+				other.forget("extra")
+				keep()
+			}
+		}
+	})
+	var readers sync.WaitGroup
+	for range 4 {
+		own := *reader
+		readers.Go(func() {
+			for range 20_000 {
+				own.unopened(item)
+				own.unopenedExtra(t.Context(), "extra", "hash", facts)
+			}
+		})
+	}
+	readers.Wait()
+	close(stop)
+	writer.Wait()
+	other.forget(item.id)
+	other.forget("extra")
+	if reader.unopened(item) || reader.unopenedExtra(t.Context(), "extra", "hash", facts) {
+		t.Fatal("a dropped result is still used")
 	}
 }
 

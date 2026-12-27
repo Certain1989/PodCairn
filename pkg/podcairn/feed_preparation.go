@@ -138,11 +138,17 @@ type feedReadiness struct {
 	left                  unchecked
 }
 
-// Ready reports that an app gets the feed without waiting for files.
+// Ready reports that every file has a result, so that an app gets the feed
+// without waiting for files, except for what Rechecking says.
 func (v feedReadiness) Ready() bool {
 	done := func(missing, left int) bool { return missing <= 0 || v.looked && missing <= left }
 	return done(v.Episodes-v.Checked, v.left.episodes) && done(v.Extras-v.CheckedExtras, v.left.extras)
 }
+
+// Rechecking reports that the results come from before the start or an earlier
+// pass, and the files are still to be looked at again. A result that no longer
+// fits then makes the feed read its file.
+func (v feedReadiness) Rechecking() bool { return v.Ready() && !v.looked }
 
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {

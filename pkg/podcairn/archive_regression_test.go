@@ -291,7 +291,7 @@ func TestBackupRestoreSpaceAdmission(t *testing.T) {
 	defer d.Close()
 	avail, total, e := availableDisk(d)
 	catMust(t, e)
-	n := avail - max(maxEpisodeBytes, total/20) - (16 << 20)
+	n := avail - sharedDisk.policy.floor(total) - (16 << 20)
 	if n <= 0 {
 		t.Skip("fixture lacks space to simulate reservation")
 	}
