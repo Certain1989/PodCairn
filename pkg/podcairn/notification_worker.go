@@ -53,6 +53,7 @@ func (w *notificationWorker) run() { w.runWithStep(w.step) }
 func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 	defer close(w.done)
 	c := w.app.Roots.catalogue
+	defer c.stopOnFault("notifications")
 	// A previous process may have died after sending a test; never auto-replay it.
 	for w.ctx.Err() == nil {
 		if e := interruptNotificationTest(w.ctx, c); e == nil {
@@ -67,12 +68,25 @@ func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 	w.ready.Store(true)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var pause time.Time
+	contain := func(now time.Time) (e error) {
+		defer contained("notifications", errCatalogue, &e)
+		checking("notifications")
+		return step(now)
+	}
 	for {
 		select {
 		case <-w.ctx.Done():
 			return
-		case <-ticker.C:
-			if e := step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
+		case now := <-ticker.C:
+			if now.Before(pause) {
+				continue
+			}
+			e := contain(time.Now())
+			if errors.Is(e, errCheckFault) {
+				pause = now.Add(time.Minute) // don't fill the log with it
+			}
+			if e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
 				slog.Warn("notifications could not be brought up to date", "reason", failureReason(e))
 			}
 		}

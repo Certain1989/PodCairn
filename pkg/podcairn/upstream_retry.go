@@ -116,8 +116,7 @@ func (s *archiveScheduler) recordRetryContext(ctx context.Context, id, operation
 	}
 	state, shared := next()
 	if s.app.Roots != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		ctx = recording(ctx)
 		// Persist both restrictions atomically. No crash window between the
 		// per-operation and subscription-wide upstream deadlines.
 		er := s.app.Roots.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -160,8 +159,7 @@ func (s *archiveScheduler) clearRetryContext(ctx context.Context, id, operation 
 	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	if s.app.Roots != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		ctx = recording(ctx)
 		// Avoid a write transaction when no durable retry exists. Recheck the
 		// deadline in the write transaction: successful work cannot cancel a
 		// newer upstream hold recorded by another authorized operation.
@@ -275,8 +273,7 @@ func nativeUpstreamOutcome(ctx context.Context, c *catalogue, id, operation stri
 	if errors.Is(result, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return result
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	ctx = recording(ctx)
 	e := c.write(ctx, func(tx *sql.Tx) error {
 		state, shared, e := readNativeRetryPair(ctx, tx, id, operation)
 		if e != nil {

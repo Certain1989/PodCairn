@@ -1140,11 +1140,17 @@ func (s *archiveScheduler) dispatchDeletion(id string, job *schedulerJob, held b
 	s.deletionActive = true
 	results := s.deletionResults
 	go func() {
-		results <- s.executeDeletion(context.WithValue(s.ctx, catalogueQueuedContext{}, true), id, job, held)
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		result := deletionWorkResult{id: id, job: job, held: held, err: errCatalogueUncertain}
+		defer func() {
+			results <- result
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+		}()
+		defer s.app.Roots.catalogue.stopOnFault("deletion")
+		checking("deletion")
+		result = s.executeDeletion(context.WithValue(s.ctx, catalogueQueuedContext{}, true), id, job, held)
 	}()
 }
 

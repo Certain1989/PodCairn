@@ -233,6 +233,7 @@ func nextNotification(ctx context.Context, q catalogueQuery, s notificationSetti
 // A single sender owns attempts; commit only if its exact pending transition
 // still exists. Never mark an older destination or superseded event delivered.
 func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
+	ctx = recording(ctx)
 	return c.write(ctx, func(tx *sql.Tx) error {
 		s, e := readNotificationSettings(ctx, tx)
 		if e != nil {

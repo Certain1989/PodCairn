@@ -83,8 +83,7 @@ func TestProtectionCompletionAdmissionBound(t *testing.T) {
 	}
 	// Completion must respect cancellation even if a caller carries the
 	// separate deletion-worker queue marker.
-	ctx, stop := protectionCompletionContext(context.WithValue(ordinary, catalogueQueuedContext{}, true))
-	defer stop()
+	ctx := recording(context.WithValue(ordinary, catalogueQueuedContext{}, true))
 	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 	defer cancel()
 	if e := c.write(short, func(*sql.Tx) error { t.Fatal("expired completion executed"); return nil }); !errors.Is(e, errWriterBusy) || short.Err() == nil {

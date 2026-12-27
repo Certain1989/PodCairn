@@ -82,7 +82,9 @@ func waitCoverDecode(ctx context.Context) error {
 }
 
 // coverCopy encodes a picture anew. The caller holds coverDecode.
-func coverCopy(ctx context.Context, data []byte, inputLimit int64) ([]byte, error) {
+func coverCopy(ctx context.Context, data []byte, inputLimit int64) (_ []byte, fault error) {
+	defer contained("picture", errCover, &fault)
+	checking("picture")
 	if int64(len(data)) > inputLimit {
 		return nil, errCover
 	}

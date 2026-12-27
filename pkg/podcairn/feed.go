@@ -733,7 +733,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	}
 }
 
-func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
+func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (_ *RSSFeed, fault error) {
+	defer contained("feed", errXMLBounds, &fault)
+	checking("feed")
 	charset, headerXML, err := feedHTTPCharset(header)
 	if err != nil {
 		return nil, err

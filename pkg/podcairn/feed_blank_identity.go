@@ -7,7 +7,9 @@ import (
 )
 
 // prepareFeedIdentities settles what identifies each entry of a feed.
-func prepareFeedIdentities(ctx context.Context, c *catalogue, podcast string, feed *RSSFeed, fresh bool) error {
+func prepareFeedIdentities(ctx context.Context, c *catalogue, podcast string, feed *RSSFeed, fresh bool) (fault error) {
+	defer contained("feed entries", errXMLBounds, &fault)
+	checking("feed entries")
 	if e := prepareBlankGUIDs(ctx, c, podcast, feed, fresh); e != nil {
 		return e
 	}

@@ -224,6 +224,14 @@ func (s *snapshotScheduler) claim(ctx context.Context, now time.Time, manual boo
 	return state.snapshotPolicy, e == nil, e
 }
 func (s *snapshotScheduler) perform(ctx context.Context, p snapshotPolicy, now time.Time) (result string, success bool) {
+	var fault error
+	defer func() {
+		if fault != nil {
+			result, success = snapshotFailure(fault), false
+		}
+	}()
+	defer contained("backup", errCatalogue, &fault)
+	checking("backup")
 	ctx, cancel := context.WithTimeout(ctx, snapshotDuration)
 	defer cancel()
 	store, e := openSnapshotStore(s.archive, s.path, s.requireMount)
@@ -245,8 +253,7 @@ func (s *snapshotScheduler) perform(ctx context.Context, p snapshotPolicy, now t
 	return "success", true
 }
 func (s *snapshotScheduler) finish(result string, success bool, now time.Time) error {
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), schedulerCatalogueContext{}, true), 5*time.Second)
-	defer cancel()
+	ctx := recording(context.Background())
 	return s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result=?,last_success=CASE WHEN ? THEN ? ELSE last_success END,scheduled_result=CASE WHEN scheduled_result='running' THEN ? ELSE scheduled_result END WHERE singleton=1 AND result='running'`, result, success, now.UnixMilli(), result)
 		return e
@@ -286,7 +293,14 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer s.archive.catalogue.stopOnFault("backup")
 		defer cancel()
+		defer func() {
+			s.mu.Lock()
+			s.active = false
+			s.cancel = nil
+			s.mu.Unlock()
+		}()
 		result, success := s.perform(work, p, now)
 		if !success && work.Err() != nil {
 			result = "interrupted"
@@ -299,10 +313,6 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 		if e := s.finish(result, success, time.Now()); e != nil {
 			slog.Warn("the result of the backup could not be saved")
 		}
-		s.mu.Lock()
-		s.active = false
-		s.cancel = nil
-		s.mu.Unlock()
 	}()
 	return true, nil
 }
@@ -312,6 +322,7 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 // missed occurrences are coalesced and an explicit manual attempt is allowed.
 func (s *snapshotScheduler) run() {
 	defer close(s.done)
+	defer s.archive.catalogue.stopOnFault("backup schedule")
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {

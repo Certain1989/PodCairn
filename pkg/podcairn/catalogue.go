@@ -107,6 +107,9 @@ type catalogue struct {
 	fullReads          sync.Map      // podcast, its last complete read of the feed in this process, a fullRead
 	factsRead          sync.Map      // podcast whose publisher facts are complete, or were read in full by this process
 	poisoned           chan struct{}
+	stopping           chan struct{} // closed once PodCairn stops, after setting stopBy
+	stopBy             time.Time
+	stopOnce           sync.Once
 }
 
 func catalogueURI(path, mode string) string {
@@ -254,7 +257,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	// Opening SQLite and parsing the schema costs more than most reads.
 	// Every use still checks the file identity and all connection settings.
 	reads.SetMaxIdleConns(1)
-	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{})}
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{}), stopping: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -370,16 +373,21 @@ type schedulerCatalogueContext struct{}
 // synchronous scheduler callers retain their existing wait budgets.
 type catalogueQueuedContext struct{}
 
-// A previously armed disclosure barrier must retain its observed context
-// and finish even if unrelated ordinary work temporarily owns the writer.
-// This is a bounded completion budget, not extra admission for new work.
-type catalogueProtectionCompletionContext struct{}
-
-const protectionCompletionTimeout = 5 * time.Second
-
-func protectionCompletionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), catalogueProtectionCompletionContext{}, true), protectionCompletionTimeout)
+// recording is for a step that only records what has already happened, such as
+// a file that was received or an address that was used. It must not fail because
+// somebody pauses the podcast or because the catalogue is busy, so it can't be
+// cancelled and queues for the catalogue. Only that wait has a limit, a running
+// transaction is never cut off. Admission of new work must not use it.
+func recording(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), recordingContext{}, true)
 }
+
+type recordingContext struct{}
+
+const (
+	recordingWait     = 2 * time.Minute
+	recordingStopWait = 5 * time.Second // for all of them together once PodCairn stops
+)
 
 // A one-token channel gives admitted waiters a cancellable queue. Immediate
 // requests cannot repeatedly steal the token from a waiting protection
@@ -420,10 +428,8 @@ func (m *catalogueAdmission) lock(ctx context.Context) bool {
 }
 
 func (c *catalogue) lockFor(ctx context.Context) bool {
-	if ctx.Value(catalogueProtectionCompletionContext{}) == true {
-		// Already armed: the caller supplies the bounded independent completion
-		// context. Queue once instead of repeatedly racing ordinary work.
-		return c.mu.lock(ctx)
+	if ctx.Value(recordingContext{}) == true {
+		return c.lockRecording(ctx)
 	}
 	if ctx.Value(catalogueQueuedContext{}) == true {
 		return c.mu.lock(ctx)
@@ -447,6 +453,35 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 }
 
 const catalogueRequestWait = 12 * time.Second
+
+func (c *catalogue) lockRecording(ctx context.Context) bool {
+	if c.mu.TryLock() {
+		return true
+	}
+	limit := time.NewTimer(recordingWait)
+	defer limit.Stop()
+	for stopping := c.stopping; ; {
+		select {
+		case c.mu.channel() <- struct{}{}:
+			return true
+		case <-stopping:
+			stopping = nil
+			limit.Reset(time.Until(c.stopBy))
+		case <-limit.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// stop shortens the wait of what is still to be recorded.
+func (c *catalogue) stop() {
+	c.stopOnce.Do(func() {
+		c.stopBy = time.Now().Add(recordingStopWait)
+		close(c.stopping)
+	})
+}
 
 // Read access checks file identity and connection settings. Close all query
 // cursors before returning; do not nest a second catalogue read.
@@ -586,7 +621,9 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if opmlActive || managementActive || mutation != nil {
 		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive, mutation)
 	}
-	tx, err := conn.BeginTx(ctx, nil)
+	// A cancel at the commit would leave open whether it was saved. It takes
+	// effect in the statements, and for the last time right before the commit.
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return errCatalogue
 	}
@@ -598,6 +635,9 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 			err = validate(ctx, tx)
 		}
 	}
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		rollbackErr := tx.Rollback()
 		var se *sqlite.Error
@@ -605,7 +645,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		// uncertain even if the driver reports a successful rollback.
 		const sqliteIOErr, sqliteFull, sqliteCorrupt = 10, 13, 11
 		fatalSQLite := errors.As(err, &se) && (se.Code()&255 == sqliteIOErr || se.Code()&255 == sqliteFull || se.Code()&255 == sqliteCorrupt)
-		if fatalSQLite || (rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone)) {
+		if fatalSQLite || (rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && !noTransaction(conn)) {
 			c.poison()
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			return errors.Join(errCatalogueUncertain, err)
@@ -636,6 +676,18 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		c.managementEpoch = new(byte)
 	}
 	return nil
+}
+
+// SQLite itself undoes a transaction whose statement was cancelled, and then
+// refuses the rollback because there is none left. Only if that is so can
+// another one begin.
+func noTransaction(conn *sql.Conn) bool {
+	ctx := context.Background()
+	if _, e := conn.ExecContext(ctx, "BEGIN"); e != nil {
+		return false
+	}
+	_, e := conn.ExecContext(ctx, "ROLLBACK")
+	return e == nil
 }
 
 type catalogueQuery interface {

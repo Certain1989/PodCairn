@@ -241,18 +241,23 @@ func run(cfg Config, initIfEmpty bool) error {
 			return startupError("opening the address for the browser", errManagementConfig)
 		}
 		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, budgets.HTTPConnections)}
-		srv = &http.Server{Handler: app.readableErrors(gate.middleware(app.routes())), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: catalogueRequestWait + 10*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
+		srv = &http.Server{Handler: containRequests(app.readableErrors(gate.middleware(app.routes()))), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: catalogueRequestWait + 10*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
 	}
 	var proxyDone chan struct{}
 	if gate != nil && gate.proxyHost != nil {
 		proxyDone = make(chan struct{})
 		go func() {
 			defer close(proxyDone)
+			defer root.catalogue.stopOnFault("proxy address")
 			gate.proxyHost.run(ctx)
 		}()
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); app.scheduler.run(cfg.PollInterval) }()
+	go func() {
+		defer close(done)
+		defer root.catalogue.stopOnFault("scheduler")
+		app.scheduler.run(cfg.PollInterval)
+	}()
 	go app.backup.run()
 	go app.notifications.run()
 	failed := make(chan error, 1)
@@ -277,6 +282,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		}
 	}
 	stop()
+	root.catalogue.stop()
 	if srv != nil {
 		shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		if e := srv.Shutdown(shutdown); e != nil {

@@ -144,7 +144,9 @@ func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time
 // Reopen the exact completed candidate through its retained directory, not
 // through the writable original descriptor or an attacker-chosen pathname.
 // The existing stage identity, readback and publication digest checks remain.
-func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, stage *os.File, q qualifiedMedia, allowProtected bool) (qualifiedMedia, error) {
+func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, stage *os.File, q qualifiedMedia, allowProtected bool) (_ qualifiedMedia, fault error) {
+	defer contained("decoded audio", errMediaHeld, &fault)
+	checking("decoded audio")
 	input, err := inspectIntentFile(dir, name)
 	if err != nil || input == nil {
 		return qualifiedMedia{}, errInspectionUncertain

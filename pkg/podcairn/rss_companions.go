@@ -578,6 +578,20 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	c.busy[key] = true
 	d.mu.Unlock()
+	busy, handedOver := true, false
+	release := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if busy {
+			delete(c.busy, key)
+			busy = false
+		}
+	}
+	defer func() {
+		if !handedOver {
+			release()
+		}
+	}()
 	var withheld error
 	qualify := func(work context.Context, foreground bool, asset companionAsset) (companionProof, error) {
 		p := zero
@@ -671,6 +685,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(c.busy, key)
+		busy = false
 		if a.file && !d.changes.valid(key.change) {
 			return zero, errRSSProofIncomplete
 		}
@@ -694,7 +709,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	d.mu.Lock()
 	if d.stopping || c.workers+d.proofWorkers >= d.proofWorkerLimit {
-		delete(c.busy, key)
 		d.mu.Unlock()
 		return zero, errRSSProofIncomplete
 	}
@@ -709,10 +723,14 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		d.proofDone.Done()
 		return finish(zero, errRSSProofIncomplete)
 	}
+	handedOver = true
 	go func() {
 		defer releaseMetadata()
 		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
+		defer release()
+		var fault error
+		defer contained("extra", errRSSProofIncomplete, &fault)
 		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})

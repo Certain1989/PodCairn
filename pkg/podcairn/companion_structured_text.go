@@ -45,10 +45,16 @@ func withDecodedTranscript(ctx context.Context, v companionFilePresentation, con
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		e := walkEncodedTranscript(ctx, input, v.encoding, writer)
-		_ = writer.CloseWithError(e)
-		done <- e
+		var e error
+		defer func() {
+			_ = writer.CloseWithError(e)
+			done <- e
+		}()
+		defer contained("transcript", errMediaHeld, &e)
+		checking("transcript")
+		e = walkEncodedTranscript(ctx, input, v.encoding, writer)
 	}()
+	defer reader.Close()
 	e := consume(reader)
 	_ = reader.Close()
 	decodeErr := <-done

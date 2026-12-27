@@ -59,6 +59,7 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 	p.started, p.wake, p.finished = true, make(chan struct{}, 1), map[string]unchecked{}
 	p.mu.Unlock()
 	d.proofDone.Go(func() {
+		defer d.roots.catalogue.stopOnFault("feed preparation")
 		d.prepareAll()
 		tick := time.NewTicker(preparationInterval)
 		defer tick.Stop()
@@ -268,6 +269,8 @@ type preparationCursor struct {
 // prepareStep does what assembleFeed does for the next few episodes, without a
 // feed. What it finds out is kept like the results of a request.
 func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
+	defer contained("feed preparation", errRSSProofIncomplete, &result)
+	checking("feed preparation")
 	podcast := cursor.podcast
 	ctx, cancel := context.WithCancel(context.WithValue(d.ctx, rssLongContextKey{}, true))
 	defer cancel()

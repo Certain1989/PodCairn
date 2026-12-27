@@ -80,7 +80,9 @@ func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapt
 // Qualification of an original is separate from consumer presentation. This
 // path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
-func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) error {
+func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) (fault error) {
+	defer contained("downloaded extra", errMediaHeld, &fault)
+	checking("downloaded extra")
 	switch kind {
 	case wavPackCorrectionKind:
 		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
@@ -100,7 +102,9 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
-func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
+func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fault error) {
+	defer contained("picture file", errCover, &fault)
+	checking("picture file")
 	// Apps, pages and downloads all need pictures, but only one is decoded at
 	// a time. None of them starts over because another was first.
 	if e := waitCoverDecode(ctx); e != nil {
@@ -179,8 +183,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		if result == nil || ctx.Err() == nil || fault != nil {
 			return
 		}
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		clean := recording(ctx)
 		if v, e := loadCompanionFileIntent(clean, r.catalogue, a.podcast); e == nil && v.phase == "receiving" && v.stage == stageName {
 			if e = finishCompanionFile(clean, r, a.podcast, nil); e != nil {
 				result = errors.Join(result, e)

@@ -199,8 +199,7 @@ func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string
 // does not authorize further I/O or publication. A real crash or uncertain
 // commit still leaves recovery to the durable intent and physical evidence.
 func recordScratchIdentity(ctx context.Context, c *catalogue, record func(context.Context, *sql.Tx) error) error {
-	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	durable := recording(ctx)
 	return c.write(durable, func(tx *sql.Tx) error { return record(durable, tx) })
 }
 

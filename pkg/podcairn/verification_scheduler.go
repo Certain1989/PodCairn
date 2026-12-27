@@ -239,8 +239,7 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 			parentCanceled := ctx.Err() != nil
 			finish := deferred || (!busy && !parentCanceled)
 			failed := !deferred && !busy && !parentCanceled
-			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
+			persistCtx := recording(ctx)
 			persistErr := r.catalogue.write(persistCtx, func(tx *sql.Tx) error {
 				return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_bytes=verification_bytes+?,verification_objects=verification_objects-?,verification_failed=CASE WHEN ? THEN 1 ELSE verification_failed END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END,verification_class=CASE WHEN ? THEN ? ELSE verification_class END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, consumed-cursor.reserved, deferred, failed, finish, failed || busy, (class+1)%verificationClassCount, anchor, class, st.bytes+cursor.reserved, st.objects+1))
 			})

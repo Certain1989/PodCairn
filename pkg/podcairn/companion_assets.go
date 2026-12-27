@@ -957,7 +957,9 @@ func inlineCompanionContent(ctx context.Context, r *archiveRoots, podcast, id st
 
 // Storage is independent of the bounded consumer projection. Inline source
 // metadata and small owned originals share the same disclosure policy.
-func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, a companionAsset, meta PodcastMeta) ([]byte, string, error) {
+func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, a companionAsset, meta PodcastMeta) (_ []byte, _ string, fault error) {
+	defer contained("small extra", errMediaHeld, &fault)
+	checking("small extra")
 	var e error
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {

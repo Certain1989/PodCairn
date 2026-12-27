@@ -230,8 +230,7 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 	// can revisit it. A sync failure, cancellation or other operational error
 	// without a recorded hold must not require a process-wide shutdown if
 	// the catalogue can still record the unresolved journal.
-	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	checkCtx := recording(ctx)
 	current, check := loadAcquisitionIntent(checkCtx, r.catalogue, id)
 	if errors.Is(check, sql.ErrNoRows) {
 		return nil
@@ -290,8 +289,7 @@ func markOperationalJournal(ctx context.Context, r *archiveRoots, id string) boo
 	if r.catalogue.recoveryRequired() {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	ctx = recording(ctx)
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if errors.Is(e, sql.ErrNoRows) || (e == nil && v.hold != "") {
 		return true

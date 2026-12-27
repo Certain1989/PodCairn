@@ -185,6 +185,7 @@ func (app *App) handleRemoveRecording(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	e := errWriterBusy
 	if ok {
+		defer unlock() // at the latest
 		// A confirmed removal is finished even if the browser goes away.
 		e = removeRecording(context.WithoutCancel(r.Context()), app.Roots, id, field(r, "episode"), field(r, "recording"), nil)
 		unlock()

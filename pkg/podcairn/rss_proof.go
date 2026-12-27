@@ -86,6 +86,20 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 	d.proofBusy[key] = true
 	d.mu.Unlock()
+	busy, handedOver := true, false
+	release := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if busy {
+			delete(d.proofBusy, key)
+			busy = false
+		}
+	}
+	defer func() {
+		if !handedOver {
+			release()
+		}
+	}()
 
 	finish := func(f *intentFile, allowed bool, e error) (bool, error) {
 		var found []byte
@@ -99,6 +113,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.proofBusy, key)
+		busy = false
 		if !d.changes.valid(f.change) {
 			return false, errRSSProofIncomplete
 		}
@@ -134,7 +149,6 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 	d.mu.Lock()
 	if d.stopping || d.proofWorkers+d.companionProofs.workers >= d.proofWorkerLimit {
-		delete(d.proofBusy, key)
 		d.mu.Unlock()
 		return false, pending
 	}
@@ -160,10 +174,14 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		releaseWorker()
 		return finish(f, false, errRSSProofIncomplete)
 	}
+	handedOver = true
 	go func() {
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
+		defer release()
+		var fault error
+		defer contained("recording", errRSSProofIncomplete, &fault)
 		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
@@ -182,8 +200,7 @@ func (d *rssDelivery) keepAudioScan(ctx context.Context, item rssFile, scan stri
 	if scan == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	ctx = recording(ctx)
 	e := d.roots.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// A companion recording has no place for it and matches no episode.
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET final_scan=? WHERE episode_id=? AND phase='archived' AND final_sha256=?`, scan, item.id, item.hash)
@@ -297,7 +314,15 @@ func (f rssFile) proofJob() catalogueJob {
 	return j
 }
 
-func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (allowed bool, result error) {
+	// A fault refuses the recording like anything else that can't be checked.
+	defer func() {
+		if errors.Is(result, errCheckFault) {
+			allowed, result = false, nil
+		}
+	}()
+	defer contained("recording", errMediaHeld, &result)
+	checking("recording")
 	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s == nil {
 		ctx, _ = withAudioScan(ctx, item.scan)
 	}

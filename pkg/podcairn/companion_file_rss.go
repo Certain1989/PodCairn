@@ -252,7 +252,9 @@ func (v companionFilePresentation) transformed() bool {
 
 // qualifyCompanionFile checks one companion file and returns or writes what an
 // app receives. With io.Discard as dst only the result of the check is wanted.
-func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
+func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) (_ []byte, _ string, fault error) {
+	defer contained("extra", errMediaHeld, &fault)
+	checking("extra")
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
 		if errors.Is(e, errRSSDigestMismatch) {
 			d.noteHint(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, 2)

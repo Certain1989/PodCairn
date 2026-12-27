@@ -381,6 +381,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		rssUnavailable(w, "archive busy")
 		return
 	}
+	defer unlock() // at the latest
 	// Recheck the grant at admission under the same podcast lock used for
 	// repair/deletion. The open file pins the admitted inode, not a pathname.
 	if !d.authorize(w, ctx, p[2], cred) {

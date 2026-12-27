@@ -198,6 +198,7 @@ func claimNotificationTest(ctx context.Context, c *catalogue, expected string, n
 }
 
 func finishNotificationTest(ctx context.Context, c *catalogue, revision string, now time.Time, status string) error {
+	ctx = recording(ctx)
 	return c.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE notification_settings SET test_result=? WHERE singleton=1 AND revision=? AND test_attempt=? AND test_result='pending'`, status, revision, now.UnixMilli())
 		return e

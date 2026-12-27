@@ -25,7 +25,9 @@ const feedChannelEnd = "</channel></rss>"
 // still damaged are left out, so that they do not keep every other episode from
 // being archived. Such a feed is partial: an episode that it does not show is
 // not taken for withdrawn, and the next check reads the feed again in full.
-func parseFeedScopedWithBudgets(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
+func parseFeedScopedWithBudgets(data []byte, header http.Header, effective string, budget resourceBudgets) (_ *RSSFeed, fault error) {
+	defer contained("damaged feed", errXMLBounds, &fault)
+	checking("damaged feed")
 	feed, refused := parseWholeFeed(data, header, effective, budget)
 	if refused == nil {
 		feed.leaveOutUnusable(nil)

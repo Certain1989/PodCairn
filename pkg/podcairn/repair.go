@@ -454,7 +454,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 			// A failed candidate never grants publication authority. Resolve an
 			// positively owned private partial, or hold uncertain scratch.
 			if !interrupted && !r.catalogue.recoveryRequired() {
-				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), verificationTimeout)
+				cleanupCtx, stop := context.WithTimeout(recording(ctx), verificationTimeout)
 				defer stop()
 				current, check := loadRepairForCleanup(cleanupCtx, r.catalogue, id)
 				if check == nil && current.phase == "repair_preview" && current.hold == "" && current.hash == "" {
@@ -648,7 +648,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 	fingerprint := repairTokenDigest(ready, token)
 	// The ready transition consumes the raw-removal proof and clears the
 	// raw identity in the very same commit that makes confirmation possible.
-	e = retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	e = recordRepair(ctx, func(ctx context.Context) error {
 		// A new occupant must not be mistaken for the already removed raw.
 		if sourceKind == "upstream" {
 			raw, e := inspectIntentFile(r.staging, id+".raw")
@@ -906,7 +906,7 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 			if fault == nil && markOperationalJournal(ctx, r, id) {
 				return
 			}
-			current, e := loadRepair(ctx, r.catalogue, id)
+			current, e := loadRepair(recording(ctx), r.catalogue, id)
 			if !errors.Is(e, sql.ErrNoRows) && (e != nil || current.hold == "") {
 				r.catalogue.requireRecovery()
 			}
@@ -1015,7 +1015,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 				e = cancelRepairPreview(ctx, r, v)
 			}
 			if e != nil && !markOperationalJournal(ctx, r, a.id) {
-				current, check := loadRepair(ctx, r.catalogue, a.id)
+				current, check := loadRepair(recording(ctx), r.catalogue, a.id)
 				if !errors.Is(check, sql.ErrNoRows) && (check != nil || current.hold == "") {
 					r.catalogue.requireRecovery()
 				}

@@ -216,7 +216,9 @@ func validQualifiedMedia(format, name string) bool {
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
-func inspectCatalogueMedia(ctx context.Context, src io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+func inspectCatalogueMedia(ctx context.Context, src io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (_ qualifiedMedia, fault error) {
+	defer contained("audio", errMediaHeld, &fault)
+	checking("audio")
 	// Only an independently supplied RSS GUID identifies the episode itself;
 	// a locator fallback identity is not exempt from private-value checks.
 	j.meta.episodeGUID = ""
@@ -400,7 +402,9 @@ func hasMP4FreePrefix(src io.ReaderAt, size int64) bool {
 	return binary.BigEndian.Uint32(prefix[:4]) == 16 && string(prefix[4:8]) == "free" && bytes.Equal(prefix[8:16], make([]byte, 8)) && string(prefix[20:24]) == "ftyp"
 }
 
-func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
+func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (_ qualifiedMedia, result error) {
+	defer contained("downloaded audio", errMediaHeld, &result)
+	checking("downloaded audio")
 	scan, _ := ctx.Value(audioScanKey{}).(*audioScan)
 	if scan == nil {
 		ctx, scan = withAudioScan(ctx, "")

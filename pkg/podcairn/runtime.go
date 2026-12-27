@@ -1238,13 +1238,19 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 	s.mediaWorking.Store(true)
 	go func() {
 		defer s.mediaWorking.Store(false)
-		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
-		done()
-		results <- v
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		// What the coordinator learns if a fault ends the work.
+		v := mediaWorkResult{mediaWork: w, disposition: mediaFinishPass, verificationErr: errCatalogueUncertain, hintErr: errCatalogueUncertain}
+		defer func() {
+			done()
+			results <- v
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+		}()
+		defer s.app.Roots.catalogue.stopOnFault("download or check")
+		checking("download or check")
+		v = s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
 	}()
 }
 

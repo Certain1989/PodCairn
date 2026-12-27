@@ -343,7 +343,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		if fault == nil && markOperationalJournal(ctx, r, id) {
 			return
 		}
-		v, check := loadAcquisitionIntent(ctx, r.catalogue, id)
+		v, check := loadAcquisitionIntent(recording(ctx), r.catalogue, id)
 		if errors.Is(check, sql.ErrNoRows) || check == nil && v.hold != "" {
 			return
 		}
@@ -363,8 +363,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if ctx.Err() != nil {
 		// A stopped download owns only its private partial file. Discard it
 		// now; anything unproven keeps its journal entry for reconciliation.
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		clean := recording(ctx)
 		if v, e := loadAcquisitionIntent(clean, r.catalogue, id); fault == nil && e == nil && v.phase == "acquiring" && v.hold == "" {
 			if e = finishAcquisition(clean, r, id, nil); errors.Is(e, errCatalogueUncertain) {
 				return e
@@ -563,8 +562,7 @@ func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob,
 	// Network cancellation is not evidence that the committed history is lost.
 	// Commit the positive proof separately so failure/uncertainty while clearing
 	// the barrier cannot turn complete history into a terminal hold.
-	ctx, cancel := protectionCompletionContext(ctx)
-	defer cancel()
+	ctx = recording(ctx)
 	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionHold, mediaProtectionRetained, fault, "before-media-protection-retained-commit"); e != nil {
 		return e
 	}
@@ -580,9 +578,8 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 		return nil
 	}
 	// Retention remains necessary even if the request was cancelled after a
-	// redirect. Bound the cleanup independently of the network request.
-	ctx, cancel := protectionCompletionContext(ctx)
-	defer cancel()
+	// redirect.
+	ctx = recording(ctx)
 	locators := make(map[string]bool, len(values))
 	for _, v := range values {
 		if v != "" {
@@ -603,20 +600,18 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 	}
 	// A clean rollback does not imply lost history: the locator is still
 	// available here. Retry once, preserving the original durable barrier.
-	fallback, stop := protectionCompletionContext(ctx)
-	defer stop()
-	if e := c.write(fallback, func(tx *sql.Tx) error {
+	if e := c.write(ctx, func(tx *sql.Tx) error {
 		if e := tripAcquisition(fault, "before-media-history-fallback-commit"); e != nil {
 			return e
 		}
-		return retainPrivateLocators(fallback, tx, podcast, locators)
+		return retainPrivateLocators(ctx, tx, podcast, locators)
 	}); e == nil {
 		return nil
 	} else if errors.Is(err, errXMLBounds) || errors.Is(err, errBudget) {
 		// Bounded refusal means the actual locator context cannot be retained.
 		// Preserve the existing privacy protection until it can be qualified.
-		if writeErr := c.write(fallback, func(tx *sql.Tx) error {
-			return restrictMediaContext(fallback, tx, podcast, "locator-unqualified")
+		if writeErr := c.write(ctx, func(tx *sql.Tx) error {
+			return restrictMediaContext(ctx, tx, podcast, "locator-unqualified")
 		}); writeErr == nil {
 			return err
 		}
@@ -646,7 +641,9 @@ func mediaProtectionClient(ctx context.Context, c *catalogue, podcast string, cl
 			return e
 		}
 		if e := retainMediaProtectionWithFault(ctx, c, podcast, fault, req.URL.String()); e != nil {
-			*incomplete = true
+			// Without uncertainty only this address is refused, and it is not
+			// followed. The podcast is already protected accordingly.
+			*incomplete = errors.Is(e, errCatalogueUncertain)
 			return e
 		}
 		if prior != nil {
@@ -678,7 +675,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	if e := tripAcquisition(fault, "after-media-protection-begin"); e != nil {
 		return failClosed()
 	}
-	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionArmed, mediaProtectionHold, fault, "before-media-protection-active-commit"); e != nil {
+	if e := advanceMediaProtection(recording(ctx), c, j, id, mediaProtectionArmed, mediaProtectionHold, fault, "before-media-protection-active-commit"); e != nil {
 		return failClosed()
 	}
 	incomplete := false
