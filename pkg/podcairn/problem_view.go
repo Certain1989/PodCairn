@@ -110,6 +110,11 @@ func (p *problemArchive) describe() {
 	}
 	add := func(n int, s problemSentence, one, many string) {
 		if n > 0 {
+			for _, issue := range p.Issues {
+				if issue.Link == s.Link {
+					s.Next = nextOf(s.Next, n, issue.Count)
+				}
+			}
 			s.Text = counted(n, one, many)
 			out = append(out, s)
 		}
@@ -206,6 +211,15 @@ func (p *problemArchive) describe() {
 	p.Sentences, p.NeedsOwner = out, out[0].Owner
 }
 
+// nextOf names a link to a list. A list can hold more than its sentence counts,
+// such as what was acknowledged, and then it says how much.
+func nextOf(next string, n, listed int) string {
+	if next == "" || listed <= n {
+		return next
+	}
+	return fmt.Sprintf("Show all %d", listed)
+}
+
 // failing reports an open problem of a kind that has no count of its own.
 func (p *problemArchive) failing(kind string) bool {
 	return len(openProblems(p.items, kind, "")) > 0
@@ -226,7 +240,7 @@ func (p *problemArchive) describeIncident(v notificationIncidentView, page strin
 	switch s.Kind {
 	case problemEpisode:
 		s.Text = counted(len(items), "episode can’t be downloaded.", "episodes can’t be downloaded.")
-		s.Link, s.Next = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link(), "Show episodes"
+		s.Link, s.Next = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link(), nextOf("Show episodes", len(items), p.count("pending"))
 		if !many {
 			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
 			if title := p.titles[items[0].Episode]; title != "" {
@@ -235,7 +249,7 @@ func (p *problemArchive) describeIncident(v notificationIncidentView, page strin
 		}
 	case problemExtra:
 		s.Text = counted(len(items), "extra can’t be downloaded.", "extras can’t be downloaded.")
-		s.Link, s.Next = problemDetailLink(p.Meta.Slug, "incomplete", 0), "Show extras"
+		s.Link, s.Next = problemDetailLink(p.Meta.Slug, "incomplete", 0), nextOf("Show extras", len(items), p.count("incomplete"))
 	case problemCover:
 		s.Text = "The cover can’t be downloaded."
 	default:

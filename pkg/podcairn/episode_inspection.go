@@ -116,8 +116,8 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 	var published publicationDate
 	var eligibleForSelection bool
 	e = capture.read(ctx, func(q *sql.Conn) error {
-		var enabled, archiveScope, eligible bool
-		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.archived_at,coalesce(e.final_duration,0),e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssOpenScopeSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-capture.c.freshness())), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &archived, &duration, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
+		var enabled, archiveScope, downloading, eligible bool
+		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.archived_at,coalesce(e.final_duration,0),e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssOpenScopeSQL+`),`+mediaProtectionIncompleteSQL+`, (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-capture.c.freshness())), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &archived, &duration, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &downloading, &eligible, &v.HasGrant)
 		if e != nil {
 			return e
 		}
@@ -173,6 +173,9 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			v.RSSState = "Can be offered; checked once more when an app asks for it"
 			if v.Copy != nil {
 				v.RSSState = "Can be offered as a repaired copy; checked once more when an app asks for it"
+			}
+			if downloading {
+				v.RSSState += ". PodCairn is downloading something for this podcast right now, and apps have to wait for that"
 			}
 			eligibleForSelection = true
 		}

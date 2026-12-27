@@ -18,8 +18,10 @@ import (
 func TestProblemDetailsMatchTheirNumber(t *testing.T) {
 	v := newCheckedArchive(t)
 	var declaration, episode, asset string
+	_, e := verifyPodcast(t.Context(), v.r, v.id, "")
+	catMust(t, e)
 	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
-		if e := q.QueryRowContext(t.Context(), `SELECT declaration_id,episode_id,current_id FROM companion_declarations WHERE podcast_id=? AND episode_id IS NOT NULL AND current_id IS NOT NULL LIMIT 1`, v.id).Scan(&declaration, &episode, &asset); e != nil {
+		if e := q.QueryRowContext(t.Context(), `SELECT declaration_id,episode_id,current_id FROM companion_declarations WHERE podcast_id=? AND episode_id IS NOT NULL AND current_id IN (SELECT asset_id FROM companion_file_observations) LIMIT 1`, v.id).Scan(&declaration, &episode, &asset); e != nil {
 			return e
 		}
 		return nil
@@ -47,6 +49,21 @@ func TestProblemDetailsMatchTheirNumber(t *testing.T) {
 		}
 		return incomplete
 	}
+	// links are the links of the sentences to the list of extras.
+	links := func() (out []string) {
+		t.Helper()
+		p, e := captureStable(t.Context(), v.r.catalogue, func(ctx context.Context, s *managementCapture) (problemArchive, error) {
+			return readProblemArchive(ctx, app, s, v.id, time.Now(), true)
+		})
+		catMust(t, e)
+		p.describe()
+		for _, s := range p.Sentences {
+			if s.Link == problemDetailLink(publicID(v.id), "incomplete", 0) {
+				out = append(out, s.Text+" "+s.Next)
+			}
+		}
+		return out
+	}
 	before := check("as it was")
 	add := func(n int, kind, state string, failures int) {
 		t.Helper()
@@ -68,6 +85,17 @@ func TestProblemDetailsMatchTheirNumber(t *testing.T) {
 	if n := check("failing extras"); n != before+2 {
 		t.Fatal("wrong number of extras", n)
 	}
+	if got := links(); !slices.Equal(got, []string{"2 extras could not be archived yet. Show extras"}) {
+		t.Errorf("%q", got)
+	}
+	v.write(`UPDATE companion_file_observations SET status='mismatch',observed_sha256=? WHERE asset_id=?`, strings.Repeat("f", 64), asset)
+	if n := check("failing and damaged extras"); n != before+3 {
+		t.Fatal("the damaged extra is not counted", n)
+	}
+	if got := links(); !slices.Equal(got, []string{"2 extras could not be archived yet. Show all 3"}) {
+		t.Errorf("a longer list than its sentence says: %q", got)
+	}
+	v.write(`UPDATE companion_file_observations SET status='verified',observed_sha256=(SELECT sha256 FROM companion_assets a WHERE a.asset_id=companion_file_observations.asset_id) WHERE asset_id=?`, asset)
 	v.write(`INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'synthetic','1','1','1',0,0,'https://media.invalid/x','receiving')`, v.id, declaration)
 	if n := check("extra being received"); n != before+2 {
 		t.Fatal("a running download counts as a problem", n)
@@ -129,7 +157,15 @@ func TestDownloadInProgressIsNoProblem(t *testing.T) {
 		t.Fatal("unexpected start", idle)
 	}
 	v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
-	if got := show(); !slices.Equal(got, idle) {
+	const wait = ". PodCairn is downloading something for this podcast right now, and apps have to wait for that"
+	got := show()
+	if !strings.HasSuffix(got[1], wait) {
+		t.Errorf("no word about the wait: %q", got[1])
+	}
+	for i := range got {
+		got[i] = strings.TrimSuffix(got[i], wait)
+	}
+	if !slices.Equal(got, idle) {
 		t.Errorf("while an extra is downloaded: %q, before: %q", got, idle)
 	}
 	v.write(`UPDATE podcasts SET held_reason='synthetic-reason'`)

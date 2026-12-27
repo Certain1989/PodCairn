@@ -110,6 +110,8 @@ func (p problemArchive) count(key string) int {
 		return a.Ambiguous
 	case "held":
 		return a.Held
+	case "pending": // no category, but a list
+		return a.Pending
 	case "changed":
 		return a.ChangedAudio
 	case "credentials":
