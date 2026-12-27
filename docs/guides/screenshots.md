@@ -28,7 +28,7 @@ These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta.
 
 ### Activity
 
-[![Light activity page with running work and started actions](../screenshots/activity.png)](../screenshots/activity.png)
+[![Light activity page with nothing running and the actions started last](../screenshots/activity.png)](../screenshots/activity.png)
 
 ### Storage
 
@@ -56,7 +56,7 @@ These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta.
 
 ### Private RSS on mobile
 
-<a href="../screenshots/private-rss.png"><img width="390" src="../screenshots/private-rss.png" alt="Dark private RSS page of a podcast on a phone"></a>
+<a href="../screenshots/private-rss.png"><img width="390" src="../screenshots/private-rss.png" alt="Dark private RSS page on a phone, for a podcast it is not turned on for yet"></a>
 
 ## Episodes and problems
 

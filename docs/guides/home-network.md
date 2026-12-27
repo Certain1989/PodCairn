@@ -3,8 +3,14 @@
 [Quickstart](quickstart.md) · [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
 PodCairn doesn't have to be reachable from the internet. This page replaces the `caddy`
-part of the [quickstart](quickstart.md); everything else there stays the same. No port is
-opened on your router, and devices reach the server only at home or through your VPN.
+part of the [quickstart](quickstart.md); everything else there stays the same. It needs no
+open port on your router.
+
+**The network decides who can reach the server, not these examples.** They publish port 443 on
+every address of the server. So use them on a server behind your router, whose firewall
+refuses connections from the internet, over IPv6 as well. On a rented server or one with a
+public address, put the VPN address in front of the port, for example
+`ports: ["10.8.0.1:443:443"]`.
 
 HTTPS is still required, so the question is where the certificate comes from:
 

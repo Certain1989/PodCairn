@@ -67,6 +67,8 @@ newer; it follows again once you send or undo the entry. A refused save shows it
 on the same page, with everything you entered still there. If the reason is that something
 has changed in the meantime, the page shows the current state around your entries. Saving
 one form keeps the entries in the others, except for confirmations, which you give again.
+If the field of an entry is gone or no longer offers that choice, the entry is not carried
+over, and the page says so. Reloading the page, for example to sign in again, removes entries.
 Passwords and tokens stay in the browser for this; PodCairn never sends them back. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results, the settings of a podcast, the
@@ -89,6 +91,18 @@ Recorded problem counts are not a live filesystem scan or a certificate of
 unobserved files. The Storage page links to the free space settings
 and the backup status. Use Settings → Backups to edit the
 snapshot policy.
+
+Expired or stale management previews provide a themed refusal and safe return
+navigation; they do not automatically repeat or authorize an action. Browser
+management pages wait up to 30 seconds and actions up to 12 seconds for
+catalogue access while background work writes; if it stays busy, a themed
+**temporarily unavailable** page (HTTP 503 with `Retry-After: 5`) is shown. A view that changes while it is being read
+is read once more in one piece, during which background writes wait for at most
+five seconds. If that does not succeed either, a themed notice says that the
+page can't be shown at the moment, with a link to the same view.
+Large pages are read one after another. When several tabs ask for one at the same
+time, the others wait up to 15 seconds for their turn before a page says that
+PodCairn is busy.
 
 ## Optional public directory lookup
 
@@ -186,8 +200,8 @@ not a count of successful checks. The wrapped-class bitmask uses audio=1,
 cover=2 and companion=4; 7 means the current sweep has traversed all classes.
 Budget completion can occur without sweep completion, and neither proves health.
 These observations do not prove absence
-of unobserved damage. Verification freshness uses the existing seven-day
-window. Missing measurements are unknown, not zero. Root roles sharing one
+of unobserved damage. A check counts as fresh for 7 to 90 days, depending on the
+[size of the archive](guides/recovery.md#schedule-and-run-checks). Missing measurements are unknown, not zero. Root roles sharing one
 underlying device are reported together. The last denied reservation, when
 present, is a transient per-device observation (requested bytes, reason and
 time), not a count of pending jobs. A later successful reservation at least
@@ -743,17 +757,6 @@ credential, disables delivery and requires explicit destination review before
 re-enablement. Podcast titles are excluded by default; opt in only if the
 receiver is authorized to receive them. External liveness, storage and backup
 monitoring remain necessary, including when PodCairn cannot access its catalogue.
-Expired or stale management previews provide a themed refusal and safe return
-navigation; they do not automatically repeat or authorize an action. Browser
-management pages wait up to 30 seconds and actions up to 12 seconds for
-catalogue access while background work writes; if it stays busy, a themed
-**temporarily unavailable** page (HTTP 503 with `Retry-After: 5`) is shown. A view that changes while it is being read
-is read once more in one piece, during which background writes wait for at most
-five seconds. If that does not succeed either, a themed notice says that the
-page can't be shown at the moment, with a link to the same view.
-Large pages are read one after another. When several tabs ask for one at the same
-time, the others wait up to 15 seconds for their turn before a page says that
-PodCairn is busy.
 
 ## Detailed reference and previous section links
 

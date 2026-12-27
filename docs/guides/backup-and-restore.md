@@ -41,7 +41,27 @@ roots and incomplete restore markers are refused, not migrated or deleted.
 > preserve the complete original database and journal together before
 > attempting recovery; do not delete, substitute or mix journal files.
 
-With the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
+For example with Docker, in the directory of the Compose file. The user, the image and the
+two directories are those of your installation; the backup directory belongs to the same user:
+
+```bash
+docker compose stop podcairn
+sudo install -d -m 0700 -o 12345 -g 12345 /mnt/backup/podcairn /mnt/backup/podcairn/2026-01-31
+docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 512 --network none \
+  --mount "type=bind,src=$PWD/config,dst=/config" \
+  --mount "type=bind,src=$PWD/media,dst=/media" \
+  --mount type=bind,src=/mnt/backup/podcairn,dst=/backups \
+  -e MANAGEMENT_MODE=headless "$image" backup /backups/2026-01-31
+docker compose start podcairn
+```
+
+`$image` is the image from your Compose file. Mount the directory **above** the backup, as here:
+the report is written beside it, as `/backups/2026-01-31.health.json`. If only the backup
+directory itself is mounted, the report can't be written, and the command ends with an
+error although the backup is complete.
+
+In general: with the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
 empty, private service-owned external directory, separate from both archive
 roots. The command also creates a private sibling report at
 `/full-backup.health.json`; that path must not already exist. In this example
@@ -175,8 +195,9 @@ In management, open **Settings → Backups** to configure the policy, then selec
 days, a local clock time, an explicit IANA timezone and the number of copies to
 retain. **Backup now** on the same page writes a backup at once; it is also
 under **Storage → Backups**. The offered default is daily at 03:00 UTC, seven copies, initially
-disabled. Zero disables the schedule and never deletes copies. **Backup
-now** works without a schedule and then never removes older copies. Missed runs coalesce into one attempt;
+disabled. Zero disables the schedule and never deletes copies. While the schedule is on,
+every new backup that was verified, also one from **Backup now**, removes the copies
+beyond that number. While it is off, **Backup now** works too and never removes older copies. Missed runs coalesce into one attempt;
 nonexistent civil times are skipped, repeated times run once at their first
 occurrence. Settings cannot be changed during an admitted attempt. Cancellation
 stops copying and future pruning; a publication or individual deletion already
@@ -322,7 +343,25 @@ A hard disk or a network share takes much longer: every file is read completely,
 steps read it more than once.
 
 **Not tested:** archives of several hundred gigabytes, and restoring on every kind of
-storage. A test elsewhere also says nothing about your copy. Try your own backup once: restore
-it into two empty directories on another disk, with a container name and port of its own, and
-look at **Problems** and a few episodes. Keep its podcasts paused and don't approve its
-logins, so that it does nothing beside the original. Remove it afterwards.
+storage. A test elsewhere also says nothing about your copy.
+
+### Try your own backup
+
+Restore a backup once into two empty directories on another disk, with a container name and
+port of its own, and look at **Problems** and a few episodes. Don't approve its logins, and
+remove it afterwards.
+
+**A complete restore keeps active podcasts active.** At its first start it would load their
+feeds and download beside the original. So pause them after the restore and **before** the
+first start, with the same mounts and user:
+
+```bash
+printf '%s\n' '{"action":"list"}' | docker run -i --rm … "$image" manage
+printf '%s\n' '{"action":"pause","archive":"p-…"}' | docker run -i --rm … "$image" manage
+```
+
+`…` stands for the options of the [backup example](#complete-backup), with the restored
+directories and without `/backups`. `list` names the `id` of every podcast and shows
+`"paused":true` afterwards. Repeat the second command for each one. Start the copy with
+`VERIFY_INTERVAL=off` if it should not check its files on a schedule. After a catalogue-only
+restore or a move, all podcasts are paused already.

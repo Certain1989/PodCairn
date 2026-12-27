@@ -29,12 +29,12 @@ then most of it has been rewritten:
 
 - **Files stay as published.** Podstash writes title, show, description and cover into each MP3. PodCairn
   keeps the original bytes, records their checksum and checks them again later.
-- **Downloads are examined.** Every downloaded recording is decoded completely once. Damaged or
-  cut-off files are reported instead of passing as complete.
+- **Downloads are examined.** A recording is decoded completely once before it goes into the folder of
+  its podcast. Damaged or cut-off files are reported instead of passing as complete.
 - **More than the audio.** Show notes and the images in them, chapters, transcripts and the artwork of
   each episode are archived where the publisher offers them.
-- **Changes by the publisher.** If a feed moves or gets new episode IDs, PodCairn shows what
-  changed and asks before it assigns anything. Episodes that disappear from the feed stay archived.
+- **Changes by the publisher.** If a feed moves or gets new episode IDs, PodCairn holds back what it
+  can't match with certainty, shows it and asks. Episodes that disappear from the feed stay archived.
 - **Sign-in is required.** The web interface and every feed need a login or a private address, and
   HTTPS. Podstash has no sign-in of its own and leaves that to your network or proxy.
 - **SQLite instead of JSON files.** It comes with backups, restore, notifications about

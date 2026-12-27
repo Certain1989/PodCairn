@@ -44,9 +44,19 @@ edit catalogue rows to force progress. Review recorded verification results
 separately from distribution eligibility: a matching digest is evidence about
 the observed bytes, not proof of codec health or publisher correctness.
 
-Scheduled verification, catalogue snapshots and notifications are
-local policy. Review their effective values and restart requirements before
-enabling them. A restored archive does not automatically resume those jobs.
+What runs again by itself depends on the way of restoring:
+
+- **A complete restore** (`restore`, `restore-logical`) keeps every podcast as it was. Active
+  ones load their feeds and download at the first start.
+- **A catalogue-only restore or a move** pauses all podcasts.
+
+After either, scheduled verification follows the saved settings and the environment; if
+neither says anything, it runs daily. Scheduled catalogue backups, notifications and private
+RSS stay off until you turn them on, and every login waits for your approval.
+
+To keep a complete restore from contacting publishers, for example beside the original,
+[pause its podcasts before the first start](backup-and-restore.md#try-your-own-backup). Set
+`VERIFY_INTERVAL=off` if it should not read its files on a schedule either.
 Check external deployment references, TLS/identity-provider configuration,
 service UID/GID, consumer read-only access and mount options on the host; these
 cannot be confirmed by a catalogue checklist. Keep the writer stopped until
@@ -192,8 +202,11 @@ confirmation and recovery (including the container mount namespace). A
 copied archive or changed identity is not authorization to publish or remove
 files. Approval expires after 15 minutes if not started; durable approved
 operations reconcile on restart rather than using the token again. At most two
-active repair intents and 4 GiB of candidate reservations are permitted;
-upstream preparation also reserves raw scratch capacity. Held private files
+repairs are active at a time. Each may set aside up to 4 GiB for the new file, so both
+together 8 GiB. While a file is fetched from the publisher again, a little more than
+8 GiB of the media disk and 64 MiB of the config disk are set aside for that one repair, in
+addition to the space that always stays free. This is a worst case, not the size of the
+result. Held private files
 retain their recorded identities and occupy real disk space, but do not
 reserve additional transfer slots indefinitely. A ready held preview may
 resume when a slot is free; expired previews are eligible for safe cancellation. Ordinary failed or

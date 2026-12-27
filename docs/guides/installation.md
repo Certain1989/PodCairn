@@ -95,8 +95,10 @@ saved fallback and effective vector must be valid; removing an override reveals 
 saved preference or the built-in default if no preference was saved. Invalid or incompatible configuration refuses admission.
 
 Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
-and Private RSS. General, Resources and Storage edits are pending until restart;
-locked environment values cannot be edited or reset. Backup policy, notifications,
+and Private RSS. General, Resources and Storage edits are pending until restart, except
+**Versions of changed extras** under Storage: that choice applies at once, and surplus
+versions are deleted when the next one arrives. Locked environment values cannot be
+edited or reset. Backup policy, notifications,
 network rules and distribution grants are catalogue policy, not local preferences.
 Byte-size preferences are shown in binary units with the exact byte count, for
 example `3 GiB (3,221,225,472 bytes)`. The browser accepts the plain base

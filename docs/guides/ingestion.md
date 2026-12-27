@@ -288,12 +288,14 @@ archive and are never delivered in feeds, notes or files.
 A feed that names an older page with `atom:link rel="next"` is read to its end,
 so the whole history is archived rather than its newest part. At most 5000
 pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
-together. When a page cannot be read, the pages before it are accepted and the
-next refresh reads the feed in full again. The episodes that were not shown do
-not count as withdrawn. A feed's validators cover only
+together. When the publisher's server doesn't deliver a further page, or a page can't
+be read, the pages before it are accepted and the next refresh reads the feed in full
+again. The episodes that were not shown do not count as withdrawn. When the feed exceeds
+one of these limits, or PodCairn itself ends the refresh, because it is being stopped or its
+transfer budget is used up, nothing of that refresh is accepted and the earlier state stays. A feed's validators cover only
 its first page. If they say that nothing changed, the older pages are not
 requested, except once a day and after a start, so that a correction on an
-older page arrives within a day. Page addresses are kept as private as the
+older page arrives within a day, as long as the feed can be loaded. Page addresses are kept as private as the
 feed's own address.
 
 #### Images in show notes

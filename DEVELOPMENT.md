@@ -35,7 +35,7 @@ from the same checkout):
 ```bash
 image="podcairn:local-$(git rev-parse HEAD)"
 archive="${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev"
-docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$archive/config,dst=/config" \
   --mount "type=bind,src=$archive/media,dst=/media" \
