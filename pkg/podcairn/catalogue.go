@@ -110,6 +110,7 @@ type catalogue struct {
 	stopping           chan struct{} // closed once PodCairn stops, after setting stopBy
 	stopBy             time.Time
 	stopOnce           sync.Once
+	closed             atomic.Bool
 }
 
 func catalogueURI(path, mode string) string {
@@ -358,6 +359,7 @@ func (c *catalogue) Close() error {
 	c.evidence.clear()
 	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
 	c.db, c.reads = nil, nil
+	c.closed.Store(true)
 	return err
 }
 

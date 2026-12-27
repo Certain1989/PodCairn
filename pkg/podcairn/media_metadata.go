@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -257,6 +258,13 @@ func (p *passthroughMetadata) strictPicture(mime string, data []byte, w, h int) 
 	pixels := int64(cfg.Width) * int64(cfg.Height)
 	if pixels > maxInspectedPixels-p.pixels {
 		return errMediaInspectionLimit
+	}
+	if kind == "jpeg" {
+		if blocks, e := completeJPEGExtent(bufio.NewReader(bytes.NewReader(data))); e != nil {
+			return errMediaPicture
+		} else if blocks > maxRasterBlocks {
+			return errMediaInspectionLimit
+		}
 	}
 	p.pixels += pixels
 	p.pictures++

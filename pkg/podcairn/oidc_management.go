@@ -40,6 +40,7 @@ const (
 	oidcTransactionCookie = "__Host-podcairn-oidc-flow"
 	oidcTransactionTTL    = 5 * time.Minute
 	oidcFlowLimit         = 64
+	oidcClientFlowLimit   = 16
 	oidcSessionLimit      = 64
 	oidcResponseLimit     = 512 << 10
 )
@@ -124,6 +125,7 @@ func readOIDCSecret(cfg Config) (string, error) {
 
 type oidcFlow struct {
 	state, nonce, verifier, destination string
+	client                              netip.Addr
 	deadline                            time.Time
 	oauth                               oauth2.Config
 	verify                              *oidc.IDTokenVerifier
@@ -218,6 +220,22 @@ func (o *oidcManagement) sweep(now time.Time) {
 			delete(o.sessions, k)
 		}
 	}
+}
+
+// room reports, with o.mu held, whether a client can open one more sign-in.
+// One client can't open them all, and there is some more room for those that
+// have signed in before.
+func (o *oidcManagement) room(client netip.Addr, known bool) bool {
+	limit, own := oidcFlowLimit, 0
+	if known {
+		limit += oidcClientFlowLimit
+	}
+	for _, f := range o.flows {
+		if f.client == client {
+			own++
+		}
+	}
+	return own < oidcClientFlowLimit && len(o.flows) < limit
 }
 func (o *oidcManagement) authorized(r *http.Request, g *authGate, ip netip.Addr) bool {
 	token := g.sessionToken(r, ip, time.Now())
@@ -382,17 +400,18 @@ func (o *oidcManagement) signInFor(w http.ResponseWriter, r *http.Request, desti
 		return
 	}
 	previous := oidcPriorFlow(r)
+	client, known := clientOf(ip), g.hasSignedIn(ip)
 	// The pre-login destination shares the same global bound and expiry as
 	// active authorization transactions. It has no valid OAuth state yet.
 	o.mu.Lock()
 	o.sweep(time.Now())
 	_, replacing := o.flows[previous]
-	if destination != "/" && (replacing || len(o.flows) < oidcFlowLimit) {
+	if destination != "/" && (replacing || o.room(client, known)) {
 		if handle, e := oidcRandom(); e == nil {
 			if replacing {
 				delete(o.flows, previous)
 			}
-			o.flows[sha256.Sum256([]byte(handle))] = oidcFlow{destination: destination, deadline: time.Now().Add(oidcTransactionTTL)}
+			o.flows[sha256.Sum256([]byte(handle))] = oidcFlow{client: client, destination: destination, deadline: time.Now().Add(oidcTransactionTTL)}
 			setOIDCFlowCookie(w, handle)
 		}
 	} else if replacing {
@@ -448,7 +467,7 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 		defer cancel()
 		ctx = oidc.ClientContext(ctx, o.client)
 		if p == oidcLoginPath {
-			o.begin(w, r.WithContext(ctx), g)
+			o.begin(w, r.WithContext(ctx), g, ip)
 		} else {
 			o.callback(w, r.WithContext(ctx), g, ip)
 		}
@@ -457,13 +476,14 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 	}
 	return true
 }
-func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGate) {
+func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) {
 	now := time.Now()
+	client, known := clientOf(ip), g.hasSignedIn(ip)
 	previous := oidcPriorFlow(r)
 	o.mu.Lock()
 	o.sweep(now)
 	_, replacing := o.flows[previous]
-	full := len(o.flows) >= oidcFlowLimit && !replacing
+	full := !replacing && !o.room(client, known)
 	o.mu.Unlock()
 	if full {
 		o.show(w, r, 429, "Too many sign-ins are open at the moment. Try again shortly.")
@@ -503,11 +523,11 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request, g *authGa
 		o.show(w, r, 503, "Signing in is not possible at the moment. The log names the reason.")
 		return
 	}
-	f := oidcFlow{state: state, nonce: nonce, verifier: verifier, deadline: time.Now().Add(oidcTransactionTTL), oauth: oauth2.Config{ClientID: o.clientID, ClientSecret: o.secret, Endpoint: endpoint, RedirectURL: o.origin + oidcCallbackPath, Scopes: o.scopes}, verify: provider.Verifier(&oidc.Config{ClientID: o.clientID})}
+	f := oidcFlow{client: client, state: state, nonce: nonce, verifier: verifier, deadline: time.Now().Add(oidcTransactionTTL), oauth: oauth2.Config{ClientID: o.clientID, ClientSecret: o.secret, Endpoint: endpoint, RedirectURL: o.origin + oidcCallbackPath, Scopes: o.scopes}, verify: provider.Verifier(&oidc.Config{ClientID: o.clientID})}
 	o.mu.Lock()
 	o.sweep(time.Now())
 	prior, replacing := o.flows[previous]
-	if len(o.flows) >= oidcFlowLimit && !replacing {
+	if !replacing && !o.room(client, known) {
 		o.mu.Unlock()
 		o.show(w, r, 429, "Too many sign-ins are open at the moment. Try again shortly.")
 		return

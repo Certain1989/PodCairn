@@ -191,10 +191,11 @@ func TestAuthBoundedBurst(t *testing.T) {
 	// Model a burst with no refill between attempts. Actual Argon2 work
 	// can take several seconds under -race or CPU contention; elapsed
 	// wall time must not turn a burst assertion into a refill test.
+	g.known.hashes = g.others.hashes
 	for i := 0; i < 7; i++ {
 		g.mu.Lock()
 		future := time.Now().Add(time.Hour)
-		g.hashes.last = future
+		g.known.hashes.last = future
 		g.clients[netip.MustParseAddr("192.0.2.1")].hashes.last = future
 		g.mu.Unlock()
 		r := protectedRequest("GET", "/healthz", nil)

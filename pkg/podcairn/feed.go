@@ -748,6 +748,7 @@ func parseWholeFeed(data []byte, header http.Header, effective string, budget re
 	refs := &feedReferenceEvidence{
 		documentBase: documentFeedBase(effective), byteLimit: expansion.limit,
 		byteLimitError: expansion.refusal, entryLimit: max(maxFeedContextEntries, 8*budget.FeedItems),
+		markup: feedMarkupBudget{limit: expansion.limit, refusal: expansion.refusal},
 	}
 	if err := validateXMLWithReferences(data, "rss", "item", budget.FeedItems, max(maxXMLTokens, budget.FeedBytes/8), refs); err != nil {
 		return nil, err

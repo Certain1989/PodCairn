@@ -157,8 +157,10 @@ func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (ima
 	if kind == "gif" {
 		return decodeCompleteGIF(ctx, reader, cfg)
 	}
-	if err = completeRasterExtent(ctx, reader(), kind); err != nil {
-		return nil, err
+	if blocks, e := completeRasterExtent(ctx, reader(), kind); e != nil {
+		return nil, e
+	} else if blocks > maxRasterBlocks {
+		return nil, errCoverWork
 	}
 	im, actual, err := image.Decode(reader())
 	if ctx.Err() != nil {

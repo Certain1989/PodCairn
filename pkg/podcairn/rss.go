@@ -352,6 +352,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	if !authorized {
 		return
 	}
+	d.limiter.signedIn(ip)
 
 	for name := range r.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-forwarded-") || strings.EqualFold(name, "Forwarded") || strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "X-PodCairn-User") {

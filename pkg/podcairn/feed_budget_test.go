@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -270,4 +271,38 @@ func TestSettingsPerformanceTwoInputs(t *testing.T) {
 		t.Fatal("profile slots leaked")
 	}
 	t.Logf("Performance admitted two complete %d-item rich inputs in %s", items, time.Since(start))
+}
+
+// What the elements of a feed take when they are kept is counted before they
+// are built: for the whole feed, and for each episode by itself.
+func TestFeedMarkupBudget(t *testing.T) {
+	item := `<item><title>T</title><x:note xmlns:x="https://example.invalid/ns" role="a"><x:b/>&lt;text&gt;</x:note></item>`
+	feed := func(items int) []byte {
+		return []byte(`<rss version="2.0"><channel><title>T</title>` + strings.Repeat(item, items) + `</channel></rss>`)
+	}
+	total := func(items, limit int) (int, error) {
+		refs := &feedReferenceEvidence{markup: feedMarkupBudget{limit: limit, refusal: errFeedCapacity}}
+		e := validateXMLWithReferences(feed(items), "rss", "item", 100, maxXMLTokens, refs)
+		return refs.markup.total, e
+	}
+	one, e := total(1, 1<<20)
+	catMust(t, e)
+	two, e := total(2, 1<<20)
+	catMust(t, e)
+	var v RSSFeed
+	catMust(t, xml.Unmarshal(feed(1), &v))
+	if kept := len(v.Channel.Items[0].PublisherMetadata); two-one < kept {
+		t.Fatal("less counted than is kept", two-one, kept)
+	}
+	if _, e = total(2, two-1); !errors.Is(e, errFeedCapacity) {
+		t.Fatal(e)
+	}
+	b := feedMarkupBudget{limit: 1 << 30, refusal: errFeedCapacity}
+	catMust(t, b.charge(maxFeedEntryMarkup, true))
+	catMust(t, b.charge(maxFeedEntryMarkup, false))
+	if e = b.charge(1, true); !errors.Is(e, errXMLBounds) {
+		t.Fatal("one episode without a limit", e)
+	}
+	b.entry = 0
+	catMust(t, b.charge(1, true))
 }

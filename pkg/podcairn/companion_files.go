@@ -122,13 +122,17 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fa
 		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
 		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
 			// Too large to decode here, but a complete original.
-			return nil, completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+			_, e = completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+			return nil, e
 		}
 		if e != nil && retainableImage(ctx, f.file, f.size) {
 			return nil, ctx.Err()
 		}
 	}
 	im, e := decodeCoverReader(ctx, f.file, f.size)
+	if errors.Is(e, errCoverWork) && !render {
+		return nil, nil // Not decoded here either, but complete
+	}
 	if e != nil {
 		return nil, e
 	}

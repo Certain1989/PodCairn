@@ -65,7 +65,11 @@ func (c *catalogue) stopOnFault(what string) {
 	if v := recover(); v != nil {
 		logFault(what)
 		c.requireRecovery()
-		time.AfterFunc(faultStopLimit, func() { os.Exit(1) })
+		time.AfterFunc(faultStopLimit, func() {
+			if !c.closed.Load() { // closing it is the end of an orderly stop
+				os.Exit(1)
+			}
+		})
 	}
 }
 

@@ -130,6 +130,9 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			refs.protect(page.effective, raw, kind)
 		}
 		refs.incomplete = refs.incomplete || page.feed.privateRefs.incomplete
+		if refs.markup.total += page.feed.privateRefs.markup.total; refs.markup.total > 4*budget.FeedBytes {
+			return errFeedCapacity
+		}
 		if refs.refusal != nil {
 			return refs.refusal
 		}
