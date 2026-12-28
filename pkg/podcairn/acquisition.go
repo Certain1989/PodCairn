@@ -37,6 +37,8 @@ type intentFile struct {
 	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
 	failed *atomic.Bool    // see watchedReads
 	opened unix.Stat_t     // its state then
+
+	podcast, object string // whose file it is, on RSS opens
 }
 
 // data reads the file for a check, see watchedReads.

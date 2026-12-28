@@ -455,7 +455,19 @@ func (d *rssDelivery) visitInlineProofInputs(ctx context.Context, podcast string
 	return nil
 }
 
+// companionProof reports whether an extra is listed in a feed. One whose file
+// goes on changing is left out this time.
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string, input *companionAsset) (companionProof, error) {
+	p, e := startingAgain(func() (companionProof, error) {
+		return d.companionProofOnce(ctx, podcast, base, a, meta, contextKey, input)
+	})
+	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+		return companionProof{}, nil
+	}
+	return p, e
+}
+
+func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string, input *companionAsset) (companionProof, error) {
 	physicalKey := ""
 	var inline companionAsset
 	if !a.file {
@@ -556,22 +568,14 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 
 	zero := companionProof{key: key}
-	// changed is the end if the file changed during the check: this extra is
-	// left out, unless it is what was archived. Then the check begins again.
-	changed := func() (companionProof, error) {
-		if e := d.lookAgain(ctx, podcast, a.id, a.hash, current.f.size); ctx.Err() == nil && (refused(e) || unseen(e)) {
-			return zero, nil
-		}
-		return zero, errRSSProofIncomplete
+	stopped := ctx.Err()
+	if a.file {
+		stopped = d.settled(current.f, stopped)
 	}
-	if ctx.Err() != nil {
-		return zero, ctx.Err()
+	if stopped != nil {
+		return zero, stopped
 	}
 	d.mu.Lock()
-	if a.file && !d.changes.valid(key.change) {
-		d.mu.Unlock()
-		return changed()
-	}
 	c := &d.companionProofs
 	if c.entries == nil {
 		c.entries = map[companionProofKey]*list.Element{}
@@ -704,12 +708,11 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return p, nil
 	}
 	finish := func(p companionProof, e error) (companionProof, error) {
-		if a.file && !d.currentChange(current.f) {
-			release()
-			if e == nil && !p.allowed {
-				return zero, nil // that is known already
+		if a.file {
+			if e := d.settled(current.f, nil); e != nil {
+				release()
+				return zero, e
 			}
-			return changed()
 		}
 		kept := p.pack()
 		d.mu.Lock()

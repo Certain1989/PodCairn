@@ -74,6 +74,7 @@ TestAudioLength	2
 TestAudioScanReuse	2
 TestAuthBoundedBurst	5
 TestAvailableFolderFitsLimit	2
+TestBackgroundCheckNoticesChangeNative	12
 TestBackgroundCheckRunsOncePerRequestNative	12
 TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
@@ -164,7 +165,7 @@ TestCatalogueSourceRotationAndScope	4
 TestCatalogueSyntheticForwardTransition	53
 TestCatalogueUnsupportedVersionRefused	33
 TestCatalogueVocabularyIsEnforcedPerTransaction	5
-TestChangeBetweenStepsNative	40
+TestChangeBetweenStepsNative	260
 TestChangeDuringCheckNative	240
 TestChangedPictureIsNotRememberedNative	6
 TestChapterLocalArtworkNative	2
@@ -253,6 +254,7 @@ TestCoverCacheBounded	2
 TestCoversRequestedTogether	6
 TestCredentialCrossFieldAndSlugRedaction	7
 TestCutLastFrameNative	2
+TestDamagedBeginningEndsEarlierResultsNative	6
 TestDamagedEntryIdentityNeverGuessed	2
 TestDamagedExtraEndsForEveryFeedNative	75
 TestDamagedFeedEntryKeepsEpisodes	4
@@ -324,6 +326,7 @@ TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
 TestEncodedTranscriptRejectsMalformed	2
+TestEndedCheckIsNotBegunAgainNative	6
 TestEnvironmentPasswordBackupRestore	12
 TestEnvironmentPasswordCredentialSources	4
 TestEnvironmentPasswordStartupAndRotation	7

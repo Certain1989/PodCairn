@@ -71,9 +71,6 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return false, e
 	}
 	end, _ := ctx.Value(proofEndKey{}).(*proofEnd)
-	if e := end.noted(); e != nil {
-		return false, e
-	}
 	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.copyHash(), item.mime, item.published, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
@@ -107,6 +104,11 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 			d.proofs.remove(key)
 		}
 	}
+	// A background check notes its end before it stops being busy.
+	if e := end.noted(); e != nil {
+		d.mu.Unlock()
+		return false, e
+	}
 	if d.proofBusy[key] {
 		d.mu.Unlock()
 		return false, pending
@@ -137,6 +139,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 			e = errInspectionUncertain
 		}
+		end.note(e)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.proofBusy, key)
@@ -214,12 +217,10 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)
-		end.note(err) // before another check can begin
-		allowed, err = finish(&copy, allowed, err)
-		end.note(err)
-		if allowed && err == nil && item.copy == nil {
+		if allowed, err = finish(&copy, allowed, err); allowed && err == nil && item.copy == nil {
 			d.keepAudioScan(work, item, scan.recorded)
 		}
+		_ = d.settled(&copy, nil) // the request may be over by now
 	}()
 	return false, pending
 }

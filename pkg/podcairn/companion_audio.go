@@ -108,7 +108,7 @@ func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string
 		return nil, e
 	}
 	defer dir.Close()
-	return d.openRSSFileAt(dir, item, privateFileMode)
+	return d.openRSSFileAt(podcast, dir, item, privateFileMode)
 }
 
 // companionRecordingAllowed proves a recording for a complete feed.
@@ -129,44 +129,44 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 }
 
 func (d *rssDelivery) otherRecordingAllowed(ctx context.Context, podcast string, item rssFile) (bool, error) {
-	allowed, changed, e := d.lookAtRecording(ctx, podcast, item)
-	if changed {
-		// Look at what has this name now. If that changes, too, it is left out.
-		allowed, changed, e = d.lookAtRecording(ctx, podcast, item)
-	}
-	if changed {
-		return false, nil
+	allowed, e := startingAgain(func() (bool, error) { return d.lookAtRecording(ctx, podcast, item) })
+	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
+		return false, nil // left out this time
 	}
 	return allowed, e
 }
 
-// lookAtRecording also reports whether the file changed during its check.
-func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (allowed, changed bool, e error) {
+// lookAtRecording checks a recording from opening its file on.
+func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (bool, error) {
 	start := time.Now()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
 	if stopped := errors.Join(ctx.Err(), d.ctx.Err()); stopped != nil {
-		return false, false, stopped
+		if e == nil {
+			stopped = d.settled(f, stopped)
+			f.close()
+		}
+		return false, stopped
 	}
 	if e != nil {
 		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, e)
-		return false, false, nil
+		return false, nil
 	}
 	defer f.close()
-	stale := func(e error) bool {
-		return (errors.Is(e, errRSSVerificationIncomplete) || errors.Is(e, errRSSProofIncomplete)) && !d.currentChange(f)
-	}
 	d.trustStamp(f, item)
-	e = d.verify(ctx, f, item.hash)
-	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, e)
-	if refused(e) || unseen(e) && d.ctx.Err() == nil {
-		return false, false, nil // it couldn't be read
-	} else if e != nil {
-		return false, stale(e), e
+	e = d.settled(f, d.verify(ctx, f, item.hash))
+	if errors.Is(e, errFileChanged) {
+		return false, e
 	}
-	allowed, e = d.archiveProof(ctx, f, item)
-	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
-		return false, false, nil
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, e)
+	if refused(e) {
+		return false, nil
+	} else if e != nil {
+		return false, e
+	}
+	allowed, e := d.archiveProof(ctx, f, item)
+	if e = d.settled(f, e); e != nil {
+		return false, e
 	}
 	feedChecksOf(ctx).looked(item.id, start, f)
-	return allowed, stale(e), e
+	return allowed, nil
 }

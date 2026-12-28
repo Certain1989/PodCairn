@@ -240,18 +240,11 @@ func rssUnavailable(w http.ResponseWriter, reason string) {
 }
 
 // awaitEvidence repeats a check while another request or a background worker
-// is still producing the same evidence about the open file f. If the file
-// changed since it was opened, there will be none.
+// is still producing the same evidence about the open file f.
 func (d *rssDelivery) awaitEvidence(ctx context.Context, f *intentFile, check func() error) error {
 	for {
-		e := check()
-		if !errors.Is(e, errRSSProofIncomplete) && !errors.Is(e, errRSSVerificationIncomplete) {
-			return e
-		}
-		if !d.currentChange(f) {
-			return errInspectionUncertain
-		}
-		if !rssPause(ctx, 100*time.Millisecond) {
+		e := d.settled(f, check())
+		if !errors.Is(e, errRSSProofIncomplete) && !errors.Is(e, errRSSVerificationIncomplete) || !rssPause(ctx, 100*time.Millisecond) {
 			return e
 		}
 	}
@@ -374,6 +367,16 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "only one byte range supported", 416)
 		return
 	}
+	until := time.Now().Add(rssMediaCheckTime)
+	if d.serveFile(ctx, w, r, cred, p, until) && d.serveFile(ctx, w, r, cred, p, until) {
+		rssUnavailable(w, "archive unavailable")
+	}
+}
+
+// serveFile answers a request of one file from its admission on. If the file
+// changed while it was examined, it reports that and has written nothing.
+func (d *rssDelivery) serveFile(ctx context.Context, w http.ResponseWriter, r *http.Request, cred rssCredential, p []string, until time.Time) (changed bool) {
+	asset, embedded := p[3] == "asset", isNoteAssetPath(p)
 	unlock, ok := sharePodcast(ctx, p[2])
 	if !ok {
 		rssUnavailable(w, "archive busy")
@@ -439,8 +442,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 				rssUnavailable(w, "archive unavailable")
 				return
 			}
-			serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, authorized)
-			return
+			return serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, authorized)
 		}
 	} else if item, e = d.episode(ctx, p[2], p[4]); e == nil {
 		f, e = d.open(ctx, p[2], item)
@@ -462,10 +464,12 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	if e = rc.SetWriteDeadline(time.Now().Add(rssMediaCheckTime + 5*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		return
 	}
-	checkCtx, done := context.WithTimeout(ctx, rssMediaCheckTime)
+	checkCtx, done := context.WithDeadline(ctx, until)
 	defer done()
 	d.trustStamp(f, item)
-	e = d.awaitEvidence(checkCtx, f, func() error { return d.verify(checkCtx, f, item.hash) })
+	if e = d.awaitEvidence(checkCtx, f, func() error { return d.verify(checkCtx, f, item.hash) }); errors.Is(e, errFileChanged) {
+		return true
+	}
 	d.rejectUnverified(ctx, class, p[2], item.id, item.hash, item.size, e)
 	if refused(e) {
 		http.NotFound(w, r)
@@ -482,6 +486,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return e
 	})
 	done()
+	if errors.Is(proofErr, errFileChanged) {
+		return true
+	}
 	if proofErr != nil {
 		rssUnavailable(w, "archive unavailable")
 		return
@@ -499,9 +506,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	if !admitted(item.proofContext) {
 		return
 	}
-	if !d.currentChange(f) {
-		http.Error(w, "archive unavailable", 503)
-		return
+	if d.settled(f, nil) != nil {
+		return true
 	}
 	w.Header().Set("Content-Type", item.mime)
 	w.Header().Set("ETag", `"`+item.deliveredHash()+`"`)
@@ -511,6 +517,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	http.ServeContent(sw, r, "archive", time.Time{}, io.NewSectionReader(f.content(), 0, f.contentSize()))
+	return
 }
 
 type rssStreamWriter struct {
@@ -693,7 +700,7 @@ func (d *rssDelivery) open(ctx context.Context, podcast string, item rssFile) (*
 		if e = checkFinalNames(ctx, dir, item.name, true); e != nil {
 			return nil, e
 		}
-		return d.openRSSFileAt(dir, item, privateFileMode)
+		return d.openRSSFileAt(podcast, dir, item, privateFileMode)
 	}
 	if e := checkFolderName(ctx, d.roots.media, item.folder); e != nil {
 		return nil, e
@@ -706,16 +713,16 @@ func (d *rssDelivery) open(ctx context.Context, podcast string, item rssFile) (*
 	if e = checkFinalNames(ctx, dir, item.name, true); e != nil {
 		return nil, e
 	}
-	return d.openRSSFileAt(dir, item, d.roots.permissions.fileMode(false))
+	return d.openRSSFileAt(podcast, dir, item, d.roots.permissions.fileMode(false))
 }
-func (d *rssDelivery) openRSSFileAt(dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
+func (d *rssDelivery) openRSSFileAt(podcast string, dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
 	change, e := d.watchName(dir, item.name)
 	if e != nil {
 		return nil, e
 	}
 	f, e := rssOpenAt(dir, item, mode)
 	if e == nil {
-		f.change = change
+		f.change, f.podcast, f.object = change, podcast, item.id
 		if item.copy != nil {
 			f.recipe = item.copy.recipe
 		}
@@ -1145,42 +1152,59 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 // episodeAllowed reports whether an episode is listed in a complete feed, or why
 // that is not known yet. dir holds its file. The caller holds the podcast.
 func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *os.File, item rssFile, mode uint32) (allowed bool, reason string) {
-	checks := feedChecksOf(ctx)
-	if checks.unopened(item) {
+	if feedChecksOf(ctx).unopened(item) {
 		return true, ""
 	}
+	_, e := startingAgain(func() (_ struct{}, e error) {
+		allowed, reason, e = d.episodeAllowedOnce(ctx, podcast, dir, item, mode)
+		return struct{}{}, e
+	})
+	if e != nil {
+		return false, "archive feed verification incomplete"
+	}
+	return allowed, reason
+}
+
+// episodeAllowedOnce checks an episode from opening its file on. Its only error
+// is errFileChanged.
+func (d *rssDelivery) episodeAllowedOnce(ctx context.Context, podcast string, dir *os.File, item rssFile, mode uint32) (allowed bool, reason string, _ error) {
 	start := time.Now()
-	f, e := d.openRSSFileAt(dir, item, mode)
+	f, e := d.openRSSFileAt(podcast, dir, item, mode)
 	if e != nil {
 		if d.rejectUnopened(ctx, verificationClassAudio, podcast, item, e) {
-			return false, ""
+			return false, "", nil
 		}
-		return false, "archive feed unavailable"
+		return false, "archive feed unavailable", nil
 	}
 	defer f.close()
 	d.trustStamp(f, item)
-	e = d.verify(ctx, f, item.hash)
+	if e = d.settled(f, d.verify(ctx, f, item.hash)); errors.Is(e, errFileChanged) {
+		return false, "", e
+	}
 	d.rejectUnverified(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, e)
 	if refused(e) {
-		return false, ""
+		return false, "", nil
 	}
 	if e != nil {
 		// A deadline or failed verification is not permission to emit a
 		// partial history. Successful digests and stable incomplete prefixes survive the retry.
-		return false, "archive feed verification incomplete"
+		return false, "archive feed verification incomplete", nil
 	}
 	allowed, e = d.archiveProof(ctx, f, item)
+	if e = d.settled(f, e); errors.Is(e, errFileChanged) {
+		return false, "", e
+	}
 	if errors.Is(e, errCheckFault) {
-		return false, "" // a fault holds back only this recording
+		return false, "", nil // a fault holds back only this recording
 	}
 	if e != nil {
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)
 		}
-		return false, "archive feed qualification incomplete"
+		return false, "archive feed qualification incomplete", nil
 	}
-	checks.looked(item.id, start, f)
-	return allowed, ""
+	feedChecksOf(ctx).looked(item.id, start, f)
+	return allowed, "", nil
 }
 
 // assembleFeed makes one attempt. It returns "" once a response was written,

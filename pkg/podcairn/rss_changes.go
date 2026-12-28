@@ -17,8 +17,9 @@ import (
 // One notification instance and bounded name/directory working sets serve all
 // RSS files; no per-file descriptors or kernel watches are retained.
 type rssWatchedDir struct {
-	id [2]uint64
-	wd int
+	id      [2]uint64
+	wd      int
+	changed bool // the folder itself, so perhaps every name in it
 }
 
 type rssWatchedName struct {
@@ -108,6 +109,7 @@ func (c *rssChanges) events(b []byte) bool {
 		} else if size == 0 {
 			// Self events invalidate every name in this directory. Retain the
 			// kernel watch until its explicit removal or IN_IGNORED.
+			dir.changed = true
 			dir = &rssWatchedDir{id: dir.id, wd: wd}
 			c.byWD[wd] = dir
 			c.dirs.put(dir.id, dir)
@@ -179,7 +181,7 @@ func (c *rssChanges) observe(dir *os.File, name string) (*rssChangeToken, error)
 			c.reset()
 			return nil, errInspectionUncertain
 		}
-		watch = &rssWatchedDir{id, wd}
+		watch = &rssWatchedDir{id: id, wd: wd}
 		c.byWD[wd] = watch
 		c.dirs.put(id, watch)
 	}
@@ -207,6 +209,43 @@ func (d *rssDelivery) watchName(dir *os.File, name string) (*rssChangeToken, err
 		return nil, errInspectionUncertain
 	}
 	return d.changes.observe(dir, name)
+}
+
+// errFileChanged ends a check whose file changed meanwhile. Nothing that was
+// found out until then applies to the file that has this name now, not even
+// that a check failed. So the whole check starts again from opening the file,
+// see startingAgain.
+var errFileChanged = errors.New("archive file changed during its check")
+
+// settled is the result e of a check of the open file f, unless the file changed.
+// Then no feed goes on using an earlier result, whether or not there is still
+// time to check the file again.
+func (d *rssDelivery) settled(f *intentFile, e error) error {
+	d.mu.Lock()
+	current := d.changes.valid(f.change)
+	changed := !current && f.change != nil && (f.change.changed || f.change.name.dir.changed)
+	d.mu.Unlock()
+	if changed && f.object != "" {
+		d.reject(f.podcast, f.object)
+	}
+	if !current {
+		return errFileChanged
+	}
+	return e
+}
+
+// startingAgain runs a check that opens its file itself, and once more if the
+// file changed meanwhile. If it goes on changing, nobody could look at it.
+func startingAgain[T any](check func() (T, error)) (T, error) {
+	v, e := check()
+	if errors.Is(e, errFileChanged) {
+		v, e = check()
+	}
+	if errors.Is(e, errFileChanged) {
+		var none T
+		return none, errInspectionUncertain
+	}
+	return v, e
 }
 
 func (d *rssDelivery) currentChange(f *intentFile) bool {

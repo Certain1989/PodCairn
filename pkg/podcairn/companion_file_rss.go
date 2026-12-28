@@ -221,7 +221,7 @@ func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, 
 	case f == nil || f.size != size:
 		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, 1)
 	default:
-		f.change = change
+		f.change, f.podcast, f.object = change, podcast, id
 		return f, nil
 	}
 	f.close()
@@ -256,11 +256,18 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 	if kind == "transcript" {
 		v.encoding, v.skip, e = largeTranscriptEncoding(f, typ)
 		if e != nil || size <= int64(v.skip) {
-			f.close()
+			defer f.close()
 			if errors.Is(e, errInspectionUncertain) {
-				return v, errInspectionUncertain
+				return v, delivery.settled(f, errInspectionUncertain)
 			}
-			return v, errMediaHeld
+			// The file may be another one than what was archived.
+			if e = delivery.settled(f, delivery.verify(ctx, f, evidence.hash)); e == nil {
+				return v, errMediaHeld
+			}
+			if !errors.Is(e, errFileChanged) {
+				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, e)
+			}
+			return v, e
 		}
 	}
 	v.f = f
@@ -277,11 +284,11 @@ func (v companionFilePresentation) transformed() bool {
 // qualifyCompanionFile checks one companion file and returns or writes what an
 // app receives. With io.Discard as dst only the result of the check is wanted.
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) (_ []byte, _ string, fault error) {
-	defer func() { fault = v.f.verdict(fault) }()
+	defer func() { fault = d.settled(v.f, v.f.verdict(fault)) }()
 	defer contained("extra", errMediaHeld, &fault)
 	checking("extra")
-	if e := d.verify(ctx, v.f, v.hash); errors.Is(e, errRSSVerificationIncomplete) && !d.currentChange(v.f) {
-		return nil, "", d.changedExtra(ctx, v)
+	if e := d.settled(v.f, d.verify(ctx, v.f, v.hash)); errors.Is(e, errFileChanged) {
+		return nil, "", e
 	} else if e != nil {
 		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
 		return nil, "", e
@@ -301,7 +308,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.data(), 0, v.f.size)})
 		if e == nil {
 			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
-				return nil, "", d.changedExtra(ctx, v)
+				return nil, "", errFileChanged
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
@@ -335,20 +342,11 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", errInspectionUncertain
 	}
 	if !statStable(v.stat, now) || !d.currentChange(v.f) {
-		return nil, "", d.changedExtra(ctx, v)
+		return nil, "", errFileChanged
 	}
 	return data, mime, nil
 }
 
-// changedExtra is the result for an extra that changed during its check. It is
-// given up if it is no longer what was archived, and otherwise checked anew the
-// next time.
-func (d *rssDelivery) changedExtra(ctx context.Context, v companionFilePresentation) error {
-	if e := d.lookAgain(ctx, v.podcast, v.id, v.hash, v.f.size); refused(e) {
-		return e
-	}
-	return errInspectionUncertain
-}
 func companionFileFlag(alias string) string {
 
 	return "coalesce(" + alias + ".storage_kind='file',0)"

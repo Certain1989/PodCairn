@@ -1075,12 +1075,16 @@ func orLate(ctx context.Context, e error) error {
 	return e
 }
 
-func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) {
+// serveCompanion reports a file that changed meanwhile, like serveFile.
+func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) (changed bool) {
 
 	_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
 	if e == nil {
 		v, e := d.openCompanionFilePresentation(ctx, d.roots, podcast, id, nil)
 		unlock()
+		if errors.Is(e, errFileChanged) {
+			return true
+		}
 		if e != nil {
 			companionRefused(w, r, e)
 			return
@@ -1098,6 +1102,9 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		data, typ, e := d.qualifyCompanionFile(proofCtx, v, output, base)
 		e = orLate(proofCtx, e)
 		stop()
+		if errors.Is(e, errFileChanged) {
+			return true
+		}
 		if e != nil {
 			companionRefused(w, r, e)
 			return
@@ -1122,9 +1129,8 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		if !authorized() {
 			return
 		}
-		if !d.currentChange(v.f) {
-			http.Error(w, "archive unavailable", 503)
-			return
+		if d.settled(v.f, nil) != nil {
+			return true
 		}
 		w.Header().Set("Content-Type", typ)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1150,6 +1156,7 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		return
 	}
 	serveAssetBytes(ctx, d, w, r, b, m, authorized)
+	return
 }
 
 func serveAssetBytes(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, b []byte, m string, authorized func() bool) {

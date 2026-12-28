@@ -226,6 +226,35 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	})
 }
 
+// chapterPicture checks the file of a picture of a chapter from opening it on.
+func (d *rssDelivery) chapterPicture(ctx context.Context, checks *feedChecks, podcast, id, hash string) error {
+	start := time.Now()
+	v, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
+	if e != nil {
+		return e
+	}
+	if v.hash != hash {
+		return errAcquisitionHeld
+	}
+	dir, e := d.extraFolder(ctx, podcast, id)
+	if e != nil {
+		return e
+	}
+	f, e := d.openExtra(ctx, dir, podcast, id, v.hash, v.size)
+	dir.Close()
+	if e != nil {
+		return e
+	}
+	defer f.close()
+	if e = d.exactPicture(ctx, checks, podcast, f, v, start); e != nil {
+		return e
+	}
+	if e = d.settled(f, servablePicture(ctx, f, hash)); e != nil {
+		return e
+	}
+	return d.keepExactPicture(ctx, checks, podcast, v, f)
+}
+
 // Chapter-local artwork is attached to a particular retained chapter version.
 // Prefer the declaration's current image, then older safe exact originals.
 func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, parent, key string) (string, error) {
@@ -263,39 +292,13 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 			if checks.unopenedExtra(ctx, id, hash, pictureFacts) {
 				return id, nil
 			}
-			start := time.Now()
-			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
+			_, ce := startingAgain(func() (struct{}, error) {
+				return struct{}{}, d.chapterPicture(ctx, checks, podcast, id, hash)
+			})
 			if ce == nil {
-				dir, ce := d.extraFolder(ctx, podcast, id)
-				if ce == nil {
-					f, ce := d.openExtra(ctx, dir, podcast, id, v.hash, v.size)
-					dir.Close()
-					exact := false
-					if ce == nil && v.hash == hash {
-						ce = d.exactPicture(ctx, checks, podcast, f, v, start)
-						exact = ce == nil
-					}
-					if exact {
-						ce = servablePicture(ctx, f, hash)
-						if ce == nil {
-							ce = d.keepExactPicture(ctx, checks, podcast, v, f)
-						} else if unseen(ce) {
-							// The file may have changed while it was decoded.
-							if changed := d.verifyPicture(ctx, checks, podcast, f, v); refused(changed) {
-								ce = changed
-							}
-						}
-						if ce == nil {
-							f.close()
-							return id, nil
-						}
-					}
-					f.close()
-					if ce != nil && !refused(ce) && !unseen(ce) {
-						return "", ce
-					}
-				}
-			} else if !errors.Is(ce, sql.ErrNoRows) {
+				return id, nil
+			}
+			if !refused(ce) && !unseen(ce) {
 				return "", ce
 			}
 		}
