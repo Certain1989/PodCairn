@@ -29,6 +29,7 @@ type archiveRoots struct {
 	config, media, private, staging, recovery           *os.File
 	configLock, mediaLock                               *os.File
 	catalogue                                           *catalogue
+	catalogueKept                                       bool // there is a verified copy, so an upgrade makes none
 	settings                                            *settingsStore
 	configuration                                       Config
 	id                                                  string

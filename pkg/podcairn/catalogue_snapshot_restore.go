@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -38,7 +37,7 @@ func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
 // anything that a corrected copy would solve is refused. The index is on disk,
 // so a long history doesn't fill the memory.
 func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p archivePermissions) (result *snapshotMedia, e error) {
-	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT,owner TEXT NOT NULL,id TEXT NOT NULL,moved TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'missing',observed TEXT,elsewhere INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; CREATE INDEX expected_state ON expected(state,owner,id); CREATE INDEX expected_moved ON expected(moved)`)
+	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT,owner TEXT NOT NULL,id TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'missing',observed TEXT) WITHOUT ROWID; CREATE INDEX expected_state ON expected(state,owner,id)`)
 	if e != nil {
 		return nil, e
 	}
@@ -53,13 +52,13 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		return nil, e
 	}
 	defer tx.Rollback()
-	add := func(path, kind string, mode uint32, size int64, hash, owner, id, moved string) error {
-		_, e := tx.ExecContext(ctx, `INSERT INTO expected(path,kind,mode,size,sha256,owner,id,moved) VALUES(?,?,?,?,?,?,?,?)`, path, kind, mode, size, hash, owner, id, moved)
+	add := func(path, kind string, mode uint32, size int64, hash, owner, id string) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO expected(path,kind,mode,size,sha256,owner,id) VALUES(?,?,?,?,?,?,?)`, path, kind, mode, size, hash, owner, id)
 		return e
 	}
 	if e = c.read(ctx, func(q *sql.Conn) error {
 		for _, name := range []string{archivePrivate, archivePrivate + "/" + archiveStaging, archivePrivate + "/" + archiveRecovery} {
-			if e := add(name, "dir", privateDirMode, 0, "", "archive", "", ""); e != nil {
+			if e := add(name, "dir", privateDirMode, 0, "", "archive", ""); e != nil {
 				return e
 			}
 		}
@@ -86,7 +85,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 					rows.Close()
 					return e
 				} else if ok {
-					if e = add(v.path, "dir", v.mode, 0, "", "folder", id, ""); e != nil {
+					if e = add(v.path, "dir", v.mode, 0, "", "folder", id); e != nil {
 						rows.Close()
 						return e
 					}
@@ -103,7 +102,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 			return e
 		}
 		for rows.Next() {
-			var folder, id, name, episode, hash, owner, moved string
+			var folder, id, name, episode, hash, owner string
 			var size int64
 			var protected bool
 			if e = rows.Scan(&folder, &id, &name, &episode, &size, &hash, &protected, &owner); e != nil {
@@ -115,11 +114,9 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 				return errSnapshotMediaMismatch
 			}
 			if protected {
-				// A private original may have been moved to its public folder since.
-				moved = folder + "/" + name
 				folder = archivePrivate + "/" + protectedFolder(id)
 			}
-			if e = add(folder+"/"+name, "file", p.fileMode(protected), size, hash, owner, episode, moved); e != nil {
+			if e = add(folder+"/"+name, "file", p.fileMode(protected), size, hash, owner, episode); e != nil {
 				rows.Close()
 				return e
 			}
@@ -144,7 +141,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 				rows.Close()
 				return errSnapshotMediaMismatch
 			}
-			if e = add(folder+"/"+name, "file", p.fileMode(false), size, hash, "cover", id, ""); e != nil {
+			if e = add(folder+"/"+name, "file", p.fileMode(false), size, hash, "cover", id); e != nil {
 				rows.Close()
 				return e
 			}
@@ -168,7 +165,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 			if !validRootBinding(id) || !safeComponent(companionFilename(asset)) {
 				return errSnapshotMediaMismatch
 			}
-			if e = add(archivePrivate+"/"+protectedFolder(id)+"/"+companionFilename(asset), "file", privateFileMode, size, hash, "extra", asset, ""); e != nil {
+			if e = add(archivePrivate+"/"+protectedFolder(id)+"/"+companionFilename(asset), "file", privateFileMode, size, hash, "extra", asset); e != nil {
 				return e
 			}
 		}
@@ -177,10 +174,6 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		return nil, e
 	}
 	if e = tx.Commit(); e != nil {
-		return nil, e
-	}
-	staged, e := inv.stagedNames(ctx)
-	if e != nil {
 		return nil, e
 	}
 	if e = inv.each(ctx, false, func(v inventoryEntry) error {
@@ -196,13 +189,9 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		e := expected.QueryRowContext(ctx, `SELECT kind,mode,size,sha256,owner FROM expected WHERE path=?`, v.Path).Scan(&kind, &mode, &size, &hash, &owner)
 		if errors.Is(e, sql.ErrNoRows) {
 			// Written after the backup. It stays where it is; the start lists it
-			// as unknown and no new file takes its name. Whether it is a private
-			// original that was moved is known when all files were seen.
-			moved, e := expected.ExecContext(ctx, `UPDATE expected SET elsewhere=1 WHERE moved=? AND kind=? AND size=? AND sha256=? AND ?`, v.Path, v.Kind, v.Size, v.SHA256, v.Links == 1 && v.Mode == p.fileMode(false) && v.UID == p.uid && v.GID == p.gid && v.Alias == "")
-			if e != nil {
-				return e
-			}
-			if n, _ := moved.RowsAffected(); n == 0 && v.Kind == "file" {
+			// as unknown and no new file takes its name. That holds whatever it
+			// contains: equal bytes don't show who put it there.
+			if v.Kind == "file" {
 				result.newer++
 			}
 			return nil
@@ -210,40 +199,19 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		if e != nil {
 			return e
 		}
-		// Wrong owners, permissions, types or second names are mistakes of the
-		// copy, not changes since the backup. They can be corrected.
-		second := ""
-		if kind == "file" && v.Links == 2 {
-			// A kill while a file is put in place leaves its private name behind.
-			second = staged[[2]string{v.Device, v.Inode}]
-			if !publicationName(owner, filepath.Base(second)) {
-				second = ""
-			}
-		}
-		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" && v.Alias != second || v.Kind != kind || v.Mode != mode || kind == "file" && v.Links != 1 && second == "" {
+		// Wrong owners, permissions, types or second names are not changes since
+		// the backup. They can be corrected, but not by a guess made here.
+		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" || v.Kind != kind || v.Mode != mode || kind == "file" && v.Links != 1 {
+			slog.Error("an archived file or folder has another owner, type, other permissions or a second name", "path", v.Path, "second_name", v.Alias, "action", "correct this in the media directory and run the command again; keep a file that you don't know")
 			return errSnapshotMediaMismatch
 		}
 		state := "same"
 		if kind == "file" && (v.Size != size || v.SHA256 != hash) {
 			state = "changed"
 		}
-		if second != "" && state == "same" { // of other bytes both names stay
-			result.leftovers = append(result.leftovers, snapshotLeftover{filepath.Base(second), v.Device, v.Inode})
-		}
 		_, e = expected.ExecContext(ctx, `UPDATE expected SET state=?,observed=nullif(?,'') WHERE path=?`, state, v.SHA256, v.Path)
 		return e
 	}); e != nil {
-		return nil, e
-	}
-	// The private original is gone, and a file with its bytes has the one name
-	// in the podcast's folder that is reserved for it: only a completed move
-	// leaves that. If it is still there, the other file is just a newer one.
-	var newer int
-	if e = expected.QueryRowContext(ctx, `SELECT count(*) FROM expected WHERE elsewhere=1 AND state!='missing'`).Scan(&newer); e != nil {
-		return nil, e
-	}
-	result.newer += newer
-	if _, e = expected.ExecContext(ctx, `UPDATE expected SET state='moved' WHERE elsewhere=1 AND state='missing'`); e != nil {
 		return nil, e
 	}
 	var folders int
@@ -260,54 +228,24 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 type snapshotMedia struct {
 	index                   *sql.DB
 	newer, missing, changed int
-	leftovers               []snapshotLeftover
 }
 
-type snapshotLeftover struct{ name, device, inode string }
-
-// publicationName reports whether a file of this kind is prepared under such a
-// private name and gets its own as a second one. Extras are moved instead.
-func publicationName(owner, name string) bool {
-	switch owner {
-	case "episode", "prepared":
-		id, ok := strings.CutSuffix(name, ".mp3") // whatever its format
-		return ok && validRootBinding(id)
-	case "cover":
-		id, ok := strings.CutPrefix(name, "cover-")
-		return ok && validRootBinding(id)
+// name puts some of the files into the log that are missing or changed. After
+// that the folders to look at are known.
+func (m *snapshotMedia) name(ctx context.Context) error {
+	rows, e := m.index.QueryContext(ctx, `SELECT path,state FROM expected WHERE state IN ('missing','changed') AND kind='file' AND owner!='prepared' ORDER BY path LIMIT 20`)
+	if e != nil {
+		return e
 	}
-	return false
-}
-
-// stagedNames finds the private names of files that have a second one. It runs
-// before the comparison because the index serves one question at a time.
-func (inv treeInventory) stagedNames(ctx context.Context) (map[[2]string]string, error) {
-	names := map[[2]string]string{}
-	e := inv.each(ctx, false, func(v inventoryEntry) error {
-		if v.Kind == "file" && v.Links == 2 && filepath.Dir(v.Path) == archivePrivate+"/"+archiveStaging {
-			names[[2]string{v.Device, v.Inode}] = v.Path
-		}
-		return nil
-	})
-	return names, e
-}
-
-// removeRestoredLeftovers removes only the second name of an archived file
-// whose bytes were just compared. The file itself stays.
-func removeRestoredLeftovers(r *archiveRoots, m *snapshotMedia) error {
-	for _, v := range m.leftovers {
-		var st unix.Stat_t
-		if unix.Fstatat(int(r.staging.Fd()), v.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
-			return errSnapshotMediaMismatch
-		}
-		if now := inventoryStat(v.name, "file", st); now.Device != v.device || now.Inode != v.inode || st.Nlink != 2 {
-			return errSnapshotMediaMismatch
-		}
-		if e := unix.Unlinkat(int(r.staging.Fd()), v.name, 0); e != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var path, state string
+		if e = rows.Scan(&path, &state); e != nil {
 			return e
 		}
+		slog.Warn("an archived file differs from the backup", "path", path, "state", state)
 	}
-	return r.staging.Sync()
+	return rows.Err()
 }
 
 func (m *snapshotMedia) each(ctx context.Context, owner string, fn func(id, state, observed string) error) error {
@@ -367,10 +305,6 @@ func settleRestoredWork(ctx context.Context, r *archiveRoots, m *snapshotMedia) 
 		}
 		for _, owner := range []string{"episode", "prepared"} {
 			if e := m.each(ctx, owner, func(id, state, _ string) error {
-				if state == "moved" {
-					_, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, id)
-					return e
-				}
 				_, e := tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=?,final_stamp=NULL WHERE episode_id=? AND phase='archived'`, status(state), now, id)
 				return e // a deleted podcast has none any more
 			}); e != nil {
@@ -605,9 +539,6 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if filepath.Base(path) != m.name() {
 		return errCatalogueSnapshot
 	}
-	if e = checkUpgradeCopies(ctx, r, source.version); e != nil {
-		return e
-	}
 	slog.Info("comparing all archived files with the backup before restoring it; a large archive takes a while")
 	inv, e := inventoryTree(ctx, r.media)
 	if e != nil {
@@ -621,7 +552,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	defer media.index.Close()
 	slog.Info("compared the archived files with the backup", "written_since", media.newer, "missing", media.missing, "changed", media.changed)
 	if media.missing+media.changed != 0 && !slices.Contains(options, acceptMissingMedia) {
-		return errSnapshotMediaMissing
+		return errors.Join(errSnapshotMediaMissing, media.name(ctx))
 	}
 	need, e := checkedArchiveBytes(m.Size, m.Size, snapshotGrowth)
 	if e != nil {
@@ -693,6 +624,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e = tripAcquisition(fault, "snapshot-restore-sealed"); e != nil {
 		return e
 	}
+	r.catalogueKept = true // in the backup itself, which was just compared
 	if e = upgradeLockedCatalogue(ctx, r); e != nil {
 		return e
 	}
@@ -703,11 +635,6 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	}
 	if e = restampVerifiedMedia(ctx, r, inv); e != nil {
 		return e
-	}
-	if len(media.leftovers) != 0 {
-		if e = removeRestoredLeftovers(r, media); e != nil {
-			return e
-		}
 	}
 	if e = createRestoredFolders(ctx, r); e != nil {
 		return e
@@ -784,9 +711,6 @@ func restampVerifiedMedia(ctx context.Context, r *archiveRoots, inv treeInventor
 			checked, ok, e := inv.entry(ctx, folder+"/"+name)
 			if e != nil || !ok {
 				return errSnapshotMediaMismatch
-			}
-			if checked.Links != 1 {
-				continue // its second name goes later, so it is checked again
 			}
 			dir, e := r.openMediaDirectory(folder)
 			if e != nil {

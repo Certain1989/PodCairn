@@ -309,35 +309,40 @@ The archive may have gone on after the backup:
   listed as unknown and no new file takes their name. Newer episodes are downloaded again,
   under another name, if the publisher still offers them. A newer cover in the folder keeps
   a new one from being stored, and a podcast with unknown files in its folder can't be deleted
-  until you have moved them away. `podcairn inventory-report` names all such files. There is
-  one exception: if a recording that PodCairn kept private at the time of the backup is no longer
-  in its private folder, and the podcast's folder has the same bytes under the name reserved for
-  it, PodCairn has moved it there since then, and it counts as the archived file. If the private one is still
-  there, it stays the archived file and stays private.
+  until you have moved them away. `podcairn inventory-report` names all such files.
 - **Archived files that are missing or have other bytes**, for example because they were
   deleted or replaced by a repair since then, cause a refusal, because an incomplete copy of
-  the media directory looks the same. If the media directory is complete, run the command
-  with `--accept-missing` before the folder. The files are then marked as missing or changed and
-  listed under **Problems**:
+  the media directory looks the same. The log names up to 20 of them. If the media directory is
+  complete, run the command with `--accept-missing` before the folder. The files are then marked
+  as missing or changed and listed under **Problems**:
 
   ```bash
   podcairn restore-catalogue --accept-missing /backup/catalogue/snapshot-EXAMPLE
   ```
 
+- **Recordings that were private during the backup** and that PodCairn has moved to the podcast's
+  folder since then count as missing, too. The file in the podcast's folder is only an unknown one
+  for the backup, even with the same bytes, because nothing shows who put it there. You can keep the
+  recording without `--accept-missing`: move the file from the podcast's folder to the path under
+  `podcairn-private` that the log names, set its permissions to `0600`, keep its owner, and run the
+  command again. If the folder there is gone, create it with the permissions `0700` and the same
+  owner. PodCairn then moves it to the podcast's folder by itself if it still can be offered.
 - **Work that was under way during the backup** ends. Downloads start again. One that was
-  complete and checked, and only about to get its name, counts as archived; if its file isn't there, it is listed as
-  missing under **Problems**, without `--accept-missing`, and you can have it downloaded again
-  there. Repairs and changes of covers are dropped, and a podcast whose deletion was
-  confirmed is gone. If some of its files are still there, they stay as unknown files.
+  complete and checked, and only about to get its name, counts as archived. If its file isn't there
+  or has other bytes, it is listed as missing or changed under **Problems**, without
+  `--accept-missing`, and you can have it downloaded again there. Repairs and changes of covers
+  are dropped, and a podcast whose deletion was confirmed is gone. If some of its files are still there, they stay as unknown files.
 
 Another owner or type, other permissions, or a second name of a file are mistakes of the
-copy and always cause a refusal. No media file is changed, moved or deleted, except for the
-second, private name that an interrupted download can leave of an archived file, and only if
-the file has the bytes that the backup expects. If they are others, both names stay.
-A backup from before a database upgrade is upgraded in the same step. If
-`config/backups` already has a copy from the first upgrade, that copy stays, and the new one gets a
-number, for example `catalogue-v39-to-v40-2`. A folder of such a name that holds
-something else causes a refusal, and the log names it.
+copy and always cause a refusal, and the log names the file. No media file is changed, moved or
+deleted. If PodCairn was killed at the moment when it put a file in place, the same file can have
+a second name in `podcairn-private/staging`. Remove that second name, not the one in the
+podcast's folder, and run the command again.
+
+A backup from before a database upgrade is upgraded in the same step. PodCairn writes no further
+copy to `config/backups` then, because the backup is that copy: keep it. What is already in
+`config/backups` stays as it is.
+
 Refusal before copy does not alter media
 or create a destination catalogue; an interruption after copy begins leaves a
 pending marker and refuses startup or another overwrite. Preserve all partial

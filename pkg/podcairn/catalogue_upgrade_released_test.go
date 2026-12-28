@@ -309,8 +309,9 @@ func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
 	}
 }
 
-// A backup from before an update can be restored into the same installation,
-// which already holds the copy that the update made. That copy stays.
+// A backup from before an update can be restored into the same installation as
+// often as needed. The backup is the copy from before the upgrade then, so what
+// is in the folder for such copies plays no part and stays as it is.
 func TestRestoreBackupFromBeforeUpgrade(t *testing.T) {
 	ctx := t.Context()
 	a := newGrowingArchive(t, 2)
@@ -319,13 +320,10 @@ func TestRestoreBackupFromBeforeUpgrade(t *testing.T) {
 	backup := snapshotRecoveryCopy(t, a.r)
 	catMust(t, a.r.Close())
 	media := mediaFiles(t, a.cfg.MediaDir)
-	first := filepath.Join(a.cfg.ConfigDir, "backups", "catalogue-v39-to-v40", catalogueName)
-	var copied []byte
-	for range 3 { // the update, then two restores
-		if copied != nil {
-			catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
-			catMust(t, restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil))
-		}
+	folder := filepath.Join(a.cfg.ConfigDir, "backups", "catalogue-v39-to-v40")
+	first := filepath.Join(folder, catalogueName)
+	open := func() {
+		t.Helper()
 		r, _, e := openStartupArchive(ctx, a.cfg, false, false)
 		catMust(t, e)
 		if r.catalogue.version != catalogueVersion {
@@ -333,29 +331,38 @@ func TestRestoreBackupFromBeforeUpgrade(t *testing.T) {
 		}
 		catalogueCount(t, r.catalogue, "episodes", 2)
 		catMust(t, r.Close())
-		if copied == nil {
-			copied, e = os.ReadFile(first)
-			catMust(t, e)
-		}
-		assertUpgradeBytes(t, first, copied)
 	}
-	copies, e := os.ReadDir(filepath.Dir(filepath.Dir(first)))
-	catMust(t, e)
-	if len(copies) != 2 || copies[1].Name() != "catalogue-v39-to-v40-2" {
-		t.Fatal("wrong copies from before the upgrades", copies)
+	open() // the update
+	for name, prepare := range map[string]func(){
+		"the copy of the update": func() {},
+		"another file":           func() { catMust(t, os.WriteFile(filepath.Join(folder, "note"), []byte("synthetic"), 0600)) },
+		"something else":         func() { catMust(t, os.WriteFile(first, []byte("something else"), 0600)) },
+		"only a journal": func() {
+			catMust(t, os.Rename(first, filepath.Join(t.TempDir(), catalogueName)))
+			catMust(t, os.WriteFile(first+"-journal", []byte("synthetic"), 0600))
+		},
+		"no folder": func() { catMust(t, os.RemoveAll(filepath.Dir(folder))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := os.Lstat(folder); errors.Is(e, os.ErrNotExist) {
+				catMust(t, os.MkdirAll(folder, 0700))
+			}
+			prepare()
+			before := mediaFiles(t, filepath.Join(a.cfg.ConfigDir))
+			delete(before, filepath.Join(a.cfg.ConfigDir, catalogueName))
+			catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
+			catMust(t, restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil))
+			open()
+			after := mediaFiles(t, filepath.Join(a.cfg.ConfigDir))
+			delete(after, filepath.Join(a.cfg.ConfigDir, catalogueName))
+			if !maps.Equal(before, after) {
+				t.Fatal("something else in the config directory changed")
+			}
+			if _, e := os.Lstat(folder); name == "no folder" && !errors.Is(e, os.ErrNotExist) {
+				t.Fatal("a needless copy was made", e)
+			}
+		})
 	}
-	// A folder that holds something else is noticed before anything is restored.
-	catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
-	catMust(t, os.WriteFile(first, []byte("something else"), 0600))
-	if e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil); !errors.Is(e, errUpgradeBackup) {
-		t.Fatal(e)
-	}
-	for _, name := range []string{catalogueName, restoreMarker} {
-		if _, e := os.Lstat(filepath.Join(a.cfg.ConfigDir, name)); !errors.Is(e, os.ErrNotExist) {
-			t.Fatal("a refused restore left something behind", name, e)
-		}
-	}
-	assertUpgradeBytes(t, first, []byte("something else"))
 	if !maps.Equal(media, mediaFiles(t, a.cfg.MediaDir)) {
 		t.Fatal("a media file changed")
 	}

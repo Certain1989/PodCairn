@@ -584,10 +584,8 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it upgrades the database, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v39-to-v40`. If you restore a backup from before the update later and
-it is upgraded again, that copy stays and the next one gets a number, as in `catalogue-v39-to-v40-2`. If the start is
-interrupted or ends with an error, start the same version again: it continues or
-repeats the upgrade by itself.
+`config/backups/catalogue-v39-to-v40`. If the start is interrupted or ends with an error,
+start the same version again: it continues or repeats the upgrade by itself.
 
 After the update, PodCairn checks the archived files of podcasts with private RSS once in
 the background. Until the podcast's *Private RSS* page says that the feed is ready, an app
@@ -603,7 +601,8 @@ upgrade has begun depends on the directory `config/backups/catalogue-v39-to-v40`
 the log:
 
 - **The directory does not exist:** the database was not upgraded.
-  Select the old image again and start it.
+  Select the old image again and start it. This doesn't apply if you restored an older
+  backup with the new version: that upgrades the database without this directory.
 - **It exists:** the upgrade has begun and may be complete, even if the log has no
   line `database upgraded`. Do not start the old version. If the new one keeps
   failing, stop it, leave both directories as they are and look for the cause.

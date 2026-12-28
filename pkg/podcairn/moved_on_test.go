@@ -104,8 +104,6 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 		{"changed-file", true, 2, 0, 1},
 		{"podcast-deleted", true, 2, 0, 2},
 		{"during-deletion", false, 0, 0, 0},
-		{"second-name", false, 2, 0, 0},
-		{"changed-second-name", true, 2, 0, 1},
 		{"during-download", false, 3, 0, 0},
 		// A checked download that never got its name is archived, but missing.
 		{"during-lost-download", false, 3, 0, 1},
@@ -124,7 +122,6 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 					one = path
 				}
 			}
-			second := filepath.Join(a.cfg.MediaDir, archivePrivate, archiveStaging, strings.Repeat("1", 32)+".mp3")
 			switch tc.name {
 			case "new-episode":
 				a.grow(t, 3)
@@ -152,14 +149,6 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 					return q.QueryRowContext(ctx, `SELECT folder_name FROM podcasts`).Scan(&folder)
 				}))
 				catMust(t, os.Remove(filepath.Join(a.cfg.MediaDir, folder)))
-			case "second-name":
-				catMust(t, os.Link(one, second))
-			case "changed-second-name":
-				b, e := os.ReadFile(one)
-				catMust(t, e)
-				b[len(b)-1] ^= 1
-				catMust(t, os.WriteFile(one, b, 0640))
-				catMust(t, os.Link(one, second))
 			case "during-download", "during-lost-download":
 				old := mediaFiles(t, a.cfg.MediaDir)
 				a.grow(t, 3)
@@ -183,7 +172,7 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 				t.Helper()
 				now := mediaFiles(t, a.cfg.MediaDir)
 				for path, hash := range before {
-					if now[path] != hash && (path != second || tc.name != "second-name") {
+					if now[path] != hash {
 						t.Fatal("a media file was lost or changed", filepath.Base(path))
 					}
 				}
@@ -209,8 +198,7 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 			catMust(t, recoverAcquisitions(ctx, a.r))
 			var archived, missing int
 			catMust(t, a.r.catalogue.read(ctx, func(q *sql.Conn) error {
-				// The private name of changed bytes stays and is listed.
-				if held, e := snapshotUnfinished(ctx, q); e != nil || held != (tc.name == "changed-second-name") {
+				if held, e := snapshotUnfinished(ctx, q); e != nil || held {
 					t.Error("wrong unfinished work after the restore", held, e)
 				}
 				return q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(verification_status IN ('missing','mismatch')),0) FROM episodes WHERE phase='archived'`).Scan(&archived, &missing)
@@ -234,32 +222,49 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 	}
 }
 
-// Only the private name that PodCairn itself gives a recording may be the second
-// one of an archived file.
-func TestRestoreRefusesForeignSecondName(t *testing.T) {
-	a := newGrowingArchive(t, 1)
-	a.fetch(t)
-	backup := snapshotRecoveryCopy(t, a.r)
-	var one string
-	for path := range mediaFiles(t, a.cfg.MediaDir) {
-		if filepath.Ext(path) == ".mp3" {
-			one = path
-		}
-	}
-	second := filepath.Join(a.cfg.MediaDir, archivePrivate, archiveStaging, "cover-"+strings.Repeat("1", 32))
-	catMust(t, os.Link(one, second))
-	snapshotRemoveSyntheticDB(t, a.r, a.cfg)
-	if e := restoreCatalogueSnapshot(t.Context(), a.cfg, backup, false, nil, acceptMissingMedia); !errors.Is(e, errSnapshotMediaMismatch) {
-		t.Fatal(e)
-	}
-	if _, e := os.Lstat(second); e != nil {
-		t.Fatal(e)
+// A second name of an archived file is refused, whatever it looks like, because
+// nothing shows who made it. It can be taken away, and then the restore works.
+func TestRestoreRefusesSecondName(t *testing.T) {
+	for _, name := range []string{strings.Repeat("1", 32) + ".mp3", "cover-" + strings.Repeat("1", 32), "note"} {
+		t.Run(name, func(t *testing.T) {
+			a := newGrowingArchive(t, 1)
+			a.fetch(t)
+			backup := snapshotRecoveryCopy(t, a.r)
+			var one string
+			for path := range mediaFiles(t, a.cfg.MediaDir) {
+				if filepath.Ext(path) == ".mp3" {
+					one = path
+				}
+			}
+			second := filepath.Join(a.cfg.MediaDir, archivePrivate, archiveStaging, name)
+			catMust(t, os.Link(one, second))
+			snapshotRemoveSyntheticDB(t, a.r, a.cfg)
+			before, log := mediaFiles(t, a.cfg.MediaDir), captureFaultLog(t)
+			for _, options := range [][]snapshotRestoreOption{nil, {acceptMissingMedia}} {
+				if e := restoreCatalogueSnapshot(t.Context(), a.cfg, backup, false, nil, options...); !errors.Is(e, errSnapshotMediaMismatch) || errors.Is(e, errSnapshotMediaMissing) {
+					t.Fatal(e)
+				}
+			}
+			for _, name := range []string{catalogueName, restoreMarker} {
+				if _, e := os.Lstat(filepath.Join(a.cfg.ConfigDir, name)); !errors.Is(e, os.ErrNotExist) {
+					t.Fatal("a refused restore left something behind", name, e)
+				}
+			}
+			if !maps.Equal(before, mediaFiles(t, a.cfg.MediaDir)) {
+				t.Fatal("a name was taken away")
+			}
+			if !strings.Contains(log.String(), filepath.Base(one)) || !strings.Contains(log.String(), name) {
+				t.Fatal("the names are not in the log", log.String())
+			}
+			catMust(t, os.Remove(second))
+			catMust(t, restoreCatalogueSnapshot(t.Context(), a.cfg, backup, false, nil))
+		})
 	}
 }
 
-// A private original counts as moved to the podcast's folder only if it is no
-// longer in its own. Otherwise the other file is just one the backup doesn't
-// know, whatever it holds.
+// A file in the podcast's folder is never taken for a private original of the
+// backup, whatever it holds: nothing shows who put it there. If PodCairn did,
+// it can be moved back by hand.
 func TestRestoreKeepsPrivateOriginal(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -268,7 +273,8 @@ func TestRestoreKeepsPrivateOriginal(t *testing.T) {
 		protected, newer int
 		accept           bool
 	}{
-		{"moved", false, true, false, 0, 0, false},
+		{"moved", false, true, false, 1, 1, true},
+		{"moved-back", false, true, false, 1, 0, true},
 		{"both", true, true, false, 1, 1, false},
 		{"both-changed", true, true, true, 1, 1, true},
 		{"unmoved", true, false, false, 1, 0, false},
@@ -310,12 +316,20 @@ func TestRestoreKeepsPrivateOriginal(t *testing.T) {
 			}
 			before := mediaFiles(t, a.cfg.MediaDir)
 			snapshotRemoveSyntheticDB(t, a.r, a.cfg)
+			log := captureFaultLog(t)
 			e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil)
 			if tc.accept {
-				if !errors.Is(e, errSnapshotMediaMissing) {
-					t.Fatal(e)
+				if !errors.Is(e, errSnapshotMediaMissing) || !strings.Contains(log.String(), protectedFolder(a.id)+"/"+name) {
+					t.Fatal(e, log.String())
 				}
-				e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil, acceptMissingMedia)
+				if tc.name == "moved-back" { // as the guide says
+					catMust(t, os.Rename(public, private))
+					catMust(t, os.Chmod(private, 0600))
+					before = mediaFiles(t, a.cfg.MediaDir)
+					e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil)
+				} else {
+					e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil, acceptMissingMedia)
+				}
 			}
 			catMust(t, e)
 			if after := mediaFiles(t, a.cfg.MediaDir); !maps.Equal(before, after) {
@@ -329,7 +343,7 @@ func TestRestoreKeepsPrivateOriginal(t *testing.T) {
 			catMust(t, a.r.catalogue.read(ctx, func(q *sql.Conn) error {
 				return q.QueryRowContext(ctx, `SELECT verification_status FROM episodes`).Scan(&status)
 			}))
-			if want := map[string]string{"both-changed": "mismatch", "gone": "missing"}[tc.name]; want == "" && status != "verified" || want != "" && status != want {
+			if want := map[string]string{"both-changed": "mismatch", "gone": "missing", "moved": "missing"}[tc.name]; want == "" && status != "verified" || want != "" && status != want {
 				t.Fatal("wrong state", status)
 			}
 		})
