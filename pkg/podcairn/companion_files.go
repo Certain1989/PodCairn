@@ -66,7 +66,7 @@ func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapt
 	if f.size > maxCompanionBytes {
 		return largeChapterReferences(ctx, f)
 	}
-	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)})
 	if e != nil {
 		return nil, false, e
 	}
@@ -81,11 +81,12 @@ func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapt
 // path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
 func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) (fault error) {
+	defer func() { fault = f.verdict(fault) }()
 	defer contained("downloaded extra", errMediaHeld, &fault)
 	checking("downloaded extra")
 	switch kind {
 	case wavPackCorrectionKind:
-		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
+		_, e := wavPackEnvelope(ctx, f.data(), f.size, true)
 		return e
 	case "transcript":
 		return validateLargeTranscript(ctx, f, mime)
@@ -100,10 +101,24 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 	}
 }
 
+// servablePicture reports errCover for a picture that can't be sent. The result
+// is stored for all files with this digest, so it needs one that is still as it
+// was when it was opened, before its digest was checked.
+func servablePicture(ctx context.Context, f *intentFile, hash string) error {
+	return checkPicture(ctx, pictureServable, hash, errCover, func() error {
+		_, e := largeArtwork(ctx, f, true)
+		var now unix.Stat_t
+		if unix.Fstat(int(f.file.Fd()), &now) != nil || !statStable(f.opened, now) {
+			return errInspectionUncertain
+		}
+		return e
+	})
+}
+
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fault error) {
-	defer func() { fault = f.verdict(ctx, fault) }()
+	defer func() { fault = f.verdict(fault) }()
 	defer contained("picture file", errCover, &fault)
 	checking("picture file")
 	// Apps, pages and downloads all need pictures, but only one is decoded at
@@ -278,10 +293,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	if pictureKind(a.kind) {
 		// The feed asks this of every picture; find out while it is at hand.
 		checked := r.withPictureResults(ctx, a.podcast)
-		_ = checkPicture(checked, pictureServable, hash, errCover, func() error {
-			_, e := largeArtwork(checked, f, true)
-			return e
-		})
+		_ = servablePicture(checked, f, hash)
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
@@ -473,14 +485,14 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	var oversize bool
 	if kind == "chapters" {
 		refs, oversize, e = companionFileChapterReferences(ctx, published)
-		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
+		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
 			return errAcquisitionHeld
 		}
 	}
 	var correctionEnvelope string
 	if kind == wavPackCorrectionKind {
-		correctionEnvelope, e = wavPackEnvelope(ctx, published.file, published.size, true)
-		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
+		correctionEnvelope, e = wavPackEnvelope(ctx, published.data(), published.size, true)
+		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
 			return errAcquisitionHeld
 		}
 	}

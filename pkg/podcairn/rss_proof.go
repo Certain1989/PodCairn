@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -11,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -111,9 +111,6 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 			e = errInspectionUncertain
 		}
-		if !allowed && errors.Is(f.verdict(ctx, cmp.Or(e, errMediaHeld)), errInspectionUncertain) {
-			e = errInspectionUncertain // a refusal needs a file that could be read
-		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.proofBusy, key)
@@ -171,7 +168,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, false, errInspectionUncertain)
 	}
 	copy := *f
-	copy.file = os.NewFile(uintptr(fd), "archive-proof")
+	copy.file, copy.failed = os.NewFile(uintptr(fd), "archive-proof"), new(atomic.Bool)
 	releaseMetadata, ok := retainMetadataIndex(item.proofMeta)
 	if !ok {
 		copy.close()

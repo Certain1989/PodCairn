@@ -487,7 +487,7 @@ func (v *unusedLocators) searchFiles(ctx context.Context, r *archiveRoots, podca
 		// Overlapping pieces, so that a value across a border is found.
 		piece := make([]byte, 1<<20+2*longest)
 		for at := int64(0); at < f.size; at += 1 << 20 {
-			n, e := f.file.ReadAt(piece, at)
+			n, e := f.data().ReadAt(piece, at)
 			if e != nil && !errors.Is(e, io.EOF) {
 				return e
 			}

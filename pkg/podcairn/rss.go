@@ -442,15 +442,12 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		f, e = d.open(ctx, p[2], item)
 	}
 	unlock()
-	if errors.Is(e, errInspectionUncertain) {
-		http.Error(w, "archive unavailable", 503)
-		return
-	}
 	if e != nil {
-		if item.id != "" {
-			d.rejectUnopened(ctx, class, p[2], item, e)
+		if errors.Is(e, sql.ErrNoRows) || d.rejectUnopened(ctx, class, p[2], item, e) {
+			http.NotFound(w, r)
+		} else {
+			http.Error(w, "archive unavailable", 503)
 		}
-		http.NotFound(w, r)
 		return
 	}
 	defer f.close()
@@ -465,9 +462,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	defer done()
 	d.trustStamp(f, item)
 	e = d.awaitEvidence(checkCtx, func() error { return d.verify(checkCtx, f, item.hash) })
-	if errors.Is(e, errRSSDigestMismatch) {
-		d.rejectFile(ctx, class, p[2], item.id, item.hash, item.size, 2)
-	}
+	d.rejectUnverified(ctx, class, p[2], item.id, item.hash, item.size, e)
 	if e != nil {
 		rssUnavailable(w, "archive unavailable")
 		return
@@ -748,14 +743,33 @@ func (d *rssDelivery) rejectFile(ctx context.Context, class int, podcast, object
 	d.hint(ctx, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
 }
 
-// rejectUnopened is for a recording that could not be opened. If only nobody
-// could look at it, its result stays.
-func (d *rssDelivery) rejectUnopened(ctx context.Context, class int, podcast string, item rssFile, e error) {
+// rejectUnopened is for a recording that could not be opened. It reports whether
+// that is a refusal. If only nobody could look at the file, its result stays.
+func (d *rssDelivery) rejectUnopened(ctx context.Context, class int, podcast string, item rssFile, e error) bool {
 	switch {
 	case errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch):
 		d.rejectFile(ctx, class, podcast, item.id, item.hash, item.size, 1)
 	case foundUnsafe(e) || errors.Is(e, errAcquisitionHeld):
-		d.reject(podcast, item.id)
+		if item.id != "" {
+			d.reject(podcast, item.id)
+		}
+	case errors.Is(e, errOccupied):
+		// A second file with such a name says nothing about this one.
+	default:
+		return false
+	}
+	return true
+}
+
+// rejectUnverified is for a file whose bytes were not confirmed, because they
+// are others, or because it changed or became unsafe meanwhile. If they could
+// only not be read, or not to the end, the result stays.
+func (d *rssDelivery) rejectUnverified(ctx context.Context, class int, podcast, object, digest string, size int64, e error) {
+	switch {
+	case errors.Is(e, errRSSDigestMismatch):
+		d.rejectFile(ctx, class, podcast, object, digest, size, 2)
+	case refused(e):
+		d.reject(podcast, object)
 	}
 }
 
@@ -775,24 +789,32 @@ func fileStamp(v unix.Stat_t) string {
 // while the opened file is unchanged since then, so that a restart or a first
 // subscription does not read a whole archive again.
 func (d *rssDelivery) trustStamp(f *intentFile, item rssFile) bool {
-	return d.trustState(f, item.hash, item.stamp)
+	same, _ := d.trustState(f, item.hash, item.stamp)
+	return same
 }
 
-func (d *rssDelivery) trustState(f *intentFile, hash, stamp string) bool {
+// trustState reports whether the file is as it was when it had this stamp.
+func (d *rssDelivery) trustState(f *intentFile, hash, stamp string) (bool, error) {
 	var v unix.Stat_t
-	if stamp == "" || unix.Fstat(int(f.file.Fd()), &v) != nil || fileStamp(v) != stamp || v.Size != f.size {
-		return false
+	if stamp == "" {
+		return false, nil
+	}
+	if unix.Fstat(int(f.file.Fd()), &v) != nil {
+		return false, errInspectionUncertain
+	}
+	if fileStamp(v) != stamp || v.Size != f.size {
+		return false, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.changes.valid(f.change) {
-		return false
+		return false, nil
 	}
 	key := rssDigestKey{f.id, hash}
 	if old, ok := d.verified.get(key); !ok || old.change != f.change || !statStable(old.stat, v) {
 		d.verified.put(key, rssDigestEvidence{v, f.change})
 	}
-	return true
+	return true, nil
 }
 
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {
@@ -889,7 +911,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 			break
 		}
 		n := min(int64(len(buf)), f.size-p.offset, budget)
-		got, e := f.file.ReadAt(buf[:int(n)], p.offset)
+		got, e := f.data().ReadAt(buf[:int(n)], p.offset)
 		if e != nil && e != io.EOF {
 			return errInspectionUncertain
 		}
@@ -1111,17 +1133,17 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 	}
 	start := time.Now()
 	f, e := d.openRSSFileAt(dir, item, mode)
-	if errors.Is(e, errInspectionUncertain) {
-		return false, "archive feed unavailable"
-	}
 	if e != nil {
-		d.rejectUnopened(ctx, verificationClassAudio, podcast, item, e)
-		return false, ""
+		if d.rejectUnopened(ctx, verificationClassAudio, podcast, item, e) {
+			return false, ""
+		}
+		return false, "archive feed unavailable"
 	}
 	defer f.close()
 	d.trustStamp(f, item)
-	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
-		d.rejectFile(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
+	e = d.verify(ctx, f, item.hash)
+	d.rejectUnverified(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, e)
+	if errors.Is(e, errRSSDigestMismatch) {
 		return false, ""
 	}
 	if e != nil {

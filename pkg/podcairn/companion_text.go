@@ -227,7 +227,7 @@ func smallTranscript(ctx context.Context, raw []byte, typ string, render bool) (
 
 func largeTranscriptEncoding(f *intentFile, typ string) (string, int, error) {
 	var b [3]byte
-	n, e := f.file.ReadAt(b[:], 0)
+	n, e := f.data().ReadAt(b[:], 0)
 	if e != nil && e != io.EOF {
 		return "", 0, errInspectionUncertain
 	}
@@ -236,7 +236,10 @@ func largeTranscriptEncoding(f *intentFile, typ string) (string, int, error) {
 
 func validateLargeTranscript(ctx context.Context, f *intentFile, typ string) error {
 	encoding, skip, e := largeTranscriptEncoding(f, typ)
-	if e != nil || f.size <= int64(skip) {
+	if e != nil {
+		return e
+	}
+	if f.size <= int64(skip) {
 		return errMediaHeld
 	}
 	if encoding == "utf-8" {

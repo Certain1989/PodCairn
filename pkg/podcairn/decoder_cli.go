@@ -37,7 +37,7 @@ func inspectMediaWithin(ctx context.Context, limit time.Duration, inspect func(c
 	if ctx.Err() != nil {
 		return qualifiedMedia{}, ctx.Err()
 	}
-	if bounded.Err() != nil {
+	if bounded.Err() != nil && !errors.Is(e, errInspectionUncertain) {
 		noteUndecided(ctx)
 		return qualifiedMedia{}, errMediaTime
 	}

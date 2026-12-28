@@ -35,35 +35,60 @@ type intentFile struct {
 	mode   uint32
 	change *rssChangeToken // set only on RSS opens
 	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
-	failed *atomic.Bool    // a read through data failed
+	failed *atomic.Bool    // see watchedReads
+	opened unix.Stat_t     // its state then
 }
 
-// data reads the file and remembers whether a read failed, because the checks
-// of pictures and texts report that as if the content were wrong.
+// data reads the file for a check, see watchedReads.
 func (f *intentFile) data() io.ReaderAt {
 	if f.failed == nil {
 		return f.file
 	}
-	return recordedReader{f}
+	return watchedReads{f.file, f.failed}
 }
 
-type recordedReader struct{ f *intentFile }
+// verdict is the result e of a check that read the file through data.
+func (f *intentFile) verdict(e error) error {
+	return watchedReads{f.file, f.failed}.verdict(e)
+}
 
-func (r recordedReader) ReadAt(b []byte, at int64) (int, error) {
-	n, e := r.f.file.ReadAt(b, at)
-	if e != nil && e != io.EOF {
-		r.f.failed.Store(true)
+// watchedReads remembers whether a read failed. A check of audio, pictures or
+// texts has three results: the content is good, it is refused, or it could not
+// be looked at (errInspectionUncertain). The code that reads a format reports a
+// failed read as if the content were wrong, or overlooks it. So every check
+// reads through this and passes its result through verdict.
+type watchedReads struct {
+	src    io.ReaderAt
+	failed *atomic.Bool
+}
+
+func watchReads(src io.ReaderAt) watchedReads {
+	return watchedReads{src, new(atomic.Bool)}
+}
+
+func (r watchedReads) ReadAt(b []byte, at int64) (int, error) {
+	n, e := r.src.ReadAt(b, at)
+	if e != nil && e != io.EOF && at >= 0 {
+		r.failed.Store(true)
 	}
 	return n, e
 }
 
-// verdict is the result e of a check of what data read. If a read failed, it
-// says nothing about the file.
-func (f *intentFile) verdict(ctx context.Context, e error) error {
-	if e == nil || f.failed == nil || !f.failed.Load() || ctx.Err() != nil || errors.Is(e, errCheckFault) {
+// verdict is e, unless a read failed. Then nothing is known about the content,
+// whatever e says. This does not depend on the time that is left, because a
+// check can go on after the request that began it.
+func (r watchedReads) verdict(e error) error {
+	if r.failed == nil || !r.failed.Load() || errors.Is(e, errCheckFault) {
 		return e
 	}
 	return errInspectionUncertain
+}
+
+// refused reports whether a check found the content or its file unfit, or gone.
+// Only then may a result be given up or a refusal be remembered. After any other
+// error, errInspectionUncertain above all, nothing is known about it.
+func refused(e error) bool {
+	return !errors.Is(e, errInspectionUncertain) && (errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, sql.ErrNoRows))
 }
 
 // content is what an app gets, which is the file itself or a repaired copy.
@@ -110,7 +135,7 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, e
 	}
-	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777, failed: new(atomic.Bool)}, nil
+	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777, failed: new(atomic.Bool), opened: s}, nil
 }
 func (f *intentFile) close() {
 	if f != nil {
@@ -143,7 +168,7 @@ func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (s
 		return "", errAcquisitionHeld
 	}
 	h := sha256.New()
-	r := io.NewSectionReader(f.file, 0, f.size)
+	r := io.NewSectionReader(f.data(), 0, f.size)
 	buf := make([]byte, 64<<10)
 	var read int64
 	for {
@@ -410,7 +435,8 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		if unix.Fstat(int(st2.file.Fd()), &before) != nil {
 			return errAcquisitionHeld
 		}
-		envelope, e = wavPackEnvelope(ctx, st2.file, size, false)
+		envelope, e = wavPackEnvelope(ctx, st2.data(), size, false)
+		e = st2.verdict(e)
 		if q.protected && errors.Is(e, errMediaHeld) {
 			// A damaged original is kept without a proof for its correction file.
 			envelope, e = "", nil

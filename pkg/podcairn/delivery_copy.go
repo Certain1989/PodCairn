@@ -192,8 +192,8 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 	}
 	var recipes []*deliveryRecipe
 	e = within(w.file.size, func(ctx context.Context) (e error) {
-		recipes, e = repairMedia(ctx, w.file.file, w.file.size, title, item.proofJob())
-		return e
+		recipes, e = repairMedia(ctx, w.file.data(), w.file.size, title, item.proofJob())
+		return w.file.verdict(e)
 	})
 	if errors.Is(e, errMediaTime) {
 		v.outcome = copyUndecoded

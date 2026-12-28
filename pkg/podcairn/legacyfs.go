@@ -63,8 +63,11 @@ func openArchiveDir(path string) (*os.File, error) {
 		rest = "."
 	}
 	n, err := unix.Openat2(fd, rest, &unix.OpenHow{Flags: unix.O_DIRECTORY | unix.O_RDONLY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
-	if err != nil {
+	switch {
+	case errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EXDEV):
 		return nil, errUnsafePath
+	case err != nil:
+		return nil, errInspectionUncertain
 	}
 	return os.NewFile(uintptr(n), path), nil
 }

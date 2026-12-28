@@ -131,7 +131,7 @@ func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion
 	}
 	j := catalogueJob{reserved: v.name, meta: meta, ep: ep}
 	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), func(work context.Context) (qualifiedMedia, error) {
-		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+		return inspectCatalogueMedia(work, f.data(), f.size, mediaGeneric, j)
 	})
 	if ctx.Err() != nil {
 		return out, ctx.Err()

@@ -277,13 +277,11 @@ func (v companionFilePresentation) transformed() bool {
 // qualifyCompanionFile checks one companion file and returns or writes what an
 // app receives. With io.Discard as dst only the result of the check is wanted.
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) (_ []byte, _ string, fault error) {
-	defer func() { fault = v.f.verdict(ctx, fault) }()
+	defer func() { fault = v.f.verdict(fault) }()
 	defer contained("extra", errMediaHeld, &fault)
 	checking("extra")
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
-		if errors.Is(e, errRSSDigestMismatch) {
-			d.rejectFile(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, 2)
-		}
+		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
 		return nil, "", e
 	}
 	var data []byte
@@ -292,10 +290,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if pictureKind(v.kind) {
 		mime = "image/jpeg"
 		if dst == io.Discard {
-			e = checkPicture(ctx, pictureServable, v.hash, errCover, func() error {
-				_, e := largeArtwork(ctx, v.f, true)
-				return e
-			})
+			e = servablePicture(ctx, v.f, v.hash)
 		} else {
 			data, e = largeArtwork(ctx, v.f, true)
 		}
@@ -308,7 +303,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
-			data, mime, e = projectSmallCompanion(ctx, d.roots, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
+			data, mime, e = projectSmallCompanion(ctx, d, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
 		}
 	} else if v.kind == "chapters" || v.typ == "application/json" || v.typ == "application/json+transcript" {
 		if v.kind == "chapters" {
@@ -382,7 +377,7 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 				return e
 			}
 			previous = ch.Start
-			if e := projectChapter(ctx, d.roots, &p, v.podcast, v.episode, v.id, v.effective, base, &ch); e != nil {
+			if e := d.projectChapter(ctx, &p, v.podcast, v.episode, v.id, v.effective, base, &ch); e != nil {
 				return e
 			}
 			projected, e := encodeChapterProjection(&p, ch, extensions)

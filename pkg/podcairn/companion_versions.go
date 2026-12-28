@@ -228,10 +228,11 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 
 // Chapter-local artwork is attached to a particular retained chapter version.
 // Prefer the declaration's current image, then older safe exact originals.
-func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, key string) (string, error) {
+func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, parent, key string) (string, error) {
 	var declaration string
 	var id string
 	var previous string
+	r := d.roots
 	ctx = r.withPictureResults(ctx, podcast)
 	checks := feedChecksOf(ctx)
 	for {
@@ -265,21 +266,19 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			start := time.Now()
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
-				d, ce := checks.folder(ctx, r, podcast, id)
+				dir, ce := d.extraFolder(ctx, podcast, id)
 				if ce == nil {
-					f, ce := checks.openPicture(ctx, d, v)
-					d.Close()
+					f, ce := d.openExtra(ctx, dir, podcast, id, v.hash, v.size)
+					dir.Close()
 					exact := false
 					if ce == nil && v.hash == hash {
-						exact, ce = checks.exactPicture(ctx, f, v, start)
+						ce = d.exactPicture(ctx, checks, podcast, f, v, start)
+						exact = ce == nil
 					}
 					if exact {
-						ce = checkPicture(ctx, pictureServable, hash, errCover, func() error {
-							_, e := largeArtwork(ctx, f, true)
-							return e
-						})
+						ce = servablePicture(ctx, f, hash)
 						if ce == nil {
-							ce = checks.keepExactPicture(ctx, v, f)
+							ce = d.keepExactPicture(ctx, checks, v, f)
 						}
 						if ce == nil {
 							f.close()
@@ -287,7 +286,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 						}
 					}
 					f.close()
-					if ce != nil && (exact || errors.Is(ce, errRSSVerificationIncomplete)) && !errors.Is(ce, errCover) && !errors.Is(ce, errInspectionUncertain) {
+					if ce != nil && !refused(ce) && !errors.Is(ce, errInspectionUncertain) {
 						return "", ce
 					}
 				}

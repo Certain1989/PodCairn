@@ -1004,10 +1004,10 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 			catMust(t, e)
 			catMust(t, damage(path))
 			if picture { // the pictures of chapters are opened by themselves
-				dir, e := before.folder(t.Context(), v.r, v.id, id)
+				dir, e := d.extraFolder(t.Context(), v.id, id)
 				if e == nil {
 					defer dir.Close()
-					_, e = before.openPicture(t.Context(), dir, companionFileClaim{id: id, hash: old.hash, size: info.Size()})
+					_, e = d.openExtra(t.Context(), dir, v.id, id, old.hash, info.Size())
 				}
 				if !errors.Is(e, errAcquisitionHeld) {
 					t.Fatal("not refused", e)
@@ -1019,7 +1019,7 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 				t.Fatal("an earlier feed still lists it")
 			}
 			if strings.HasSuffix(name, "folder") { // the pictures of chapters are opened by themselves
-				if _, e := before.folder(t.Context(), v.r, v.id, "picture"); !errors.Is(e, errAcquisitionHeld) {
+				if _, e := d.extraFolder(t.Context(), v.id, "picture"); !errors.Is(e, errAcquisitionHeld) {
 					t.Fatal("not refused", e)
 				}
 				if look, _ := d.looks.get("picture"); !look.rejected {

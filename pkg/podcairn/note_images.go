@@ -270,7 +270,7 @@ func embeddedNoteImageContent(ctx context.Context, r *archiveRoots, podcast, id,
 	if a.kind != "notes" || a.mime == publisherMetadataMIME {
 		return nil, errMediaHeld
 	}
-	qualified, _, e := projectSmallCompanion(ctx, r, podcast, id, "", true, a, meta)
+	qualified, _, e := projectSmallCompanion(ctx, nil, podcast, id, "", true, a, meta)
 	if e != nil {
 		return nil, e
 	}

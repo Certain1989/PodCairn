@@ -13,6 +13,13 @@ import (
 // download is ready, one file at a time, so acquisition always goes first.
 const catchUpInterval = time.Minute
 
+// A file that could not be read, or changed at that moment, is out of the feeds
+// and on the Problems page. That says nothing for good about it, so it does not
+// wait for the next regular round, which can take weeks.
+const unreadRecheck = time.Hour
+
+const unreadStatusSQL = `IN ('unreadable','unstable')`
+
 type catchUpCursor struct {
 	class int // verificationClass…
 	id    string
@@ -42,21 +49,22 @@ func (c *verificationCatchUp) apply(next catchUpCursor, err error, now time.Time
 }
 
 // verifyCatchUp verifies the next file that was never verified since it was
-// archived. It returns where to continue.
+// archived, or could not be read the last time. It returns where to continue.
 func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catchUpCursor, error) {
+	now := time.Now()
 	for ; at.class < verificationClassCount; at = (catchUpCursor{class: at.class + 1}) {
 		var query string
 		switch at.class {
 		case verificationClassAudio:
-			query = `SELECT podcast_id,episode_id FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL) AND checked_at IS NULL AND episode_id>? ORDER BY episode_id LIMIT 1`
+			query = `SELECT podcast_id,episode_id FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL) AND (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND episode_id>?1 ORDER BY episode_id LIMIT 1`
 		case verificationClassCover:
-			query = `SELECT podcast_id,podcast_id FROM artwork_evidence WHERE checked_at IS NULL AND podcast_id>? ORDER BY podcast_id LIMIT 1`
+			query = `SELECT podcast_id,podcast_id FROM artwork_evidence WHERE (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND podcast_id>?1 ORDER BY podcast_id LIMIT 1`
 		case verificationClassCompanion:
-			query = `SELECT podcast_id,asset_id FROM companion_assets a WHERE state='retained' AND asset_id>? AND NOT EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM companion_file_observations f WHERE f.asset_id=a.asset_id) ORDER BY asset_id LIMIT 1`
+			query = `SELECT podcast_id,asset_id FROM companion_assets a WHERE state='retained' AND asset_id>?1 AND NOT EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM companion_file_observations f WHERE f.asset_id=a.asset_id AND NOT (f.status ` + unreadStatusSQL + ` AND f.checked_at NOT BETWEEN ?2 AND ?3)) ORDER BY asset_id LIMIT 1`
 		}
 		var podcast, id string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, query, at.id).Scan(&podcast, &id)
+			return q.QueryRowContext(ctx, query, at.id, now.Add(-unreadRecheck).UnixMilli(), now.UnixMilli()).Scan(&podcast, &id)
 		})
 		if errors.Is(e, sql.ErrNoRows) {
 			continue

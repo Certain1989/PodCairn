@@ -1418,7 +1418,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	if f.links != 1 || f.mode != r.permissions.fileMode(false) || f.size != size || size <= 0 || size > maxCoverBytes {
 		return nil, errCover
 	}
-	data, e := readBounded(f.file, maxCoverBytes)
+	data, e := readBounded(io.NewSectionReader(f.data(), 0, f.size), maxCoverBytes)
 	if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
 		return nil, errCover
 	}

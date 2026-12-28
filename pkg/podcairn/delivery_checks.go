@@ -6,11 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -595,50 +593,41 @@ func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) 
 	return (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id, hash, facts, true)
 }
 
-// folder, openPicture, exactPicture and keepExactPicture are for the pictures of
-// chapters. Outside of a feed their files are always read.
-func (v *feedChecks) folder(ctx context.Context, r *archiveRoots, podcast, id string) (*os.File, error) {
-	if v == nil {
-		return protectedDirectory(ctx, r, podcast, false)
-	}
-	return v.d.extraFolder(ctx, podcast, id)
-}
-
-func (v *feedChecks) openPicture(ctx context.Context, dir *os.File, c companionFileClaim) (*intentFile, error) {
-	if v == nil {
-		return inspectIntentFile(dir, companionFilename(c.id))
-	}
-	return v.d.openExtra(ctx, dir, v.podcast, c.id, c.hash, c.size)
-}
-
-func (v *feedChecks) exactPicture(ctx context.Context, f *intentFile, c companionFileClaim, start time.Time) (bool, error) {
-	if v == nil {
-		return exactCompanionFile(ctx, f, c.size, c.hash), nil
-	}
-	if v.d.trustState(f, c.hash, v.extraStamp(c.id, c.hash, pictureFacts)) {
-		v.looked(c.id, start, f)
+// exactPicture verifies the open picture of a chapter, for a feed or for a
+// request of the chapters alone, which has no checks.
+func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podcast string, f *intentFile, c companionFileClaim, start time.Time) error {
+	if same, e := d.trustState(f, c.hash, checks.extraStamp(c.id, c.hash, pictureFacts)); e != nil {
+		return e
+	} else if same {
+		checks.looked(c.id, start, f)
 	} else {
-		v.rejectKnown(c.id)
+		checks.rejectKnown(c.id)
 	}
-	e := v.d.verify(ctx, f, c.hash)
-	if errors.Is(e, errRSSDigestMismatch) {
-		v.d.reject(v.podcast, c.id)
+	check := func() error { return d.verify(ctx, f, c.hash) }
+	var e error
+	if checks == nil {
+		// Nobody tries again by themselves, so wait a little for another reader.
+		wait, stop := context.WithTimeout(ctx, chapterPictureWait)
+		defer stop()
+		e = d.awaitEvidence(wait, check)
+	} else {
+		e = check()
 	}
-	return e == nil, e
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, e)
+	return e
 }
 
-func (v *feedChecks) keepExactPicture(ctx context.Context, c companionFileClaim, f *intentFile) error {
-	if v == nil {
-		return nil
-	}
+const chapterPictureWait = 2 * time.Second
+
+func (d *rssDelivery) keepExactPicture(ctx context.Context, checks *feedChecks, c companionFileClaim, f *intentFile) error {
 	var s unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &s) != nil {
 		return errInspectionUncertain
 	}
 	// This reads the file again if it is no longer as it was when it was exact.
-	e := v.d.verify(ctx, f, c.hash)
+	e := d.verify(ctx, f, c.hash)
 	if e == nil {
-		v.keepPicture(c.id, c.hash, fileStamp(s), f)
+		checks.keepPicture(c.id, c.hash, fileStamp(s), f)
 	}
 	return e
 }

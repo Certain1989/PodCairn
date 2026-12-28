@@ -485,11 +485,11 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	// versioned children on every projection; the parent hash alone cannot
 	// establish whether an image was acquired, replaced, damaged or repaired.
 	if a.kind == "chapters" && a.role == "inline" {
-		b, m, e := projectSmallCompanion(ctx, d.roots, podcast, a.id, base, true, inline, *meta)
+		b, m, e := projectSmallCompanion(ctx, d, podcast, a.id, base, true, inline, *meta)
 		if ctx.Err() != nil {
 			return companionProof{}, ctx.Err()
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errCover) {
+		if refused(e) {
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -525,7 +525,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			// looked at says nothing about it, so its result stays.
 			return companionProof{}, nil
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
+		if refused(e) {
 			checks.rejectKnown(a.id)
 			return companionProof{}, nil
 		}
@@ -537,7 +537,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if !picture {
 			facts, listed.mime = checks.textFacts(a, current.representation, current.f.size), deliveredTextMIME(a.kind, current.representation)
 		}
-		trusted := d.trustState(current.f, a.hash, checks.extraStamp(a.id, a.hash, facts))
+		trusted, e := d.trustState(current.f, a.hash, checks.extraStamp(a.id, a.hash, facts))
+		if e != nil {
+			return companionProof{}, nil
+		}
 		if trusted {
 			checks.looked(a.id, start, current.f)
 			if !picture {
@@ -624,7 +627,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if work.Err() != nil {
 				return p, work.Err()
 			}
-			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
+			if refused(e) {
 				withheld = e
 				return p, nil
 			}
@@ -661,7 +664,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		var m string
 		if e == nil {
 			project := func() (e error) {
-				b, m, e = projectSmallCompanion(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
+				b, m, e = projectSmallCompanion(work, d, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
 				return e
 			}
 			if pictureKind(a.kind) {
@@ -674,7 +677,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if work.Err() != nil {
 			return p, work.Err()
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errCover) {
+		if refused(e) {
 			withheld = e
 			return p, nil
 		}

@@ -47,7 +47,7 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 	}
 	ctx, scan := withAudioScan(r.withPictureResults(ctx, podcast), "")
 	inspect := func(work context.Context) (qualifiedMedia, error) {
-		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+		return inspectCatalogueMedia(work, f.data(), f.size, mediaGeneric, j)
 	}
 	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
 	if errors.Is(e, errMediaHeld) && !errors.Is(e, errMediaTime) {
@@ -132,10 +132,9 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	}
 	defer f.close()
 	d.trustStamp(f, item)
-	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
-		d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
-		return item, false, nil
-	} else if errors.Is(e, errAcquisitionHeld) || errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
+	e = d.verify(ctx, f, item.hash)
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, e)
+	if refused(e) || errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
 		return item, false, nil // it couldn't be read
 	} else if e != nil {
 		return item, false, e
