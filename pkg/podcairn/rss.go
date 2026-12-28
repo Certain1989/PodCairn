@@ -240,11 +240,18 @@ func rssUnavailable(w http.ResponseWriter, reason string) {
 }
 
 // awaitEvidence repeats a check while another request or a background worker
-// is still producing the same evidence.
-func (d *rssDelivery) awaitEvidence(ctx context.Context, check func() error) error {
+// is still producing the same evidence about the open file f. If the file
+// changed since it was opened, there will be none.
+func (d *rssDelivery) awaitEvidence(ctx context.Context, f *intentFile, check func() error) error {
 	for {
 		e := check()
-		if !errors.Is(e, errRSSProofIncomplete) && !errors.Is(e, errRSSVerificationIncomplete) || !rssPause(ctx, 100*time.Millisecond) {
+		if !errors.Is(e, errRSSProofIncomplete) && !errors.Is(e, errRSSVerificationIncomplete) {
+			return e
+		}
+		if !d.currentChange(f) {
+			return errInspectionUncertain
+		}
+		if !rssPause(ctx, 100*time.Millisecond) {
 			return e
 		}
 	}
@@ -458,7 +465,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	checkCtx, done := context.WithTimeout(ctx, rssMediaCheckTime)
 	defer done()
 	d.trustStamp(f, item)
-	e = d.awaitEvidence(checkCtx, func() error { return d.verify(checkCtx, f, item.hash) })
+	e = d.awaitEvidence(checkCtx, f, func() error { return d.verify(checkCtx, f, item.hash) })
 	d.rejectUnverified(ctx, class, p[2], item.id, item.hash, item.size, e)
 	if refused(e) {
 		http.NotFound(w, r)
@@ -469,8 +476,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	var allowed bool
-	proofCtx := d.roots.withPictureResults(checkCtx, p[2])
-	proofErr := d.awaitEvidence(checkCtx, func() (e error) {
+	proofCtx := context.WithValue(d.roots.withPictureResults(checkCtx, p[2]), proofEndKey{}, new(proofEnd))
+	proofErr := d.awaitEvidence(checkCtx, f, func() (e error) {
 		allowed, e = d.archiveProof(proofCtx, f, item)
 		return e
 	})
@@ -822,6 +829,16 @@ func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string
 	return d.verifyStep(ctx, f, expected, maxEpisodeBytes)
 }
 
+// endedEarly is the result if a read returned less than the file had before. It
+// is refused if it became shorter. Otherwise it was not read.
+func (f *intentFile) endedEarly(before unix.Stat_t) error {
+	var after unix.Stat_t
+	if unix.Fstat(int(f.file.Fd()), &after) != nil || statStable(before, after) {
+		return errInspectionUncertain
+	}
+	return errAcquisitionHeld
+}
+
 // A request may stop at a deadline or byte limit and resume on a later safe
 // open. No prefix is evidence of a valid file until its entire digest matches.
 // The caller still owns the checked descriptor; the cache keeps only hash
@@ -917,7 +934,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 			return errInspectionUncertain
 		}
 		if int64(got) != n {
-			return errAcquisitionHeld
+			return f.endedEarly(before)
 		}
 		_, _ = p.hash.Write(buf[:got])
 		p.offset += int64(got)

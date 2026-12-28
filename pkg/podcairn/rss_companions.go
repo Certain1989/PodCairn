@@ -556,13 +556,21 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 
 	zero := companionProof{key: key}
+	// changed is the end if the file changed during the check: this extra is
+	// left out, unless it is what was archived. Then the check begins again.
+	changed := func() (companionProof, error) {
+		if e := d.lookAgain(ctx, podcast, a.id, a.hash, current.f.size); ctx.Err() == nil && (refused(e) || unseen(e)) {
+			return zero, nil
+		}
+		return zero, errRSSProofIncomplete
+	}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
 	d.mu.Lock()
 	if a.file && !d.changes.valid(key.change) {
 		d.mu.Unlock()
-		return zero, errRSSProofIncomplete
+		return changed()
 	}
 	c := &d.companionProofs
 	if c.entries == nil {
@@ -696,14 +704,18 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return p, nil
 	}
 	finish := func(p companionProof, e error) (companionProof, error) {
+		if a.file && !d.currentChange(current.f) {
+			release()
+			if e == nil && !p.allowed {
+				return zero, nil // that is known already
+			}
+			return changed()
+		}
 		kept := p.pack()
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(c.busy, key)
 		busy = false
-		if a.file && !d.changes.valid(key.change) {
-			return zero, errRSSProofIncomplete
-		}
 		if e != nil {
 			return zero, e
 		}

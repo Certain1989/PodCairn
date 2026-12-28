@@ -124,28 +124,49 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	if checks.unopened(item) {
 		return item, true, nil
 	}
+	allowed, e := d.otherRecordingAllowed(ctx, podcast, item)
+	return item, allowed, e
+}
+
+func (d *rssDelivery) otherRecordingAllowed(ctx context.Context, podcast string, item rssFile) (bool, error) {
+	allowed, changed, e := d.lookAtRecording(ctx, podcast, item)
+	if changed {
+		// Look at what has this name now. If that changes, too, it is left out.
+		allowed, changed, e = d.lookAtRecording(ctx, podcast, item)
+	}
+	if changed {
+		return false, nil
+	}
+	return allowed, e
+}
+
+// lookAtRecording also reports whether the file changed during its check.
+func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (allowed, changed bool, e error) {
 	start := time.Now()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
 	if stopped := errors.Join(ctx.Err(), d.ctx.Err()); stopped != nil {
-		return item, false, stopped
+		return false, false, stopped
 	}
 	if e != nil {
 		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, e)
-		return item, false, nil
+		return false, false, nil
 	}
 	defer f.close()
+	stale := func(e error) bool {
+		return (errors.Is(e, errRSSVerificationIncomplete) || errors.Is(e, errRSSProofIncomplete)) && !d.currentChange(f)
+	}
 	d.trustStamp(f, item)
 	e = d.verify(ctx, f, item.hash)
-	d.rejectUnverified(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, e)
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, e)
 	if refused(e) || unseen(e) && d.ctx.Err() == nil {
-		return item, false, nil // it couldn't be read
+		return false, false, nil // it couldn't be read
 	} else if e != nil {
-		return item, false, e
+		return false, stale(e), e
 	}
-	allowed, e := d.archiveProof(ctx, f, item)
+	allowed, e = d.archiveProof(ctx, f, item)
 	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
-		return item, false, nil
+		return false, false, nil
 	}
-	checks.looked(id, start, f)
-	return item, allowed, e
+	feedChecksOf(ctx).looked(item.id, start, f)
+	return allowed, stale(e), e
 }

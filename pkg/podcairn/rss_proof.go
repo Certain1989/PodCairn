@@ -40,12 +40,38 @@ const rssInlineProofBytes = 8 << 20
 
 var errRSSProofIncomplete = errors.New("archive metadata proof incomplete")
 
+// proofEnd tells a request that asks again and again whether the background
+// check that it began has ended without a result. Such an end is not remembered
+// for others, and the request does not begin another one.
+type proofEnd struct{ e atomic.Pointer[error] }
+
+type proofEndKey struct{}
+
+func (p *proofEnd) note(e error) {
+	if p != nil && unseen(e) {
+		p.e.Store(&e)
+	}
+}
+
+func (p *proofEnd) noted() error {
+	if p != nil {
+		if e := p.e.Load(); e != nil {
+			return *e
+		}
+	}
+	return nil
+}
+
 // Only a previously hash-verified stable open file is eligible. A long proof
 // can outlive a short feed request, but not the service or its bounded worker
 // deadline. It holds a duplicate of the admitted descriptor, never reopens a
 // path, and does not access the catalogue or retain the podcast lock.
 func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
 	if e := ctx.Err(); e != nil {
+		return false, e
+	}
+	end, _ := ctx.Value(proofEndKey{}).(*proofEnd)
+	if e := end.noted(); e != nil {
 		return false, e
 	}
 	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.copyHash(), item.mime, item.published, item.proofContext, item.ordinal}
@@ -182,12 +208,16 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseWorker()
 		defer release()
 		var fault error
+		defer func() { end.note(fault) }()
 		defer contained("recording", errRSSProofIncomplete, &fault)
 		work, cancel := context.WithTimeout(withResultsOf(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)
-		if allowed, err = finish(&copy, allowed, err); allowed && err == nil && item.copy == nil {
+		end.note(err) // before another check can begin
+		allowed, err = finish(&copy, allowed, err)
+		end.note(err)
+		if allowed && err == nil && item.copy == nil {
 			d.keepAudioScan(work, item, scan.recorded)
 		}
 	}()

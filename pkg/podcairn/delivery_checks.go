@@ -611,18 +611,60 @@ func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podc
 // feed is made again if another request is just reading the file. A request of
 // the chapters alone reads it itself then, because nobody tries again.
 func (d *rssDelivery) verifyPicture(ctx context.Context, checks *feedChecks, podcast string, f *intentFile, c companionFileClaim) error {
-	e := d.verify(ctx, f, c.hash)
-	if checks == nil && errors.Is(e, errRSSVerificationIncomplete) {
-		// verify has already looked at the state of the file.
-		if hash, he := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes); ctx.Err() != nil {
-			e = ctx.Err()
-		} else if he != nil {
-			e = errInspectionUncertain
-		} else if e = nil; hash != c.hash {
-			e = errRSSDigestMismatch
-		}
+	verify := d.verify
+	if checks == nil {
+		verify = d.verifyAlone
+	}
+	e := verify(ctx, f, c.hash)
+	if errors.Is(e, errRSSVerificationIncomplete) && !d.currentChange(f) {
+		return d.lookAgain(ctx, podcast, c.id, c.hash, c.size)
 	}
 	d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, e)
+	return e
+}
+
+// verifyAlone is verify for a caller that does not wait while another one reads
+// the same extra.
+func (d *rssDelivery) verifyAlone(ctx context.Context, f *intentFile, expected string) error {
+	e := d.verify(ctx, f, expected)
+	if !errors.Is(e, errRSSVerificationIncomplete) || !d.currentChange(f) {
+		return e
+	}
+	// verify has already looked at the state of the file.
+	hash, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case !d.currentChange(f):
+		return errRSSVerificationIncomplete
+	case e != nil:
+		return errInspectionUncertain
+	case hash != expected:
+		return errRSSDigestMismatch
+	}
+	return nil
+}
+
+// lookAgain is for an extra whose file changed during its check, so that the
+// open file may no longer be the one with this name. It verifies what is there
+// now, and gives the extra up if that is not what was archived. If the file
+// goes on changing, there is no result.
+func (d *rssDelivery) lookAgain(ctx context.Context, podcast, id, hash string, size int64) error {
+	dir, e := d.extraFolder(ctx, podcast, id)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	f, e := d.openExtra(ctx, dir, podcast, id, hash, size)
+	if e != nil {
+		return e
+	}
+	defer f.close()
+	e = d.verifyAlone(ctx, f, hash)
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, id, hash, size, e)
+	if errors.Is(e, errRSSVerificationIncomplete) {
+		return errInspectionUncertain
+	}
 	return e
 }
 

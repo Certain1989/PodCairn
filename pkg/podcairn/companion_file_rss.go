@@ -280,7 +280,9 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	defer func() { fault = v.f.verdict(fault) }()
 	defer contained("extra", errMediaHeld, &fault)
 	checking("extra")
-	if e := d.verify(ctx, v.f, v.hash); e != nil {
+	if e := d.verify(ctx, v.f, v.hash); errors.Is(e, errRSSVerificationIncomplete) && !d.currentChange(v.f) {
+		return nil, "", d.changedExtra(ctx, v)
+	} else if e != nil {
 		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
 		return nil, "", e
 	}
@@ -342,9 +344,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 // given up if it is no longer what was archived, and otherwise checked anew the
 // next time.
 func (d *rssDelivery) changedExtra(ctx context.Context, v companionFilePresentation) error {
-	e := d.verify(ctx, v.f, v.hash)
-	d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
-	if refused(e) {
+	if e := d.lookAgain(ctx, v.podcast, v.id, v.hash, v.f.size); refused(e) {
 		return e
 	}
 	return errInspectionUncertain

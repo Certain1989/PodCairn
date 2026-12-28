@@ -128,13 +128,13 @@ func (p *problemArchive) describe() {
 			text, detail = "The file of “"+p.BrokenTitle+"” is missing.", "It was archived, but it is no longer in the podcast’s folder."
 		case a.Unreadable > 0:
 			cause = "unreadable"
-			text, detail = "The file of “"+p.BrokenTitle+"” can’t be read.", "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no downloads are waiting, unless scheduled verification is off."
+			text, detail = "The file of “"+p.BrokenTitle+"” can’t be read.", "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no download and no regular verification is waiting, unless scheduled verification is off."
 		}
 		out = append(out, problemSentence{Owner: true, Text: text, Detail: detail + " PodCairn never replaces a file on its own.", Link: page + "/repair/" + p.BrokenID, Next: "Repair…", Verify: true, Kind: problemFile, Cause: cause})
 	} else {
 		add(a.Damaged, problemSentence{Owner: true, Detail: "The files on disk no longer match what was archived. PodCairn never replaces a file on its own.", Link: link("damaged"), Kind: problemFile, Cause: "mismatch", Next: "Show episodes", Verify: true}, "episode is damaged.", "episodes are damaged.")
 		add(a.Missing, problemSentence{Owner: true, Detail: "They were archived, but are no longer in the podcast’s folder. PodCairn never replaces a file on its own.", Link: link("missing"), Kind: problemFile, Cause: "missing", Next: "Show episodes", Verify: true}, "episode file is missing.", "episode files are missing.")
-		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no downloads are waiting, unless scheduled verification is off.", Link: link("unreadable"), Kind: problemFile, Cause: "unreadable", Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
+		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no download and no regular verification is waiting, unless scheduled verification is off.", Link: link("unreadable"), Kind: problemFile, Cause: "unreadable", Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
 	}
 	add(a.Ambiguous, problemSentence{Owner: true, Detail: "Something else changed or replaced the file while PodCairn looked at it, so its state is open.", Link: link("ambiguous"), Kind: problemFile, Cause: "ambiguous", Next: "Show episodes", Verify: true}, "episode file is unclear.", "episode files are unclear.")
 	if a.coverFault() {
