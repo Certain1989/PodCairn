@@ -965,11 +965,12 @@ func TestDeletedRowEndsForEarlierFeedsNative(t *testing.T) {
 // whoever finds that has no result for it.
 func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 	for name, damage := range map[string]func(path string) error{
-		"second name": func(path string) error { return os.Link(path, path+"-second") },
-		"open to all": func(path string) error { return os.Chmod(path, 0666) },
-		"missing":     os.Remove,
-		"other size":  func(path string) error { return os.WriteFile(path, []byte("x"), 0600) },
-		"no folder":   func(path string) error { return os.Rename(filepath.Dir(path), filepath.Dir(path)+"-away") },
+		"second name":   func(path string) error { return os.Link(path, path+"-second") },
+		"open to all":   func(path string) error { return os.Chmod(path, 0666) },
+		"missing":       os.Remove,
+		"other size":    func(path string) error { return os.WriteFile(path, []byte("x"), 0600) },
+		"unsafe folder": func(path string) error { return os.Chmod(filepath.Dir(path), 0755) },
+		"no folder":     func(path string) error { return os.Rename(filepath.Dir(path), filepath.Dir(path)+"-away") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newCheckedArchive(t)
@@ -996,6 +997,20 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 			if before.uses(id, old) {
 				t.Fatal("an earlier feed still lists it")
 			}
+			if strings.HasSuffix(name, "folder") { // the pictures of chapters are opened by themselves
+				if _, e := before.folder(t.Context(), v.r, v.id, "picture"); !errors.Is(e, errAcquisitionHeld) {
+					t.Fatal("not refused", e)
+				}
+				if look, _ := d.looks.get("picture"); !look.rejected {
+					t.Fatal("a picture in it is still listed")
+				}
+				if _, e := d.openCompanionRecording(t.Context(), v.id, rssFile{id: "recording", name: "recording"}); !errors.Is(e, errAcquisitionHeld) {
+					t.Fatal("not refused", e)
+				}
+				if look, _ := d.looks.get("recording"); !look.rejected {
+					t.Fatal("a recording in it is still listed")
+				}
+			}
 		})
 	}
 	// That a file can't be looked at says nothing about it.
@@ -1014,7 +1029,7 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 		catMust(t, os.Chmod(path, 0))
 		_, e = v.g.delivery.openCompanionFilePresentation(t.Context(), v.r, v.id, id, nil)
 		catMust(t, os.Chmod(path, info.Mode().Perm()))
-		if !errors.Is(e, errAcquisitionHeld) || !errors.Is(e, errInspectionUncertain) {
+		if !errors.Is(e, errInspectionUncertain) {
 			t.Fatal("not left out as uncertain:", path, e)
 		}
 	}
@@ -1049,6 +1064,81 @@ func TestPreparationStartsAgainAfterDeletionNative(t *testing.T) {
 				t.Fatalf("%d more steps, %+v", again, s)
 			}
 		})
+	}
+}
+
+// So does the result of an episode whose file is not as it has to be, but not
+// of one that nobody could look at.
+func TestUnsafeRecordingEndsForEveryFeedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, before, d := v.episode(), v.use(), v.g.delivery
+	old := before.stored[id]
+	item, e := d.episode(t.Context(), v.id, id)
+	catMust(t, e)
+	path := filepath.Join(v.media, item.folder, item.name)
+	for _, c := range []struct {
+		mode     os.FileMode
+		rejected bool
+	}{{0, false}, {0666, true}} {
+		catMust(t, os.Chmod(path, c.mode))
+		_, e = d.open(t.Context(), v.id, item)
+		if e == nil {
+			t.Fatal("opened")
+		}
+		d.rejectUnopened(t.Context(), verificationClassAudio, v.id, item, e)
+		look, _ := d.looks.get(id)
+		if look.rejected != c.rejected || c.rejected && before.uses(id, old) {
+			t.Fatal(c.mode, "wrong use of the result", e)
+		}
+	}
+}
+
+// A result from before private RSS was turned off and on again doesn't take
+// away what was found out and saved since.
+func TestLateResultLeavesCurrentRowNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.stored()
+	id, store := v.episode(), &v.r.results
+	current := v.use()
+	late := current.stored[id]
+	late.activation.podcast, late.compared = "earlier", []byte{0}
+	store.keepFile(v.r.catalogue, v.id, id, late)
+	v.stored()
+	if v.row(id) != late.hash || !v.use().uses(id, current.stored[id]) || store.unsaved() != 0 {
+		t.Fatal("the current result is gone")
+	}
+}
+
+// If only the extras can't be looked at, a feed is complete apart from them, and
+// has them again when that works.
+func TestFeedWithoutUnreadableExtrasNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	full := v.list()
+	v.stored()
+	rows := v.rows()
+	files, e := filepath.Glob(filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), "companion-*"))
+	if e != nil || len(files) == 0 {
+		t.Fatal("no extras", e)
+	}
+	for _, path := range files {
+		catMust(t, os.Chmod(path, 0))
+	}
+	v.g.delivery.feedLook = time.Hour // every file is looked at
+	less := v.list()
+	for _, path := range files {
+		catMust(t, os.Chmod(path, privateFileMode))
+	}
+	if strings.Count(less, "<item>") != strings.Count(full, "<item>") || !strings.Contains(full, "<podcast:transcript") || strings.Contains(less, "<podcast:transcript") {
+		t.Fatalf("wrong feed: %s", less)
+	}
+	v.stored()
+	if v.rows() != rows {
+		t.Fatal("results are gone", v.rows(), "of", rows)
+	}
+	if again := v.list(); !strings.Contains(again, "<podcast:transcript") {
+		t.Fatal("the extras stay away")
 	}
 }
 

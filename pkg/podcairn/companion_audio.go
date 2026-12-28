@@ -100,7 +100,7 @@ func (d *rssDelivery) companionRecording(ctx context.Context, podcast, id string
 }
 
 func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string, item rssFile) (*intentFile, error) {
-	dir, e := protectedDirectory(ctx, d.roots, podcast, false)
+	dir, e := d.extraFolder(ctx, podcast, item.id)
 	if e != nil {
 		return nil, e
 	}
@@ -123,13 +123,11 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	}
 	start := time.Now()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
-	if errors.Is(e, errInspectionUncertain) || ctx.Err() != nil {
-		return item, false, errors.Join(e, ctx.Err())
+	if stopped := errors.Join(ctx.Err(), d.ctx.Err()); stopped != nil {
+		return item, false, stopped
 	}
 	if e != nil {
-		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
-			d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
-		}
+		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, e)
 		return item, false, nil
 	}
 	defer f.close()
@@ -137,10 +135,15 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
 		d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
 		return item, false, nil
+	} else if errors.Is(e, errAcquisitionHeld) {
+		return item, false, nil // it couldn't be read
 	} else if e != nil {
 		return item, false, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
+	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+		return item, false, nil
+	}
 	checks.looked(id, start, f)
 	return item, allowed, e
 }

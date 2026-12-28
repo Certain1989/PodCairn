@@ -265,7 +265,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			start := time.Now()
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
-				d, ce := protectedDirectory(ctx, r, podcast, false)
+				d, ce := checks.folder(ctx, r, podcast, id)
 				if ce == nil {
 					f, ce := checks.openPicture(d, v)
 					d.Close()
@@ -287,7 +287,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 						}
 					}
 					f.close()
-					if ce != nil && (exact || errors.Is(ce, errRSSVerificationIncomplete)) && !errors.Is(ce, errCover) {
+					if ce != nil && (exact || errors.Is(ce, errRSSVerificationIncomplete)) && !errors.Is(ce, errCover) && !errors.Is(ce, errInspectionUncertain) {
 						return "", ce
 					}
 				}

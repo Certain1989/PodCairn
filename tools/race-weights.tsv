@@ -392,6 +392,7 @@ TestFeedScopedReferenceAmplificationBound	16
 TestFeedSingletonRoleArchiveProjection	7
 TestFeedSingletonRoleConflicts	2
 TestFeedTextRepaired	2
+TestFeedWithoutUnreadableExtrasNative	5
 TestFetchFeed	2
 TestFetchFeedConditionalClearsValidatorsWhenServerStopsSendingThem	5
 TestFetchFeedConditionalDropsFutureLastModified	2
@@ -482,6 +483,7 @@ TestLargeTextsCountWhileRunningNative	7
 TestLargeWavPackCorrectionNative	21
 TestLargeWebPCompanionNative	2
 TestLateNewsOfDeletedPodcastNative	5
+TestLateResultLeavesCurrentRowNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
 TestLocalPreferenceDefinition	2
 TestLocalPreferencePrecedence	2
@@ -1039,6 +1041,7 @@ TestUnprovenTransferKeepsItsReason	5
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
+TestUnsafeRecordingEndsForEveryFeedNative	5
 TestUnsavedDeletionHoldsForNewFeedsNative	8
 TestUnsavedResultsKeepToTheLimitNative	8
 TestUnusedLocatorTables	2

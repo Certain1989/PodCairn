@@ -170,6 +170,7 @@ type fileResult struct {
 	context            string // then: what was private when it was compared last
 	compared           []byte // then: the compared texts, unless there are too many
 	activation         rssActivation
+	ends               bool // the stored row was to be deleted before this came
 }
 
 // rssActivation is what private RSS was turned on with, for all podcasts and
@@ -594,8 +595,15 @@ func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) 
 	return (facts != pictureFacts || knownPicture(ctx, pictureServable, hash)) && v.skip(id, hash, facts, true)
 }
 
-// openPicture, exactPicture and keepExactPicture are for the pictures of
+// folder, openPicture, exactPicture and keepExactPicture are for the pictures of
 // chapters. Outside of a feed their files are always read.
+func (v *feedChecks) folder(ctx context.Context, r *archiveRoots, podcast, id string) (*os.File, error) {
+	if v == nil {
+		return protectedDirectory(ctx, r, podcast, false)
+	}
+	return v.d.extraFolder(ctx, podcast, id)
+}
+
 func (v *feedChecks) openPicture(dir *os.File, c companionFileClaim) (*intentFile, error) {
 	if v == nil {
 		return inspectIntentFile(dir, companionFilename(c.id))
@@ -615,9 +623,16 @@ func (v *feedChecks) exactPicture(ctx context.Context, f *intentFile, c companio
 	if v == nil {
 		return exactCompanionFile(ctx, f, c.size, c.hash), nil
 	}
-	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != c.size {
+	var state error
+	if f != nil {
+		state = checkPrivate(f.file, false)
+	}
+	if f == nil || foundUnsafe(state) || state == nil && f.size != c.size {
 		v.d.reject(v.podcast, c.id)
 		return false, nil
+	}
+	if state != nil {
+		return false, nil // it couldn't be looked at
 	}
 	if v.d.trustState(f, c.hash, v.extraStamp(c.id, c.hash, pictureFacts)) {
 		v.looked(c.id, start, f)

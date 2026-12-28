@@ -72,9 +72,13 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, errInspectionUncertain
 	}
-	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || !serviceOwned(s) || !noExtendedACL(fd, false) {
+	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || !serviceOwned(s) {
 		_ = f.Close()
 		return nil, errUnsafePath
+	}
+	if e = checkNoACL(fd, false); e != nil {
+		_ = f.Close()
+		return nil, e
 	}
 	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777}, nil
 }
@@ -281,7 +285,7 @@ func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact 
 			return nil
 		}
 		if e != nil {
-			return errUnsafePath
+			return errInspectionUncertain
 		}
 	}
 }

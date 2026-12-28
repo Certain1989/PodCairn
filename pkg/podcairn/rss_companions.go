@@ -520,10 +520,13 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		} else {
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
+		if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+			// Only this extra is left out, and only this time. That it can't be
+			// looked at says nothing about it, so its result stays.
+			return companionProof{}, nil
+		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
-			if !errors.Is(e, errInspectionUncertain) {
-				checks.rejectKnown(a.id)
-			}
+			checks.rejectKnown(a.id)
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -620,7 +623,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if work.Err() != nil {
 				return p, work.Err()
 			}
-			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
+			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, errInspectionUncertain) {
 				withheld = e
 				return p, nil
 			}

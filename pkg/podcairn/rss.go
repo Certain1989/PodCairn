@@ -447,8 +447,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	if e != nil {
-		if item.id != "" && (errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch)) {
-			d.rejectFile(ctx, class, p[2], item.id, item.hash, item.size, 1)
+		if item.id != "" {
+			d.rejectUnopened(ctx, class, p[2], item, e)
 		}
 		http.NotFound(w, r)
 		return
@@ -746,6 +746,17 @@ func (d *rssDelivery) rejectFile(ctx context.Context, class int, podcast, object
 		return
 	}
 	d.hint(ctx, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
+}
+
+// rejectUnopened is for a recording that could not be opened. If only nobody
+// could look at it, its result stays.
+func (d *rssDelivery) rejectUnopened(ctx context.Context, class int, podcast string, item rssFile, e error) {
+	switch {
+	case errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch):
+		d.rejectFile(ctx, class, podcast, item.id, item.hash, item.size, 1)
+	case foundUnsafe(e) || errors.Is(e, errAcquisitionHeld):
+		d.reject(podcast, item.id)
+	}
 }
 
 // fileStamp names the exact file state behind a digest check. The device
@@ -1091,9 +1102,7 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 		return false, "archive feed unavailable"
 	}
 	if e != nil {
-		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
-			d.rejectFile(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 1)
-		}
+		d.rejectUnopened(ctx, verificationClassAudio, podcast, item, e)
 		return false, ""
 	}
 	defer f.close()

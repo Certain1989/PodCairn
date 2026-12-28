@@ -21,16 +21,29 @@ const (
 // ACL can affect subsequently created objects without changing its mode bits.
 // Refuse any extended ACL or unverifiable ACL state; do not repair existing
 // ownership or permissions implicitly.
-func noExtendedACL(fd int, directory bool) bool {
-	if _, e := unix.Fgetxattr(fd, "system.posix_acl_access", nil); !errors.Is(e, unix.ENODATA) {
-		return false
+func noExtendedACL(fd int, directory bool) bool { return checkNoACL(fd, directory) == nil }
+
+// checkNoACL and checkPrivate tell what was found from what could not be looked
+// at: the latter is errInspectionUncertain, see foundUnsafe.
+func checkNoACL(fd int, directory bool) error {
+	names := []string{"system.posix_acl_access", "system.posix_acl_default"}
+	if !directory {
+		names = names[:1]
 	}
-	if directory {
-		if _, e := unix.Fgetxattr(fd, "system.posix_acl_default", nil); !errors.Is(e, unix.ENODATA) {
-			return false
+	for _, name := range names {
+		if _, e := unix.Fgetxattr(fd, name, nil); e == nil {
+			return errUnsafePath
+		} else if !errors.Is(e, unix.ENODATA) {
+			return errInspectionUncertain
 		}
 	}
-	return true
+	return nil
+}
+
+// foundUnsafe reports that a file or folder is not as it has to be, and not
+// just that nobody could look at it.
+func foundUnsafe(e error) bool {
+	return errors.Is(e, errUnsafePath) && !errors.Is(e, errInspectionUncertain)
 }
 
 // The physical layout is bound once at provisioning. The designated reader
@@ -63,12 +76,14 @@ func (p archivePermissions) fileMode(protected bool) uint32 {
 	return privateFileMode
 }
 
-func (p archivePermissions) directory(f *os.File) bool {
-	if !p.valid() || !ownedMediaDirectory(f) {
-		return false
+func (p archivePermissions) directory(f *os.File) bool { return p.checkDirectory(f) == nil }
+
+func (p archivePermissions) checkDirectory(f *os.File) error {
+	mode, e := mediaDirectoryMode(f)
+	if e == nil && (!p.valid() || mode != p.dirMode()) {
+		return errUnsafePath
 	}
-	var st unix.Stat_t
-	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&07777 == p.dirMode()
+	return e
 }
 
 // Source descriptors in verified backup catalogues describe the original
@@ -132,23 +147,28 @@ func serviceOwned(st unix.Stat_t) bool {
 	return st.Uid == uint32(os.Geteuid()) && st.Gid == uint32(os.Getegid())
 }
 
-func privateObject(f *os.File, directory bool) bool {
+func privateObject(f *os.File, directory bool) bool { return checkPrivate(f, directory) == nil }
+
+func checkPrivate(f *os.File, directory bool) error {
 	if f == nil {
-		return false
+		return errInspectionUncertain
 	}
 	var st unix.Stat_t
 	fd := int(f.Fd())
-	if unix.Fstat(fd, &st) != nil || !serviceOwned(st) {
-		return false
+	if unix.Fstat(fd, &st) != nil {
+		return errInspectionUncertain
+	}
+	if !serviceOwned(st) {
+		return errUnsafePath
 	}
 	if directory {
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&07777 != privateDirMode {
-			return false
+			return errUnsafePath
 		}
 	} else if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != privateFileMode || st.Nlink != 1 {
-		return false
+		return errUnsafePath
 	}
-	return noExtendedACL(fd, directory)
+	return checkNoACL(fd, directory)
 }
 
 func ownedPrivateDir(f *os.File) bool { return privateObject(f, true) }
@@ -157,26 +177,37 @@ func privateRegular(f *os.File) bool  { return privateObject(f, false) }
 // Initial unbound root admission allows either supported mode. Once bound,
 // archivePermissions.directory requires the selected exact directory mode.
 func ownedMediaDirectory(f *os.File) bool {
-	if f == nil {
-		return false
-	}
+	_, e := mediaDirectoryMode(f)
+	return e == nil
+}
+
+func mediaDirectoryMode(f *os.File) (uint32, error) {
 	var st unix.Stat_t
-	fd := int(f.Fd())
-	return unix.Fstat(fd, &st) == nil && serviceOwned(st) && st.Mode&unix.S_IFMT == unix.S_IFDIR && (st.Mode&07777 == privateDirMode || st.Mode&07777 == sharedDirMode) && noExtendedACL(fd, true)
+	if f == nil || unix.Fstat(int(f.Fd()), &st) != nil {
+		return 0, errInspectionUncertain
+	}
+	mode := st.Mode & 07777
+	if !serviceOwned(st) || st.Mode&unix.S_IFMT != unix.S_IFDIR || mode != privateDirMode && mode != sharedDirMode {
+		return 0, errUnsafePath
+	}
+	return mode, checkNoACL(int(f.Fd()), true)
 }
 
 func (r *archiveRoots) openMediaDirectory(name string) (*os.File, error) {
 	root := r.media
-	if !r.permissions.directory(root) || !validPodcastFolder(name) {
+	if !validPodcastFolder(name) {
 		return nil, errUnsafePath
+	}
+	if e := r.permissions.checkDirectory(root); e != nil {
+		return nil, e
 	}
 	d, e := openChildDir(root, name)
 	if e != nil {
 		return nil, e
 	}
-	if !r.permissions.directory(d) {
+	if e = r.permissions.checkDirectory(d); e != nil {
 		d.Close()
-		return nil, errUnsafePath
+		return nil, e
 	}
 	return d, nil
 }

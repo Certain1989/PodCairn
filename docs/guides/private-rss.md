@@ -184,7 +184,7 @@ yet* means that nothing is running at the moment, because the last attempt did n
 all files or new ones have arrived. PodCairn looks for such podcasts every five minutes. It prepares one podcast
 after the other and waits while apps load feeds, so with many or large podcasts, or
 with apps that keep loading, the next attempt can come much later. Until it succeeds,
-the feed can lack episodes whose files can't be read, or an app gets no feed; if it
+the feed can lack episodes or extras whose files can't be read, or an app gets no feed; if it
 stays like this, look at **Problems** and the log. If an app asks before the
 feed is ready, the feed is completed in its request, and preparation continues if the
 app gives up.

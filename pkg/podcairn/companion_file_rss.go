@@ -174,10 +174,6 @@ type companionFileEvidence struct {
 	size                                           int64
 }
 
-// errExtraUncertain leaves an extra out this time, because its file could not
-// be looked at. That says nothing about the file, so its result stays.
-var errExtraUncertain = fmt.Errorf("%w: %w", errAcquisitionHeld, errInspectionUncertain)
-
 func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
 	var evidence companionFileEvidence
 	var meta PodcastMeta
@@ -210,45 +206,44 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 	if kind != "artwork" && kind != "chapter-art" && kind != noteImageKind && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
 		return v, errMediaHeld
 	}
-	d, e := protectedDirectory(ctx, r, podcast, false)
-	if errors.Is(e, unix.ENOENT) {
-		delivery.reject(podcast, id)
-		return v, errAcquisitionHeld
-	}
+	d, e := delivery.extraFolder(ctx, podcast, id)
 	if e != nil {
-		return v, errExtraUncertain
+		return v, e
 	}
 	defer d.Close()
 	name := companionFilename(id)
 	change, e := delivery.watchName(d, name)
 	if e != nil {
-		return v, e
+		return v, errInspectionUncertain
 	}
 	f, e := inspectIntentFile(d, name)
-	if errors.Is(e, unix.ENOENT) || e == nil && f == nil {
+	if e == nil && f == nil {
 		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-	}
-	if e == nil && f != nil && f.links == 1 && privateRegular(f.file) && f.size != size {
-		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-	}
-	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
-		f.close()
-		if errors.Is(e, errInspectionUncertain) {
-			return v, errExtraUncertain
-		}
-		delivery.reject(podcast, id)
 		return v, errAcquisitionHeld
 	}
-	if unix.Fstat(int(f.file.Fd()), &v.stat) != nil {
+	if e == nil {
+		e = checkPrivate(f.file, false)
+	}
+	if e == nil && f.size != size {
+		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
+	}
+	if foundUnsafe(e) {
+		delivery.reject(podcast, id)
+	}
+	if e == nil && unix.Fstat(int(f.file.Fd()), &v.stat) != nil || e != nil && !foundUnsafe(e) {
 		f.close()
 		return v, errInspectionUncertain
+	}
+	if e != nil || f.size != size || size > maxLargeCompanionBytes {
+		f.close()
+		return v, errAcquisitionHeld
 	}
 	if kind == "transcript" {
 		v.encoding, v.skip, e = largeTranscriptEncoding(f, typ)
 		if e != nil || size <= int64(v.skip) {
 			f.close()
 			if errors.Is(e, errInspectionUncertain) {
-				return v, errExtraUncertain
+				return v, errInspectionUncertain
 			}
 			return v, errMediaHeld
 		}
@@ -292,6 +287,9 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	} else if v.f.size <= maxCompanionBytes {
 		var original []byte
 		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})
+		if e != nil && ctx.Err() == nil {
+			e = errInspectionUncertain
+		}
 		if e == nil {
 			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
 				return nil, "", errAcquisitionHeld

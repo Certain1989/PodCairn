@@ -1469,7 +1469,7 @@ func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool,
 			return found, nil
 		}
 		if e != nil {
-			return false, errUnsafePath
+			return false, errInspectionUncertain
 		}
 	}
 }
