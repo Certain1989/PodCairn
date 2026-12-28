@@ -313,7 +313,7 @@ func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *Po
 				return e
 			}
 			if !public {
-				store.notPublic(d.roots.catalogue, podcast, r.id, r.fileResult)
+				store.notPublic(d.roots.catalogue, podcast, r.id)
 			}
 			after = r.id
 		}

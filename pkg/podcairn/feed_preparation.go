@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -194,10 +195,17 @@ func (v feedReadiness) Working() bool { return v.working }
 
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=? WHERE a.podcast_id=? AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
+		// A result that is still to be deleted is of no use to a feed.
+		files, all := d.roots.results.deletions(podcast)
+		deleted, e := json.Marshal(append([]string{}, files...))
+		if e != nil {
 			return e
 		}
-		return q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=? WHERE e.podcast_id=? AND `+rssEpisodeSQL, deliveryRules, podcast).Scan(&v.Episodes, &v.Checked)
+		const usable = ` AND NOT ?2 AND c.object_id NOT IN (SELECT value FROM json_each(?3))`
+		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=?1`+usable+` WHERE a.podcast_id=?4 AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, all, string(deleted), podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
+			return e
+		}
+		return q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=?1`+usable+` WHERE e.podcast_id=?4 AND `+rssEpisodeSQL, deliveryRules, all, string(deleted), podcast).Scan(&v.Episodes, &v.Checked)
 	})
 	p := &d.preparation
 	p.mu.Lock()

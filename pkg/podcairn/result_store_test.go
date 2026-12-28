@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -748,7 +749,7 @@ func TestManyRejectionsKeepToTheLimitNative(t *testing.T) {
 	defer release()
 	for n := range 5120 {
 		d.reject(v.id, name(n))
-		if n := len(store.files) + len(store.forgotten); n > maxUnsavedResults+1 || len(d.looks.entries) > d.looks.limit {
+		if n := len(store.files) + len(store.forgotten); n > maxUnsavedDeletions+1 || len(d.looks.entries) > d.looks.limit {
 			t.Fatal(n, "rejections are kept, and", len(d.looks.entries), "looks")
 		}
 	}
@@ -836,29 +837,38 @@ func TestUnsavedDeletionHoldsForNewFeedsNative(t *testing.T) {
 	}
 }
 
-// How many texts are private now is limited as well, for all podcasts
-// together. Above that, the podcast with the most is examined again.
-func TestPrivateRowsKeepToTheLimitNative(t *testing.T) {
+// Results with texts that are private now are deleted, apart from newer ones.
+// How many deletions wait is limited for all podcasts together. Above that, the
+// podcast with the most is examined again.
+func TestPrivateRowsAreDeletedNative(t *testing.T) {
 	v := newCheckedArchive(t)
 	_ = v.list()
-	store := &v.r.results
-	release := sync.OnceFunc(v.block())
-	defer release()
+	id, store := v.episode(), &v.r.results
 	name := func(n int) string { return fmt.Sprintf("%032x", n) }
-	store.beginComparison("small", "context")
-	store.notPublic(v.r.catalogue, "small", name(0), syntheticResult("a"))
 	store.beginComparison(v.id, "context")
-	for n := range 3 * maxPrivateRows {
-		store.notPublic(v.r.catalogue, v.id, name(n), syntheticResult("a"))
-		kept := 0
-		for _, text := range store.texts {
-			kept += len(text.private)
+	newer := syntheticResult("b")
+	newer.private, newer.context, newer.compared = true, "context", []byte{0}
+	for i, want := range []bool{true, false} {
+		if i == 1 {
+			store.keepFile(v.r.catalogue, v.id, id, newer)
 		}
-		if kept != store.private || kept > maxPrivateRows {
-			t.Fatal(kept, "kept,", store.private, "counted")
+		store.notPublic(v.r.catalogue, v.id, id)
+		files, all := store.deletions(v.id)
+		if slices.Contains(files, id) != want || all {
+			t.Fatal("deleted:", files, "expected:", want)
 		}
 	}
-	if len(store.texts["small"].private) != 1 || store.forgotten[v.id] == 0 || store.forgotten["small"] != 0 {
+	release := sync.OnceFunc(v.block())
+	defer release()
+	store.beginComparison("small", "context")
+	store.notPublic(v.r.catalogue, "small", name(0))
+	for n := range 3 * maxUnsavedDeletions {
+		store.notPublic(v.r.catalogue, v.id, name(n))
+		if n := len(store.files) - store.accepted; n > maxUnsavedDeletions {
+			t.Fatal(n, "deletions are waiting")
+		}
+	}
+	if files, all := store.deletions("small"); len(files) != 1 || all || store.forgotten[v.id] == 0 {
 		t.Fatal("the wrong podcast was given up")
 	}
 	store.endComparison(v.id, true)
@@ -866,6 +876,37 @@ func TestPrivateRowsKeepToTheLimitNative(t *testing.T) {
 	v.stored()
 	if v.rows() != 0 || store.unsaved() != 0 {
 		t.Fatal("results left", v.rows())
+	}
+}
+
+// Until results are deleted, the page doesn't count them as checked.
+func TestReadinessLeavesOutDeletionsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d, store := v.g.delivery, &v.r.results
+	checked := func() (n int) {
+		t.Helper()
+		s, e := d.feedReadiness(t.Context(), v.id)
+		catMust(t, e)
+		if s.Checked == 0 && s.CheckedExtras != 0 {
+			t.Fatal("extras still counted")
+		}
+		return s.Checked
+	}
+	v.stored()
+	all := checked()
+	store.mu.Lock()
+	store.stopped = true // nothing is saved for now
+	store.mu.Unlock()
+	store.drop(v.r.catalogue, v.id, v.episode())
+	if n := checked(); all == 0 || n != all-1 {
+		t.Fatal(n, "of", all, "checked")
+	}
+	store.mu.Lock()
+	store.forget(v.r.catalogue, v.id)
+	store.mu.Unlock()
+	if n := checked(); n != 0 || v.rows() == 0 {
+		t.Fatal(n, "still counted")
 	}
 }
 
@@ -914,15 +955,21 @@ func TestForgottenPodcastsAreDeletedInSteps(t *testing.T) {
 	if files, _ := store.batch(); len(files) != 0 {
 		t.Fatal("a newer result would be saved before the deletion")
 	}
+	picture := strings.Repeat("c", 64) // that of a podcast doesn't wait
+	store.keepPicture(r.catalogue, testPodcastID, picture, pictureResult{{Bool: true, Valid: true}})
 	for steps, before, pending := 0, rows, len(store.forgotten); !store.empty(); steps++ {
-		more, e := store.saveSome(ctx, r.catalogue)
+		waits := store.forgotten[testPodcastID] != 0
+		_, e := store.saveSome(ctx, r.catalogue)
 		catMust(t, e)
 		left := count()
 		if before-left > forgottenRows || pending-len(store.forgotten) > forgottenPodcasts || steps > 20 {
 			t.Fatal(before-left, "rows and", pending-len(store.forgotten), "podcasts in step", steps)
 		}
-		if held := len(store.files) == 1; held != (more || store.forgotten != nil) {
+		if held := len(store.files) == 1; held != waits {
 			t.Fatal("the newer result was saved at the wrong time", left)
+		}
+		if store.pictures != nil {
+			t.Fatal("another result had to wait")
 		}
 		before, pending = left, len(store.forgotten)
 	}
@@ -941,27 +988,15 @@ func TestReleasedResultsLeaveNoMemory(t *testing.T) {
 	for p := range 40 {
 		podcast := fmt.Sprint("podcast", p)
 		store.beginComparison(podcast, "context")
-		for n := range maxPrivateRows + 1 {
-			store.notPublic(r.catalogue, podcast, name(n), syntheticResult("a"))
+		for n := range maxUnsavedDeletions / 4 {
+			store.notPublic(r.catalogue, podcast, name(n))
 		}
 		store.endComparison(podcast, true)
-		if text := store.texts[podcast]; text.private != nil || text.public != nil || store.private != 0 {
-			t.Fatal("an emptied map is kept")
+		if text := store.texts[podcast]; text.public != nil || len(store.files) > maxUnsavedDeletions {
+			t.Fatal("too much is kept")
 		}
 	}
-	// The same if the rows were found out again one by one.
-	store.mu.Lock()
-	store.forgotten = nil
-	store.mu.Unlock()
 	store.beginComparison("one", "context")
-	store.notPublic(r.catalogue, "one", name(1), syntheticResult("a"))
-	again := syntheticResult("a")
-	again.private, again.context = true, "context"
-	store.keepFile(r.catalogue, "one", name(1), again)
-	if store.texts["one"].private != nil || store.private != 0 {
-		t.Fatal("an emptied map is kept")
-	}
-	store.notPublic(r.catalogue, "one", name(2), syntheticResult("a"))
 	store.keepFile(r.catalogue, "one", name(3), syntheticResult("a"))
 	store.drop(r.catalogue, "one", name(4))
 	store.keepPicture(r.catalogue, "one", strings.Repeat("c", 64), pictureResult{{Valid: true}})
@@ -971,8 +1006,39 @@ func TestReleasedResultsLeaveNoMemory(t *testing.T) {
 	for podcast := range store.texts {
 		store.retire(podcast)
 	}
-	if len(store.texts) != 0 || store.unsaved() != 0 || store.private != 0 || store.accepted != 0 || store.bytes != 0 {
+	if len(store.texts) != 0 || store.unsaved() != 0 || store.accepted != 0 || store.bytes != 0 {
 		t.Fatal("something is kept of a deleted podcast")
+	}
+}
+
+// Nothing that comes after the deletion of a podcast brings its record back.
+func TestLateNewsOfDeletedPodcastNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d, store, late := v.g.delivery, &v.r.results, v.use()
+	id := v.episode()
+	d.reject(v.id, id)
+	v.stored()
+	v.r.forgetPodcast(v.id)
+	d.mu.Lock()
+	for d.looks.order.Len() > 0 {
+		d.forgetOldestLook()
+	}
+	d.mu.Unlock()
+	store.endComparison(v.id, true)
+	store.notPublic(v.r.catalogue, v.id, id)
+	store.drop(v.r.catalogue, v.id, id)
+	store.mu.Lock()
+	store.forget(v.r.catalogue, v.id)
+	store.mu.Unlock()
+	result := syntheticResult("a")
+	result.private, result.compared = true, []byte{0}
+	late.take(id, result, v.watched("late"))
+	_ = late.uses(id, result)
+	store.withoutPrivate(v.id, "context", map[string]fileResult{id: result})
+	v.stored()
+	if len(store.texts) != 0 || store.unsaved() != 0 {
+		t.Fatal("a deleted podcast has a record again")
 	}
 }
 
