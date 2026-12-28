@@ -258,6 +258,7 @@ TestDefectiveReplacementExpiresNative	4
 TestDefectiveReplacementNative	2
 TestDefectiveReplacementPagesNative	3
 TestDefectiveReplacementRefusedNative	2
+TestDeletedPodcastLeavesNoRecordNative	5
 TestDeletionBatchRechecksPreparedEvidence	18
 TestDeletionBeyondHistoricalDirectoryLimit	2
 TestDeletionChangedFileHeld	9
@@ -410,6 +411,7 @@ TestForeignRootDirectoryInventoryBudgetScope	121
 TestForeignScratchInventoryRestartAndRecovery	5
 TestForeignStagingDirectoryInventoryBudgetScope	121
 TestForgetUnusedLocators	17
+TestForgottenPodcastsAreDeletedInSteps	14
 TestFormatTimeLabelsZoneOnlyForRecordedTimes	2
 TestFreshInitializationRefusesExistingRoots	2
 TestFullAndCancellation	2
@@ -688,6 +690,7 @@ TestPortableLogicalTableInventory	3
 TestPremiumLongBacklog	17
 TestPremiumNormalizedLongFilenameCredential	8
 TestPremiumSubscriptionLifecycle	10
+TestPreparationForgetsPodcastsWithoutRSSNative	5
 TestPrepublicationKillHelper	2
 TestPreviewFilterDecisionMatchesAcquisition	2
 TestPreviewFolderName	4
@@ -847,6 +850,7 @@ TestRefusedDownloadLeavesFeedNative	26
 TestRejectionReachesEveryFeedNative	8
 TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
+TestReleasedResultsLeaveNoMemory	5
 TestRemainingHeldEpisodesContinueAtOnce	7
 TestRepairArbitraryDamage	2
 TestRepairCancellationRestartEvidence	54
@@ -885,13 +889,13 @@ TestRestoreAdmissionIncludesFinalJournal	18
 TestRestoreAfterTheArchiveMovedOn	180
 TestRestoreBackupFromBeforeUpgrade	31
 TestRestoreForwardBaseline	45
-TestRestoreKeepsPrivateOriginal	49
+TestRestoreKeepsPrivateOriginal	56
 TestRestoreMarksExtras	13
 TestRestoreNativeAcquiredMedia	13
 TestRestoreNeverCreatedAcquisition	12
 TestRestoreProfileRemap	39
 TestRestoreRechecksConfiguredDestination	16
-TestRestoreRefusesForeignSecondName	8
+TestRestoreRefusesSecondName	20
 TestRestoreRejectsUnsupportedBackupBeforeWriting	2
 TestRestoreRemapIdentityHelper	2
 TestRestoreRemapIdentityQualification	2

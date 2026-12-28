@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -806,7 +807,19 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 			return e
 		}
 	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error { return forgetDeletedPodcast(ctx, tx, p, fault) })
+	if e := r.catalogue.write(ctx, func(tx *sql.Tx) error { return forgetDeletedPodcast(ctx, tx, p, fault) }); e != nil {
+		return e
+	}
+	r.forgetPodcast(p.id)
+	return nil
+}
+
+// forgetPodcast lets go of what is only in memory about a deleted podcast.
+func (r *archiveRoots) forgetPodcast(id string) {
+	r.results.retire(id)
+	for _, m := range []*sync.Map{&r.conflictsRead, &r.olderPagesRead, &r.heldRetried, &r.catalogue.recordedFeeds, &r.catalogue.fullReads, &r.catalogue.factsRead} {
+		m.Delete(id)
+	}
 }
 
 // forgetDeletedPodcast removes the records of a podcast whose files are gone.

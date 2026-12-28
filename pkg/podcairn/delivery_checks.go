@@ -370,8 +370,7 @@ var pictureFacts = catalogueDigest([]byte("picture"))
 func (v *feedChecks) renew() {
 	if era := v.d.roots.results.era(v.podcast); era != v.era {
 		v.era = era
-		clear(v.stored)
-		clear(v.own)
+		v.stored, v.own = map[string]fileResult{}, map[string]fileResult{} // an emptied map keeps its memory
 	}
 }
 

@@ -329,9 +329,9 @@ func TestSavingTakesTheNewestNative(t *testing.T) {
 		t.Fatal("an earlier result saved after a later one")
 	}
 	feed.take(id, syntheticResult("a"), file)
-	forgotten, files, pictures := store.batch()
+	files, pictures := store.batch()
 	feed.take(id, syntheticResult("c"), file)
-	store.saved(forgotten, files, pictures)
+	store.saved(nil, files, pictures)
 	v.stored()
 	if v.row(id) != syntheticResult("c").hash {
 		t.Fatal("a later result lost")
@@ -866,5 +866,143 @@ func TestPrivateRowsKeepToTheLimitNative(t *testing.T) {
 	v.stored()
 	if v.rows() != 0 || store.unsaved() != 0 {
 		t.Fatal("results left", v.rows())
+	}
+}
+
+// Podcasts whose results are all to go are worked off in steps, each with a
+// limited number of rows. Nothing newer is saved for one before it is done.
+func TestForgottenPodcastsAreDeletedInSteps(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	ctx, store := t.Context(), &r.results
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	good := syntheticResult("a")
+	const rows = 2*forgottenRows + 100
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`INSERT OR REPLACE INTO rss_global(singleton,activation_id) VALUES(1,'` + name(1) + `')`,
+			`INSERT OR REPLACE INTO rss_podcasts(podcast_id,activation_id) SELECT podcast_id,'` + name(1) + `' FROM podcasts`,
+		} {
+			if _, e := tx.Exec(q); e != nil {
+				return e
+			}
+		}
+		for n := range rows {
+			if _, e := tx.Exec(`INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp) VALUES(?,?,?,?,?,?)`, testPodcastID, name(n), good.hash, deliveryRules, good.facts, good.stamp); e != nil {
+				return e
+			}
+		}
+		return nil
+	}))
+	count := func() (n int) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT count(*) FROM delivery_checks`).Scan(&n)
+		}))
+		return n
+	}
+	store.mu.Lock()
+	store.stopped = true // the test saves
+	store.forget(r.catalogue, testPodcastID)
+	for n := range 8 * forgottenPodcasts {
+		store.forget(r.catalogue, fmt.Sprint("another", n))
+	}
+	store.mu.Unlock()
+	newer := syntheticResult("b")
+	newer.activation = rssActivation{global: name(1), podcast: name(1)}
+	store.keepFile(r.catalogue, testPodcastID, name(5), newer)
+	if files, _ := store.batch(); len(files) != 0 {
+		t.Fatal("a newer result would be saved before the deletion")
+	}
+	for steps, before, pending := 0, rows, len(store.forgotten); !store.empty(); steps++ {
+		more, e := store.saveSome(ctx, r.catalogue)
+		catMust(t, e)
+		left := count()
+		if before-left > forgottenRows || pending-len(store.forgotten) > forgottenPodcasts || steps > 20 {
+			t.Fatal(before-left, "rows and", pending-len(store.forgotten), "podcasts in step", steps)
+		}
+		if held := len(store.files) == 1; held != (more || store.forgotten != nil) {
+			t.Fatal("the newer result was saved at the wrong time", left)
+		}
+		before, pending = left, len(store.forgotten)
+	}
+	if count() != 1 || store.files != nil || store.forgotten != nil {
+		t.Fatal("wrong rows left", count())
+	}
+}
+
+// What was given up, saved or compared leaves no memory behind, and a deleted
+// podcast nothing at all.
+func TestReleasedResultsLeaveNoMemory(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	store := &r.results
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	store.stopped = true
+	for p := range 40 {
+		podcast := fmt.Sprint("podcast", p)
+		store.beginComparison(podcast, "context")
+		for n := range maxPrivateRows + 1 {
+			store.notPublic(r.catalogue, podcast, name(n), syntheticResult("a"))
+		}
+		store.endComparison(podcast, true)
+		if text := store.texts[podcast]; text.private != nil || text.public != nil || store.private != 0 {
+			t.Fatal("an emptied map is kept")
+		}
+	}
+	// The same if the rows were found out again one by one.
+	store.mu.Lock()
+	store.forgotten = nil
+	store.mu.Unlock()
+	store.beginComparison("one", "context")
+	store.notPublic(r.catalogue, "one", name(1), syntheticResult("a"))
+	again := syntheticResult("a")
+	again.private, again.context = true, "context"
+	store.keepFile(r.catalogue, "one", name(1), again)
+	if store.texts["one"].private != nil || store.private != 0 {
+		t.Fatal("an emptied map is kept")
+	}
+	store.notPublic(r.catalogue, "one", name(2), syntheticResult("a"))
+	store.keepFile(r.catalogue, "one", name(3), syntheticResult("a"))
+	store.drop(r.catalogue, "one", name(4))
+	store.keepPicture(r.catalogue, "one", strings.Repeat("c", 64), pictureResult{{Valid: true}})
+	store.mu.Lock()
+	store.forget(r.catalogue, "one")
+	store.mu.Unlock()
+	for podcast := range store.texts {
+		store.retire(podcast)
+	}
+	if len(store.texts) != 0 || store.unsaved() != 0 || store.private != 0 || store.accepted != 0 || store.bytes != 0 {
+		t.Fatal("something is kept of a deleted podcast")
+	}
+}
+
+// The deletion of a podcast itself takes its records along.
+func TestDeletedPodcastLeavesNoRecordNative(t *testing.T) {
+	a := newGrowingArchive(t, 1)
+	a.fetch(t)
+	a.r.results.beginComparison(a.id, "context")
+	a.r.results.endComparison(a.id, true)
+	a.r.heldRetried.Store(a.id, uint32(1))
+	catMust(t, a.remove(t))
+	if len(a.r.results.texts) != 0 {
+		t.Fatal("a record of a deleted podcast is kept")
+	}
+	for i, m := range []*sync.Map{&a.r.conflictsRead, &a.r.olderPagesRead, &a.r.heldRetried, &a.r.catalogue.recordedFeeds, &a.r.catalogue.fullReads, &a.r.catalogue.factsRead} {
+		m.Range(func(key, _ any) bool { t.Error("map", i, "keeps", key); return true })
+	}
+}
+
+// Which feeds were prepared is noted only for podcasts with private RSS.
+func TestPreparationForgetsPodcastsWithoutRSSNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	p := &v.g.delivery.preparation
+	p.mu.Lock()
+	p.finished = map[string]unchecked{v.id: {}, strings.Repeat("0", 32): {}, strings.Repeat("f", 32): {}}
+	p.mu.Unlock()
+	v.g.delivery.prepareAll()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.finished[v.id]; !ok || len(p.finished) != 1 {
+		t.Fatal("wrong podcasts noted", p.finished)
 	}
 }

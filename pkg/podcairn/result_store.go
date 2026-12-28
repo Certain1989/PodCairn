@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"maps"
 	"sync"
 	"time"
 )
@@ -30,6 +29,11 @@ const (
 
 	// The same holds for stored texts with something private.
 	maxPrivateRows = 4096
+
+	// One transaction deletes no more than this for podcasts whose results
+	// are all to go. The rest follows in the next ones.
+	forgottenRows     = 4096
+	forgottenPodcasts = 256
 )
 
 type resultKey struct{ podcast, id string }
@@ -51,6 +55,8 @@ type resultStore struct {
 	private  int // rows in all of them
 
 	// Podcasts whose stored results are all to be deleted, each with its era.
+	// Nothing newer is saved for them before that is done. Like texts, it has
+	// at most one small entry for each podcast of the archive.
 	forgotten map[string]uint64
 
 	wake    chan struct{}
@@ -62,14 +68,15 @@ type resultStore struct {
 
 // textComparison is what the texts of a podcast are compared with. From the
 // moment it is set, no text that was compared with something else counts.
-// There is one for each podcast that had a feed since the start.
+// There is one for each podcast that had a feed since the start and was not
+// deleted.
 type textComparison struct {
 	era     uint64        // see expire
 	busy    chan struct{} // full while they are compared
 	context string
 	done    bool
-	private map[string]string // stored rows that hold something private now
-	public  map[string]string // some rows found out anew during the comparison
+	private map[string]string // stored rows that hold something private now, or nil
+	public  map[string]string // some rows found out anew during the comparison, or nil
 }
 
 func (r fileResult) row() string { return r.hash + r.facts }
@@ -101,8 +108,8 @@ func (s *resultStore) beginComparison(podcast, contextKey string) bool {
 	if t.done && t.context == contextKey {
 		return false
 	}
-	s.private -= len(t.private)
-	t.context, t.done, t.private, t.public = contextKey, false, map[string]string{}, map[string]string{}
+	s.releasePrivate(t)
+	t.context, t.done, t.public = contextKey, false, map[string]string{}
 	return true
 }
 
@@ -115,6 +122,9 @@ func (s *resultStore) notPublic(c *catalogue, podcast, id string, r fileResult) 
 	}
 	if _, ok := t.private[id]; !ok {
 		s.private++
+	}
+	if t.private == nil {
+		t.private = map[string]string{}
 	}
 	t.private[id] = r.row()
 	if s.private > maxPrivateRows {
@@ -214,7 +224,9 @@ func (s *resultStore) keepFile(c *catalogue, podcast, id string, r fileResult) {
 		}
 		if t.private[id] == r.row() {
 			delete(t.private, id)
-			s.private--
+			if s.private--; len(t.private) == 0 {
+				t.private = nil
+			}
 		}
 		if t.public != nil && len(t.public) < maxUnsavedResults {
 			t.public[id] = r.row()
@@ -275,6 +287,29 @@ func (s *resultStore) keepPicture(c *catalogue, podcast, hash string, r pictureR
 	s.changed(c)
 }
 
+// retire lets go of everything about a podcast that was deleted, with all that
+// was stored for it. No feed of it is running any more. Work that has outlived
+// its request can still add something, which then finds nothing to change.
+func (s *resultStore) retire(podcast string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t := s.texts[podcast]; t != nil {
+		s.releasePrivate(t)
+		delete(s.texts, podcast)
+	}
+	delete(s.forgotten, podcast)
+	for key := range s.files {
+		if key.podcast == podcast {
+			s.removeFile(key)
+		}
+	}
+	for key := range s.pictures {
+		if key.podcast == podcast {
+			delete(s.pictures, key)
+		}
+	}
+}
+
 // The rest of the unexported steps need s.mu unless they say otherwise.
 
 // forget has everything deleted that is stored for a podcast, instead of
@@ -283,8 +318,7 @@ func (s *resultStore) keepPicture(c *catalogue, podcast, hash string, r pictureR
 func (s *resultStore) forget(c *catalogue, podcast string) {
 	t := s.textsOf(podcast)
 	t.era++
-	s.private -= len(t.private)
-	clear(t.private)
+	s.releasePrivate(t)
 	for key, r := range s.files {
 		if key.podcast == podcast && r.hash == "" {
 			s.removeFile(key)
@@ -295,6 +329,12 @@ func (s *resultStore) forget(c *catalogue, podcast string) {
 	}
 	s.forgotten[podcast] = t.era
 	s.changed(c)
+}
+
+// releasePrivate lets go of the map itself: an emptied one keeps its memory.
+func (s *resultStore) releasePrivate(t *textComparison) {
+	s.private -= len(t.private)
+	t.private = nil
 }
 
 func (s *resultStore) unsaved() int { return len(s.files) + len(s.pictures) + len(s.forgotten) }
@@ -453,44 +493,74 @@ func (s *resultStore) close() {
 // go on finding things out.
 func (s *resultStore) save(ctx context.Context, c *catalogue) bool {
 	for !s.empty() {
-		var forgotten map[string]uint64
-		var files map[resultKey]*fileResult
-		var pictures map[resultKey]*pictureResult
-		e := c.write(ctx, func(tx *sql.Tx) error {
-			// Taken only now, so that nothing older than what is there is saved.
-			forgotten, files, pictures = s.batch()
-			return saveResults(ctx, tx, forgotten, files, pictures, s.comparedWith)
-		})
+		more, e := s.saveSome(ctx, c)
 		if e != nil {
 			if !errors.Is(e, errWriterBusy) && ctx.Err() == nil {
 				slog.Warn("results of file checks not stored", "reason", failureReason(e), "action", "none; PodCairn tries again")
 			}
 			return false
 		}
-		s.saved(forgotten, files, pictures)
-		if len(files)+len(pictures) < resultSaveBatch {
+		if !more {
 			break // what was found out since can wait
 		}
 	}
 	return true
 }
 
-// empty, batch and saved take s.mu themselves.
+// saveSome is one transaction. What it saves is taken only when it has the
+// catalogue, so that nothing older than what is there is saved.
+func (s *resultStore) saveSome(ctx context.Context, c *catalogue) (more bool, e error) {
+	var forgotten map[string]uint64
+	var files map[resultKey]*fileResult
+	var pictures map[resultKey]*pictureResult
+	e = c.write(ctx, func(tx *sql.Tx) error {
+		if forgotten = s.toForget(); len(forgotten) != 0 {
+			return deleteForgotten(ctx, tx, forgotten)
+		}
+		files, pictures = s.batch()
+		return saveResults(ctx, tx, files, pictures, s.comparedWith)
+	})
+	if e != nil {
+		return false, e
+	}
+	more = files == nil || len(files)+len(pictures) == resultSaveBatch
+	s.saved(forgotten, files, pictures)
+	return more, nil
+}
+
+// empty, toForget, batch and saved take s.mu themselves.
 func (s *resultStore) empty() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.unsaved() == 0
 }
 
-func (s *resultStore) batch() (forgotten map[string]uint64, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult) {
+func (s *resultStore) toForget() map[string]uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	forgotten, files, pictures = maps.Clone(s.forgotten), map[resultKey]*fileResult{}, map[resultKey]*pictureResult{}
+	some := map[string]uint64{}
+	for podcast, era := range s.forgotten {
+		if len(some) == forgottenPodcasts {
+			break
+		}
+		some[podcast] = era
+	}
+	return some
+}
+
+// batch leaves out the files of podcasts whose stored results are still to be
+// deleted.
+func (s *resultStore) batch() (files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, pictures = map[resultKey]*fileResult{}, map[resultKey]*pictureResult{}
 	for key, r := range s.files {
 		if len(files) == resultSaveBatch {
-			return forgotten, files, pictures
+			return files, pictures
 		}
-		files[key] = r
+		if s.forgotten[key.podcast] == 0 {
+			files[key] = r
+		}
 	}
 	for key, r := range s.pictures {
 		if len(files)+len(pictures) == resultSaveBatch {
@@ -498,7 +568,7 @@ func (s *resultStore) batch() (forgotten map[string]uint64, files map[resultKey]
 		}
 		pictures[key] = r
 	}
-	return forgotten, files, pictures
+	return files, pictures
 }
 
 // saved removes what is still exactly as it was saved.
@@ -520,17 +590,46 @@ func (s *resultStore) saved(forgotten map[string]uint64, files map[resultKey]*fi
 			delete(s.pictures, key)
 		}
 	}
+	// An emptied map keeps its memory.
+	if len(s.forgotten) == 0 {
+		s.forgotten = nil
+	}
+	if len(s.files) == 0 {
+		s.files = nil
+	}
+	if len(s.pictures) == 0 {
+		s.pictures = nil
+	}
+}
+
+// deleteForgotten deletes up to a limit. Podcasts that it doesn't finish are
+// taken out of the map.
+func deleteForgotten(ctx context.Context, tx *sql.Tx, forgotten map[string]uint64) error {
+	left := int64(forgottenRows)
+	for podcast := range forgotten {
+		if left == 0 {
+			delete(forgotten, podcast)
+			continue
+		}
+		result, e := tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE rowid IN (SELECT rowid FROM delivery_checks WHERE podcast_id=? LIMIT ?)`, podcast, left)
+		if e != nil {
+			return e
+		}
+		n, e := result.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if left -= n; left == 0 {
+			delete(forgotten, podcast) // there may be more
+		}
+	}
+	return nil
 }
 
 // saveResults leaves out what no longer counts: results from before private RSS
 // was turned off, texts compared with something else, and what belongs to a
 // podcast that is gone.
-func saveResults(ctx context.Context, tx *sql.Tx, forgotten map[string]uint64, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, comparedWith func(podcast, contextKey string) bool) error {
-	for podcast := range forgotten { // before anything newer is stored
-		if _, e := tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=?`, podcast); e != nil {
-			return e
-		}
-	}
+func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, comparedWith func(podcast, contextKey string) bool) error {
 	keep, e := tx.PrepareContext(ctx, `INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp,compared) SELECT podcast_id,?4,?5,?6,?7,?8,?9 FROM rss_podcasts WHERE podcast_id=?1 AND activation_id=?2 AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?3) ON CONFLICT(podcast_id,object_id) DO UPDATE SET sha256=excluded.sha256,rules=excluded.rules,facts=excluded.facts,stamp=excluded.stamp,compared=excluded.compared`)
 	if e != nil {
 		return e

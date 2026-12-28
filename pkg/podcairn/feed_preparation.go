@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -153,6 +154,11 @@ func (d *rssDelivery) prepareAll() {
 	if e != nil {
 		return
 	}
+	// Podcasts without private RSS, or deleted ones, need no note any more.
+	p := &d.preparation
+	p.mu.Lock()
+	maps.DeleteFunc(p.finished, func(id string, _ unchecked) bool { _, found := slices.BinarySearch(ids, id); return !found })
+	p.mu.Unlock()
 	for _, id := range ids {
 		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) {
 			d.prepare(id)
