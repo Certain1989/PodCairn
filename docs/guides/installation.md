@@ -588,8 +588,10 @@ Before it upgrades the database, PodCairn writes a verified copy of the old cata
 start the same version again: it continues or repeats the upgrade by itself. This doesn't
 help if the log says that the copy can't be written or used. The database is then not
 upgraded yet. Check the free space and the owner and permissions of the folder that the log
-names. If the folder holds anything else, for example an incomplete copy from an earlier
-version, move the folder out of `config/backups`, keep it, and start again.
+names. If the folder holds anything else, for example an incomplete copy, move the folder out
+of `config/backups`, keep it, and start again. An interrupted start can leave an incomplete
+copy with earlier versions, and with this one if the filesystem or the container doesn't
+support files without a name.
 
 After the update, PodCairn checks the archived files of podcasts with private RSS once in
 the background. Until the podcast's *Private RSS* page says that the feed is ready, an app

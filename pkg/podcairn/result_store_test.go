@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -853,7 +854,7 @@ func TestPrivateRowsAreDeletedNative(t *testing.T) {
 			store.keepFile(v.r.catalogue, v.id, id, newer)
 		}
 		store.notPublic(v.r.catalogue, v.id, id)
-		files, all := store.deletions(v.id)
+		files, all, _ := store.deletions(v.id)
 		if slices.Contains(files, id) != want || all {
 			t.Fatal("deleted:", files, "expected:", want)
 		}
@@ -868,7 +869,7 @@ func TestPrivateRowsAreDeletedNative(t *testing.T) {
 			t.Fatal(n, "deletions are waiting")
 		}
 	}
-	if files, all := store.deletions("small"); len(files) != 1 || all || store.forgotten[v.id] == 0 {
+	if files, all, _ := store.deletions("small"); len(files) != 1 || all || store.forgotten[v.id] == 0 {
 		t.Fatal("the wrong podcast was given up")
 	}
 	store.endComparison(v.id, true)
@@ -876,6 +877,112 @@ func TestPrivateRowsAreDeletedNative(t *testing.T) {
 	v.stored()
 	if v.rows() != 0 || store.unsaved() != 0 {
 		t.Fatal("results left", v.rows())
+	}
+}
+
+// While a newer result waits to be saved, the stored one doesn't count, even if
+// both have the same bytes. It counts neither for feeds that began before.
+func TestOlderRowNeverReturnsNative(t *testing.T) {
+	for name, change := range map[string]func(*fileResult){
+		"other bytes": func(r *fileResult) { r.hash = strings.Repeat("b", 64) },
+		"other facts": func(r *fileResult) { r.facts = strings.Repeat("1", 64) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			_ = v.list()
+			id, d, store := v.episode(), v.g.delivery, &v.r.results
+			before := v.use()
+			old := before.stored[id]
+			if !old.private || !before.uses(id, old) {
+				t.Fatal("no stored result with texts")
+			}
+			store.mu.Lock()
+			store.stopped = true // nothing is saved for now
+			store.mu.Unlock()
+			store.beginComparison(v.id, "context")
+			newer := old
+			change(&newer)
+			newer.context, newer.compared = "context", []byte{0}
+			store.keepFile(v.r.catalogue, v.id, id, newer)
+			store.notPublic(v.r.catalogue, v.id, id)
+			store.endComparison(v.id, true)
+			after := &feedChecks{d: d, podcast: v.id, context: "context", stored: map[string]fileResult{}, own: map[string]fileResult{}, era: store.era(v.id)}
+			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error { return after.load(t.Context(), q) }))
+			if v.row(id) != old.hash || after.uses(id, old) || !after.uses(id, newer) {
+				t.Fatal("the older result is used, or the newer one isn't")
+			}
+			if !store.save(t.Context(), v.r.catalogue) || !after.uses(id, newer) || after.uses(id, old) {
+				t.Fatal("wrong result after saving")
+			}
+		})
+	}
+}
+
+// A feed that read a result before it was deleted for a new private value
+// doesn't list the file any more, because it may change unnoticed from then on.
+func TestDeletedRowEndsForEarlierFeedsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, d, store := v.episode(), v.g.delivery, &v.r.results
+	before := v.use()
+	old := before.stored[id]
+	d.mu.Lock()
+	for len(d.looks.entries) > 0 {
+		d.forgetOldestLook()
+	}
+	d.mu.Unlock()
+	if !before.uses(id, old) {
+		t.Fatal("result not used")
+	}
+	store.beginComparison(v.id, "context")
+	store.notPublic(v.r.catalogue, v.id, id)
+	store.endComparison(v.id, true)
+	v.stored()
+	if before.uses(id, old) {
+		t.Fatal("a deleted result is still used")
+	}
+	before.take(id, old, v.watched("again"))
+	if !before.uses(id, old) {
+		t.Fatal("what it found out itself is not used")
+	}
+}
+
+// An extra that isn't as it should be is given up for every feed, also if
+// whoever finds that has no result for it.
+func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
+	for name, damage := range map[string]func(path string) error{
+		"second name": func(path string) error { return os.Link(path, path+"-second") },
+		"open to all": func(path string) error { return os.Chmod(path, 0666) },
+		"missing":     os.Remove,
+		"other size":  func(path string) error { return os.WriteFile(path, []byte("x"), 0600) },
+		"no folder":   func(path string) error { return os.Rename(filepath.Dir(path), filepath.Dir(path)+"-away") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			_ = v.list()
+			var id string
+			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+				return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN companion_assets ON asset_id=object_id WHERE kind='transcript' LIMIT 1`).Scan(&id)
+			}))
+			before, d := v.use(), v.g.delivery
+			old := before.stored[id]
+			v.write(`DELETE FROM delivery_checks`)
+			d.mu.Lock()
+			for len(d.looks.entries) > 0 {
+				d.forgetOldestLook()
+			}
+			d.mu.Unlock()
+			if !before.uses(id, old) {
+				t.Fatal("result not used")
+			}
+			catMust(t, damage(filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))))
+			if _, e := d.openCompanionFilePresentation(t.Context(), v.r, v.id, id, nil); !errors.Is(e, errAcquisitionHeld) {
+				t.Fatal("not refused", e)
+			}
+			if before.uses(id, old) {
+				t.Fatal("an earlier feed still lists it")
+			}
+		})
 	}
 }
 
@@ -898,9 +1005,20 @@ func TestReadinessLeavesOutDeletionsNative(t *testing.T) {
 	store.mu.Lock()
 	store.stopped = true // nothing is saved for now
 	store.mu.Unlock()
+	s, e := d.feedReadiness(t.Context(), v.id)
+	catMust(t, e)
+	d.preparation.mu.Lock() // a pass ended with one unchecked episode
+	d.preparation.finished = map[string]unchecked{v.id: {episodes: 1, extras: s.Extras, deleted: s.left.deleted}}
+	d.preparation.mu.Unlock()
+	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() {
+		t.Fatal("not ready", e)
+	}
 	store.drop(v.r.catalogue, v.id, v.episode())
 	if n := checked(); all == 0 || n != all-1 {
 		t.Fatal(n, "of", all, "checked")
+	}
+	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || s.looked || s.Ready() {
+		t.Fatal("still ready although a file is to be examined again", e)
 	}
 	store.mu.Lock()
 	store.forget(v.r.catalogue, v.id)
@@ -1035,7 +1153,7 @@ func TestLateNewsOfDeletedPodcastNative(t *testing.T) {
 	result.private, result.compared = true, []byte{0}
 	late.take(id, result, v.watched("late"))
 	_ = late.uses(id, result)
-	store.withoutPrivate(v.id, "context", map[string]fileResult{id: result})
+	store.current(v.id, "context", map[string]fileResult{id: result})
 	v.stored()
 	if len(store.texts) != 0 || store.unsaved() != 0 {
 		t.Fatal("a deleted podcast has a record again")

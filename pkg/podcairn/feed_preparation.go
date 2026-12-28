@@ -32,7 +32,10 @@ const (
 
 var errPrivateRSSOff = errors.New("private RSS is off")
 
-type unchecked struct{ episodes, extras int }
+type unchecked struct {
+	episodes, extras int
+	deleted          uint64 // see resultStore.deletions; with another number this no longer holds
+}
 
 type feedPreparation struct {
 	mu      sync.Mutex
@@ -194,9 +197,11 @@ func (v feedReadiness) Rechecking() bool { return v.Ready() && !v.looked }
 func (v feedReadiness) Working() bool { return v.working }
 
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
+	var deletions uint64
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		// A result that is still to be deleted is of no use to a feed.
-		files, all := d.roots.results.deletions(podcast)
+		files, all, number := d.roots.results.deletions(podcast)
+		deletions = number
 		deleted, e := json.Marshal(append([]string{}, files...))
 		if e != nil {
 			return e
@@ -210,7 +215,10 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	v.left, v.looked = p.finished[podcast]
+	if left, ok := p.finished[podcast]; ok && left.deleted == deletions {
+		v.left, v.looked = left, true
+	}
+	v.left.deleted = deletions
 	v.working = p.all || p.looking || p.current == podcast || slices.Contains(p.queue, podcast)
 	return v, e
 }
@@ -291,7 +299,7 @@ func (d *rssDelivery) finishPreparation(podcast string, episodes, extras int) {
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished[podcast] = unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras}
+	p.finished[podcast] = unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras, v.left.deleted}
 }
 
 type preparationCursor struct {

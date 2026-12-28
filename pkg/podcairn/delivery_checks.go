@@ -264,7 +264,7 @@ func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
 		v.stored[id] = r
 	}
 	if e = rows.Err(); e == nil {
-		v.d.roots.results.withoutPrivate(v.podcast, v.context, v.stored)
+		v.d.roots.results.current(v.podcast, v.context, v.stored)
 	}
 	return e
 }
@@ -464,7 +464,9 @@ func (d *rssDelivery) reject(podcast, id string) {
 	d.roots.results.drop(d.roots.catalogue, podcast, id)
 }
 
-// rejectKnown does so for a file that is no longer as its result says.
+// rejectKnown does so for a file that is no longer as its result says. Without a
+// result this says nothing about the file. Whoever finds that a file is missing
+// or has other bytes always uses reject.
 func (v *feedChecks) rejectKnown(id string) {
 	if v == nil {
 		return

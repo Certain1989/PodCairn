@@ -69,6 +69,7 @@ type resultStore struct {
 // podcast ends it. Everything else may come later, so it does without.
 type textComparison struct {
 	era     uint64        // see expire
+	deleted uint64        // changes when a stored result is to be deleted
 	busy    chan struct{} // full while they are compared
 	context string
 	done    bool
@@ -107,11 +108,14 @@ func (s *resultStore) beginComparison(podcast, contextKey string) bool {
 }
 
 // notPublic has a stored result deleted whose texts hold something private now,
-// unless there is a newer one. The file is then examined again.
+// unless there is a newer one. The file is then examined again, also by feeds
+// that read the result before: nobody could tell them later that the file has
+// changed.
 func (s *resultStore) notPublic(c *catalogue, podcast, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t := s.texts[podcast]; t != nil && !t.public[id] {
+		s.nextEra(podcast)
 		s.deleteFile(c, podcast, id)
 	}
 }
@@ -151,19 +155,26 @@ func (s *resultStore) comparedWith(podcast, contextKey string) bool {
 	return t != nil && t.context == contextKey
 }
 
-// withoutPrivate takes the rows off that can't be used with these private
-// values or are to be deleted. They were read under the catalogue access that
-// is still held, so none of them was saved after this comparison without
-// passing it, and no deletion was saved that they don't show.
-func (s *resultStore) withoutPrivate(podcast, contextKey string, rows map[string]fileResult) {
+// current turns the rows that were read into what counts now. What waits to be
+// saved takes the place of a row, whether it can be used or not. Texts count
+// only if they were compared with these private values. The catalogue access is
+// still held, so none of the rows was saved after this comparison without
+// passing it, and nothing was saved that they don't show.
+func (s *resultStore) current(podcast, contextKey string, rows map[string]fileResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.forgotten[podcast] != 0 {
 		clear(rows)
 	}
-	for id := range rows {
-		if r := s.files[resultKey{podcast, id}]; r != nil && r.hash == "" {
-			delete(rows, id)
+	for key, r := range s.files {
+		switch {
+		case key.podcast != podcast:
+		case r.hash == "":
+			delete(rows, key.id)
+		default:
+			newer := *r
+			newer.compared = nil
+			rows[key.id] = newer
 		}
 	}
 	t := s.texts[podcast]
@@ -177,8 +188,9 @@ func (s *resultStore) withoutPrivate(podcast, contextKey string, rows map[string
 }
 
 // deletions returns the files whose stored results are still to be deleted, or
-// that this holds for all files of the podcast.
-func (s *resultStore) deletions(podcast string) (files []string, all bool) {
+// that this holds for all files of the podcast. The number changes with every
+// deletion.
+func (s *resultStore) deletions(podcast string) (files []string, all bool, number uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, r := range s.files {
@@ -186,7 +198,10 @@ func (s *resultStore) deletions(podcast string) (files []string, all bool) {
 			files = append(files, key.id)
 		}
 	}
-	return files, s.forgotten[podcast] != 0
+	if t := s.texts[podcast]; t != nil {
+		number = t.deleted
+	}
+	return files, s.forgotten[podcast] != 0, number
 }
 
 // file returns an unsaved entry. Entries are never changed, only replaced.
@@ -288,6 +303,9 @@ func (s *resultStore) deleteFile(c *catalogue, podcast, id string) {
 		return // all of them are deleted
 	}
 	s.setFile(c, key, &fileResult{})
+	if t := s.texts[podcast]; t != nil {
+		t.deleted++
+	}
 	if len(s.files)-s.accepted <= maxUnsavedDeletions {
 		return
 	}
@@ -307,6 +325,9 @@ func (s *resultStore) deleteFile(c *catalogue, podcast, id string) {
 // out and is not saved yet stays: it is saved after that.
 func (s *resultStore) forget(c *catalogue, podcast string) {
 	era := s.nextEra(podcast)
+	if t := s.texts[podcast]; t != nil {
+		t.deleted++
+	}
 	for key, r := range s.files {
 		if key.podcast == podcast && r.hash == "" {
 			s.removeFile(key)

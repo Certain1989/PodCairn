@@ -208,6 +208,9 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
 	if e != nil {
+		if ctx.Err() == nil {
+			delivery.reject(podcast, id)
+		}
 		return v, errAcquisitionHeld
 	}
 	defer d.Close()
@@ -224,6 +227,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
 	}
 	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
+		delivery.reject(podcast, id)
 		f.close()
 		return v, errAcquisitionHeld
 	}

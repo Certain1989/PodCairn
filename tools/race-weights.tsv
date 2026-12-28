@@ -245,6 +245,7 @@ TestCoversRequestedTogether	6
 TestCredentialCrossFieldAndSlugRedaction	7
 TestCutLastFrameNative	2
 TestDamagedEntryIdentityNeverGuessed	2
+TestDamagedExtraEndsForEveryFeedNative	18
 TestDamagedFeedEntryKeepsEpisodes	4
 TestDamagedFeedEntryLeftOut	2
 TestDamagedFeedKeepsLimits	144
@@ -259,6 +260,7 @@ TestDefectiveReplacementNative	2
 TestDefectiveReplacementPagesNative	3
 TestDefectiveReplacementRefusedNative	2
 TestDeletedPodcastLeavesNoRecordNative	5
+TestDeletedRowEndsForEarlierFeedsNative	5
 TestDeletionBatchRechecksPreparedEvidence	18
 TestDeletionBeyondHistoricalDirectoryLimit	2
 TestDeletionChangedFileHeld	9
@@ -622,6 +624,7 @@ TestOfflineVerifyNeverRecoversPublication	22
 TestOldRejectionStillHoldsNative	36
 TestOlderFeedPageStoppedByUs	2
 TestOlderFeedPagesAreReadDaily	5
+TestOlderRowNeverReturnsNative	8
 TestOpaquePublisherMetadataNative	2
 TestOperationalBackupStatusRequiresEvidence	6
 TestOperationalFileCompanionObservation	4
