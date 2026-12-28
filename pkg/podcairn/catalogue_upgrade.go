@@ -27,8 +27,11 @@ var (
 	errUpgradeSchema = errors.New("catalogue schema upgrade failed")
 )
 
-// A known, visible backup location bounds retained copies to one per schema
-// step. Never overwrite or silently adopt an interrupted or unrelated backup.
+// Copies are kept at a known, visible place, one for each time an archive takes
+// a schema step. It takes one again only after an older backup was restored.
+const maxUpgradeCopies = 20
+
+// Never overwrite or silently adopt an interrupted or unrelated backup.
 func upgradeBackupDir(parent *os.File, name string) (*os.File, error) {
 	var d *os.File
 	var e error
@@ -68,7 +71,8 @@ func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, err
 // checked file identity, full integrity check and absence of a DELETE journal
 // make a stopped-writer copy consistent. Open the copy independently read-only,
 // check its exact binding/schema/integrity and compare its bytes before SQL. A
-// copy that an interrupted upgrade left must hold the same rows.
+// copy that an interrupted upgrade left holds the same rows. A sound copy with
+// other rows is from before a restore: it stays, and the next name is taken.
 func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error {
 	c := r.catalogue
 	name, e := catalogueUpgradeBackupName(c.version, target)
@@ -92,19 +96,99 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 		return e
 	}
 	defer backups.Close()
-	d, e := upgradeBackupDir(backups, name)
+	for n := 1; ; n++ {
+		place := upgradeCopyName(name, n)
+		same, e := verifyUpgradeCopy(ctx, r, backups, place, size, want)
+		if e != nil {
+			noteUpgradeCopy(place)
+			return e
+		}
+		if same {
+			break
+		}
+		if n == maxUpgradeCopies {
+			return errUpgradeBackup
+		}
+	}
+	current, e := upgradeDBDigest(ctx, c.file, size)
+	if e != nil || current != want || c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") {
+		return errUpgradeBackup
+	}
+	return nil
+}
+
+func upgradeCopyName(name string, n int) string {
+	if n == 1 {
+		return name
+	}
+	return fmt.Sprintf("%s-%d", name, n)
+}
+
+func noteUpgradeCopy(name string) {
+	slog.Error("the copy of the catalogue from before a database upgrade can't be written or used", "folder", "config/backups/"+name, "action", "check the free space and the owner and permissions of the folder; if it holds something else, move it out of config/backups and keep it")
+}
+
+// checkUpgradeCopies finds out before a backup is restored whether the copies
+// that are there would keep it from being upgraded afterwards.
+func checkUpgradeCopies(ctx context.Context, r *archiveRoots, version int) error {
+	if version == catalogueVersion || !pathExistsAt(r.config, "backups") {
+		return nil
+	}
+	backups, e := upgradeBackupDir(r.config, "backups")
 	if e != nil {
 		return e
 	}
+	defer backups.Close()
+	for ; version < catalogueVersion; version++ {
+		name, e := catalogueUpgradeBackupName(version, version+1)
+		if e != nil {
+			return e
+		}
+		for n := 1; pathExistsAt(backups, upgradeCopyName(name, n)); n++ {
+			if place := upgradeCopyName(name, n); n >= maxUpgradeCopies || !soundUpgradeCopy(ctx, r.id, backups, place, version) {
+				noteUpgradeCopy(place)
+				return errUpgradeBackup
+			}
+		}
+	}
+	return nil
+}
+
+func soundUpgradeCopy(ctx context.Context, archiveID string, backups *os.File, name string, version int) bool {
+	d, e := upgradeBackupDir(backups, name)
+	if e != nil {
+		return false
+	}
 	defer d.Close()
 	if !pathExistsAt(d, catalogueName) {
+		return true // not written yet
+	}
+	c, e := openCatalogueMode(ctx, d, archiveID, false, true)
+	if e != nil {
+		return false
+	}
+	sound := c.version == version && c.fullIntegrity(ctx) == nil && c.checkFile() == nil
+	return c.Close() == nil && sound
+}
+
+// verifyUpgradeCopy makes the copy if there is none, and reports whether the
+// sound copy that is there holds what the catalogue holds now.
+func verifyUpgradeCopy(ctx context.Context, r *archiveRoots, backups *os.File, name string, size int64, want [32]byte) (bool, error) {
+	c := r.catalogue
+	d, e := upgradeBackupDir(backups, name)
+	if e != nil {
+		return false, e
+	}
+	defer d.Close()
+	fresh := !pathExistsAt(d, catalogueName)
+	if fresh {
 		need, e := checkedArchiveBytes(size, 64<<20)
 		if e != nil {
-			return errUpgradeBackup
+			return false, errUpgradeBackup
 		}
 		release, e := reserveEssentialDisk(d, need)
 		if e != nil {
-			return errUpgradeBackup
+			return false, errUpgradeBackup
 		}
 		e = privateOutput(d, catalogueName, func(w io.Writer) error {
 			n, e := io.Copy(w, backupContextReader{ctx, io.NewSectionReader(c.file, 0, size)})
@@ -115,12 +199,12 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 		})
 		release()
 		if e != nil {
-			return errUpgradeBackup
+			return false, errUpgradeBackup
 		}
 	}
 	copyDB, e := openCatalogueMode(ctx, d, r.id, false, true)
 	if e != nil {
-		return errUpgradeBackup
+		return false, errUpgradeBackup
 	}
 	got, digestErr := upgradeDBDigest(ctx, copyDB.file, size)
 	same := digestErr == nil && got == want
@@ -129,19 +213,15 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 		// bytes of pages that were unused before.
 		same = sameCatalogueRows(ctx, c, copyDB)
 	}
-	valid := copyDB.version == c.version && same && copyDB.fullIntegrity(ctx) == nil && copyDB.checkFile() == nil
+	valid := copyDB.version == c.version && copyDB.fullIntegrity(ctx) == nil && copyDB.checkFile() == nil
 	// Sync the independently verified exact file descriptor even when reusing
 	// a copy left by interrupted startup, then persist the directory entries.
 	syncErr := copyDB.file.Sync()
 	closeErr := copyDB.Close()
-	if !valid || syncErr != nil || closeErr != nil || d.Sync() != nil || backups.Sync() != nil || r.config.Sync() != nil {
-		return errUpgradeBackup
+	if !valid || fresh && !same || syncErr != nil || closeErr != nil || d.Sync() != nil || backups.Sync() != nil || r.config.Sync() != nil {
+		return false, errUpgradeBackup
 	}
-	current, e := upgradeDBDigest(ctx, c.file, size)
-	if e != nil || current != want || c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") {
-		return errUpgradeBackup
-	}
-	return nil
+	return same, nil
 }
 
 func sameCatalogueRows(ctx context.Context, a, b *catalogue) bool {

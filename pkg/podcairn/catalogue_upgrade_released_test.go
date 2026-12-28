@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -305,5 +306,57 @@ func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.Exec(`DELETE FROM delivery_copies WHERE outcome='ready'`))
 		}))
+	}
+}
+
+// A backup from before an update can be restored into the same installation,
+// which already holds the copy that the update made. That copy stays.
+func TestRestoreBackupFromBeforeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	a := newGrowingArchive(t, 2)
+	a.fetch(t)
+	asReleased39(t, a.r)
+	backup := snapshotRecoveryCopy(t, a.r)
+	catMust(t, a.r.Close())
+	media := mediaFiles(t, a.cfg.MediaDir)
+	first := filepath.Join(a.cfg.ConfigDir, "backups", "catalogue-v39-to-v40", catalogueName)
+	var copied []byte
+	for range 3 { // the update, then two restores
+		if copied != nil {
+			catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
+			catMust(t, restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil))
+		}
+		r, _, e := openStartupArchive(ctx, a.cfg, false, false)
+		catMust(t, e)
+		if r.catalogue.version != catalogueVersion {
+			t.Fatal("not upgraded", r.catalogue.version)
+		}
+		catalogueCount(t, r.catalogue, "episodes", 2)
+		catMust(t, r.Close())
+		if copied == nil {
+			copied, e = os.ReadFile(first)
+			catMust(t, e)
+		}
+		assertUpgradeBytes(t, first, copied)
+	}
+	copies, e := os.ReadDir(filepath.Dir(filepath.Dir(first)))
+	catMust(t, e)
+	if len(copies) != 2 || copies[1].Name() != "catalogue-v39-to-v40-2" {
+		t.Fatal("wrong copies from before the upgrades", copies)
+	}
+	// A folder that holds something else is noticed before anything is restored.
+	catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
+	catMust(t, os.WriteFile(first, []byte("something else"), 0600))
+	if e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil); !errors.Is(e, errUpgradeBackup) {
+		t.Fatal(e)
+	}
+	for _, name := range []string{catalogueName, restoreMarker} {
+		if _, e := os.Lstat(filepath.Join(a.cfg.ConfigDir, name)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal("a refused restore left something behind", name, e)
+		}
+	}
+	assertUpgradeBytes(t, first, []byte("something else"))
+	if !maps.Equal(media, mediaFiles(t, a.cfg.MediaDir)) {
+		t.Fatal("a media file changed")
 	}
 }
