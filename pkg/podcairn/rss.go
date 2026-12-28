@@ -101,7 +101,7 @@ type rssDelivery struct {
 	proofWorkerLimit int
 	beforeBody       func() // tests change the archive here
 	companionProofs  companionProofCache
-	looks            map[string]fileLook // by the ID of the episode or extra
+	looks            rssEvidenceCache[string, fileLook] // by the ID of the episode or extra
 	preparation      feedPreparation
 }
 
@@ -114,7 +114,7 @@ func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin 
 		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
 		proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly),
 		limiter: authGate{clients: make(map[netip.Addr]*clientLimit), requestBurst: max(32, budgets.RSSRequests), requestRate: budgets.RSSRequestsPerSecond},
-		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool), looks: make(map[string]fileLook),
+		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool), looks: rssEvidenceCache[string, fileLook]{limit: budgets.RSSCacheEntries},
 		changes:   rssChanges{dirs: rssEvidenceCache[[2]uint64, *rssWatchedDir]{limit: budgets.RSSCacheEntries}, names: rssEvidenceCache[rssWatchedName, *rssChangeToken]{limit: budgets.RSSCacheEntries + budgets.RSSPartialEntries + budgets.RSSProofWorkers}},
 		verified:  rssEvidenceCache[rssDigestKey, rssDigestEvidence]{limit: budgets.RSSCacheEntries},
 		proofs:    rssEvidenceCache[rssProofKey, rssProofEvidence]{limit: budgets.RSSCacheEntries},

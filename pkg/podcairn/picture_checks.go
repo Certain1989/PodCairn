@@ -16,7 +16,7 @@ import (
 //
 // Raise the revision when a picture decoder or a limit of servable changes;
 // results of another revision are ignored and replaced.
-const pictureRules = 1
+const pictureRules = 2
 
 type pictureUse uint8
 

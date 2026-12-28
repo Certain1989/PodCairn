@@ -178,6 +178,7 @@ type rssActivation struct{ global, podcast string }
 
 // fileLook is what this process knows about a file, whoever looked at it.
 type fileLook struct {
+	podcast  string
 	change   *rssChangeToken // its state at the last finished look
 	rejected bool            // missing or changed; only a newer result clears that
 	large    *fileResult     // a result whose texts are too many to be stored
@@ -204,6 +205,7 @@ type feedChecks struct {
 	own    map[string]fileResult
 	look   time.Duration // left for looking at files whose result is stored
 	unseen bool          // a file was listed without looking at it
+	era    uint64        // of what stored and own hold, see resultStore.expire
 }
 
 type feedChecksKey struct{}
@@ -219,7 +221,7 @@ func feedChecksOf(ctx context.Context) *feedChecks {
 func (d *rssDelivery) withFeedChecks(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string, look time.Duration) (context.Context, *feedChecks) {
 	var v *feedChecks
 	if !meta.MetadataContextRestricted && meta.metadataClassified && d.compareTexts(ctx, podcast, meta, contextKey) == nil {
-		v = &feedChecks{d: d, podcast: podcast, context: contextKey, overlap: disclosureOverlap(meta), stored: map[string]fileResult{}, own: map[string]fileResult{}, look: look}
+		v = &feedChecks{d: d, podcast: podcast, context: contextKey, overlap: disclosureOverlap(meta), stored: map[string]fileResult{}, own: map[string]fileResult{}, look: look, era: d.roots.results.era(podcast)}
 	}
 	pictures := &pictureResults{roots: d.roots, podcast: podcast, known: map[string]pictureResult{}}
 	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -269,7 +271,7 @@ func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
 
 // compareTexts compares every stored text with what is private now, unless
 // that was done. Results with texts can't be used until it has ended.
-func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string) error {
+func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string) (result error) {
 	store := &d.roots.results
 	busy := store.comparison(podcast)
 	select {
@@ -281,6 +283,7 @@ func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *Po
 	if !store.beginComparison(podcast, contextKey) {
 		return nil
 	}
+	defer func() { store.endComparison(podcast, result == nil) }()
 	type row struct {
 		id string
 		fileResult
@@ -310,13 +313,12 @@ func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *Po
 				return e
 			}
 			if !public {
-				store.notPublic(podcast, r.id, r.fileResult)
+				store.notPublic(d.roots.catalogue, podcast, r.id, r.fileResult)
 			}
 			after = r.id
 		}
 		more = len(page) == comparedRowPage
 	}
-	store.endComparison(podcast)
 	return nil
 }
 
@@ -324,8 +326,11 @@ func (d *rssDelivery) compareTexts(ctx context.Context, podcast string, meta *Po
 // the inspection of a recording depends on. With strict metadata it refuses
 // whatever it does not interpret, private or not.
 func recordingFacts(f rssFile) string {
-	m := f.proofMeta
-	return catalogueDigest(fmt.Appendf(nil, "recording\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%v\x00%d\x00%d\x00%q", m.descriptiveMetadata, m.metadataClassified, m.MetadataHistoryUnknown, f.copyHash(), f.mime, filepath.Ext(f.reserved()), f.published.ms, f.published.subms, f.ordinal, f.guid))
+	m, kind := f.proofMeta, "recording"
+	if !m.descriptiveMetadata {
+		kind = "recording, pictures limited" // since it also refuses those that take too long
+	}
+	return catalogueDigest(fmt.Appendf(nil, "%s\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%v\x00%d\x00%d\x00%q", kind, m.descriptiveMetadata, m.metadataClassified, m.MetadataHistoryUnknown, f.copyHash(), f.mime, filepath.Ext(f.reserved()), f.published.ms, f.published.subms, f.ordinal, f.guid))
 }
 
 // textFacts does the same for a transcript or a chapter document. Transcripts
@@ -360,13 +365,57 @@ func deliveredTextMIME(kind, representation string) string {
 // Its row says in which state the file had these bytes.
 var pictureFacts = catalogueDigest([]byte("picture"))
 
+// renew lets go of what no longer counts. The files are then examined again.
+// The caller holds d.mu.
+func (v *feedChecks) renew() {
+	if era := v.d.roots.results.era(v.podcast); era != v.era {
+		v.era = era
+		clear(v.stored)
+		clear(v.own)
+	}
+}
+
+// setLook remembers a look. The number of them is limited. The caller holds
+// d.mu.
+func (d *rssDelivery) setLook(podcast, id string, look fileLook) {
+	look.podcast = podcast
+	if d.looks.entries[id] == nil && len(d.looks.entries) >= d.looks.limit {
+		d.forgetOldestLook()
+	}
+	d.looks.put(id, look)
+}
+
+// forgetOldestLook makes room for another one. If the look says that the file
+// is missing or changed, what it kept others from using is not used any more
+// either. The caller holds d.mu.
+func (d *rssDelivery) forgetOldestLook() {
+	oldest := d.looks.order.Back().Value.(rssEvidenceEntry[string, fileLook])
+	d.looks.remove(oldest.key)
+	podcast, change := oldest.value.podcast, oldest.value.change
+	changed := change != nil && !d.changes.valid(change) && change.changed
+	if !oldest.value.rejected && !changed {
+		return
+	}
+	if !oldest.value.rejected {
+		d.roots.results.drop(d.roots.catalogue, podcast, oldest.key)
+	}
+	d.roots.results.expire(podcast)
+	// That covers its other rejected files, too.
+	for id, e := range d.looks.entries {
+		if v := e.Value.(rssEvidenceEntry[string, fileLook]).value; v.podcast == podcast && v.rejected {
+			d.looks.remove(id)
+		}
+	}
+}
+
 // usable returns the result for a file with these bytes and facts if it can be
 // used now, and whether the file is known to be unchanged since the last look.
 // If nobody knows that, the result can be used, but the file is still to be
 // looked at. With opened, the caller has checked the bytes of the open file
 // itself. The caller holds d.mu.
 func (v *feedChecks) usable(id, hash, facts string, opened bool) (r fileResult, seen, ok bool) {
-	look := v.d.looks[id]
+	v.renew()
+	look, _ := v.d.looks.get(id)
 	if look.rejected {
 		return r, false, false
 	}
@@ -397,7 +446,9 @@ func (v *feedChecks) usable(id, hash, facts string, opened bool) (r fileResult, 
 // knows reports whether there is a result for a file, whether it can be used
 // or not. The caller holds d.mu.
 func (v *feedChecks) knows(id string) bool {
-	return v.own[id].hash != "" || v.stored[id].hash != "" || v.d.looks[id].large != nil || v.d.roots.results.file(v.podcast, id) != nil
+	v.renew()
+	look, _ := v.d.looks.get(id)
+	return v.own[id].hash != "" || v.stored[id].hash != "" || look.large != nil || v.d.roots.results.file(v.podcast, id) != nil
 }
 
 // reject ends the use of every result for a file that is missing or has other
@@ -405,12 +456,12 @@ func (v *feedChecks) knows(id string) bool {
 func (d *rssDelivery) reject(podcast, id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	look := d.looks[id]
+	look, _ := d.looks.get(id)
 	if look.rejected {
 		return
 	}
 	look.rejected, look.large = true, nil
-	d.looks[id] = look
+	d.setLook(podcast, id, look)
 	d.roots.results.drop(d.roots.catalogue, podcast, id)
 }
 
@@ -442,9 +493,10 @@ func (v *feedChecks) accept(id string, r fileResult, f *intentFile) {
 	if r.private && r.compared == nil {
 		look.large = &r
 	}
-	d.looks[id] = look
+	d.setLook(v.podcast, id, look)
 	d.roots.results.keepFile(d.roots.catalogue, v.podcast, id, r)
 	r.compared = nil
+	v.renew()
 	v.own[id] = r
 }
 
@@ -502,9 +554,9 @@ func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 	}
 	v.look -= time.Since(start)
 	if v.d.changes.valid(f.change) {
-		look := v.d.looks[id]
+		look, _ := v.d.looks.get(id)
 		look.change = f.change
-		v.d.looks[id] = look
+		v.d.setLook(v.podcast, id, look)
 	}
 }
 

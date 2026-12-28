@@ -120,14 +120,14 @@ func TestRejectionReachesEveryFeedNative(t *testing.T) {
 		go func() { listed <- feed.uses(id, stored) }()
 	}
 	time.Sleep(50 * time.Millisecond) // both wait for their decision
-	look := d.looks[id]
+	look, _ := d.looks.get(id)
 	look.rejected = true
-	d.looks[id] = look
+	d.setLook(v.id, id, look)
 	d.mu.Unlock()
 	if <-listed || <-listed {
 		t.Fatal("listed although the file was rejected meanwhile")
 	}
-	delete(d.looks, id)
+	d.looks.remove(id)
 
 	request, end := context.WithCancel(context.WithValue(t.Context(), feedChecksKey{}, feeds[1]))
 	end()
@@ -329,9 +329,9 @@ func TestSavingTakesTheNewestNative(t *testing.T) {
 		t.Fatal("an earlier result saved after a later one")
 	}
 	feed.take(id, syntheticResult("a"), file)
-	files, pictures := store.batch()
+	forgotten, files, pictures := store.batch()
 	feed.take(id, syntheticResult("c"), file)
-	store.saved(files, pictures)
+	store.saved(forgotten, files, pictures)
 	v.stored()
 	if v.row(id) != syntheticResult("c").hash {
 		t.Fatal("a later result lost")
@@ -360,11 +360,10 @@ func TestUnsavedResultsKeepToTheLimitNative(t *testing.T) {
 	}
 	store.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Valid: true}})
 	feed.take(name(0), syntheticResult("b"), file)
-	const rejected = 3000
-	for n := range rejected {
+	for n := range 900 {
 		v.g.delivery.reject(v.id, name(n+100))
 	}
-	if store.accepted != 100 || len(store.pictures) != 0 || len(store.files) != rejected+100 {
+	if store.accepted != maxUnsavedResults-900 || len(store.pictures) != 0 || len(store.files) != maxUnsavedResults {
 		t.Fatal(store.accepted, len(store.pictures), len(store.files))
 	}
 	// What was left out counts for the feed that found it out.
@@ -597,7 +596,7 @@ func TestResultsInAnyOrderNative(t *testing.T) {
 	})
 	run(11, func(r *rand.Rand) { // everything else that changes
 		time.Sleep(10 * time.Millisecond)
-		switch r.Intn(4) {
+		switch r.Intn(6) {
 		case 0, 1:
 			values.Store(int64(r.Intn(contexts)))
 		case 2:
@@ -608,6 +607,25 @@ func TestResultsInAnyOrderNative(t *testing.T) {
 				}
 				return e
 			}))
+		case 4: // there were too many rejections or private texts
+			store.mu.Lock()
+			store.forget(v.r.catalogue, v.id)
+			store.mu.Unlock()
+		case 5: // so many files were looked at that only one is remembered
+			for _, f := range files {
+				f.mu.Lock()
+			}
+			d.mu.Lock()
+			for len(d.looks.entries) > 1 {
+				d.forgetOldestLook()
+			}
+			for _, f := range files {
+				if d.looks.entries[f.id] == nil {
+					f.looked = -1
+				}
+				f.mu.Unlock()
+			}
+			d.mu.Unlock()
 		case 3: // files are no longer watched
 			for _, f := range files {
 				f.mu.Lock()
@@ -658,7 +676,7 @@ func TestResultsInAnyOrderNative(t *testing.T) {
 	}
 	v.stored()
 	for _, f := range files {
-		if d.looks[f.id].rejected && v.row(f.id) != "" {
+		if look, _ := d.looks.get(f.id); look.rejected && v.row(f.id) != "" {
 			t.Error("a rejected result is still stored")
 		}
 	}
@@ -677,5 +695,176 @@ func TestResultsInAnyOrderNative(t *testing.T) {
 	t.Log(listed.Load(), "listed,", saves.Load(), "times saved")
 	if !enough() {
 		t.Fatal("too little happened")
+	}
+}
+
+// The byte limit holds for the texts of results that take the place of others.
+func TestReplacedResultsKeepToTheLimitNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	feed, file, store := v.use(), v.watched("file"), &v.r.results
+	release := v.block()
+	defer release()
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	text := syntheticResult("a")
+	text.private = true
+	for _, size := range []int{1, 1 << 20, 1 << 10, 1 << 20} {
+		text.compared = make([]byte, size)
+		for n := range 100 {
+			feed.take(name(n), text, file)
+		}
+		held := 0
+		for _, r := range store.files {
+			held += len(r.compared)
+		}
+		if held != store.bytes || held > maxUnsavedBytes || len(store.files) != 100 {
+			t.Fatal(held, "held,", store.bytes, "counted,", len(store.files), "files")
+		}
+	}
+}
+
+// Rejections that can't be saved don't fill the memory, however many there
+// are, and none of them is forgotten: the results of the podcast go instead.
+func TestManyRejectionsKeepToTheLimitNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, d, store := v.episode(), v.g.delivery, &v.r.results
+	d.looks.limit = 2000
+	good := v.use().stored[id]
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	catMust(t, v.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		for n := range 5120 {
+			if _, e := tx.Exec(`INSERT INTO delivery_checks SELECT podcast_id,?,sha256,rules,facts,stamp,compared FROM delivery_checks WHERE object_id=?`, name(n), id); e != nil {
+				return e
+			}
+		}
+		return nil
+	}))
+	before := v.use()
+	if !before.uses(name(5000), good) || !before.uses(id, good) {
+		t.Fatal("result not used")
+	}
+	release := sync.OnceFunc(v.block())
+	defer release()
+	for n := range 5120 {
+		d.reject(v.id, name(n))
+		if n := len(store.files) + len(store.forgotten); n > maxUnsavedResults+1 || len(d.looks.entries) > d.looks.limit {
+			t.Fatal(n, "rejections are kept, and", len(d.looks.entries), "looks")
+		}
+	}
+	result := syntheticResult("a")
+	before.take(id, result, v.watched("again")) // found out after it was all given up
+	release()
+	after := v.use()
+	for n := range 5120 {
+		if before.uses(name(n), good) || after.uses(name(n), good) {
+			t.Fatal("a rejected file is used", n)
+		}
+	}
+	v.stored()
+	if !before.uses(id, result) || !v.use().uses(id, result) || v.rows() != 1 {
+		t.Fatal("wrong results left", v.rows())
+	}
+	if store.unsaved() != 0 || len(store.texts) != 1 {
+		t.Fatal("something is still kept")
+	}
+}
+
+// A rejection that is no longer remembered, because many files were looked at
+// since, holds for a feed that read the result before.
+func TestOldRejectionStillHoldsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, d := v.episode(), v.g.delivery
+	good, before := v.use().stored[id], v.use()
+	d.looks.limit = 100
+	d.reject(v.id, id)
+	v.stored() // the stored result is gone
+	for n := range 200 {
+		d.reject("another", fmt.Sprintf("%032x", n))
+		v.stored()
+	}
+	if _, ok := d.looks.entries[id]; ok || len(d.looks.entries) > 100 {
+		t.Fatal("every look is kept")
+	}
+	if before.uses(id, good) || v.use().uses(id, good) {
+		t.Fatal("a rejected file is used again")
+	}
+	// The same for a file that was seen to change, though nobody rejected it.
+	other := v.watched("other")
+	before.take(id, good, other)
+	v.stored()
+	d.mu.Lock()
+	other.change.changed = true
+	d.changes.names.remove(other.change.name)
+	d.mu.Unlock()
+	for n := range 200 {
+		d.reject("another", fmt.Sprintf("%032x", n+1000))
+	}
+	if before.uses(id, good) || v.use().uses(id, good) {
+		t.Fatal("a changed file is used again")
+	}
+	v.stored()
+	if v.row(id) != "" {
+		t.Fatal("its result is still stored")
+	}
+}
+
+// Until a deletion is saved, a feed that begins doesn't use the row.
+func TestUnsavedDeletionHoldsForNewFeedsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	id, store := v.episode(), &v.r.results
+	good := v.use().stored[id]
+	pending := func(what string) {
+		t.Helper()
+		if v.use().uses(id, good) || v.row(id) == "" {
+			t.Fatal(what)
+		}
+	}
+	store.mu.Lock()
+	store.stopped = true // nothing is saved for now
+	store.mu.Unlock()
+	store.drop(v.r.catalogue, v.id, id)
+	pending("a result is used that is to be deleted")
+	store.mu.Lock()
+	store.forget(v.r.catalogue, v.id)
+	store.mu.Unlock()
+	pending("a result of a podcast is used whose results are all to be deleted")
+	if !store.save(t.Context(), v.r.catalogue) || v.rows() != 0 {
+		t.Fatal("not deleted", v.rows())
+	}
+}
+
+// How many texts are private now is limited as well, for all podcasts
+// together. Above that, the podcast with the most is examined again.
+func TestPrivateRowsKeepToTheLimitNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	store := &v.r.results
+	release := sync.OnceFunc(v.block())
+	defer release()
+	name := func(n int) string { return fmt.Sprintf("%032x", n) }
+	store.beginComparison("small", "context")
+	store.notPublic(v.r.catalogue, "small", name(0), syntheticResult("a"))
+	store.beginComparison(v.id, "context")
+	for n := range 3 * maxPrivateRows {
+		store.notPublic(v.r.catalogue, v.id, name(n), syntheticResult("a"))
+		kept := 0
+		for _, text := range store.texts {
+			kept += len(text.private)
+		}
+		if kept != store.private || kept > maxPrivateRows {
+			t.Fatal(kept, "kept,", store.private, "counted")
+		}
+	}
+	if len(store.texts["small"].private) != 1 || store.forgotten[v.id] == 0 || store.forgotten["small"] != 0 {
+		t.Fatal("the wrong podcast was given up")
+	}
+	store.endComparison(v.id, true)
+	release()
+	v.stored()
+	if v.rows() != 0 || store.unsaved() != 0 {
+		t.Fatal("results left", v.rows())
 	}
 }
