@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,7 +105,10 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 		{"podcast-deleted", true, 2, 0, 2},
 		{"during-deletion", false, 0, 0, 0},
 		{"second-name", false, 2, 0, 0},
+		{"changed-second-name", true, 2, 0, 1},
 		{"during-download", false, 3, 0, 0},
+		// A checked download that never got its name is archived, but missing.
+		{"during-lost-download", false, 3, 0, 1},
 		{"nothing-archived", false, 0, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +154,14 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 				catMust(t, os.Remove(filepath.Join(a.cfg.MediaDir, folder)))
 			case "second-name":
 				catMust(t, os.Link(one, second))
-			case "during-download":
+			case "changed-second-name":
+				b, e := os.ReadFile(one)
+				catMust(t, e)
+				b[len(b)-1] ^= 1
+				catMust(t, os.WriteFile(one, b, 0640))
+				catMust(t, os.Link(one, second))
+			case "during-download", "during-lost-download":
+				old := mediaFiles(t, a.cfg.MediaDir)
 				a.grow(t, 3)
 				j, e := nextCatalogueJob(ctx, a.r.catalogue, a.id)
 				catMust(t, e)
@@ -160,6 +171,11 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 					}
 					return nil
 				}))
+				for path := range mediaFiles(t, a.cfg.MediaDir) {
+					if old[path] == "" && tc.name == "during-lost-download" {
+						catMust(t, os.Remove(path))
+					}
+				}
 			}
 			snapshotRemoveSyntheticDB(t, a.r, a.cfg)
 			before := mediaFiles(t, a.cfg.MediaDir)
@@ -167,7 +183,7 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 				t.Helper()
 				now := mediaFiles(t, a.cfg.MediaDir)
 				for path, hash := range before {
-					if now[path] != hash && path != second {
+					if now[path] != hash && (path != second || tc.name != "second-name") {
 						t.Fatal("a media file was lost or changed", filepath.Base(path))
 					}
 				}
@@ -193,8 +209,9 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 			catMust(t, recoverAcquisitions(ctx, a.r))
 			var archived, missing int
 			catMust(t, a.r.catalogue.read(ctx, func(q *sql.Conn) error {
-				if held, e := snapshotUnfinished(ctx, q); e != nil || held {
-					t.Error("unfinished work was restored", e)
+				// The private name of changed bytes stays and is listed.
+				if held, e := snapshotUnfinished(ctx, q); e != nil || held != (tc.name == "changed-second-name") {
+					t.Error("wrong unfinished work after the restore", held, e)
 				}
 				return q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(verification_status IN ('missing','mismatch')),0) FROM episodes WHERE phase='archived'`).Scan(&archived, &missing)
 			}))
@@ -215,6 +232,169 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 			untouched()
 		})
 	}
+}
+
+// Only the private name that PodCairn itself gives a recording may be the second
+// one of an archived file.
+func TestRestoreRefusesForeignSecondName(t *testing.T) {
+	a := newGrowingArchive(t, 1)
+	a.fetch(t)
+	backup := snapshotRecoveryCopy(t, a.r)
+	var one string
+	for path := range mediaFiles(t, a.cfg.MediaDir) {
+		if filepath.Ext(path) == ".mp3" {
+			one = path
+		}
+	}
+	second := filepath.Join(a.cfg.MediaDir, archivePrivate, archiveStaging, "cover-"+strings.Repeat("1", 32))
+	catMust(t, os.Link(one, second))
+	snapshotRemoveSyntheticDB(t, a.r, a.cfg)
+	if e := restoreCatalogueSnapshot(t.Context(), a.cfg, backup, false, nil, acceptMissingMedia); !errors.Is(e, errSnapshotMediaMismatch) {
+		t.Fatal(e)
+	}
+	if _, e := os.Lstat(second); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// A private original counts as moved to the podcast's folder only if it is no
+// longer in its own. Otherwise the other file is just one the backup doesn't
+// know, whatever it holds.
+func TestRestoreKeepsPrivateOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		private, public  bool
+		changed          bool
+		protected, newer int
+		accept           bool
+	}{
+		{"moved", false, true, false, 0, 0, false},
+		{"both", true, true, false, 1, 1, false},
+		{"both-changed", true, true, true, 1, 1, true},
+		{"unmoved", true, false, false, 1, 0, false},
+		{"gone", false, false, false, 1, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			a := newGrowingArchive(t, 1)
+			a.fetch(t)
+			var public, name string
+			catMust(t, a.r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				var folder string
+				if e := tx.QueryRow(`SELECT p.folder_name,n.exact_name FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id AND n.reason='owned'`).Scan(&folder, &name); e != nil {
+					return e
+				}
+				public = filepath.Join(a.cfg.MediaDir, folder, name)
+				_, e := tx.Exec(`INSERT INTO protected_originals SELECT episode_id,'unqualified-media-metadata' FROM episodes`)
+				return e
+			}))
+			dir, e := protectedDirectory(ctx, a.r, a.id, true)
+			catMust(t, e)
+			dir.Close()
+			private := filepath.Join(a.cfg.MediaDir, archivePrivate, protectedFolder(a.id), name)
+			b, e := os.ReadFile(public)
+			catMust(t, e)
+			catMust(t, os.Remove(public))
+			catMust(t, os.WriteFile(private, b, 0600))
+			backup := snapshotRecoveryCopy(t, a.r)
+			if tc.public {
+				catMust(t, os.WriteFile(public, b, 0640))
+				catMust(t, os.Chmod(public, 0640))
+			}
+			if tc.changed {
+				b[len(b)-1] ^= 1
+				catMust(t, os.WriteFile(private, b, 0600))
+			}
+			if !tc.private {
+				catMust(t, os.Remove(private))
+			}
+			before := mediaFiles(t, a.cfg.MediaDir)
+			snapshotRemoveSyntheticDB(t, a.r, a.cfg)
+			e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil)
+			if tc.accept {
+				if !errors.Is(e, errSnapshotMediaMissing) {
+					t.Fatal(e)
+				}
+				e = restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil, acceptMissingMedia)
+			}
+			catMust(t, e)
+			if after := mediaFiles(t, a.cfg.MediaDir); !maps.Equal(before, after) {
+				t.Fatal("a media file was changed")
+			}
+			a.r, e = acquireArchiveRoots(ctx, a.cfg.ConfigDir, a.cfg.MediaDir, false)
+			catMust(t, e)
+			defer a.r.Close()
+			catalogueCount(t, a.r.catalogue, "protected_originals", tc.protected)
+			var status string
+			catMust(t, a.r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT verification_status FROM episodes`).Scan(&status)
+			}))
+			if want := map[string]string{"both-changed": "mismatch", "gone": "missing"}[tc.name]; want == "" && status != "verified" || want != "" && status != want {
+				t.Fatal("wrong state", status)
+			}
+		})
+	}
+}
+
+// Extras that have other bytes are marked as changed, with the digest that
+// they have now, and missing ones as missing.
+func TestRestoreMarksExtras(t *testing.T) {
+	ctx := t.Context()
+	config, media, _ := unpackReleasedArchive(t, "v2.0.0-beta.7")
+	cfg := remapConfig(config, media, "shared")
+	r, _, e := openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	paths, want := map[string]string{}, map[string]string{}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id ORDER BY a.asset_id`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var podcast, asset string
+			if e = rows.Scan(&podcast, &asset); e != nil {
+				return e
+			}
+			paths[asset] = filepath.Join(cfg.MediaDir, archivePrivate, protectedFolder(podcast), companionFilename(asset))
+		}
+		return rows.Err()
+	}))
+	if len(paths) < 3 {
+		t.Fatal("too few extras", len(paths))
+	}
+	backup := snapshotRecoveryCopy(t, r)
+	for asset, path := range paths {
+		switch len(want) {
+		case 0:
+			b, e := os.ReadFile(path)
+			catMust(t, e)
+			b = append(b, 'x')
+			catMust(t, os.WriteFile(path, b, 0600))
+			want[asset] = "mismatch " + catalogueDigest(b)
+		case 1:
+			catMust(t, os.Remove(path))
+			want[asset] = "missing "
+		}
+	}
+	snapshotRemoveSyntheticDB(t, r, cfg)
+	catMust(t, restoreCatalogueSnapshot(ctx, cfg, backup, false, nil, acceptMissingMedia))
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		for asset := range paths {
+			var got string
+			e := q.QueryRowContext(ctx, `SELECT status||' '||coalesce(observed_sha256,'') FROM companion_file_observations WHERE asset_id=?`, asset).Scan(&got)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
+			if w := want[asset]; w != "" && got != w || w == "" && (strings.HasPrefix(got, "missing") || strings.HasPrefix(got, "mismatch")) {
+				t.Error(got, "instead of", w)
+			}
+		}
+		return nil
+	}))
 }
 
 func simulateFreeSpace(t *testing.T, change func(*diskReservePolicy)) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -37,7 +38,7 @@ func snapshotUnfinished(ctx context.Context, q catalogueQuery) (bool, error) {
 // anything that a corrected copy would solve is refused. The index is on disk,
 // so a long history doesn't fill the memory.
 func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p archivePermissions) (result *snapshotMedia, e error) {
-	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT,owner TEXT NOT NULL,id TEXT NOT NULL,moved TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'missing') WITHOUT ROWID; CREATE INDEX expected_state ON expected(state,owner,id); CREATE INDEX expected_moved ON expected(moved)`)
+	expected, e := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER,sha256 TEXT,owner TEXT NOT NULL,id TEXT NOT NULL,moved TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'missing',observed TEXT,elsewhere INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; CREATE INDEX expected_state ON expected(state,owner,id); CREATE INDEX expected_moved ON expected(moved)`)
 	if e != nil {
 		return nil, e
 	}
@@ -189,14 +190,15 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 			}
 			return nil
 		}
-		var kind, hash string
+		var kind, hash, owner string
 		var mode uint32
 		var size int64
-		e := expected.QueryRowContext(ctx, `SELECT kind,mode,size,sha256 FROM expected WHERE path=?`, v.Path).Scan(&kind, &mode, &size, &hash)
+		e := expected.QueryRowContext(ctx, `SELECT kind,mode,size,sha256,owner FROM expected WHERE path=?`, v.Path).Scan(&kind, &mode, &size, &hash, &owner)
 		if errors.Is(e, sql.ErrNoRows) {
 			// Written after the backup. It stays where it is; the start lists it
-			// as unknown and no new file takes its name.
-			moved, e := expected.ExecContext(ctx, `UPDATE expected SET state='moved' WHERE moved=? AND kind=? AND size=? AND sha256=? AND ?`, v.Path, v.Kind, v.Size, v.SHA256, v.Links == 1 && v.Mode == p.fileMode(false) && v.UID == p.uid && v.GID == p.gid && v.Alias == "")
+			// as unknown and no new file takes its name. Whether it is a private
+			// original that was moved is known when all files were seen.
+			moved, e := expected.ExecContext(ctx, `UPDATE expected SET elsewhere=1 WHERE moved=? AND kind=? AND size=? AND sha256=? AND ?`, v.Path, v.Kind, v.Size, v.SHA256, v.Links == 1 && v.Mode == p.fileMode(false) && v.UID == p.uid && v.GID == p.gid && v.Alias == "")
 			if e != nil {
 				return e
 			}
@@ -214,6 +216,9 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		if kind == "file" && v.Links == 2 {
 			// A kill while a file is put in place leaves its private name behind.
 			second = staged[[2]string{v.Device, v.Inode}]
+			if !publicationName(owner, filepath.Base(second)) {
+				second = ""
+			}
 		}
 		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" && v.Alias != second || v.Kind != kind || v.Mode != mode || kind == "file" && v.Links != 1 && second == "" {
 			return errSnapshotMediaMismatch
@@ -222,12 +227,23 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		if kind == "file" && (v.Size != size || v.SHA256 != hash) {
 			state = "changed"
 		}
-		if second != "" {
+		if second != "" && state == "same" { // of other bytes both names stay
 			result.leftovers = append(result.leftovers, snapshotLeftover{filepath.Base(second), v.Device, v.Inode})
 		}
-		_, e = expected.ExecContext(ctx, `UPDATE expected SET state=? WHERE path=?`, state, v.Path)
+		_, e = expected.ExecContext(ctx, `UPDATE expected SET state=?,observed=nullif(?,'') WHERE path=?`, state, v.SHA256, v.Path)
 		return e
 	}); e != nil {
+		return nil, e
+	}
+	// The private original is gone, and a file with its bytes has the one name
+	// in the podcast's folder that is reserved for it: only a completed move
+	// leaves that. If it is still there, the other file is just a newer one.
+	var newer int
+	if e = expected.QueryRowContext(ctx, `SELECT count(*) FROM expected WHERE elsewhere=1 AND state!='missing'`).Scan(&newer); e != nil {
+		return nil, e
+	}
+	result.newer += newer
+	if _, e = expected.ExecContext(ctx, `UPDATE expected SET state='moved' WHERE elsewhere=1 AND state='missing'`); e != nil {
 		return nil, e
 	}
 	var folders int
@@ -248,6 +264,20 @@ type snapshotMedia struct {
 }
 
 type snapshotLeftover struct{ name, device, inode string }
+
+// publicationName reports whether a file of this kind is prepared under such a
+// private name and gets its own as a second one. Extras are moved instead.
+func publicationName(owner, name string) bool {
+	switch owner {
+	case "episode", "prepared":
+		id, ok := strings.CutSuffix(name, ".mp3") // whatever its format
+		return ok && validRootBinding(id)
+	case "cover":
+		id, ok := strings.CutPrefix(name, "cover-")
+		return ok && validRootBinding(id)
+	}
+	return false
+}
 
 // stagedNames finds the private names of files that have a second one. It runs
 // before the comparison because the index serves one question at a time.
@@ -280,11 +310,11 @@ func removeRestoredLeftovers(r *archiveRoots, m *snapshotMedia) error {
 	return r.staging.Sync()
 }
 
-func (m *snapshotMedia) each(ctx context.Context, owner string, fn func(id, state string) error) error {
+func (m *snapshotMedia) each(ctx context.Context, owner string, fn func(id, state, observed string) error) error {
 	after := ""
 	for {
-		var id, state string
-		e := m.index.QueryRowContext(ctx, `SELECT id,state FROM expected WHERE state!='same' AND owner=? AND id>? ORDER BY id LIMIT 1`, owner, after).Scan(&id, &state)
+		var id, state, observed string
+		e := m.index.QueryRowContext(ctx, `SELECT id,state,coalesce(observed,'') FROM expected WHERE state!='same' AND owner=? AND id>? ORDER BY id LIMIT 1`, owner, after).Scan(&id, &state, &observed)
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil
 		}
@@ -292,7 +322,7 @@ func (m *snapshotMedia) each(ctx context.Context, owner string, fn func(id, stat
 			return e
 		}
 		after = id
-		if e = fn(id, state); e != nil {
+		if e = fn(id, state, observed); e != nil {
 			return e
 		}
 	}
@@ -336,7 +366,7 @@ func settleRestoredWork(ctx context.Context, r *archiveRoots, m *snapshotMedia) 
 			return "missing"
 		}
 		for _, owner := range []string{"episode", "prepared"} {
-			if e := m.each(ctx, owner, func(id, state string) error {
+			if e := m.each(ctx, owner, func(id, state, _ string) error {
 				if state == "moved" {
 					_, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, id)
 					return e
@@ -347,15 +377,17 @@ func settleRestoredWork(ctx context.Context, r *archiveRoots, m *snapshotMedia) 
 				return e
 			}
 		}
-		if e := m.each(ctx, "cover", func(id, state string) error {
+		if e := m.each(ctx, "cover", func(id, state, _ string) error {
 			_, e := tx.ExecContext(ctx, `UPDATE artwork_evidence SET verification_status=?,checked_at=? WHERE podcast_id=?`, status(state), now, id)
 			return e
 		}); e != nil {
 			return e
 		}
-		return m.each(ctx, "extra", func(id, state string) error {
-			// The changed bytes are read again by the next check.
-			_, e := tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT asset_id,NULL,'missing',?2 FROM companion_files WHERE asset_id=?1 ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=NULL,status='missing',checked_at=excluded.checked_at`, id, now)
+		return m.each(ctx, "extra", func(id, state, observed string) error {
+			if state != "changed" {
+				observed = ""
+			}
+			_, e := tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT asset_id,nullif(?2,''),?3,?4 FROM companion_files WHERE asset_id=?1 ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, id, observed, status(state), now)
 			return e
 		})
 	})
@@ -572,6 +604,9 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	// publication or pruning stage. Its manifest also binds the database.
 	if filepath.Base(path) != m.name() {
 		return errCatalogueSnapshot
+	}
+	if e = checkUpgradeCopies(ctx, r, source.version); e != nil {
+		return e
 	}
 	slog.Info("comparing all archived files with the backup before restoring it; a large archive takes a while")
 	inv, e := inventoryTree(ctx, r.media)
