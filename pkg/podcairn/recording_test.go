@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -172,4 +173,94 @@ func TestRecordingEndsWithTheStop(t *testing.T) {
 	}
 	c.mu.Unlock()
 	catMust(t, c.write(recording(t.Context()), nothing))
+}
+
+// The limit after the stop is one on waiting. A step whose turn came before it
+// is carried out, however long it takes, and one that finds nobody else at the
+// catalogue is carried out even later. Those that would have to wait give up.
+func TestRecordingInProgressOutlastsTheStop(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	c.recordWait = time.Minute
+	title := func(s string) func(*sql.Tx) error {
+		return func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE podcasts SET title=? WHERE podcast_id=?`, s, testPodcastID)
+			return e
+		}
+	}
+	saved := func() (s string) {
+		catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT title FROM podcasts WHERE podcast_id=?`, testPodcastID).Scan(&s)
+		}))
+		return s
+	}
+	begun, end, long := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		long <- c.write(recording(t.Context()), func(tx *sql.Tx) error {
+			close(begun)
+			<-end
+			return title("long")(tx)
+		})
+	}()
+	<-begun
+	c.stopOnce.Do(func() { // as if the time had just run out
+		c.stopBy = time.Now()
+		close(c.stopping)
+	})
+	start := time.Now()
+	if e := c.write(recording(t.Context()), title("waiting")); !errors.Is(e, errWriterBusy) || time.Since(start) > time.Second {
+		t.Fatal(e, time.Since(start))
+	}
+	close(end)
+	catMust(t, <-long)
+	if s := saved(); s != "long" {
+		t.Fatal("a step in progress was cut off", s)
+	}
+	catMust(t, c.write(recording(t.Context()), title("late")))
+	if s := saved(); s != "late" {
+		t.Fatal("a late step without a wait was refused", s)
+	}
+}
+
+// A cleanup's own limit holds for each step in it, while it waits and while it
+// writes. A caller that is cancelled still doesn't end it.
+func TestCleanupKeepsItsLimit(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	caller, cancel := context.WithCancel(t.Context())
+	cancel()
+	limited := func() context.Context {
+		ctx, stop := context.WithTimeout(recording(caller), 200*time.Millisecond)
+		t.Cleanup(stop)
+		return ctx
+	}
+	ends := func(what string, do func() error) {
+		t.Helper()
+		start := time.Now()
+		if e := do(); e == nil || time.Since(start) > 2*time.Second || c.recoveryRequired() {
+			t.Fatal(what, e, time.Since(start), c.recoveryRequired())
+		}
+	}
+	id := strings.Repeat("1", 32)
+	c.mu.Lock()
+	time.AfterFunc(5*time.Second, c.mu.Unlock)
+	for what, do := range map[string]func() error{
+		"loading": func() error { _, e := loadRepairForCleanup(limited(), c, id); return e },
+		"holding": func() error { return holdRepairScratch(limited(), r, id, "scratch-uncertain") },
+	} {
+		ends(what, do)
+	}
+	c.mu.Lock() // it is free again
+	c.mu.Unlock()
+	ends("writing", func() error {
+		return recordRepair(limited(), func(ctx context.Context) error {
+			return c.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(ctx, `UPDATE podcasts SET title=(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000000) SELECT count(*) FROM n) WHERE podcast_id=?`, testPodcastID)
+				return e
+			})
+		})
+	})
+	catMust(t, c.write(recording(caller), func(*sql.Tx) error { return nil }))
 }

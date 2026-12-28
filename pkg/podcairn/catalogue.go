@@ -381,9 +381,17 @@ type catalogueQueuedContext struct{}
 // recording is for a step that only records what has already happened, such as
 // a file that was received or an address that was used. It must not fail because
 // somebody pauses the podcast or because the catalogue is busy, so it can't be
-// cancelled and queues for the catalogue. Only that wait has a limit, a running
-// transaction is never cut off. Admission of new work must not use it.
+// cancelled and queues for the catalogue. Only that wait has a limit: a step
+// whose turn has come is carried out, however long it takes, and also if it
+// comes after the limit and nobody else uses the catalogue. Admission of new
+// work must not use it.
+//
+// A caller that wants its own limit sets it on the returned context. Steps
+// within it keep that limit. It also applies to a transaction, up to its commit.
 func recording(ctx context.Context) context.Context {
+	if ctx.Value(recordingContext{}) == true {
+		return ctx
+	}
 	return context.WithValue(context.WithoutCancel(ctx), recordingContext{}, true)
 }
 
@@ -391,7 +399,7 @@ type recordingContext struct{}
 
 const (
 	recordingWait     = 2 * time.Minute
-	recordingStopWait = 5 * time.Second // for all of them together once PodCairn stops
+	recordingStopWait = 5 * time.Second // from the moment PodCairn stops, for all of them
 )
 
 // A one-token channel gives admitted waiters a cancellable queue. Immediate
