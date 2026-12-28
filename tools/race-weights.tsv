@@ -32,6 +32,7 @@ TestActivityOverviewJobScopeAndRetry	5
 TestActivityResponseLengthAndBoundedHistory	2
 TestActualBodyIdleAndTotalDeadlines	2
 TestAdditionalPublicationVariants	36
+TestAddressSearchNeedsWholeFilesNative	6
 TestAdminLabelsBackupAndBounds	16
 TestAdminLabelsDeletionCascade	10
 TestAdminLabelsManagementAndFilters	8
@@ -43,6 +44,7 @@ TestAlternateAudioFallbackNative	32
 TestAlternateDeclarationPrivateFidelity	4
 TestAmbiguousStandardEnclosures	2
 TestAncillaryProtectionCompletionContention	9
+TestAnswerForExtraNative	2
 TestAnswerTextIsASentence	2
 TestApplicationSRTTranscriptDeclaration	2
 TestApplyAudioFormat	2
@@ -163,6 +165,7 @@ TestCatalogueUnsupportedVersionRefused	33
 TestCatalogueVocabularyIsEnforcedPerTransaction	5
 TestChangedPictureIsNotRememberedNative	6
 TestChapterLocalArtworkNative	2
+TestChapterPictureAtAnyMomentNative	8
 TestChapterRequestRefusesPictureForFeedsNative	18
 TestCheckedDNSDialsVettedLiteralOnce	2
 TestCheckedDNSRejectsMixedAndPrivate	2
@@ -328,6 +331,7 @@ TestEquivalentStandardEnclosureArchiveLifecycle	8
 TestEquivalentStandardEnclosureEvidence	2
 TestEquivalentStandardEnclosureScale	4
 TestErrorSentenceFixedTexts	2
+TestEveryPlaceTellsResultsApartNative	240
 TestEvidenceCacheFollowsCatalogue	505
 TestEvidenceTablesComplete	2
 TestExplicitDeploymentOverridesAreTransientAndFailClosed	3
@@ -358,6 +362,8 @@ TestFaultEndsBackupAndBulk	10
 TestFaultHoldsDownload	19
 TestFaultInCatalogueUse	3
 TestFaultInRequest	2
+TestFaultIsNoRecordedResultNative	10
+TestFaultIsNoResultOfPrivateOriginal	10
 TestFaultLeavesFeedUsableNative	33
 TestFaultRefusesOnlyWhatIsChecked	2
 TestFaultStopsUnknownWork	2
@@ -978,6 +984,7 @@ TestSettingsSyntheticForwardTransition	2
 TestSharedGUIDs	50
 TestSharedTokenKeepsOneAddress	2
 TestSharedUserThreadsHelper	2
+TestShortReadIsNoResultNative	2
 TestShowComplete	2
 TestShowIdentityDeclaration	2
 TestShowIdentityReconciliationIndicator	3

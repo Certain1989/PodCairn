@@ -615,7 +615,7 @@ func (d *rssDelivery) projectChapter(ctx context.Context, p *passthroughMetadata
 		if loc != "" {
 			asset := companionRecognitionKey(podcast, episode, "chapter-art", loc, "", "", parent)
 			asset, e := d.qualifiedChapterArtwork(ctx, podcast, parent, asset)
-			if e != nil && !refused(e) {
+			if e != nil && !refused(e) && !unseen(e) {
 				return e
 			}
 			if e == nil {
@@ -1066,6 +1066,15 @@ func companionRefused(w http.ResponseWriter, r *http.Request, e error) {
 	}
 }
 
+// orLate is the error e of a check, or why its time was over. A check that was
+// stopped can end as if the content were wrong.
+func orLate(ctx context.Context, e error) error {
+	if e != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return e
+}
+
 func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) {
 
 	_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
@@ -1087,6 +1096,7 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 			output = io.MultiWriter(spool, hash)
 		}
 		data, typ, e := d.qualifyCompanionFile(proofCtx, v, output, base)
+		e = orLate(proofCtx, e)
 		stop()
 		if e != nil {
 			companionRefused(w, r, e)
@@ -1128,18 +1138,15 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
 		unlock()
-		http.NotFound(w, r)
+		companionRefused(w, r, e)
 		return
 	}
 
 	b, m, e := d.companionContent(ctx, podcast, id, base)
+	e = orLate(ctx, e)
 	unlock()
-	if errors.Is(e, errInspectionUncertain) || errors.Is(e, errRSSVerificationIncomplete) {
-		http.Error(w, "archive unavailable", 503)
-		return
-	}
 	if e != nil {
-		http.NotFound(w, r)
+		companionRefused(w, r, e)
 		return
 	}
 	serveAssetBytes(ctx, d, w, r, b, m, authorized)

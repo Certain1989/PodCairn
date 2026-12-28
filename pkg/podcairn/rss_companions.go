@@ -489,7 +489,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if ctx.Err() != nil {
 			return companionProof{}, ctx.Err()
 		}
-		if refused(e) {
+		if refused(e) || unseen(e) {
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -520,7 +520,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		} else {
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
-		if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+		if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
 			// Only this extra is left out, and only this time. That it can't be
 			// looked at says nothing about it, so its result stays.
 			return companionProof{}, nil
@@ -631,7 +631,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				withheld = e
 				return p, nil
 			}
-			if errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
+			if unseen(e) && d.ctx.Err() == nil {
 				unread = true
 				return p, nil
 			}
@@ -679,6 +679,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		if refused(e) {
 			withheld = e
+			return p, nil
+		}
+		if unseen(e) {
+			unread = true
 			return p, nil
 		}
 		if e != nil {

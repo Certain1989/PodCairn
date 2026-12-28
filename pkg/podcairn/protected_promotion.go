@@ -141,6 +141,9 @@ func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion
 	}
 	noteAssessed(ctx, e)
 	out.framed = transfer == transferFramed
+	if errors.Is(e, errCheckFault) {
+		return out, nil // no result, so it is examined again
+	}
 	if errors.Is(e, errMediaHeld) {
 		out.repairable, out.refused = transfer != transferUnproven && !errors.Is(e, errMediaTime), copyUnrepairable
 		if errors.Is(e, errMediaTime) {

@@ -278,7 +278,12 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 					if exact {
 						ce = servablePicture(ctx, f, hash)
 						if ce == nil {
-							ce = d.keepExactPicture(ctx, checks, v, f)
+							ce = d.keepExactPicture(ctx, checks, podcast, v, f)
+						} else if unseen(ce) {
+							// The file may have changed while it was decoded.
+							if changed := d.verifyPicture(ctx, checks, podcast, f, v); refused(changed) {
+								ce = changed
+							}
 						}
 						if ce == nil {
 							f.close()
@@ -286,7 +291,7 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 						}
 					}
 					f.close()
-					if ce != nil && !refused(ce) && !errors.Is(ce, errInspectionUncertain) {
+					if ce != nil && !refused(ce) && !unseen(ce) {
 						return "", ce
 					}
 				}
@@ -300,7 +305,7 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return e
 			}); e == nil {
 				return id, nil
-			} else if !errors.Is(e, errCover) {
+			} else if !errors.Is(e, errCover) && !unseen(e) {
 				return "", e
 			}
 		}

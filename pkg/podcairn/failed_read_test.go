@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -398,5 +399,324 @@ func TestChecksReadWatchedNative(t *testing.T) {
 				t.Error(fmt.Sprintf("%s:%d", name, i+1), strings.TrimSpace(line))
 			}
 		}
+	}
+}
+
+// What becomes of a file, for each place that uses its result and each way in
+// which a check can end. A row of a place is: is it in the feed, what does a
+// request get, and does its result end for all feeds.
+func TestEveryPlaceTellsResultsApartNative(t *testing.T) {
+	type want struct {
+		listed bool
+		later  bool // the whole feed waits
+		code   int
+		ended  bool
+	}
+	gone := want{code: http.StatusNotFound, ended: true}
+	otherBytes := func(path string) error {
+		b, e := os.ReadFile(path)
+		if e == nil {
+			b[len(b)/2] ^= 1
+			e = os.WriteFile(path, b, 0600)
+		}
+		return e
+	}
+	ends := []struct {
+		name             string
+		do               func(path string) error
+		recording, extra want
+	}{
+		{"good", func(string) error { return nil }, want{listed: true, code: http.StatusOK}, want{listed: true, code: http.StatusOK}},
+		{"other bytes", otherBytes, gone, gone},
+		{"missing", os.Remove, gone, gone},
+		{"shorter", func(path string) error { return os.Truncate(path, 1) }, gone, gone},
+		{"unsafe", func(path string) error { return os.Chmod(path, 0666) }, gone, gone},
+		{"unread", func(path string) error { return os.Chmod(path, 0) }, want{later: true, code: http.StatusServiceUnavailable}, want{code: http.StatusServiceUnavailable}},
+		{"fault", nil, want{code: http.StatusServiceUnavailable}, want{code: http.StatusServiceUnavailable}},
+	}
+	for _, kind := range []string{"recording", transcriptKind, chaptersKind} {
+		for _, end := range ends {
+			for _, first := range []string{"feed", "request"} {
+				t.Run(kind+"/"+end.name+"/"+first, func(t *testing.T) {
+					v := newCheckedArchive(t)
+					whole := v.list()
+					var id, path string
+					route, fault, expected := "asset", "extra", end.extra
+					if kind == "recording" {
+						id = v.episode()
+						item, e := v.g.delivery.episode(t.Context(), v.id, id)
+						catMust(t, e)
+						path = filepath.Join(v.media, item.folder, item.name)
+						route, fault, expected = "media", "recording", end.recording
+					} else {
+						catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+							return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN companion_assets ON asset_id=object_id WHERE kind=? AND storage_kind='file' LIMIT 1`, kind).Scan(&id)
+						}))
+						path = filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
+					}
+					address := "/" + route + "/" + id
+					if !strings.Contains(whole, address) {
+						t.Fatal("not in the feed at first")
+					}
+					if end.do == nil {
+						v.write(`DELETE FROM delivery_checks`)
+					}
+					v.restart(time.Hour)
+					before := v.use()
+					old, stored := before.stored[id]
+					if end.do == nil {
+						_ = forceFault(t, fault)
+					} else {
+						catMust(t, end.do(path))
+					}
+					feed := func() {
+						list := v.list()
+						if (list == "later") != expected.later || strings.Contains(list, address) != expected.listed {
+							t.Fatal("feed", list == "later", strings.Contains(list, address))
+						}
+					}
+					request := func() {
+						if code, _, _ := v.g.exchange(t, "GET", "/archive/"+v.id+address, v.credential, nil, nil); code != expected.code {
+							t.Fatal("request", code)
+						}
+					}
+					ended := func(after string) {
+						look, _ := v.g.delivery.looks.get(id)
+						if look.rejected != expected.ended || stored && expected.ended && before.uses(id, old) {
+							t.Fatal("result after", after, look.rejected)
+						}
+					}
+					steps := []func(){feed, request}
+					if first == "request" {
+						steps[0], steps[1] = request, feed
+					}
+					steps[0]()
+					ended("the first")
+					steps[1]()
+					ended("both")
+					if end.do == nil {
+						// It was no result, so the next feed has the file again.
+						faultProbe.Store(nil)
+						if v.list() != whole {
+							t.Fatal("the fault was remembered")
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// The picture of a chapter that another request is just reading is read for a
+// request of the chapters all the same. One that becomes unfit at the last
+// moment is given up.
+func TestChapterPictureAtAnyMomentNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	var picture, chapters string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT a.asset_id,a.parent_id FROM companion_assets a JOIN delivery_checks c ON c.object_id=a.asset_id JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.kind=? AND a.storage_kind='file' AND p.mime!=? LIMIT 1`, chapterArtKind, simpleChaptersMIME).Scan(&picture, &chapters)
+	}))
+	claim, e := companionClaim(t.Context(), v.r.catalogue, v.id, picture)
+	catMust(t, e)
+	open := func() *intentFile {
+		dir, e := d.extraFolder(t.Context(), v.id, picture)
+		catMust(t, e)
+		defer dir.Close()
+		f, e := d.openExtra(t.Context(), dir, v.id, picture, claim.hash, claim.size)
+		catMust(t, e)
+		t.Cleanup(func() { f.close() })
+		return f
+	}
+	request := func() bool {
+		start := time.Now()
+		code, _, b := v.g.exchange(t, "GET", "/archive/"+v.id+"/asset/"+chapters, v.credential, nil, nil)
+		if code != http.StatusOK || time.Since(start) > 5*time.Second {
+			t.Fatal(code, time.Since(start))
+		}
+		return strings.Contains(string(b), picture)
+	}
+	f := open()
+	key := rssDigestKey{f.id, claim.hash}
+	d.mu.Lock()
+	d.verified.remove(key)
+	d.partial[key] = &rssDigestProgress{busy: true}
+	d.mu.Unlock()
+	if !request() {
+		t.Fatal("no picture while it is read elsewhere")
+	}
+	d.mu.Lock()
+	delete(d.partial, key)
+	d.mu.Unlock()
+
+	path := filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(picture))
+	before := v.use()
+	old := before.stored[picture]
+	if !before.uses(picture, old) {
+		t.Fatal("result not used")
+	}
+	// As between the check of the content and the last look at the file.
+	catMust(t, os.Chmod(path, 0666))
+	if e := d.keepExactPicture(t.Context(), nil, v.id, claim, f); !refused(e) {
+		t.Fatal(e)
+	}
+	if look, _ := d.looks.get(picture); !look.rejected || before.uses(picture, old) {
+		t.Fatal("an earlier feed still uses it")
+	}
+	catMust(t, os.Chmod(path, 0600))
+
+	// As while it is decoded.
+	v.write(`DELETE FROM picture_checks`)
+	v.restart(time.Hour)
+	d = v.g.delivery
+	before = v.use()
+	probe := func(what string) {
+		if what == "picture file" {
+			_ = os.Chmod(path, 0666)
+		}
+	}
+	faultProbe.Store(&probe)
+	t.Cleanup(func() { faultProbe.Store(nil) })
+	if request() {
+		t.Fatal("the picture is still there")
+	}
+	if look, _ := d.looks.get(picture); !look.rejected {
+		t.Fatal("not given up")
+	}
+}
+
+// A request only says that something is gone if that is known.
+func TestAnswerForExtraNative(t *testing.T) {
+	late, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, c := range []struct {
+		e    error
+		code int
+	}{
+		{errMediaHeld, 404}, {errCover, 404}, {errAcquisitionHeld, 404}, {errRSSDigestMismatch, 404}, {sql.ErrNoRows, 404},
+		{errInspectionUncertain, 503}, {errCatalogue, 503}, {errWriterBusy, 503}, {errRSSVerificationIncomplete, 503},
+		{fmt.Errorf("%w: %w", errMediaHeld, errCheckFault), 503}, {errors.Join(errMediaHeld, context.DeadlineExceeded), 503},
+		{orLate(late, errMediaHeld), 503},
+	} {
+		w := httptest.NewRecorder()
+		if companionRefused(w, httptest.NewRequest("GET", "/", nil), c.e); w.Code != c.code {
+			t.Error(c.e, w.Code)
+		}
+	}
+	if orLate(late, nil) != nil {
+		t.Error("a finished check counts as late")
+	}
+}
+
+// Only a file that was read to its end shows that an address is nowhere.
+func TestAddressSearchNeedsWholeFilesNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	path := ""
+	search := func() error {
+		s := unusedLocators{seen: time.Now().Add(-10 * 365 * 24 * time.Hour), due: map[string]bool{"x": true}, owners: map[string][]string{"synthetic-nowhere": {"x"}}}
+		return s.searchFiles(t.Context(), v.r, v.id, &secretMatcher{secrets: []string{"synthetic-nowhere"}}, time.Now())
+	}
+	catMust(t, search())
+	var id string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT asset_id FROM companion_assets WHERE podcast_id=? AND storage_kind='file' AND kind=? LIMIT 1`, v.id, transcriptKind).Scan(&id)
+	}))
+	path = filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
+	whole, e := os.ReadFile(path)
+	catMust(t, e)
+	for name, change := range map[string]func() error{
+		"shorter":     func() error { return os.Truncate(path, 1) },
+		"other bytes": func() error { return os.WriteFile(path, make([]byte, len(whole)), 0600) },
+	} {
+		probe := func(what string) {
+			if what == "addresses in an extra" {
+				_ = change()
+			}
+		}
+		time.Sleep(20 * time.Millisecond) // file times are coarse
+		faultProbe.Store(&probe)
+		e := search()
+		faultProbe.Store(nil)
+		if !errors.Is(e, errInspectionUncertain) {
+			t.Error(name, e)
+		}
+		catMust(t, os.WriteFile(path, whole, 0600))
+	}
+	catMust(t, search())
+}
+
+// A file that ends early was not read, whatever a check says.
+func TestShortReadIsNoResultNative(t *testing.T) {
+	for _, c := range []struct {
+		size, at int64
+		n        int
+		failed   bool
+	}{
+		{10, 0, 10, false}, {10, 0, 20, false}, {10, 10, 1, false}, {10, 12, 1, false}, // the ordinary end
+		{11, 0, 20, true}, {11, 10, 1, true}, {11, 0, 10, false},
+	} {
+		r := watchReads(strings.NewReader("0123456789"), c.size)
+		_, _ = r.ReadAt(make([]byte, c.n), c.at)
+		if errors.Is(r.verdict(nil), errInspectionUncertain) != c.failed {
+			t.Error(c)
+		}
+	}
+}
+
+// A fault while a download, a private original or a copy for apps is examined
+// is not recorded as something about the file.
+func TestFaultIsNoRecordedResultNative(t *testing.T) {
+	fault := fmt.Errorf("%w: %w", errMediaHeld, errCheckFault)
+	ctx, scan := withAudioScan(t.Context(), "")
+	if noteAssessed(ctx, fault); !scan.undecided {
+		t.Error("counts as examined")
+	}
+	if companionAudioRetryDelay(fault) != companionAudioRetry || companionAudioRetryDelay(errMediaHeld) != companionAudioRejectedRetry {
+		t.Error("tried again as late as after a refusal")
+	}
+	v := newCheckedArchive(t)
+	_ = v.list()
+	item, e := v.g.delivery.episode(t.Context(), v.id, v.episode())
+	catMust(t, e)
+	open := func() (*intentFile, protectedPromotion) {
+		f, e := v.g.delivery.open(t.Context(), v.id, item)
+		catMust(t, e)
+		return f, protectedPromotion{episode: item.id, podcast: v.id, folder: item.folder, name: item.name, format: "mp3", hash: item.hash, size: item.size}
+	}
+	for _, name := range []string{"audio", "recording"} {
+		forceFault(t, name)
+		f, target := open()
+		w := &copyWork{file: f, target: target, framed: true}
+		if made, e := prepareDeliveryCopy(t.Context(), v.r, w); name == "recording" && made != nil && made.outcome != copyReady && e == nil {
+			t.Error(name, "stored as", made.outcome)
+		}
+		w.close()
+	}
+}
+
+// A private original whose examination has a fault is examined again, too.
+func TestFaultIsNoResultOfPrivateOriginal(t *testing.T) {
+	r, _, episode, _, _, _ := protectionRecoveryFixture(t, false)
+	job, e := nextCatalogueJob(t.Context(), r.catalogue, testPodcastID)
+	catMust(t, e)
+	unlock := lockPodcast(testPodcastID)
+	defer unlock()
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	forceFault(t, "audio")
+	catMust(t, ingestCatalogueEpisode(t.Context(), r, nativeFixtureClient(raw), job))
+	w, e := beginProtectedPromotion(t.Context(), r, testPodcastID, episode, nil)
+	catMust(t, e)
+	if w != nil {
+		w.close()
+		t.Error("counts as damaged")
+	}
+	var recorded int
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM delivery_copies WHERE episode_id=?1)+(SELECT count(*) FROM media_assessments WHERE episode_id=?1) FROM protected_originals WHERE episode_id=?1`, episode).Scan(&recorded)
+	}))
+	if recorded != 0 {
+		t.Error("the fault was recorded as a result")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"html"
 	"io"
 	"regexp"
@@ -58,7 +59,7 @@ func withDecodedTranscript(ctx context.Context, v companionFilePresentation, con
 	e := consume(reader)
 	_ = reader.Close()
 	decodeErr := <-done
-	if e != nil {
+	if e != nil && !errors.Is(decodeErr, errCheckFault) {
 		return e
 	}
 	return decodeErr

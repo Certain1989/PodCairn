@@ -315,12 +315,6 @@ func (f rssFile) proofJob() catalogueJob {
 }
 
 func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (allowed bool, result error) {
-	// A fault refuses the recording like anything else that can't be checked.
-	defer func() {
-		if errors.Is(result, errCheckFault) {
-			allowed, result = false, nil
-		}
-	}()
 	defer contained("recording", errMediaHeld, &result)
 	checking("recording")
 	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s == nil {
@@ -333,7 +327,7 @@ func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (allo
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(e, errMediaHeld) {
+	if errors.Is(e, errMediaHeld) && !unseen(e) {
 		return false, nil
 	}
 	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e

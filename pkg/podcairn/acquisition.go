@@ -44,31 +44,33 @@ func (f *intentFile) data() io.ReaderAt {
 	if f.failed == nil {
 		return f.file
 	}
-	return watchedReads{f.file, f.failed}
+	return watchedReads{f.file, f.size, f.failed}
 }
 
 // verdict is the result e of a check that read the file through data.
 func (f *intentFile) verdict(e error) error {
-	return watchedReads{f.file, f.failed}.verdict(e)
+	return watchedReads{f.file, f.size, f.failed}.verdict(e)
 }
 
-// watchedReads remembers whether a read failed. A check of audio, pictures or
-// texts has three results: the content is good, it is refused, or it could not
-// be looked at (errInspectionUncertain). The code that reads a format reports a
-// failed read as if the content were wrong, or overlooks it. So every check
-// reads through this and passes its result through verdict.
+// watchedReads remembers whether a read failed, or the file ended before its
+// size when it was opened. A check of audio, pictures or texts has three
+// results: the content is good, it is refused, or nobody could look at it (see
+// unseen). The code that reads a format reports a failed read as if the content
+// were wrong, or overlooks it. So every check reads through this and passes its
+// result through verdict.
 type watchedReads struct {
 	src    io.ReaderAt
+	size   int64
 	failed *atomic.Bool
 }
 
-func watchReads(src io.ReaderAt) watchedReads {
-	return watchedReads{src, new(atomic.Bool)}
+func watchReads(src io.ReaderAt, size int64) watchedReads {
+	return watchedReads{src, size, new(atomic.Bool)}
 }
 
 func (r watchedReads) ReadAt(b []byte, at int64) (int, error) {
 	n, e := r.src.ReadAt(b, at)
-	if e != nil && e != io.EOF && at >= 0 {
+	if e != nil && at >= 0 && (e != io.EOF || at+int64(n) < r.size && n < len(b)) {
 		r.failed.Store(true)
 	}
 	return n, e
@@ -84,11 +86,18 @@ func (r watchedReads) verdict(e error) error {
 	return errInspectionUncertain
 }
 
+// unseen reports whether a check ended without a result about the content: the
+// file could not be read, or the program has a fault. Whatever was checked is
+// left out this time, and nothing is given up or remembered.
+func unseen(e error) bool {
+	return errors.Is(e, errInspectionUncertain) || errors.Is(e, errCheckFault)
+}
+
 // refused reports whether a check found the content or its file unfit, or gone.
 // Only then may a result be given up or a refusal be remembered. After any other
-// error, errInspectionUncertain above all, nothing is known about it.
+// error nothing is known about it.
 func refused(e error) bool {
-	return !errors.Is(e, errInspectionUncertain) && (errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, sql.ErrNoRows))
+	return !unseen(e) && !errors.Is(e, context.Canceled) && !errors.Is(e, context.DeadlineExceeded) && (errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, sql.ErrNoRows))
 }
 
 // content is what an app gets, which is the file itself or a repaired copy.

@@ -23,6 +23,9 @@ const companionAudioRetry = 6 * time.Hour
 const companionAudioRejectedRetry = 30 * 24 * time.Hour
 
 func companionAudioRetryDelay(e error) time.Duration {
+	if unseen(e) {
+		return companionAudioRetry
+	}
 	for _, rejected := range []error{errMediaHeld, errMediaInspectionLimit, errObjectCapacity, errBodyLimit} {
 		if errors.Is(e, rejected) {
 			return companionAudioRejectedRetry
@@ -134,13 +137,13 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	d.trustStamp(f, item)
 	e = d.verify(ctx, f, item.hash)
 	d.rejectUnverified(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, e)
-	if refused(e) || errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
+	if refused(e) || unseen(e) && d.ctx.Err() == nil {
 		return item, false, nil // it couldn't be read
 	} else if e != nil {
 		return item, false, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
-	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
 		return item, false, nil
 	}
 	checks.looked(id, start, f)

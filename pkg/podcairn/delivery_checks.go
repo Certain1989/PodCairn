@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -603,29 +604,35 @@ func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podc
 	} else {
 		checks.rejectKnown(c.id)
 	}
-	check := func() error { return d.verify(ctx, f, c.hash) }
-	var e error
-	if checks == nil {
-		// Nobody tries again by themselves, so wait a little for another reader.
-		wait, stop := context.WithTimeout(ctx, chapterPictureWait)
-		defer stop()
-		e = d.awaitEvidence(wait, check)
-	} else {
-		e = check()
+	return d.verifyPicture(ctx, checks, podcast, f, c)
+}
+
+// verifyPicture confirms the bytes of a picture of a chapter, or gives it up. A
+// feed is made again if another request is just reading the file. A request of
+// the chapters alone reads it itself then, because nobody tries again.
+func (d *rssDelivery) verifyPicture(ctx context.Context, checks *feedChecks, podcast string, f *intentFile, c companionFileClaim) error {
+	e := d.verify(ctx, f, c.hash)
+	if checks == nil && errors.Is(e, errRSSVerificationIncomplete) {
+		// verify has already looked at the state of the file.
+		if hash, he := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes); ctx.Err() != nil {
+			e = ctx.Err()
+		} else if he != nil {
+			e = errInspectionUncertain
+		} else if e = nil; hash != c.hash {
+			e = errRSSDigestMismatch
+		}
 	}
 	d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, e)
 	return e
 }
 
-const chapterPictureWait = 2 * time.Second
-
-func (d *rssDelivery) keepExactPicture(ctx context.Context, checks *feedChecks, c companionFileClaim, f *intentFile) error {
+func (d *rssDelivery) keepExactPicture(ctx context.Context, checks *feedChecks, podcast string, c companionFileClaim, f *intentFile) error {
 	var s unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &s) != nil {
 		return errInspectionUncertain
 	}
 	// This reads the file again if it is no longer as it was when it was exact.
-	e := d.verify(ctx, f, c.hash)
+	e := d.verifyPicture(ctx, checks, podcast, f, c)
 	if e == nil {
 		checks.keepPicture(c.id, c.hash, fileStamp(s), f)
 	}

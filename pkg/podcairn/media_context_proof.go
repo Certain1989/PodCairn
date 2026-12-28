@@ -28,7 +28,7 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	// Passthrough inspection does not distinguish every malformed structure
 	// from a read failure. Keep unqualified files excluded; propagate explicit
 	// operational errors so clients can retry.
-	if e != nil && errors.Is(e, errMediaHeld) {
+	if errors.Is(e, errMediaHeld) && !unseen(e) {
 		return false, nil
 	}
 	return allowed, e

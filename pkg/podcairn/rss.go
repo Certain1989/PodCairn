@@ -408,13 +408,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		}
 		imageCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 		b, e := embeddedNoteImageContent(imageCtx, d.roots, p[2], p[4], p[5])
+		e = orLate(imageCtx, e)
 		stop()
-		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
-			http.Error(w, "archive unavailable", 503)
-			return
-		}
 		if e != nil {
-			http.NotFound(w, r)
+			companionRefused(w, r, e)
 			return
 		}
 		serveAssetBytes(ctx, d, w, r, b, "image/jpeg", authorized)
@@ -463,6 +460,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	d.trustStamp(f, item)
 	e = d.awaitEvidence(checkCtx, func() error { return d.verify(checkCtx, f, item.hash) })
 	d.rejectUnverified(ctx, class, p[2], item.id, item.hash, item.size, e)
+	if refused(e) {
+		http.NotFound(w, r)
+		return
+	}
 	if e != nil {
 		rssUnavailable(w, "archive unavailable")
 		return
@@ -1143,7 +1144,7 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 	d.trustStamp(f, item)
 	e = d.verify(ctx, f, item.hash)
 	d.rejectUnverified(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, e)
-	if errors.Is(e, errRSSDigestMismatch) {
+	if refused(e) {
 		return false, ""
 	}
 	if e != nil {
@@ -1152,6 +1153,9 @@ func (d *rssDelivery) episodeAllowed(ctx context.Context, podcast string, dir *o
 		return false, "archive feed verification incomplete"
 	}
 	allowed, e = d.archiveProof(ctx, f, item)
+	if errors.Is(e, errCheckFault) {
+		return false, "" // a fault holds back only this recording
+	}
 	if e != nil {
 		if errors.Is(e, errRSSProofIncomplete) {
 			d.noteLongFeed(podcast)
@@ -1396,6 +1400,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 			n, e := snap.stemCount(ctx, claimStem(item.name))
 			if e != nil {
 				return "archive feed unavailable"
+			}
+			if n == 0 {
+				d.rejectUnopened(ctx, verificationClassAudio, podcast, item, unix.ENOENT)
 			}
 			if n != 1 {
 				continue

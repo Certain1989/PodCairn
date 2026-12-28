@@ -197,7 +197,7 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 	})
 	if errors.Is(e, errMediaTime) {
 		v.outcome = copyUndecoded
-	} else if e != nil && !errors.Is(e, errMediaHeld) {
+	} else if e != nil && (unseen(e) || !errors.Is(e, errMediaHeld)) {
 		return nil, e
 	}
 	for _, recipe := range recipes {
@@ -218,7 +218,7 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 			v.outcome = copyUndecoded // no result about this one
 			continue
 		}
-		if e != nil && !errors.Is(e, errMediaHeld) {
+		if e != nil && (unseen(e) || !errors.Is(e, errMediaHeld)) {
 			return nil, e
 		}
 		if !allowed || scan.found(findingCutFrame) || recipe.lost > lostAudioLimit(scan.length) {

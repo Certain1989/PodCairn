@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Some publishers sign the address of every episode anew each time the feed is
@@ -484,6 +486,7 @@ func (v *unusedLocators) searchFiles(ctx context.Context, r *archiveRoots, podca
 		if f.keptFor(now) > now.Sub(v.seen)+time.Hour {
 			return nil
 		}
+		checking("addresses in an extra")
 		// Overlapping pieces, so that a value across a border is found.
 		piece := make([]byte, 1<<20+2*longest)
 		for at := int64(0); at < f.size; at += 1 << 20 {
@@ -495,7 +498,12 @@ func (v *unusedLocators) searchFiles(ctx context.Context, r *archiveRoots, podca
 				return e
 			}
 		}
-		return nil
+		// Only a complete search shows that a value is nowhere.
+		var now unix.Stat_t
+		if unix.Fstat(int(f.file.Fd()), &now) != nil || !statStable(f.opened, now) {
+			return errInspectionUncertain
+		}
+		return f.verdict(nil)
 	}
 	for _, id := range ids {
 		if e = look(id); e != nil || len(v.due) == 0 {

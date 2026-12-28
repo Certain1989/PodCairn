@@ -299,7 +299,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.data(), 0, v.f.size)})
 		if e == nil {
 			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
-				return nil, "", errAcquisitionHeld
+				return nil, "", d.changedExtra(ctx, v)
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
@@ -333,9 +333,21 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", errInspectionUncertain
 	}
 	if !statStable(v.stat, now) || !d.currentChange(v.f) {
-		return nil, "", errAcquisitionHeld
+		return nil, "", d.changedExtra(ctx, v)
 	}
 	return data, mime, nil
+}
+
+// changedExtra is the result for an extra that changed during its check. It is
+// given up if it is no longer what was archived, and otherwise checked anew the
+// next time.
+func (d *rssDelivery) changedExtra(ctx context.Context, v companionFilePresentation) error {
+	e := d.verify(ctx, v.f, v.hash)
+	d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
+	if refused(e) {
+		return e
+	}
+	return errInspectionUncertain
 }
 func companionFileFlag(alias string) string {
 
