@@ -309,7 +309,11 @@ The archive may have gone on after the backup:
   listed as unknown and no new file takes their name. Newer episodes are downloaded again,
   under another name, if the publisher still offers them. A newer cover in the folder keeps
   a new one from being stored, and a podcast with unknown files in its folder can't be deleted
-  until you have moved them away. `podcairn inventory-report` names all such files.
+  until you have moved them away. `podcairn inventory-report` names all such files. There is
+  one exception: if a recording that PodCairn kept private at the time of the backup is no longer
+  in its private folder, and the podcast's folder has the same bytes under the name reserved for
+  it, PodCairn has moved it there since then, and it counts as the archived file. If the private one is still
+  there, it stays the archived file and stays private.
 - **Archived files that are missing or have other bytes**, for example because they were
   deleted or replaced by a repair since then, cause a refusal, because an incomplete copy of
   the media directory looks the same. If the media directory is complete, run the command
@@ -320,13 +324,20 @@ The archive may have gone on after the backup:
   podcairn restore-catalogue --accept-missing /backup/catalogue/snapshot-EXAMPLE
   ```
 
-- **Work that was under way during the backup** ends. Downloads start again, repairs and
-  changes of covers are dropped, and a podcast whose deletion was confirmed is gone. If some of its files
-  are still there, they stay as unknown files.
+- **Work that was under way during the backup** ends. Downloads start again. One that was
+  complete and checked, and only about to get its name, counts as archived; if its file isn't there, it is listed as
+  missing under **Problems**, without `--accept-missing`, and you can have it downloaded again
+  there. Repairs and changes of covers are dropped, and a podcast whose deletion was
+  confirmed is gone. If some of its files are still there, they stay as unknown files.
 
 Another owner or type, other permissions, or a second name of a file are mistakes of the
 copy and always cause a refusal. No media file is changed, moved or deleted, except for the
-second, private name that an interrupted download can leave of an archived file.
+second, private name that an interrupted download can leave of an archived file, and only if
+the file has the bytes that the backup expects. If they are others, both names stay.
+A backup from before a database upgrade is upgraded in the same step. If
+`config/backups` already has a copy from the first upgrade, that copy stays, and the new one gets a
+number, for example `catalogue-v39-to-v40-2`. A folder of such a name that holds
+something else causes a refusal, and the log names it.
 Refusal before copy does not alter media
 or create a destination catalogue; an interruption after copy begins leaves a
 pending marker and refuses startup or another overwrite. Preserve all partial

@@ -374,8 +374,10 @@ Keep `--pids-limit`, or `pids_limit` with Compose. The audio decoder reads files
 publishers and sets no process limit of its own, so this is the only one.
 
 Keep `--stop-timeout`, or `stop_grace_period` with Compose, too. When it stops, PodCairn
-ends open requests and saves what it has just found out. Docker's usual ten seconds can be
-too short for that. A container that is killed loses no archived file, but some work is
+ends open requests and saves what it has just found out. From then on, a step that is
+already done waits at most five seconds for its turn at the database. A step whose turn has
+come is still finished, which can take longer with a large database or a slow disk. Docker's
+usual ten seconds can be too short for that. A container that is killed loses no archived file, but some work is
 done again.
 
 ### Docker Compose
@@ -582,7 +584,8 @@ Podcasts may stay paused during the update.
    their podcast is active.
 
 Before it upgrades the database, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v39-to-v40`. If the start is
+`config/backups/catalogue-v39-to-v40`. If you restore a backup from before the update later and
+it is upgraded again, that copy stays and the next one gets a number, as in `catalogue-v39-to-v40-2`. If the start is
 interrupted or ends with an error, start the same version again: it continues or
 repeats the upgrade by itself.
 

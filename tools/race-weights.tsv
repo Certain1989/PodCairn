@@ -166,6 +166,7 @@ TestCheckedDNSDialsVettedLiteralOnce	2
 TestCheckedDNSRejectsMixedAndPrivate	2
 TestCheckedTransportTLSAndRedirect	2
 TestClaimWaitsForReaders	2
+TestCleanupKeepsItsLimit	12
 TestClientTableHasRoom	2
 TestClientsAreCountedByThemselves	2
 TestCollisionScansBeyondHistoricalDirectoryLimit	2
@@ -306,6 +307,7 @@ TestDueCompanionDiscoveryAcrossPages	38
 TestDuplicateCompanionDeclarations	3
 TestDurableFileStamp	11
 TestEarlierActivationKeepsOffNative	8
+TestEarlierPictureResultsAreNotUsed	4
 TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
@@ -506,6 +508,7 @@ TestManagementReadWaitsForBusyCatalogue	4
 TestManagementRefusalDocuments	5
 TestManagementThemePreference	4
 TestManualRequalificationSharesRetryState	5
+TestManyRejectionsKeepToTheLimitNative	106
 TestMatchesSkipPattern	2
 TestMatchesSkipPatternEmpty	2
 TestMatroskaLacingInvalid	2
@@ -613,6 +616,7 @@ TestOPMLPagedSnapshotSchedulerAdmission	43
 TestOPMLWriteObservation	6
 TestOfferedAudioFormats	2
 TestOfflineVerifyNeverRecoversPublication	22
+TestOldRejectionStillHoldsNative	36
 TestOlderFeedPageStoppedByUs	2
 TestOlderFeedPagesAreReadDaily	5
 TestOpaquePublisherMetadataNative	2
@@ -658,6 +662,7 @@ TestPausedAndRetiredNamespaceRecovery	19
 TestPictureDecodingStops	5
 TestPictureResults	2
 TestPictureResultsMerge	4
+TestPictureRulesRevision	1
 TestPicturesDecodedOnceNative	21
 TestPlainHTTPFallback	2
 TestPlainHTTPLocator	2
@@ -694,6 +699,7 @@ TestPrivatePermissionArchiveAdmission	3
 TestPrivateProtectedAudioPermissionRepair	17
 TestPrivateProtectedPromotionRecovery	75
 TestPrivateRSSNative	8
+TestPrivateRowsKeepToTheLimitNative	9
 TestPrivateWebPOriginal	5
 TestProblemDetailExactCompanionAndRecoveryObservations	7
 TestProblemDetailsMatchTheirNumber	43
@@ -819,6 +825,7 @@ TestReconciliationPagingAndQueryScope	4
 TestReconciliationRedirectPrivacy	4
 TestReconnectConstraintsBackup	2
 TestRecordingEndsWithTheStop	10
+TestRecordingInProgressOutlastsTheStop	4
 TestRecoveryAcquisitionJournalRechecked	8
 TestRecoveryApprovedDeletion	12
 TestRecoveryApprovedRepairRechecked	17
@@ -855,6 +862,7 @@ TestRepeatedItemAdvisoryConsensus	2
 TestRepeatedItemAdvisoryLifecycle	12
 TestRepeatedItemExtensionEvidence	2
 TestReplacedAudioIsNotedKeptAndRemoved	28
+TestReplacedResultsKeepToTheLimitNative	10
 TestRequalificationManagementSelection	4
 TestRequalifyRefusalExplained	6
 TestResolvedAcquisitionFailureDoesNotStopWriter	8
@@ -874,12 +882,16 @@ TestRestartResolvedPreparedAcquisition	19
 TestRestartStaleStagingHold	5
 TestRestartUnknownScratchScoped	14
 TestRestoreAdmissionIncludesFinalJournal	18
-TestRestoreAfterTheArchiveMovedOn	150
+TestRestoreAfterTheArchiveMovedOn	180
+TestRestoreBackupFromBeforeUpgrade	31
 TestRestoreForwardBaseline	45
+TestRestoreKeepsPrivateOriginal	49
+TestRestoreMarksExtras	13
 TestRestoreNativeAcquiredMedia	13
 TestRestoreNeverCreatedAcquisition	12
 TestRestoreProfileRemap	39
 TestRestoreRechecksConfiguredDestination	16
+TestRestoreRefusesForeignSecondName	8
 TestRestoreRejectsUnsupportedBackupBeforeWriting	2
 TestRestoreRemapIdentityHelper	2
 TestRestoreRemapIdentityQualification	2
@@ -1016,6 +1028,7 @@ TestUnprovenTransferKeepsItsReason	5
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
+TestUnsavedDeletionHoldsForNewFeedsNative	8
 TestUnsavedResultsKeepToTheLimitNative	8
 TestUnusedLocatorTables	2
 TestUnusualFeedsAreRead	7
