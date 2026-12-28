@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -34,14 +35,43 @@ type intentFile struct {
 	mode   uint32
 	change *rssChangeToken // set only on RSS opens
 	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
+	failed *atomic.Bool    // a read through data failed
+}
+
+// data reads the file and remembers whether a read failed, because the checks
+// of pictures and texts report that as if the content were wrong.
+func (f *intentFile) data() io.ReaderAt {
+	if f.failed == nil {
+		return f.file
+	}
+	return recordedReader{f}
+}
+
+type recordedReader struct{ f *intentFile }
+
+func (r recordedReader) ReadAt(b []byte, at int64) (int, error) {
+	n, e := r.f.file.ReadAt(b, at)
+	if e != nil && e != io.EOF {
+		r.f.failed.Store(true)
+	}
+	return n, e
+}
+
+// verdict is the result e of a check of what data read. If a read failed, it
+// says nothing about the file.
+func (f *intentFile) verdict(ctx context.Context, e error) error {
+	if e == nil || f.failed == nil || !f.failed.Load() || ctx.Err() != nil || errors.Is(e, errCheckFault) {
+		return e
+	}
+	return errInspectionUncertain
 }
 
 // content is what an app gets, which is the file itself or a repaired copy.
 func (f *intentFile) content() io.ReaderAt {
 	if f.recipe != nil {
-		return assembledMedia{f.file, f.recipe}
+		return assembledMedia{f.data(), f.recipe}
 	}
-	return f.file
+	return f.data()
 }
 
 func (f *intentFile) contentSize() int64 {
@@ -80,7 +110,7 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, e
 	}
-	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777}, nil
+	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777, failed: new(atomic.Bool)}, nil
 }
 func (f *intentFile) close() {
 	if f != nil {

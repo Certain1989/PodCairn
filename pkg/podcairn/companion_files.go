@@ -103,6 +103,7 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
 func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fault error) {
+	defer func() { fault = f.verdict(ctx, fault) }()
 	defer contained("picture file", errCover, &fault)
 	checking("picture file")
 	// Apps, pages and downloads all need pictures, but only one is decoded at
@@ -112,24 +113,24 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fa
 	}
 	defer coverDecode.Unlock()
 	if !render {
-		if isWebP(f.file, f.size) {
-			e := inspectWebPStillReader(ctx, f.file, f.size)
-			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.file, f.size) {
+		if isWebP(f.data(), f.size) {
+			e := inspectWebPStillReader(ctx, f.data(), f.size)
+			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.data(), f.size) {
 				return nil, nil
 			}
 			return nil, e
 		}
-		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)})
 		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
 			// Too large to decode here, but a complete original.
-			_, e = completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+			_, e = completeRasterExtent(ctx, io.NewSectionReader(f.data(), 0, f.size), kind)
 			return nil, e
 		}
-		if e != nil && retainableImage(ctx, f.file, f.size) {
+		if e != nil && retainableImage(ctx, f.data(), f.size) {
 			return nil, ctx.Err()
 		}
 	}
-	im, e := decodeCoverReader(ctx, f.file, f.size)
+	im, e := decodeCoverReader(ctx, f.data(), f.size)
 	if errors.Is(e, errCoverWork) && !render {
 		return nil, nil // Not decoded here either, but complete
 	}

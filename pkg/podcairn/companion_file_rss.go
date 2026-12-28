@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -56,7 +57,7 @@ func qualifyLargePlainText(ctx context.Context, f *intentFile, meta *PodcastMeta
 		return e
 	}
 	w := transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, tokenAware: true}
-	if _, e = io.Copy(&w, backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)}); e != nil {
+	if _, e = io.Copy(&w, backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)}); e != nil {
 		return e
 	}
 	return w.finish()
@@ -198,6 +199,35 @@ func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *arch
 	return d.openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
 }
 
+// openExtra opens the file of an extra for a feed or a request. If the file is
+// missing, unsafe or of another size, the extra is given up for every feed. If
+// it could not be looked at, the error is errInspectionUncertain.
+func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, hash string, size int64) (*intentFile, error) {
+	name := companionFilename(id)
+	change, e := d.watchName(dir, name)
+	if e != nil {
+		return nil, errInspectionUncertain
+	}
+	f, e := inspectIntentFile(dir, name)
+	if e == nil && f != nil {
+		e = checkPrivate(f.file, false)
+	}
+	switch {
+	case foundUnsafe(e):
+		d.reject(podcast, id)
+	case e != nil:
+		f.close()
+		return nil, errInspectionUncertain
+	case f == nil || f.size != size:
+		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, 1)
+	default:
+		f.change = change
+		return f, nil
+	}
+	f.close()
+	return nil, errAcquisitionHeld
+}
+
 func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
 	v = companionFilePresentation{podcast: podcast, id: id, meta: meta, hash: evidence.hash, episode: evidence.episode, effective: evidence.effective}
 	kind, typ, size := evidence.kind, evidence.representation, evidence.size
@@ -211,30 +241,15 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		return v, e
 	}
 	defer d.Close()
-	name := companionFilename(id)
-	change, e := delivery.watchName(d, name)
+	f, e := delivery.openExtra(ctx, d, podcast, id, evidence.hash, size)
 	if e != nil {
-		return v, errInspectionUncertain
+		return v, e
 	}
-	f, e := inspectIntentFile(d, name)
-	if e == nil && f == nil {
-		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-		return v, errAcquisitionHeld
-	}
-	if e == nil {
-		e = checkPrivate(f.file, false)
-	}
-	if e == nil && f.size != size {
-		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-	}
-	if foundUnsafe(e) {
-		delivery.reject(podcast, id)
-	}
-	if e == nil && unix.Fstat(int(f.file.Fd()), &v.stat) != nil || e != nil && !foundUnsafe(e) {
+	if unix.Fstat(int(f.file.Fd()), &v.stat) != nil {
 		f.close()
 		return v, errInspectionUncertain
 	}
-	if e != nil || f.size != size || size > maxLargeCompanionBytes {
+	if size > maxLargeCompanionBytes {
 		f.close()
 		return v, errAcquisitionHeld
 	}
@@ -248,7 +263,6 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 			return v, errMediaHeld
 		}
 	}
-	f.change = change
 	v.f = f
 	v.kind = kind
 	// Atime may change on a read, not identity or content. Bind cached
@@ -263,6 +277,7 @@ func (v companionFilePresentation) transformed() bool {
 // qualifyCompanionFile checks one companion file and returns or writes what an
 // app receives. With io.Discard as dst only the result of the check is wanted.
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) (_ []byte, _ string, fault error) {
+	defer func() { fault = v.f.verdict(ctx, fault) }()
 	defer contained("extra", errMediaHeld, &fault)
 	checking("extra")
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
@@ -286,10 +301,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		}
 	} else if v.f.size <= maxCompanionBytes {
 		var original []byte
-		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})
-		if e != nil && ctx.Err() == nil {
-			e = errInspectionUncertain
-		}
+		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.data(), 0, v.f.size)})
 		if e == nil {
 			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
 				return nil, "", errAcquisitionHeld
@@ -322,7 +334,10 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", e
 	}
 	var now unix.Stat_t
-	if unix.Fstat(int(v.f.file.Fd()), &now) != nil || !statStable(v.stat, now) || !d.currentChange(v.f) {
+	if unix.Fstat(int(v.f.file.Fd()), &now) != nil {
+		return nil, "", errInspectionUncertain
+	}
+	if !statStable(v.stat, now) || !d.currentChange(v.f) {
 		return nil, "", errAcquisitionHeld
 	}
 	return data, mime, nil

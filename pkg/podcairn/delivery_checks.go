@@ -604,35 +604,16 @@ func (v *feedChecks) folder(ctx context.Context, r *archiveRoots, podcast, id st
 	return v.d.extraFolder(ctx, podcast, id)
 }
 
-func (v *feedChecks) openPicture(dir *os.File, c companionFileClaim) (*intentFile, error) {
+func (v *feedChecks) openPicture(ctx context.Context, dir *os.File, c companionFileClaim) (*intentFile, error) {
 	if v == nil {
 		return inspectIntentFile(dir, companionFilename(c.id))
 	}
-	change, e := v.d.watchName(dir, companionFilename(c.id))
-	if e != nil {
-		return nil, e
-	}
-	f, e := inspectIntentFile(dir, companionFilename(c.id))
-	if f != nil {
-		f.change = change
-	}
-	return f, e
+	return v.d.openExtra(ctx, dir, v.podcast, c.id, c.hash, c.size)
 }
 
 func (v *feedChecks) exactPicture(ctx context.Context, f *intentFile, c companionFileClaim, start time.Time) (bool, error) {
 	if v == nil {
 		return exactCompanionFile(ctx, f, c.size, c.hash), nil
-	}
-	var state error
-	if f != nil {
-		state = checkPrivate(f.file, false)
-	}
-	if f == nil || foundUnsafe(state) || state == nil && f.size != c.size {
-		v.d.reject(v.podcast, c.id)
-		return false, nil
-	}
-	if state != nil {
-		return false, nil // it couldn't be looked at
 	}
 	if v.d.trustState(f, c.hash, v.extraStamp(c.id, c.hash, pictureFacts)) {
 		v.looked(c.id, start, f)

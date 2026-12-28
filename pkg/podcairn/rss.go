@@ -811,7 +811,14 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		return errAcquisitionHeld
 	}
 	var before, after unix.Stat_t
-	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || uint64(before.Nlink) != f.links || before.Mode&07777 != f.mode || !serviceOwned(before) || !noExtendedACL(int(f.file.Fd()), false) {
+	if unix.Fstat(int(f.file.Fd()), &before) != nil {
+		return errInspectionUncertain
+	}
+	acl := checkNoACL(int(f.file.Fd()), false)
+	if errors.Is(acl, errInspectionUncertain) {
+		return acl
+	}
+	if acl != nil || before.Size != f.size || uint64(before.Nlink) != f.links || before.Mode&07777 != f.mode || !serviceOwned(before) {
 		return errAcquisitionHeld
 	}
 	key := rssDigestKey{f.id, expected}
@@ -883,14 +890,20 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		}
 		n := min(int64(len(buf)), f.size-p.offset, budget)
 		got, e := f.file.ReadAt(buf[:int(n)], p.offset)
-		if e != nil || int64(got) != n {
+		if e != nil && e != io.EOF {
+			return errInspectionUncertain
+		}
+		if int64(got) != n {
 			return errAcquisitionHeld
 		}
 		_, _ = p.hash.Write(buf[:got])
 		p.offset += int64(got)
 		budget -= int64(got)
 	}
-	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
+	if unix.Fstat(int(f.file.Fd()), &after) != nil {
+		return errInspectionUncertain
+	}
+	if !statStable(before, after) {
 		return errAcquisitionHeld
 	}
 	d.mu.Lock()

@@ -242,7 +242,7 @@ func validateLargeTranscript(ctx context.Context, f *intentFile, typ string) err
 	if encoding == "utf-8" {
 		return validateCompanionUTF8(ctx, f)
 	}
-	return walkEncodedTranscript(ctx, io.NewSectionReader(f.file, int64(skip), f.size-int64(skip)), encoding, nil)
+	return walkEncodedTranscript(ctx, io.NewSectionReader(f.data(), int64(skip), f.size-int64(skip)), encoding, nil)
 }
 
 func canonicalTranscriptCharset(value string) string {

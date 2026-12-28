@@ -38,7 +38,7 @@ func withDecodedTranscript(ctx context.Context, v companionFilePresentation, con
 			result = ctx.Err()
 		}
 	}()
-	input := io.NewSectionReader(v.f.file, int64(v.skip), v.f.size-int64(v.skip))
+	input := io.NewSectionReader(v.f.data(), int64(v.skip), v.f.size-int64(v.skip))
 	if v.encoding == "" || v.encoding == "utf-8" {
 		return consume(backupContextReader{ctx, input})
 	}

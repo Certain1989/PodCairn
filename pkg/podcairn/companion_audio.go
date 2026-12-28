@@ -135,7 +135,7 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
 		d.rejectFile(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
 		return item, false, nil
-	} else if errors.Is(e, errAcquisitionHeld) {
+	} else if errors.Is(e, errAcquisitionHeld) || errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
 		return item, false, nil // it couldn't be read
 	} else if e != nil {
 		return item, false, e

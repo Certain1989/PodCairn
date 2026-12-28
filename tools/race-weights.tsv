@@ -245,7 +245,7 @@ TestCoversRequestedTogether	6
 TestCredentialCrossFieldAndSlugRedaction	7
 TestCutLastFrameNative	2
 TestDamagedEntryIdentityNeverGuessed	2
-TestDamagedExtraEndsForEveryFeedNative	18
+TestDamagedExtraEndsForEveryFeedNative	75
 TestDamagedFeedEntryKeepsEpisodes	4
 TestDamagedFeedEntryLeftOut	2
 TestDamagedFeedKeepsLimits	144
@@ -336,12 +336,15 @@ TestExtendedMediaMetadataProtection	2
 TestExtendedMediaRejectsMalformedOriginals	2
 TestExternalChapterRetentionWithoutTimeline	11
 TestExternalIdentity	3
+TestExtraReturnsAfterFailedReadNative	6
 TestFLACChannelMaskQualification	2
 TestFLACContainerLayoutPublication	2
 TestFLACLogicalStreamLayoutEvidence	2
 TestFLACPictureAdvisoryFieldsZero	2
 TestFailedCommitDiscard	2
 TestFailedDocumentDoesNotIssueSession	4
+TestFailedReadIsNoVerdictNative	8
+TestFailedReadOfRecordingNative	6
 TestFailedRepairPreviewsReleaseReservations	23
 TestFaultEndsBackupAndBulk	10
 TestFaultHoldsDownload	19

@@ -267,7 +267,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			if ce == nil {
 				d, ce := checks.folder(ctx, r, podcast, id)
 				if ce == nil {
-					f, ce := checks.openPicture(d, v)
+					f, ce := checks.openPicture(ctx, d, v)
 					d.Close()
 					exact := false
 					if ce == nil && v.hash == hash {

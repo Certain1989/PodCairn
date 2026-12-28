@@ -598,6 +598,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 	}()
 	var withheld error
+	unread := false // left out this time only, so nothing is remembered
 	qualify := func(work context.Context, foreground bool, asset companionAsset) (companionProof, error) {
 		p := zero
 		if a.file {
@@ -623,8 +624,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if work.Err() != nil {
 				return p, work.Err()
 			}
-			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, errInspectionUncertain) {
+			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
 				withheld = e
+				return p, nil
+			}
+			if errors.Is(e, errInspectionUncertain) && d.ctx.Err() == nil {
+				unread = true
 				return p, nil
 			}
 			if e != nil {
@@ -694,6 +699,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		if e != nil {
 			return zero, e
+		}
+		if unread {
+			return zero, nil
 		}
 		if !p.allowed && withheld != nil && !errors.Is(withheld, sql.ErrNoRows) {
 			d.noteWithheld(podcast, a.kind, a.role, withheld)

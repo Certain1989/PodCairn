@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -109,6 +110,9 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		var after unix.Stat_t
 		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 			e = errInspectionUncertain
+		}
+		if !allowed && errors.Is(f.verdict(ctx, cmp.Or(e, errMediaHeld)), errInspectionUncertain) {
+			e = errInspectionUncertain // a refusal needs a file that could be read
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()

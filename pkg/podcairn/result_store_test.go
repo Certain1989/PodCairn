@@ -1,20 +1,27 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
 	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // useWith takes the results of the podcast as a feed does whose time for
@@ -966,13 +973,15 @@ func TestDeletedRowEndsForEarlierFeedsNative(t *testing.T) {
 func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 	for name, damage := range map[string]func(path string) error{
 		"second name":   func(path string) error { return os.Link(path, path+"-second") },
+		"three names":   func(path string) error { return errors.Join(os.Link(path, path+"-b"), os.Link(path, path+"-c")) },
+		"a link":        func(path string) error { return errors.Join(os.Rename(path, path+"-b"), os.Symlink(path+"-b", path)) },
 		"open to all":   func(path string) error { return os.Chmod(path, 0666) },
 		"missing":       os.Remove,
 		"other size":    func(path string) error { return os.WriteFile(path, []byte("x"), 0600) },
 		"unsafe folder": func(path string) error { return os.Chmod(filepath.Dir(path), 0755) },
 		"no folder":     func(path string) error { return os.Rename(filepath.Dir(path), filepath.Dir(path)+"-away") },
 	} {
-		t.Run(name, func(t *testing.T) {
+		test := func(t *testing.T, picture bool) {
 			v := newCheckedArchive(t)
 			_ = v.list()
 			var id string
@@ -990,8 +999,20 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 			if !before.uses(id, old) {
 				t.Fatal("result not used")
 			}
-			catMust(t, damage(filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))))
-			if _, e := d.openCompanionFilePresentation(t.Context(), v.r, v.id, id, nil); !errors.Is(e, errAcquisitionHeld) {
+			path := filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
+			info, e := os.Stat(path)
+			catMust(t, e)
+			catMust(t, damage(path))
+			if picture { // the pictures of chapters are opened by themselves
+				dir, e := before.folder(t.Context(), v.r, v.id, id)
+				if e == nil {
+					defer dir.Close()
+					_, e = before.openPicture(t.Context(), dir, companionFileClaim{id: id, hash: old.hash, size: info.Size()})
+				}
+				if !errors.Is(e, errAcquisitionHeld) {
+					t.Fatal("not refused", e)
+				}
+			} else if _, e := d.openCompanionFilePresentation(t.Context(), v.r, v.id, id, nil); !errors.Is(e, errAcquisitionHeld) {
 				t.Fatal("not refused", e)
 			}
 			if before.uses(id, old) {
@@ -1011,7 +1032,9 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 					t.Fatal("a recording in it is still listed")
 				}
 			}
-		})
+		}
+		t.Run(name, func(t *testing.T) { test(t, false) })
+		t.Run(name+", picture", func(t *testing.T) { test(t, true) })
 	}
 	// That a file can't be looked at says nothing about it.
 	v := newCheckedArchive(t)
@@ -1139,6 +1162,126 @@ func TestFeedWithoutUnreadableExtrasNative(t *testing.T) {
 	}
 	if again := v.list(); !strings.Contains(again, "<podcast:transcript") {
 		t.Fatal("the extras stay away")
+	}
+}
+
+// unreadable makes reads of an open file fail, while its state stays known.
+func unreadable(t *testing.T, f *os.File) {
+	t.Helper()
+	writer, e := os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), os.O_WRONLY, 0)
+	catMust(t, e)
+	defer writer.Close()
+	catMust(t, unix.Dup3(int(writer.Fd()), int(f.Fd()), unix.O_CLOEXEC))
+}
+
+// A read that fails after the digest was checked says nothing about an extra of
+// any kind and size.
+func TestFailedReadIsNoVerdictNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	d := v.g.delivery
+	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
+	var picture bytes.Buffer
+	catMust(t, jpeg.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil))
+	long := bytes.Repeat([]byte("Synthetic line\n"), int(maxCompanionBytes)/15+1)
+	for _, c := range []struct {
+		name, kind, typ, encoding string
+		body                      []byte
+	}{
+		{"picture", artworkKind, "", "", picture.Bytes()},
+		{"small text", transcriptKind, "text/plain", "utf-8", []byte("Synthetic")},
+		{"text", transcriptKind, "text/plain", "utf-8", long},
+		{"encoded text", transcriptKind, "text/plain", "iso-8859-1", long},
+		{"subtitle", transcriptKind, "text/vtt", "utf-8", long},
+		{"web page", transcriptKind, "text/html", "utf-8", long},
+		{"timed text", transcriptKind, "application/json", "utf-8", long},
+		{"chapters", chaptersKind, "", "utf-8", long},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, e := os.Open(privateTestDir(t, filepath.Join(t.TempDir(), "files")))
+			catMust(t, e)
+			defer dir.Close()
+			id, hash := "synthetic", catalogueDigest(c.body)
+			catMust(t, os.WriteFile(filepath.Join(dir.Name(), companionFilename(id)), c.body, 0600))
+			f, e := d.openExtra(t.Context(), dir, v.id, id, hash, int64(len(c.body)))
+			catMust(t, e)
+			defer f.close()
+			p := companionFilePresentation{f: f, hash: hash, kind: c.kind, meta: meta, encoding: c.encoding, representation: c.typ, typ: c.typ, podcast: v.id, id: id}
+			catMust(t, unix.Fstat(int(f.file.Fd()), &p.stat))
+			catMust(t, d.verify(t.Context(), f, hash))
+			unreadable(t, f.file)
+			ctx := v.r.withPictureResults(t.Context(), v.id)
+			if _, _, e = d.qualifyCompanionFile(ctx, p, io.Discard, ""); !errors.Is(e, errInspectionUncertain) {
+				t.Fatal("a verdict without reading:", e)
+			}
+			if found, _ := pictureResultsOf(ctx).find(hash); found[pictureServable].Valid {
+				t.Fatal("remembered as a result of the picture")
+			}
+			if e = d.verify(t.Context(), f, strings.Repeat("0", 64)); !errors.Is(e, errInspectionUncertain) {
+				t.Fatal("a digest without reading:", e)
+			}
+		})
+	}
+}
+
+// Nor does it say anything about a recording.
+func TestFailedReadOfRecordingNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.stored()
+	id := v.episode()
+	v.restart(time.Hour)
+	d := v.g.delivery
+	item, e := d.episode(t.Context(), v.id, id)
+	catMust(t, e)
+	for _, fails := range []bool{true, false} {
+		f, e := d.open(t.Context(), v.id, item)
+		catMust(t, e)
+		catMust(t, d.verify(t.Context(), f, item.hash))
+		if fails {
+			unreadable(t, f.file)
+		}
+		allowed, e := d.archiveProof(t.Context(), f, item)
+		f.close()
+		if allowed == fails || errors.Is(e, errInspectionUncertain) != fails {
+			t.Fatal(fails, allowed, e)
+		}
+	}
+}
+
+// An extra whose file can't be read for a moment is missing from the feed only
+// in that moment.
+func TestExtraReturnsAfterFailedReadNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	full := v.list()
+	v.restart(time.Hour)
+	v.write(`DELETE FROM delivery_checks`)
+	failed := 0
+	probe := func(what string) {
+		if what != "extra" {
+			return
+		}
+		open, _ := os.ReadDir("/proc/self/fd")
+		for _, x := range open {
+			if name, _ := os.Readlink("/proc/self/fd/" + x.Name()); strings.HasPrefix(filepath.Base(name), "companion-") {
+				fd, _ := strconv.Atoi(x.Name())
+				// Unlike in unreadable, no change of the file is reported.
+				handle, e := unix.Open(name, unix.O_PATH|unix.O_CLOEXEC, 0)
+				if e == nil && unix.Dup3(handle, fd, unix.O_CLOEXEC) == nil {
+					failed++
+				}
+				_ = unix.Close(handle)
+			}
+		}
+	}
+	faultProbe.Store(&probe)
+	t.Cleanup(func() { faultProbe.Store(nil) })
+	less := v.list()
+	faultProbe.Store(nil)
+	if failed == 0 || strings.Count(less, "<item>") != strings.Count(full, "<item>") || strings.Contains(less, "<podcast:transcript") {
+		t.Fatalf("%d failed reads, wrong feed: %s", failed, less)
+	}
+	if again := v.list(); again != full {
+		t.Fatalf("the extras stay away: %s", again)
 	}
 }
 
