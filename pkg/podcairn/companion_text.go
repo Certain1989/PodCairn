@@ -229,7 +229,7 @@ func largeTranscriptEncoding(f *intentFile, typ string) (string, int, error) {
 	var b [3]byte
 	n, e := f.file.ReadAt(b[:], 0)
 	if e != nil && e != io.EOF {
-		return "", 0, e
+		return "", 0, errInspectionUncertain
 	}
 	return transcriptEncoding(b[:n], typ)
 }

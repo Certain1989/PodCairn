@@ -521,7 +521,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
-			checks.rejectKnown(a.id)
+			if !errors.Is(e, errInspectionUncertain) {
+				checks.rejectKnown(a.id)
+			}
 			return companionProof{}, nil
 		}
 		if e != nil {

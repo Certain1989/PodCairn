@@ -695,6 +695,7 @@ TestPremiumLongBacklog	17
 TestPremiumNormalizedLongFilenameCredential	8
 TestPremiumSubscriptionLifecycle	10
 TestPreparationForgetsPodcastsWithoutRSSNative	5
+TestPreparationStartsAgainAfterDeletionNative	10
 TestPrepublicationKillHelper	2
 TestPreviewFilterDecisionMatchesAcquisition	2
 TestPreviewFolderName	4

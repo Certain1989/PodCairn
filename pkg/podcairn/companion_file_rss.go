@@ -174,6 +174,10 @@ type companionFileEvidence struct {
 	size                                           int64
 }
 
+// errExtraUncertain leaves an extra out this time, because its file could not
+// be looked at. That says nothing about the file, so its result stays.
+var errExtraUncertain = fmt.Errorf("%w: %w", errAcquisitionHeld, errInspectionUncertain)
+
 func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
 	var evidence companionFileEvidence
 	var meta PodcastMeta
@@ -207,11 +211,12 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		return v, errMediaHeld
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
-	if e != nil {
-		if ctx.Err() == nil {
-			delivery.reject(podcast, id)
-		}
+	if errors.Is(e, unix.ENOENT) {
+		delivery.reject(podcast, id)
 		return v, errAcquisitionHeld
+	}
+	if e != nil {
+		return v, errExtraUncertain
 	}
 	defer d.Close()
 	name := companionFilename(id)
@@ -227,8 +232,11 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		delivery.rejectFile(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
 	}
 	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
-		delivery.reject(podcast, id)
 		f.close()
+		if errors.Is(e, errInspectionUncertain) {
+			return v, errExtraUncertain
+		}
+		delivery.reject(podcast, id)
 		return v, errAcquisitionHeld
 	}
 	if unix.Fstat(int(f.file.Fd()), &v.stat) != nil {
@@ -239,6 +247,9 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		v.encoding, v.skip, e = largeTranscriptEncoding(f, typ)
 		if e != nil || size <= int64(v.skip) {
 			f.close()
+			if errors.Is(e, errInspectionUncertain) {
+				return v, errExtraUncertain
+			}
 			return v, errMediaHeld
 		}
 	}

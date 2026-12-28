@@ -73,7 +73,6 @@ type textComparison struct {
 	busy    chan struct{} // full while they are compared
 	context string
 	done    bool
-	public  map[string]bool // files with a newer result since it began, while it goes on
 }
 
 func (s *resultStore) textsOf(podcast string) *textComparison {
@@ -103,18 +102,18 @@ func (s *resultStore) beginComparison(podcast, contextKey string) bool {
 	if t.done && t.context == contextKey {
 		return false
 	}
-	t.context, t.done, t.public = contextKey, false, map[string]bool{}
+	t.context, t.done = contextKey, false
 	return true
 }
 
-// notPublic has a stored result deleted whose texts hold something private now,
-// unless there is a newer one. The file is then examined again, also by feeds
-// that read the result before: nobody could tell them later that the file has
-// changed.
+// notPublic has a stored result deleted whose texts hold something private now.
+// A newer one goes as well, if there is one. The file is then examined again,
+// also by feeds that read the result before: nobody could tell them later that
+// the file has changed.
 func (s *resultStore) notPublic(c *catalogue, podcast, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t := s.texts[podcast]; t != nil && !t.public[id] {
+	if t := s.texts[podcast]; t != nil {
 		s.nextEra(podcast)
 		s.deleteFile(c, podcast, id)
 	}
@@ -124,7 +123,7 @@ func (s *resultStore) endComparison(podcast string, done bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t := s.texts[podcast]; t != nil {
-		t.done, t.public = done, nil
+		t.done = done
 	}
 }
 
@@ -244,9 +243,6 @@ func (s *resultStore) keepFile(c *catalogue, podcast, id string, r fileResult) {
 		return
 	}
 	s.setFile(c, resultKey{podcast, id}, &r)
-	if t := s.texts[podcast]; r.private && t.public != nil && len(t.public) < maxUnsavedResults {
-		t.public[id] = true
-	}
 }
 
 // drop has the stored result of a file deleted. That is about the file, so it
@@ -644,7 +640,8 @@ func deleteForgotten(ctx context.Context, tx *sql.Tx, forgotten map[string]uint6
 
 // saveResults leaves out what no longer counts: results from before private RSS
 // was turned off, texts compared with something else, and what belongs to a
-// podcast that is gone.
+// podcast that is gone. The row that such a result was to replace is deleted,
+// because nobody knows any more whether it counts.
 func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, comparedWith func(podcast, contextKey string) bool) error {
 	keep, e := tx.PrepareContext(ctx, `INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp,compared) SELECT podcast_id,?4,?5,?6,?7,?8,?9 FROM rss_podcasts WHERE podcast_id=?1 AND activation_id=?2 AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?3) ON CONFLICT(podcast_id,object_id) DO UPDATE SET sha256=excluded.sha256,rules=excluded.rules,facts=excluded.facts,stamp=excluded.stamp,compared=excluded.compared`)
 	if e != nil {
@@ -657,13 +654,18 @@ func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResul
 	}
 	defer drop.Close()
 	for key, r := range files {
-		switch {
-		case r.hash == "":
-			_, e = drop.ExecContext(ctx, key.podcast, key.id)
-		case !r.private || comparedWith(key.podcast, r.context):
-			_, e = keep.ExecContext(ctx, key.podcast, r.activation.podcast, r.activation.global, key.id, r.hash, deliveryRules, r.facts, r.stamp, r.compared)
+		if r.hash != "" && (!r.private || comparedWith(key.podcast, r.context)) {
+			result, e := keep.ExecContext(ctx, key.podcast, r.activation.podcast, r.activation.global, key.id, r.hash, deliveryRules, r.facts, r.stamp, r.compared)
+			if e != nil {
+				return e
+			}
+			if n, e := result.RowsAffected(); e != nil {
+				return e
+			} else if n != 0 {
+				continue
+			}
 		}
-		if e != nil {
+		if _, e = drop.ExecContext(ctx, key.podcast, key.id); e != nil {
 			return e
 		}
 	}

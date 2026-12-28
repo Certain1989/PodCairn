@@ -418,7 +418,11 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	d.preparation.mu.Lock()
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
-	d.finishPreparation(v.id, 4, 3)
+	after, e := d.feedReadiness(t.Context(), v.id)
+	catMust(t, e)
+	before := after
+	before.Episodes--
+	d.finishPreparation(v.id, before, after)
 	if s, _ := d.feedReadiness(t.Context(), v.id); s.looked {
 		t.Fatal("a pass that began with fewer episodes counts as complete")
 	}

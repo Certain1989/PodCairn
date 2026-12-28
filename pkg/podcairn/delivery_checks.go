@@ -407,6 +407,11 @@ func (d *rssDelivery) forgetOldestLook() {
 	}
 }
 
+// A result says that a file with these bytes passes under these facts and with
+// these private values. A newer one with others doesn't make that wrong. What
+// does is told to all feeds: a file that is missing or changed by reject, and a
+// text that is private now by notPublic. So a feed goes on with what it read.
+//
 // usable returns the result for a file with these bytes and facts if it can be
 // used now, and whether the file is known to be unchanged since the last look.
 // If nobody knows that, the result can be used, but the file is still to be

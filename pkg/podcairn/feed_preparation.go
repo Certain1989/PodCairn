@@ -27,6 +27,7 @@ import (
 const (
 	preparationStep     = time.Second // of work; one file can take longer
 	preparationInterval = 5 * time.Minute
+	preparationPasses   = 3 // in a row, if results are deleted meanwhile
 	preparationTries    = 5
 )
 
@@ -225,11 +226,12 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 
 func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 	step := preparationCursor{podcast: podcast}
+	d.dropGone(podcast)
 	before, e := d.feedReadiness(d.ctx, podcast)
 	if e != nil {
 		return
 	}
-	for tries := 0; ; {
+	for tries, passes := 0, 1; ; {
 		// An app that is loading a feed does the same work itself.
 		for len(d.feeds) > 0 {
 			if !rssPause(d.ctx, 250*time.Millisecond) {
@@ -255,8 +257,18 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 			}
 			rest = max(rest, time.Duration(tries)*time.Second)
 		case step.done:
-			d.finishPreparation(podcast, before.Episodes, before.Extras)
-			return
+			// What was deleted meanwhile may belong to a file that this pass
+			// had already looked at.
+			after, e := d.feedReadiness(d.ctx, podcast)
+			if e != nil {
+				return
+			}
+			if after.left.deleted == before.left.deleted || passes == preparationPasses {
+				d.finishPreparation(podcast, before, after)
+				return
+			}
+			passes++
+			step, before, tries = preparationCursor{podcast: podcast}, after, 0
 		default:
 			tries = 0
 		}
@@ -269,9 +281,8 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 	}
 }
 
-// finishPreparation ends a pass that began with the given numbers.
-func (d *rssDelivery) finishPreparation(podcast string, episodes, extras int) {
-	// Results of files that are gone.
+// dropGone deletes the results of files that are gone.
+func (d *rssDelivery) dropGone(podcast string) {
 	var gone []string
 	if e := d.roots.catalogue.read(d.ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(d.ctx, `SELECT object_id FROM delivery_checks WHERE podcast_id=? AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`, podcast)
@@ -292,8 +303,11 @@ func (d *rssDelivery) finishPreparation(podcast string, episodes, extras int) {
 			d.roots.results.drop(d.roots.catalogue, podcast, id)
 		}
 	}
-	v, e := d.feedReadiness(d.ctx, podcast)
-	if e != nil || v.Episodes != episodes || v.Extras != extras {
+}
+
+// finishPreparation notes the end of a pass.
+func (d *rssDelivery) finishPreparation(podcast string, before, v feedReadiness) {
+	if v.Episodes != before.Episodes || v.Extras != before.Extras {
 		return // the pass may have missed what arrived meanwhile; the next one won't
 	}
 	p := &d.preparation

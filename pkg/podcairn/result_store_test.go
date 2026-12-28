@@ -838,7 +838,8 @@ func TestUnsavedDeletionHoldsForNewFeedsNative(t *testing.T) {
 	}
 }
 
-// Results with texts that are private now are deleted, apart from newer ones.
+// Results with texts that are private now are deleted, also one that is not
+// saved yet.
 // How many deletions wait is limited for all podcasts together. Above that, the
 // podcast with the most is examined again.
 func TestPrivateRowsAreDeletedNative(t *testing.T) {
@@ -849,16 +850,14 @@ func TestPrivateRowsAreDeletedNative(t *testing.T) {
 	store.beginComparison(v.id, "context")
 	newer := syntheticResult("b")
 	newer.private, newer.context, newer.compared = true, "context", []byte{0}
-	for i, want := range []bool{true, false} {
-		if i == 1 {
-			store.keepFile(v.r.catalogue, v.id, id, newer)
-		}
+	for range 2 {
 		store.notPublic(v.r.catalogue, v.id, id)
-		files, all, _ := store.deletions(v.id)
-		if slices.Contains(files, id) != want || all {
-			t.Fatal("deleted:", files, "expected:", want)
+		if files, all, _ := store.deletions(v.id); !slices.Contains(files, id) || all {
+			t.Fatal("not deleted", files)
 		}
+		store.keepFile(v.r.catalogue, v.id, id, newer)
 	}
+	store.notPublic(v.r.catalogue, v.id, id)
 	release := sync.OnceFunc(v.block())
 	defer release()
 	store.beginComparison("small", "context")
@@ -880,12 +879,14 @@ func TestPrivateRowsAreDeletedNative(t *testing.T) {
 	}
 }
 
-// While a newer result waits to be saved, the stored one doesn't count, even if
-// both have the same bytes. It counts neither for feeds that began before.
+// A stored result with something private never counts again, whatever becomes of
+// a newer one: while that waits, when it is saved, or when it no longer counts
+// itself and is left out.
 func TestOlderRowNeverReturnsNative(t *testing.T) {
 	for name, change := range map[string]func(*fileResult){
-		"other bytes": func(r *fileResult) { r.hash = strings.Repeat("b", 64) },
-		"other facts": func(r *fileResult) { r.facts = strings.Repeat("1", 64) },
+		"other bytes":        func(r *fileResult) { r.hash = strings.Repeat("b", 64) },
+		"other facts":        func(r *fileResult) { r.facts = strings.Repeat("1", 64) },
+		"earlier activation": func(r *fileResult) { r.facts, r.activation.podcast = strings.Repeat("1", 64), "earlier" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newCheckedArchive(t)
@@ -903,16 +904,29 @@ func TestOlderRowNeverReturnsNative(t *testing.T) {
 			newer := old
 			change(&newer)
 			newer.context, newer.compared = "context", []byte{0}
-			store.keepFile(v.r.catalogue, v.id, id, newer)
 			store.notPublic(v.r.catalogue, v.id, id)
+			store.keepFile(v.r.catalogue, v.id, id, newer)
 			store.endComparison(v.id, true)
-			after := &feedChecks{d: d, podcast: v.id, context: "context", stored: map[string]fileResult{}, own: map[string]fileResult{}, era: store.era(v.id)}
-			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error { return after.load(t.Context(), q) }))
-			if v.row(id) != old.hash || after.uses(id, old) || !after.uses(id, newer) {
+			load := func() *feedChecks {
+				checks := &feedChecks{d: d, podcast: v.id, context: "context", stored: map[string]fileResult{}, own: map[string]fileResult{}, era: store.era(v.id)}
+				catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error { return checks.load(t.Context(), q) }))
+				return checks
+			}
+			counts := name != "earlier activation"
+			after := load()
+			if v.row(id) != old.hash || before.uses(id, old) || after.uses(id, old) || after.uses(id, newer) != counts {
 				t.Fatal("the older result is used, or the newer one isn't")
 			}
-			if !store.save(t.Context(), v.r.catalogue) || !after.uses(id, newer) || after.uses(id, old) {
-				t.Fatal("wrong result after saving")
+			if !store.save(t.Context(), v.r.catalogue) {
+				t.Fatal("not saved")
+			}
+			for _, checks := range []*feedChecks{after, load()} {
+				if checks.uses(id, newer) != counts || checks.uses(id, old) {
+					t.Fatal("wrong result after saving")
+				}
+			}
+			if (v.row(id) == "") == counts {
+				t.Fatal("wrong row", v.row(id))
 			}
 		})
 	}
@@ -981,6 +995,58 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 			}
 			if before.uses(id, old) {
 				t.Fatal("an earlier feed still lists it")
+			}
+		})
+	}
+	// That a file can't be looked at says nothing about it.
+	v := newCheckedArchive(t)
+	_ = v.list()
+	before := v.use()
+	var id string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT object_id FROM delivery_checks JOIN companion_assets ON asset_id=object_id WHERE kind='transcript' LIMIT 1`).Scan(&id)
+	}))
+	old := before.stored[id]
+	for _, path := range []string{filepath.Join(protectedFolder(v.id), companionFilename(id)), protectedFolder(v.id)} {
+		path = filepath.Join(anchorDir(v.r.private), path)
+		info, e := os.Stat(path)
+		catMust(t, e)
+		catMust(t, os.Chmod(path, 0))
+		_, e = v.g.delivery.openCompanionFilePresentation(t.Context(), v.r, v.id, id, nil)
+		catMust(t, os.Chmod(path, info.Mode().Perm()))
+		if !errors.Is(e, errAcquisitionHeld) || !errors.Is(e, errInspectionUncertain) {
+			t.Fatal("not left out as uncertain:", path, e)
+		}
+	}
+	v.stored()
+	if look, _ := v.g.delivery.looks.get(id); look.rejected || v.row(id) != old.hash {
+		t.Fatal("the result is gone")
+	}
+}
+
+// If a result is deleted while a podcast is prepared, all files are looked at
+// again before it counts as completely checked, but not without end.
+func TestPreparationStartsAgainAfterDeletionNative(t *testing.T) {
+	for _, always := range []bool{false, true} {
+		t.Run(fmt.Sprint("always=", always), func(t *testing.T) {
+			v := newCheckedArchive(t)
+			_ = v.list()
+			d, store, id := v.g.delivery, &v.r.results, v.episode()
+			v.stored()
+			d.preparation.mu.Lock()
+			d.preparation.finished = map[string]unchecked{}
+			d.preparation.mu.Unlock()
+			again := 0
+			d.preparePodcast(v.id, func() bool { // asked after each step but the last
+				if again++; again == 1 || always { // it was looked at in the first step
+					store.drop(v.r.catalogue, v.id, id)
+				}
+				return false
+			})
+			s, e := d.feedReadiness(t.Context(), v.id)
+			catMust(t, e)
+			if !s.looked || again == 0 || again > 10 || !always && (!s.Ready() || s.Checked != s.Episodes) {
+				t.Fatalf("%d more steps, %+v", again, s)
 			}
 		})
 	}
@@ -1110,7 +1176,7 @@ func TestReleasedResultsLeaveNoMemory(t *testing.T) {
 			store.notPublic(r.catalogue, podcast, name(n))
 		}
 		store.endComparison(podcast, true)
-		if text := store.texts[podcast]; text.public != nil || len(store.files) > maxUnsavedDeletions {
+		if len(store.files) > maxUnsavedDeletions {
 			t.Fatal("too much is kept")
 		}
 	}
