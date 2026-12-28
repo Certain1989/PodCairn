@@ -318,7 +318,8 @@ stopped and the same explicit headless bootstrap, submit a bounded JSON
 object on protected stdin. Use `network-add`, `network-edit`, `network-remove`
 or `network-review`, the current `network_revision` from the listing, and
 `confirm: true`. `network-add` and `network-edit` take `network_rule` with
-`name`, `cidr`, `hostname`, `ports`, `enabled`; editing additionally requires
+`name`, `cidr`, `hostname`, `ports`, `enabled`; `ports` is a text such as `"8443"` or
+`"443,8443"`; editing additionally requires
 its opaque `id` from the listing. Removal takes `network_rule` containing only
 that `id`. Review has no rule object. An enabled wider CIDR or hostname-less
 rule (including any such enabled rule in a restored policy) also requires

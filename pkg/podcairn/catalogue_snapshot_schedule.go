@@ -205,6 +205,22 @@ func (s *snapshotScheduler) claim(ctx context.Context, now time.Time, manual boo
 	if state.Result == "running" {
 		return snapshotPolicy{}, false, errWriterBusy
 	}
+	if state.Enabled && !due {
+		// No later time is ever stored, unless the clock was ahead for a while.
+		// Without this, the next backup would wait for that wrong date.
+		v, e := state.next(now)
+		if e != nil {
+			return snapshotPolicy{}, false, e
+		}
+		if at := catalogueDeadline(v); !state.Next.Valid || state.Next.Int64 > at {
+			if e = s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET next_due=? WHERE singleton=1`, at))
+			}); e != nil {
+				return snapshotPolicy{}, false, e
+			}
+			state.Next = sql.NullInt64{Int64: at, Valid: true}
+		}
+	}
 	if !manual && !due {
 		return state.snapshotPolicy, false, nil
 	}

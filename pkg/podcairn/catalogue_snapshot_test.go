@@ -462,3 +462,62 @@ func TestCatalogueSnapshotReserveFailure(t *testing.T) {
 		t.Fatal("unexpected stage or removal", n)
 	}
 }
+
+// Only an attempt that was killed leaves its unfinished copy.
+func TestCatalogueSnapshotRemovesUnfinishedCopy(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	left := func(prefix string) int {
+		t.Helper()
+		v, e := filepath.Glob(filepath.Join(anchorDir(s.dir), prefix+"-"+strings.Repeat("?", 32)))
+		catMust(t, e)
+		return len(v)
+	}
+	for _, step := range []string{"snapshot-stage", "snapshot-copied", "snapshot-verified"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		_, e := s.publish(ctx, time.Now(), func(at string) error {
+			if at == step {
+				cancel()
+			}
+			return nil
+		})
+		cancel()
+		if e == nil || left("pending") != 0 || left("snapshot") != 0 {
+			t.Fatal(step, e, left("pending"), left("snapshot"))
+		}
+	}
+	// Something unknown in it is never removed.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var foreign string
+	if _, e = s.publish(ctx, time.Now(), func(at string) error {
+		if at == "snapshot-copied" {
+			v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
+			foreign = filepath.Join(v[0], "foreign")
+			cancel()
+			return os.WriteFile(foreign, []byte("x"), 0600)
+		}
+		return nil
+	}); e == nil {
+		t.Fatal("a cancelled backup was published")
+	}
+	if b, e := os.ReadFile(foreign); e != nil || string(b) != "x" {
+		t.Fatal("an unknown file was removed", e)
+	}
+	if _, e = s.publish(t.Context(), time.Now(), func(at string) error {
+		if at == "snapshot-verified" {
+			return errors.New("killed")
+		}
+		return nil
+	}); e == nil || left("pending") != 2 {
+		t.Fatal("the copy of a killed attempt was touched", e)
+	}
+	_, e = s.publish(t.Context(), time.Now(), nil)
+	catMust(t, e)
+	if left("snapshot") != 1 {
+		t.Fatal("no backup afterwards")
+	}
+}

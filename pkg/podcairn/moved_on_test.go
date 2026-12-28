@@ -105,11 +105,14 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 		{"during-deletion", false, 0, 0, 0},
 		{"second-name", false, 2, 0, 0},
 		{"during-download", false, 3, 0, 0},
+		{"nothing-archived", false, 0, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			a := newGrowingArchive(t, 2)
-			a.fetch(t)
+			if tc.name != "nothing-archived" {
+				a.fetch(t)
+			}
 			backup := snapshotRecoveryCopy(t, a.r)
 			var one string
 			for path := range mediaFiles(t, a.cfg.MediaDir) {
@@ -139,6 +142,12 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 				catMust(t, e)
 				catMust(t, beginConfirmedDeletion(ctx, a.r, a.id, m.Generation, 2, true, 0))
 				backup = snapshotRecoveryCopy(t, a.r)
+			case "nothing-archived":
+				var folder string
+				catMust(t, a.r.catalogue.read(ctx, func(q *sql.Conn) error {
+					return q.QueryRowContext(ctx, `SELECT folder_name FROM podcasts`).Scan(&folder)
+				}))
+				catMust(t, os.Remove(filepath.Join(a.cfg.MediaDir, folder)))
 			case "second-name":
 				catMust(t, os.Link(one, second))
 			case "during-download":

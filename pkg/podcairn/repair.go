@@ -1061,7 +1061,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: podcast, episode: req.Episode, backupRoot: root,
 			mode: mode, sourceKind: source, authority: localRepairAuthority(),
-		}, podcastClient(ctx, r.catalogue, client, newPassBudget(), podcast), qualifiedRepairExchange, nil)
+		}, podcastClient(ctx, r.catalogue, client, newRepairBudget(), podcast), qualifiedRepairExchange, nil)
 		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-confirm":

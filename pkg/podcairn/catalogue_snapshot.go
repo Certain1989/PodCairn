@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -446,9 +447,10 @@ func readSnapshotManifest(dir *os.File, archiveID string) (snapshotManifest, err
 	return m, nil
 }
 
-// One verified, durable publication. A failed stage stays private and held;
-// it cannot look like a completed snapshot or authorize retention pruning.
-func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquisitionFault) (snapshotManifest, error) {
+// One verified, durable publication. An attempt that ends in order removes its
+// own stage. After a crash the stage stays private and held; it cannot look
+// like a completed snapshot or authorize retention pruning.
+func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquisitionFault) (_ snapshotManifest, result error) {
 	var empty snapshotManifest
 	ctx, cancel := context.WithTimeout(ctx, snapshotDuration)
 	defer cancel()
@@ -482,6 +484,19 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	defer stage.Close()
+	interrupted := false // fault hooks model a killed process
+	if inject := fault; inject != nil {
+		fault = func(step string) error {
+			e := inject(step)
+			interrupted = interrupted || e != nil
+			return e
+		}
+	}
+	defer func() {
+		if result != nil && !interrupted {
+			s.discard(pending, stage)
+		}
+	}()
 	if e = tripAcquisition(fault, "snapshot-stage"); e != nil {
 		return empty, e
 	}
@@ -554,6 +569,34 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	return m, nil
+}
+
+// discard removes the unpublished stage of this attempt. The directory is still
+// open and must be the one under its name; a published or replaced one stays.
+// AT_REMOVEDIR refuses any unexpected entry.
+func (s *snapshotStore) discard(pending string, stage *os.File) {
+	current, e := openChildDir(s.dir, pending)
+	if e != nil {
+		return
+	}
+	same := sameSnapshotDirectory(current, stage)
+	current.Close()
+	if !same || s.check() != nil {
+		return
+	}
+	for _, name := range []string{catalogueName, catalogueName + "-journal", settingsName, catalogueSnapshotManifest} {
+		if e = unix.Unlinkat(int(stage.Fd()), name, 0); e != nil && e != unix.ENOENT {
+			break
+		}
+	}
+	if e == nil || e == unix.ENOENT {
+		e = unix.Unlinkat(int(s.dir.Fd()), pending, unix.AT_REMOVEDIR)
+	}
+	if e != nil {
+		slog.Warn("the unfinished backup copy was not removed")
+		return
+	}
+	_ = s.dir.Sync()
 }
 
 func snapshotCandidateName(name string) bool {

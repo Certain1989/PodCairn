@@ -154,6 +154,7 @@ TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent	13
 TestCatalogueSnapshotOfflineRecoveryFaults	21
 TestCatalogueSnapshotPruneFaults	46
 TestCatalogueSnapshotPublicationRefusals	11
+TestCatalogueSnapshotRemovesUnfinishedCopy	8
 TestCatalogueSnapshotReserveFailure	5
 TestCatalogueSnapshotRetention	20
 TestCatalogueSourceRotationAndScope	4
@@ -873,7 +874,7 @@ TestRestartResolvedPreparedAcquisition	19
 TestRestartStaleStagingHold	5
 TestRestartUnknownScratchScoped	14
 TestRestoreAdmissionIncludesFinalJournal	18
-TestRestoreAfterTheArchiveMovedOn	125
+TestRestoreAfterTheArchiveMovedOn	150
 TestRestoreForwardBaseline	45
 TestRestoreNativeAcquiredMedia	13
 TestRestoreNeverCreatedAcquisition	12
@@ -955,6 +956,7 @@ TestSnapshotCivilSchedule	2
 TestSnapshotExpectedMediaIndexAcceptsCompanionAssetIDs	2
 TestSnapshotExpectedMediaIndexUsesCanonicalOwnedClaims	4
 TestSnapshotManagementForms	8
+TestSnapshotScheduleAfterClockWasAhead	12
 TestSnapshotSchedulePersistence	3
 TestSnapshotSchedulerManualAndDisabledRetention	14
 TestSnapshotStalePolicyPreservesCopies	7
@@ -1028,6 +1030,7 @@ TestUpstreamExactRepair	9
 TestUpstreamPreviewInterruption	110
 TestUpstreamRepairPreviewSharesRetryState	9
 TestUpstreamRepairRejectsStaleAndUnavailable	27
+TestUpstreamRepairWithServiceClient	8
 TestUpstreamReplacementRecovery	71
 TestVariablePacketPublicationVariants	10
 TestVerificationCatchUp	10

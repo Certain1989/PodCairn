@@ -109,6 +109,15 @@ func newPassBudget() *passBudget {
 	return newAcquisitionPassBudget(defaultResourceBudgets())
 }
 
+// A repair fetches one archived episode of any supported size. The pass limit
+// of new downloads doesn't apply: it is smaller than the largest episode with
+// the byte that detects a longer one.
+func newRepairBudget() *passBudget {
+	limits := defaultResourceBudgets()
+	limits.PassMiB = int(2 * maxEpisodeBytes >> 20)
+	return newAcquisitionPassBudget(limits)
+}
+
 func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
 	return &passBudget{limits: limits.effective()}
 }

@@ -396,7 +396,7 @@ func settleRestoredDeletions(ctx context.Context, tx *sql.Tx) error {
 func createRestoredFolders(ctx context.Context, r *archiveRoots) error {
 	var folders []string
 	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT folder_name FROM podcasts p WHERE EXISTS(SELECT 1 FROM path_claims c WHERE c.podcast_id=p.podcast_id)`)
+		rows, e := q.QueryContext(ctx, `SELECT folder_name FROM podcasts`)
 		if e != nil {
 			return e
 		}

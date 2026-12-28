@@ -350,3 +350,36 @@ func TestUpstreamRepairNamesReason(t *testing.T) {
 		}
 	}
 }
+
+// The client of the service sets aside room for the largest episode before a
+// request, which the budget of a repair has to hold.
+func TestUpstreamRepairWithServiceClient(t *testing.T) {
+	r, _, episode, path, raw, final, item := upstreamRepairFixture(t)
+	fixture := repairFixtureClient(t, item.Enclosure.URL, raw)
+	client := newPolicyCheckedClient(t.Context(), nil)
+	client.http.Transport = acquisitionTransport(func(req *http.Request) (*http.Response, error) {
+		return fixture.Do(req)
+	})
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client}
+	job := schedulerJob{kind: "repair-preview", podcastID: testPodcastID, episode: episode, repair: repairJobSpec{authority: browserRepairAuthority("synthetic"), mode: "missing-exact", source: "upstream"}}
+	report, e := executeRepairJob(t.Context(), app, job)
+	if e != nil || report.Status != "awaiting-confirmation" {
+		t.Fatal(report.Status, report.Note, e)
+	}
+	job.repair.transaction = report.Transaction
+	job.kind = "repair-cancel"
+	_, e = executeRepairJob(t.Context(), app, job)
+	catMust(t, e)
+	// The same from the command line.
+	request := localRequest{Action: "repair-preview", Episode: episode, RepairMode: "missing-exact", RepairSource: "upstream"}
+	report, e = runLocalRepair(t.Context(), r, client, testPodcastID, request)
+	if e != nil || report.Status != "awaiting-confirmation" {
+		t.Fatal(report.Status, report.Note, e)
+	}
+	request.Action, request.Transaction, request.Token, request.Confirm = "repair-confirm", report.Transaction, report.Token, true
+	report, e = runLocalRepair(t.Context(), r, client, testPodcastID, request)
+	if e != nil || report.Status != "restored" {
+		t.Fatal(report.Status, report.Note, e)
+	}
+	repairBytes(t, path, final)
+}
