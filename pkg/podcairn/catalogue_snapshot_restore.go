@@ -176,6 +176,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}
+	var wrong inventoryEntry
 	if e = inv.each(ctx, false, func(v inventoryEntry) error {
 		if v.Path == archivePrivate+"/"+archiveLock || v.Path == archivePrivate+"/"+archiveSentinel {
 			if v.Kind != "file" || v.Mode != privateFileMode || v.Links != 1 || v.UID != p.uid || v.GID != p.gid {
@@ -202,7 +203,7 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		// Wrong owners, permissions, types or second names are not changes since
 		// the backup. They can be corrected, but not by a guess made here.
 		if v.UID != p.uid || v.GID != p.gid || v.Alias != "" || v.Kind != kind || v.Mode != mode || kind == "file" && v.Links != 1 {
-			slog.Error("an archived file or folder has another owner, type, other permissions or a second name", "path", v.Path, "second_name", v.Alias, "action", "correct this in the media directory and run the command again; keep a file that you don't know")
+			wrong = v
 			return errSnapshotMediaMismatch
 		}
 		state := "same"
@@ -212,6 +213,10 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		_, e = expected.ExecContext(ctx, `UPDATE expected SET state=?,observed=nullif(?,'') WHERE path=?`, state, v.SHA256, v.Path)
 		return e
 	}); e != nil {
+		if wrong.Path != "" {
+			second := inv.otherName(ctx, wrong)
+			slog.Error("an archived file or folder has another owner, type, other permissions or a second name", "path", wrong.Path, "second_name", second, "action", "correct this in the media directory and run the command again; keep a file that you don't know")
+		}
 		return nil, e
 	}
 	var folders int

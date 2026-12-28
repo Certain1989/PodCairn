@@ -1026,6 +1026,7 @@ TestUnboundSchedulerCannotMutate	2
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5
+TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5

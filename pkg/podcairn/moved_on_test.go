@@ -225,8 +225,10 @@ func TestRestoreAfterTheArchiveMovedOn(t *testing.T) {
 // A second name of an archived file is refused, whatever it looks like, because
 // nothing shows who made it. It can be taken away, and then the restore works.
 func TestRestoreRefusesSecondName(t *testing.T) {
-	for _, name := range []string{strings.Repeat("1", 32) + ".mp3", "cover-" + strings.Repeat("1", 32), "note"} {
-		t.Run(name, func(t *testing.T) {
+	staging := archivePrivate + "/" + archiveStaging + "/"
+	// The last two come before and after every other path.
+	for _, name := range []string{staging + strings.Repeat("1", 32) + ".mp3", staging + "cover-" + strings.Repeat("1", 32), "0-note", "zz-note"} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
 			a := newGrowingArchive(t, 1)
 			a.fetch(t)
 			backup := snapshotRecoveryCopy(t, a.r)
@@ -236,7 +238,7 @@ func TestRestoreRefusesSecondName(t *testing.T) {
 					one = path
 				}
 			}
-			second := filepath.Join(a.cfg.MediaDir, archivePrivate, archiveStaging, name)
+			second := filepath.Join(a.cfg.MediaDir, name)
 			catMust(t, os.Link(one, second))
 			snapshotRemoveSyntheticDB(t, a.r, a.cfg)
 			before, log := mediaFiles(t, a.cfg.MediaDir), captureFaultLog(t)
@@ -253,7 +255,7 @@ func TestRestoreRefusesSecondName(t *testing.T) {
 			if !maps.Equal(before, mediaFiles(t, a.cfg.MediaDir)) {
 				t.Fatal("a name was taken away")
 			}
-			if !strings.Contains(log.String(), filepath.Base(one)) || !strings.Contains(log.String(), name) {
+			if !strings.Contains(log.String(), filepath.Base(one)) || !strings.Contains(log.String(), "second_name="+name) {
 				t.Fatal("the names are not in the log", log.String())
 			}
 			catMust(t, os.Remove(second))
@@ -613,4 +615,26 @@ func TestDeletionWithoutFiles(t *testing.T) {
 			catalogueCount(t, a.r.catalogue, "podcasts", 0)
 		})
 	}
+}
+
+// A private original that a restored catalogue doesn't know keeps its file, and
+// the episode is downloaded again under another name.
+func TestUnknownPrivateOriginalKeepsItsName(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	raw := nativeIngestFixture(t, r, media, 1)
+	at := mp3FrameLength(raw[:4])
+	damaged := bytes.Join([][]byte{bytes.Repeat(raw, 3), []byte("foreign"), raw[at:]}, nil)
+	dir, e := protectedDirectory(ctx, r, testPodcastID, true)
+	catMust(t, e)
+	dir.Close()
+	private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID))
+	unknown := filepath.Join(private, "2026-01-05-episode-0.mp3")
+	catMust(t, os.WriteFile(unknown, []byte("written after the backup"), 0600))
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(damaged), j))
+	requirePrivateOriginal(t, r, j.id)
+	assertUpgradeBytes(t, unknown, []byte("written after the backup"))
+	assertUpgradeBytes(t, filepath.Join(private, "2026-01-05-episode-0-2.mp3"), damaged)
 }

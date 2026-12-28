@@ -269,6 +269,15 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 	if e != nil {
 		return "", e
 	}
+	// A private original also needs a name that is free in its own folder. One
+	// that a restored catalogue doesn't know can be there.
+	var private *os.File
+	if q.protected {
+		if private, e = protectedDirectory(ctx, r, j.podcast, true); e != nil {
+			return "", e
+		}
+		defer private.Close()
+	}
 	for i := int64(1); ; i++ {
 		if e = ctx.Err(); e != nil {
 			return "", e
@@ -285,6 +294,12 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 		e = snap.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE stem=?) OR EXISTS(SELECT 1 FROM claims WHERE stem=?)`, stem, stem).Scan(&occupied)
 		if e != nil {
 			return "", e
+		}
+		if !occupied && private != nil {
+			e = checkFinalNames(ctx, private, name, false)
+			if occupied = errors.Is(e, errOccupied); e != nil && !occupied {
+				return "", e
+			}
 		}
 		if !occupied {
 			if !snap.stable(dir) {
