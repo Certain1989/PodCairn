@@ -10,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 // Backup names are part of the existing recovery convention. Only an
@@ -47,6 +49,47 @@ func upgradeBackupDir(parent *os.File, name string) (*os.File, error) {
 		return nil, errUpgradeBackup
 	}
 	return d, nil
+}
+
+func emptyDirectory(dir *os.File) bool {
+	d, e := openArchiveDir(anchorDir(dir))
+	if e != nil {
+		return false
+	}
+	defer d.Close()
+	_, e = d.ReadDir(1)
+	return e == io.EOF
+}
+
+// wholePrivateOutput is privateOutput for a file that gets its name only when
+// it is complete, so that an interrupted start leaves no part of it behind.
+// Where the filesystem has no files without a name, only an error is cleaned up.
+func wholePrivateOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	if !visibleComponent(name) {
+		return errUnsafePath
+	}
+	fd, e := unix.Openat(int(dir.Fd()), ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+	if e != nil {
+		return namedPrivateOutput(dir, name, write)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	if e = errors.Join(write(f), f.Sync()); e != nil {
+		return e
+	}
+	if e = unix.Linkat(unix.AT_FDCWD, fmt.Sprint("/proc/self/fd/", fd), int(dir.Fd()), name, unix.AT_SYMLINK_FOLLOW); e == nil || e == unix.EEXIST {
+		return errors.Join(e, dir.Sync())
+	}
+	return namedPrivateOutput(dir, name, write)
+}
+
+func namedPrivateOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	made := false
+	e := privateOutput(dir, name, func(w io.Writer) error { made = true; return write(w) })
+	if e != nil && made {
+		e = errors.Join(e, unix.Unlinkat(int(dir.Fd()), name, 0), dir.Sync())
+	}
+	return e
 }
 
 func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, error) {
@@ -108,8 +151,8 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 	return nil
 }
 
-// verifyUpgradeCopy makes the copy if there is none, and refuses one that does
-// not hold what the catalogue holds now.
+// verifyUpgradeCopy makes the copy if its folder is empty, and refuses one that
+// does not hold what the catalogue holds now.
 func verifyUpgradeCopy(ctx context.Context, r *archiveRoots, backups *os.File, name string, size int64, want [32]byte) error {
 	c := r.catalogue
 	d, e := upgradeBackupDir(backups, name)
@@ -118,6 +161,9 @@ func verifyUpgradeCopy(ctx context.Context, r *archiveRoots, backups *os.File, n
 	}
 	defer d.Close()
 	if !pathExistsAt(d, catalogueName) {
+		if !emptyDirectory(d) {
+			return errUpgradeBackup
+		}
 		need, e := checkedArchiveBytes(size, 64<<20)
 		if e != nil {
 			return errUpgradeBackup
@@ -126,7 +172,7 @@ func verifyUpgradeCopy(ctx context.Context, r *archiveRoots, backups *os.File, n
 		if e != nil {
 			return errUpgradeBackup
 		}
-		e = privateOutput(d, catalogueName, func(w io.Writer) error {
+		e = wholePrivateOutput(d, catalogueName, func(w io.Writer) error {
 			n, e := io.Copy(w, backupContextReader{ctx, io.NewSectionReader(c.file, 0, size)})
 			if e != nil || n != size || ctx.Err() != nil {
 				return errUpgradeBackup

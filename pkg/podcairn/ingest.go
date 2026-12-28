@@ -271,12 +271,17 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 	}
 	// A private original also needs a name that is free in its own folder. One
 	// that a restored catalogue doesn't know can be there.
-	var private *os.File
+	var private *directoryIndex
 	if q.protected {
-		if private, e = protectedDirectory(ctx, r, j.podcast, true); e != nil {
+		d, e := protectedDirectory(ctx, r, j.podcast, true)
+		if e != nil {
 			return "", e
 		}
-		defer private.Close()
+		defer d.Close()
+		if private, e = snapshotDirectory(ctx, d); e != nil {
+			return "", e
+		}
+		defer private.close()
 	}
 	for i := int64(1); ; i++ {
 		if e = ctx.Err(); e != nil {
@@ -296,8 +301,7 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 			return "", e
 		}
 		if !occupied && private != nil {
-			e = checkFinalNames(ctx, private, name, false)
-			if occupied = errors.Is(e, errOccupied); e != nil && !occupied {
+			if e = private.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE stem=? OR comparison=?)`, stem, foldName(name)).Scan(&occupied); e != nil {
 				return "", e
 			}
 		}

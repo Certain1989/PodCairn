@@ -479,6 +479,7 @@ TestLargeTagsAreArchived	4
 TestLargeTextsCountWhileRunningNative	7
 TestLargeWavPackCorrectionNative	21
 TestLargeWebPCompanionNative	2
+TestLateNewsOfDeletedPodcastNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
 TestLocalPreferenceDefinition	2
 TestLocalPreferencePrecedence	2
@@ -702,7 +703,7 @@ TestPrivatePermissionArchiveAdmission	3
 TestPrivateProtectedAudioPermissionRepair	17
 TestPrivateProtectedPromotionRecovery	75
 TestPrivateRSSNative	8
-TestPrivateRowsKeepToTheLimitNative	9
+TestPrivateRowsAreDeletedNative	9
 TestPrivateWebPOriginal	5
 TestProblemDetailExactCompanionAndRecoveryObservations	7
 TestProblemDetailsMatchTheirNumber	43
@@ -822,6 +823,7 @@ TestReadableNamesNeverSpellPrivateValues	2
 TestReadableQueryWordsKeepTitle	2
 TestReadersAdmittedWhilePictureArrives	6
 TestReadinessBindingFaults	6
+TestReadinessLeavesOutDeletionsNative	5
 TestRealFeedForms	2
 TestReconciliationHistoricalProjectionAndCompanions	53
 TestReconciliationPagingAndQueryScope	4
@@ -1038,6 +1040,8 @@ TestUnsavedResultsKeepToTheLimitNative	8
 TestUnusedLocatorTables	2
 TestUnusualFeedsAreRead	7
 TestUpdateWhilePausedNative	41
+TestUpgradeCopyIsWholeOrMissing	2
+TestUpgradeCopyNeedsEmptyFolder	10
 TestUpgradeReleased39	34
 TestUpgradeReleased39Interrupted	21
 TestUpgradeReleased39Refused	7

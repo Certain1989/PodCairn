@@ -95,7 +95,10 @@ func verifySettingsUpgradeBackup(ctx context.Context, s *settingsStore, target i
 	}
 	defer d.Close()
 	if !pathExistsAt(d, settingsName) {
-		if err = privateOutput(d, settingsName, func(w io.Writer) error {
+		if !emptyDirectory(d) {
+			return errUpgradeBackup
+		}
+		if err = wholePrivateOutput(d, settingsName, func(w io.Writer) error {
 			n, e := w.Write(raw)
 			if n != len(raw) && e == nil {
 				e = io.ErrShortWrite
