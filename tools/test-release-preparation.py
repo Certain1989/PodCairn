@@ -256,7 +256,7 @@ class Preparation(unittest.TestCase):
                 go_module_scope=go_scope, go_relevant_sha256=go_projection,
                 go_scan_completed=current, scan_completed=current, go_scanner='v1.10.0', image_scanner='v0.77.0',
                 candidate_builder=root[7:], native_builder=root[7:], builder_config=root,
-                trivy=dict(source=scan_module.trivy_evidence.SOURCE, sha256='3'*64, metadata_sha256='4'*64,
+                trivy=dict(source=scan_module.trivy_evidence.SOURCES[0], sha256='3'*64, metadata_sha256='4'*64,
                     updated=stamp(now-dt.timedelta(minutes=1)), next_update=stamp(now+dt.timedelta(hours=1)),
                     downloaded=current, runtime_report_sha256='5'*64))
             native.write_json(scans/f'{arch}.json', receipt)

@@ -69,9 +69,10 @@ and scan completion times, and advisory modification timestamp. An unchanged
 Go advisory modification timestamp is not stale evidence. Missing, invalid or
 unsuccessful scans fail qualification; release evidence expires seven days after
 retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
-its documented mirror. The receipt binds the database and metadata hashes before
-and after scanning, refresh and download timestamps, and both report hashes;
-its seven-day content age policy remains in effect.
+its documented mirror or, if that can't deliver it, from the project's own
+registry; the receipt names the one used. It also binds the database and metadata
+hashes before and after scanning, refresh and download timestamps, and both
+report hashes; its seven-day content age policy remains in effect.
 
 ### Debian advisories for the native decoder
 

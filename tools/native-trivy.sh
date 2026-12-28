@@ -30,12 +30,22 @@ tar -xzf "$work/trivy.tar.gz" -C "$work" trivy
 trivy=$work/trivy
 export TRIVY_CACHE_DIR=$work/cache
 test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$image"
+# A registry can list a database whose bytes it does not have. Ask the next
+# published location then, and record the one that delivered the database.
+sources=$(python3 -B tools/trivy_evidence.py sources)
+source=
 for attempt in 1 2 3; do
-    if timeout 180s "$trivy" image --db-repository mirror.gcr.io/aquasec/trivy-db:2 --download-db-only; then break; fi
+    for candidate in $sources; do
+        if timeout 180s "$trivy" image --db-repository "$candidate" --download-db-only; then
+            source=$candidate
+            break 2
+        fi
+        rm -rf -- "$TRIVY_CACHE_DIR/db"
+    done
     [[ $attempt != 3 ]]
     sleep 5
 done
-python3 -B tools/trivy_evidence.py snapshot "$TRIVY_CACHE_DIR/db" "$work/db-before.json"
+python3 -B tools/trivy_evidence.py snapshot "$TRIVY_CACHE_DIR/db" "$work/db-before.json" "$source"
 timeout 120s "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs \
     --format json --output "$output/runtime-vulns.json" "$tag"
 timeout 120s "$trivy" image --image-src docker --skip-db-update --format cyclonedx \

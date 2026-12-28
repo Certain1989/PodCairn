@@ -210,7 +210,7 @@ class GoDatabase(unittest.TestCase):
                 "go_db_modified": OLD, "go_db_retrieved": current, "go_db_source": db.SOURCE,
                 "go_db_sha256": "e" * 64, "go_module_scope": {"stdlib": "go1.27.5", "toolchain": "go1.27.5", "github.com/Certain1989/PodCairn": "(devel)", MODULE: "v1.0.0"}, "go_relevant_sha256": "f" * 64, "go_scan_completed": current, "scan_completed": current,
                 "trivy": {"updated": current, "downloaded": current, "next_update": db.stamp(now + dt.timedelta(days=1)),
-                          "source": evidence.trivy_evidence.SOURCE, **{key: "a" * 64 for key in ("sha256", "metadata_sha256", *evidence.trivy_evidence.REPORT_KEYS)}}, "go_scanner": db.SCANNER, "image_scanner": "v0.77.0", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
+                          "source": evidence.trivy_evidence.SOURCES[0], **{key: "a" * 64 for key in ("sha256", "metadata_sha256", *evidence.trivy_evidence.REPORT_KEYS)}}, "go_scanner": db.SCANNER, "image_scanner": "v0.77.0", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
         evidence.validate(item, "amd64", revision, index, archive, binary)
         for field, value in (("go_db_retrieved", stale), ("go_scan_completed", future),
                              ("go_db_modified", future), ("go_db_sha256", "wrong"),

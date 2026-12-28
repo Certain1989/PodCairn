@@ -46,12 +46,18 @@ class Evidence(unittest.TestCase):
             metadata.write_text(json.dumps(meta))
             database = d / "trivy.db"
             database.write_bytes(b"synthetic database bytes")
-            snapshot = t.snapshot(d, NOW)
+            for source in t.SOURCES:
+                self.assertEqual(t.snapshot(d, source, NOW)["source"], source)
+            for source in ("example.invalid", "", None):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "source"):
+                    t.snapshot(d, source, NOW)
+            snapshot = t.snapshot(d, t.SOURCES[1], NOW)
             before = d / "before.json"
             before.write_text(json.dumps(snapshot))
             runtime = d / "runtime.json"
             runtime.write_bytes(b"synthetic runtime report")
             receipt = t.finish(d, before, runtime, NOW)
+            self.assertEqual(receipt["source"], t.SOURCES[1])
             t.validate(receipt, NOW, NOW + dt.timedelta(days=1))
             for change in ({"Version": 3}, {"UpdatedAt": stamp(dt.timedelta(hours=1))},
                            {"DownloadedAt": stamp(-dt.timedelta(hours=2))},
@@ -59,7 +65,7 @@ class Evidence(unittest.TestCase):
                            {"NextUpdate": "invalid"}, {"DownloadedAt": None}):
                 metadata.write_text(json.dumps(dict(meta, **change)))
                 with self.subTest(change=change), self.assertRaises(ValueError):
-                    t.snapshot(d, NOW)
+                    t.snapshot(d, t.SOURCES[0], NOW)
             metadata.write_text(json.dumps(meta))
             database.write_bytes(b"changed database")
             with self.assertRaisesRegex(ValueError, "changed during"):

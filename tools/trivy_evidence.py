@@ -8,7 +8,8 @@ from pathlib import Path
 import re
 import sys
 
-SOURCE = "mirror.gcr.io/aquasec/trivy-db:2"  # Trivy's published default mirror
+# Trivy's two published default locations, in the order in which they are tried.
+SOURCES = ("mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2")
 KEYS = {"source", "sha256", "metadata_sha256", "updated", "next_update", "downloaded"}
 REPORT_KEYS = {"runtime_report_sha256"}
 
@@ -59,7 +60,7 @@ def digest(path, cap=None):
 
 
 def validate(item, completed, now):
-    require(type(item) is dict and set(item) == KEYS | REPORT_KEYS and item["source"] == SOURCE,
+    require(type(item) is dict and set(item) == KEYS | REPORT_KEYS and item["source"] in SOURCES,
             "unexpected Trivy evidence fields or source")
     for key in ("sha256", "metadata_sha256", *REPORT_KEYS):
         require(isinstance(item[key], str) and re.fullmatch(r"[a-f0-9]{64}", item[key]),
@@ -76,11 +77,11 @@ def validate(item, completed, now):
     require(completed - downloaded <= dt.timedelta(hours=1), "Trivy scan used an old download")
 
 
-def snapshot(directory, now):
+def snapshot(directory, source, now):
     metadata = directory / "metadata.json"
     value = load(metadata)
     require(type(value.get("Version")) is int and value["Version"] == 2, "unsupported Trivy database schema")
-    item = {"source": SOURCE, "sha256": digest(directory / "trivy.db"),
+    item = {"source": source, "sha256": digest(directory / "trivy.db"),
             "metadata_sha256": digest(metadata, 16384), "updated": value["UpdatedAt"],
             "next_update": value["NextUpdate"], "downloaded": value["DownloadedAt"]}
     validate(dict(item, **{key: "0" * 64 for key in REPORT_KEYS}), now, now)
@@ -88,18 +89,22 @@ def snapshot(directory, now):
 
 
 def finish(directory, previous, runtime, now):
-    item = snapshot(directory, now)
-    require(item == load(previous), "Trivy database changed during scanning")
+    before = load(previous)
+    item = snapshot(directory, before.get("source"), now)
+    require(item == before, "Trivy database changed during scanning")
     item["runtime_report_sha256"] = digest(runtime, 64 * 1024 * 1024)
     validate(item, now, now)
     return item
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["sources"]:
+        print(*SOURCES, sep="\n")
+        raise SystemExit
     mode, directory, output, *args = sys.argv[1:]
     now = dt.datetime.now(dt.timezone.utc)
-    if mode == "snapshot" and not args:
-        item = snapshot(Path(directory), now)
+    if mode == "snapshot" and len(args) == 1:
+        item = snapshot(Path(directory), args[0], now)
     elif mode == "finish-runtime" and len(args) == 2:
         item = finish(Path(directory), Path(args[0]), Path(args[1]), now)
     else:
