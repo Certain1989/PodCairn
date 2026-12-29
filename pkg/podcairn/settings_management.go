@@ -380,6 +380,9 @@ func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(e, errSettingsUncertain) || errors.Is(e, errLocalSettings) || errors.Is(e, errBudget) {
 				status = 503
 				msg = "It is not certain that the settings were saved. Reload the page and look before you try again."
+				if errors.Is(e, errSettingsUncertain) {
+					app.Roots.catalogue.requireRecovery() // reads the settings again after a new start
+				}
 			}
 			// Only the canonical parser's fixed error vocabulary is safe to show.
 			if strings.ContainsAny(msg, "\r\n") || len(msg) > 4096 {

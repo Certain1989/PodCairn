@@ -329,7 +329,7 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, p
 		_ = db.Close()
 		return nil, err
 	}
-	tx, err := conn.BeginTx(ctx, nil)
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err == nil {
 		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
 		if err == nil {

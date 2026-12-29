@@ -234,7 +234,7 @@ func finishSettingsRecovery(ctx context.Context, s *settingsStore) (settingsReco
 		if err != nil {
 			return settingsRecord{}, err
 		}
-		tx, err := conn.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 		if err == nil {
 			var temp string
 			temp, err = randomName("")
