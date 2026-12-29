@@ -80,8 +80,8 @@ charsets, malformed surrogates and undefined Windows-1252 bytes are refused.
 Both parser passes share the same bounded UTF-8 stream, with no guessed legacy
 charset. XML 1.1 is
 accepted only in the XML 1.0-compatible subset. Processing instructions
-are inert; no stylesheet, DTD, external entity or arbitrary named HTML
-entity is fetched or expanded. The raw transfer and decoded and normalized document are
+are inert; no stylesheet, DTD or external entity is fetched, and nothing but the
+names of characters in HTML is expanded. The raw transfer and decoded and normalized document are
 each bounded by `FEED_MAX_BYTES` (gzip wire overhead up to 64 KiB is allowed).
 The item count is bounded by `FEED_MAX_ITEMS`. Resolved-reference expansion
 and evidence also have a structural bound of four times the actual normalized

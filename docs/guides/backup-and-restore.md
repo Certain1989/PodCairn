@@ -211,10 +211,11 @@ nonexistent civil times are skipped, repeated times run once at their first
 occurrence. Settings cannot be changed during an admitted attempt. Cancellation
 stops copying and future pruning; a publication or individual deletion already
 admitted at a durable boundary may finish. Restart never invents success for an
-interrupted attempt. A backup that fails or is stopped tries to remove its unfinished copy. If
-that is not possible, the log says so. Then, or if PodCairn is killed meanwhile, a folder
-`pending-…` stays under `/backup/catalogue`, and later backups say that some older copies could not be checked or removed. You can delete
-such a folder while PodCairn is stopped.
+interrupted attempt. A backup that fails or is stopped tries to remove its unfinished copy. It
+deletes only the files that it has written itself, so a folder with anything else in it stays. If
+the copy can't be removed, the log says so. Then, or if PodCairn is killed meanwhile, a folder
+`pending-…` stays under `/backup/catalogue`, and later backups say that some older copies could not be checked or removed. If
+there is nothing of yours in it, you can delete such a folder while PodCairn is stopped.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.

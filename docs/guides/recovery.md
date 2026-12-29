@@ -139,7 +139,7 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. The previous schema is upgraded at the first start, and all others are refused
 unchanged; see [older archives](installation.md#older-archives).
 
-Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status, without replacing its recorded digest. Missing or mismatched material is excluded from private RSS. An extra that could not be read is read again before a feed lists it and for every request, and an episode whose recording could not be read is left out of the feed until a verification can read it. Exact restoration followed by successful verification clears the mismatch. A recording, cover or extra that could not be read, or that changed while it was read, does not wait for the next round: it can be verified again after an hour, as soon as no download and no regular verification is waiting, unless scheduled verification is off. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status, without replacing its recorded digest. Missing or mismatched material is excluded from private RSS. An extra that could not be read is read again before a feed lists it and for every request, and an episode whose recording could not be read is left out of the feed until a verification can read it. Exact restoration followed by successful verification clears the mismatch. A recording, cover or extra that could not be read or clearly assigned, or that changed while it was read, does not wait for the next round: it can be verified again after an hour, as soon as no download and no regular verification is waiting, unless scheduled verification is off. A file that can't be verified, or takes longer than ten minutes, does not keep the others from it: a scheduled check goes on after it, and a requested one says at the end that not every file could be checked. While the whole podcast is held, for example because of its folder, nothing is recorded about its files, and they keep their earlier result. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 
 ### Controlled repair
 
@@ -291,10 +291,14 @@ companion-repair operation or automatic repair is currently provided.
 ### Operational recovery and retry limits
 
 Ordinary refresh, verification and startup recheck previously held folder and
-file namespaces. A temporary obstruction is not an enduring archive decision.
+file namespaces. A temporary obstruction is not an enduring archive decision, and a folder that
+could not be listed to its end, for example because files were just being copied into it,
+holds nothing.
 Known episode conflicts can clear only when a fresh current feed independently
 corroborates the original identity; original ordinals, claims and hashes remain
-unchanged. Unallocated ambiguous identities retain bounded independent evidence
+unchanged. An entry that can't be assigned to an episode waits alone: the other
+entries of the feed are accepted. A small, fixed
+number of its descriptions is kept as evidence; beyond that it simply stays undecided. Unallocated ambiguous identities retain bounded independent evidence
 (200,000 observations or 64 MiB per subscription, whichever comes first).
 At raw-history exhaustion, a compact tier retains full-width identity digests
 and separate title, date, and locator evidence. Its growth is governed by

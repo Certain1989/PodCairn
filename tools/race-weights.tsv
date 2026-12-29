@@ -105,6 +105,7 @@ TestBulkManagementSelectionAndOutcomes	10
 TestBulkPrivateFeedsAndApproval	18
 TestBulkSessionBoundsAndConcurrentConfirmation	2
 TestBusyCommitDiscard	8
+TestBusyFolderHoldsNothing	8
 TestCancelledBodyEOFIsNotCompletion	2
 TestCancelledWriteIsUndone	4
 TestCapacityLimitedConflictRecovery	88
@@ -151,6 +152,7 @@ TestCatalogueSizeColumnsHaveStructuralCeiling	5
 TestCatalogueSnapshotConcurrentWriter	15
 TestCatalogueSnapshotEvidence	11
 TestCatalogueSnapshotInventoryFixtureReview	11
+TestCatalogueSnapshotKeepsForeignFiles	8
 TestCatalogueSnapshotMountHelper	2
 TestCatalogueSnapshotMountQualification	2
 TestCatalogueSnapshotOfflineRecovery	37
@@ -254,6 +256,7 @@ TestCorruptCodecConfigurationNative	72
 TestCoverBoundsAndNoMetadataPropagation	2
 TestCoverCacheBounded	2
 TestCoversRequestedTogether	6
+TestCreatedFilesKeepForeignFiles	8
 TestCredentialCrossFieldAndSlugRedaction	7
 TestCutLastFrameNative	2
 TestDamagedBeginningEndsEarlierResultsNative	6
@@ -272,6 +275,7 @@ TestDefectiveReplacementExpiresNative	4
 TestDefectiveReplacementNative	2
 TestDefectiveReplacementPagesNative	3
 TestDefectiveReplacementRefusedNative	2
+TestDeferralKeepsContradiction	8
 TestDeletedPodcastLeavesNoRecordNative	5
 TestDeletedRowEndsForEarlierFeedsNative	5
 TestDeletionBatchRechecksPreparedEvidence	18
@@ -366,6 +370,9 @@ TestFailedReadIsNoVerdictNative	8
 TestFailedReadOfAudioHasNoResultNative	3
 TestFailedReadOfRecordingNative	6
 TestFailedRepairPreviewsReleaseReservations	23
+TestFailedSaveWaitsWithManyResults	8
+TestFailingFileLeavesOthers	8
+TestFallbackKnowsCurrentVersionNative	15
 TestFallbackPassesUnreadVersionNative	45
 TestFaultEndsBackupAndBulk	10
 TestFaultHoldsDownload	19
@@ -475,6 +482,7 @@ TestIndependentShowArtworkRoles	33
 TestIndependentSubtitleAndLargeText	44
 TestInlineManagementResponses	4
 TestInlineRefreshView	11
+TestInlineVersionPlace	8
 TestInspectPlayablePassthrough	2
 TestInspectRIFXPCM8BoundedProfile	2
 TestInterpretedPublicationDateIsRetained	2
@@ -516,6 +524,8 @@ TestLargeWebPCompanionNative	2
 TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
+TestLateResultLeavesNewerWaiting	8
+TestLeftOutPartsHaveReasonNative	12
 TestListedFolderIsOlderThanItsNamesNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
 TestLocalPreferenceDefinition	2
@@ -576,6 +586,7 @@ TestMediaReaderQualification	2
 TestMediaReceipt	6
 TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
+TestMissingFolderIsNamed	8
 TestMissingRepairCopiedIntentHeld	22
 TestMissingRepairPlanPreviewAndConfirmation	7
 TestMissingRepairPreviewInterruptions	39
@@ -680,6 +691,7 @@ TestOtherAudioChangedDuringCheckNative	20
 TestOtherBytesCountAfterRequestEndedNative	9
 TestOtherBytesWithoutChangeNative	9
 TestOtherVersionsSetting	4
+TestOutdatedRowsLeaveTheOthers	25
 TestOversizedFeedIsExplained	2
 TestOwnGUIDInsideMetadataText	2
 TestOwnOldResultKeepsNewerOneNative	45
@@ -743,6 +755,7 @@ TestPreviewFilterDecisionMatchesAcquisition	2
 TestPreviewFolderName	4
 TestPreviewPlainText	2
 TestPrivateCompanionPermissionLifecycle	10
+TestPrivateFolderHoldsOnlyItsRecordings	15
 TestPrivateLocatorRetentionBeyondHistoricalLimits	283
 TestPrivatePermissionAdmission	2
 TestPrivatePermissionArchiveAdmission	3
@@ -994,6 +1007,7 @@ TestSettingTitlesComplete	2
 TestSettingsExplicitRecoveryPreservesEvidence	4
 TestSettingsFutureVersionRecoveryRefusal	4
 TestSettingsMissingRecovery	3
+TestSettingsOutlastEndedRequest	8
 TestSettingsPerformanceTwoInputs	7
 TestSettingsPresetVectors	2
 TestSettingsRecoveryAdmission	31
@@ -1022,6 +1036,7 @@ TestSimpleChaptersNative	14
 TestSingleCompanionWriteUsesScopedInvariants	2
 TestSizeSettingsManagementRoundTrip	4
 TestSizeTextRoundTrips	2
+TestSlowFileLeavesOthers	8
 TestSmallCompanionFilePresentation	48
 TestSnapshotCivilSchedule	2
 TestSnapshotExpectedMediaIndexAcceptsCompanionAssetIDs	2
@@ -1056,6 +1071,7 @@ TestSubtitleSemanticQualification	2
 TestSummaryIsNotDelayedByLaterNote	4
 TestSupplementsAreArchivedAndDelivered	21
 TestSupportedDeploymentConfigurationIdentity	5
+TestSurplusVersionLeavesOthers	8
 TestTransactionStatementCaptureAndRollback	6
 TestTranscriptHTTPRegisteredCharset	8
 TestTranscriptHTTPStructuredTypeWithoutCharset	6
@@ -1078,6 +1094,8 @@ TestTrustedNetworkRuleCanonical	2
 TestTrustedNetworkRulePersistence	4
 TestUnboundHTTPManagementCannotMutate	2
 TestUnboundSchedulerCannotMutate	2
+TestUndecidedEntriesDoNotHoldFeed	8
+TestUndecidedMessageWaitsAlone	8
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5
@@ -1085,12 +1103,15 @@ TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5
+TestUnreadCopyIsMadeAgain	8
 TestUnreadEpisodeAfterVerificationNative	9
 TestUnreadExtraEndsStoredResultNative	15
 TestUnreadExtraIsReadAgainNative	45
 TestUnreadExtraNeedsLookNative	45
 TestUnreadFileIsVerifiedAgainSoonNative	8
+TestUnreadPrivateValuesEndCheck	8
 TestUnreadRecordingHasNoReasonNative	8
+TestUnreadRulesDenyNothing	8
 TestUnreadStateKeepsResultsNative	6
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2

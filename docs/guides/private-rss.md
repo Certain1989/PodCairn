@@ -145,12 +145,15 @@ and media admission check the owned file's size, inode, permissions and digest.
 If the main recording of an episode can't be opened or read for the moment, the
 feed fails with 503 rather than silently omitting history. If a verification
 finds that it still can't be read, **Problems** shows that, and the feed goes on
-without this episode until a later verification can read it. A picture, a
+without this episode until a later verification can read it. If the folder with
+the repaired copies of a podcast is missing or has other permissions, only the
+episodes that need a copy are left out. A picture, a
 transcript, a chapter file or an [archived other version](ingestion.md#other-languages-and-cuts)
 of the audio that can't be read is only left out of that feed and returns with
 a later one. An older version of a transcript, chapter file or chapter picture
 takes the place of the current one only if that is missing, damaged or doesn't
 pass its checks. Of the older ones, the first that can be read and passes is used.
+The same applies to chapters that the publisher wrote into the feed itself.
 Bounded in-memory least-recently-used caches retain completed digest and
 metadata qualification evidence; the default limit is 131,584 entries per
 completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.
@@ -235,9 +238,10 @@ incomplete hash prefixes remain in memory for subsequent requests, so even
 a single slow file can make progress while its checked identity,
 stat metadata and change-observation evidence remain valid.
 
-The log also says when show notes, chapters or transcripts were left out of a
-feed because they repeat a private address or value of the publisher's feed,
-and when a client uses an unknown or revoked credential. It names the podcast,
+The log also says when show notes, chapters, transcripts or pictures were left out of a
+feed, and why: the file is missing or damaged, it did not pass its checks, or it
+repeats a private address or value of the publisher's feed. It says so too
+when an older version took the place. It also says when a client uses an unknown or revoked credential. It names the podcast,
 never the withheld text or the credential.
 Interleaved cold feeds share these bounded caches and may delay progress;
 client retry behavior is not guaranteed. Repeated failures on large feeds
