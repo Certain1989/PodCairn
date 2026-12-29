@@ -169,7 +169,8 @@ type fileResult struct {
 	context            string // then: what was private when it was compared last
 	compared           []byte // then: the compared texts, unless there are too many
 	activation         rssActivation
-	ends               bool // the stored row was to be deleted before this came
+	order              uint64 // of the feed that found it out, see feedChecks
+	ends               bool   // the stored row was to be deleted before this came
 }
 
 // rssActivation is what private RSS was turned on with, for all podcasts and
@@ -198,6 +199,7 @@ type feedChecks struct {
 	d       *rssDelivery
 	podcast string
 	began   rssActivation
+	order   uint64 // greater for whoever began later
 	context string // what is private in this feed
 	overlap int    // see disclosureOverlap
 
@@ -248,7 +250,12 @@ func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
 	if e := q.QueryRowContext(ctx, `SELECT g.activation_id,p.activation_id FROM rss_global g JOIN rss_podcasts p WHERE p.podcast_id=?`, v.podcast).Scan(&v.began.global, &v.began.podcast); e != nil {
 		return e
 	}
-	rows, e := q.QueryContext(ctx, `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=? AND rules=?`, v.podcast, deliveryRules)
+	v.order = v.d.roots.results.nextOrder()
+	query := `SELECT object_id,sha256,facts,stamp,compared IS NOT NULL FROM delivery_checks WHERE podcast_id=? AND rules=?`
+	if v.d.roots.results.unreadLeft() {
+		query += ` AND rowid NOT IN (` + unreadRowsSQL + `)`
+	}
+	rows, e := q.QueryContext(ctx, query, v.podcast, deliveryRules)
 	if e != nil {
 		return e
 	}
@@ -491,26 +498,6 @@ func (d *rssDelivery) unread(podcast, id string) {
 	d.rejectLooks(podcast, id, foundAt{last: d.changes.order})
 }
 
-// endUnreadExtras does the same at the start for what is stored. The process may
-// have ended before that was deleted.
-func endUnreadExtras(ctx context.Context, r *archiveRoots) error {
-	return r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT c.podcast_id,c.object_id FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id WHERE v.status!='verified' AND v.status='unreadable'`)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var podcast, id string
-			if e = rows.Scan(&podcast, &id); e != nil {
-				return e
-			}
-			r.results.drop(r.catalogue, podcast, id)
-		}
-		return rows.Err()
-	})
-}
-
 // rejectStamp ends the results of an extra that is not in the state named by the
 // result of this feed. now is the state of its open file f. If another check has
 // accepted the file in that state, only this feed's own result is out of date.
@@ -539,7 +526,7 @@ func (v *feedChecks) accept(id string, r fileResult, f *intentFile) {
 	if !d.changes.valid(f.change) {
 		return
 	}
-	r.activation = v.began
+	r.activation, r.order = v.began, v.order
 	if r.private {
 		r.context = v.context
 	}

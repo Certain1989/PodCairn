@@ -202,7 +202,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return startupError("cleaning up interrupted work", err)
 	}
-	if err = endUnreadExtras(ctx, root); err != nil {
+	if err = root.results.endUnread(ctx, root.catalogue); err != nil {
 		return startupError("reading the results of file checks", err)
 	}
 	if err = visitCatalogueIDs(ctx, root.catalogue, func(id string) error {

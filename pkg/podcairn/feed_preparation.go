@@ -207,7 +207,10 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 		if e != nil {
 			return e
 		}
-		const usable = ` AND NOT ?2 AND c.object_id NOT IN (SELECT value FROM json_each(?3))`
+		usable := ` AND NOT ?2 AND c.object_id NOT IN (SELECT value FROM json_each(?3))`
+		if d.roots.results.unreadLeft() {
+			usable += ` AND c.rowid NOT IN (` + unreadRowsSQL + `)`
+		}
 		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=?1`+usable+` WHERE a.podcast_id=?4 AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, all, string(deleted), podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
 			return e
 		}
@@ -226,7 +229,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 
 func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 	step := preparationCursor{podcast: podcast}
-	d.dropGone(podcast)
+	d.roots.results.dropGone(d.ctx, d.roots.catalogue, podcast)
 	before, e := d.feedReadiness(d.ctx, podcast)
 	if e != nil {
 		return
@@ -277,30 +280,6 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 		}
 		if !rssPause(d.ctx, rest) {
 			return
-		}
-	}
-}
-
-// dropGone deletes the results of files that are gone.
-func (d *rssDelivery) dropGone(podcast string) {
-	var gone []string
-	if e := d.roots.catalogue.read(d.ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(d.ctx, `SELECT object_id FROM delivery_checks WHERE podcast_id=? AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`, podcast)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
-				return e
-			}
-			gone = append(gone, id)
-		}
-		return rows.Err()
-	}); e == nil {
-		for _, id := range gone {
-			d.roots.results.drop(d.roots.catalogue, podcast, id)
 		}
 	}
 }

@@ -56,6 +56,12 @@ type resultStore struct {
 	// its own. Nothing newer is saved for them before that is done.
 	forgotten map[string]uint64
 
+	// Rows that the catalogue itself shows to be out of date. One statement
+	// deletes them before anything newer is saved, so there can be any number.
+	unreadRows bool            // of extras that a verification could not read before the start
+	goneRows   map[string]bool // of files that a podcast no longer has
+
+	failing bool // the last attempt has failed; the next one waits
 	wake    chan struct{}
 	waiting []chan bool // for the end of the next attempt
 	running chan struct{}
@@ -236,6 +242,9 @@ func (s *resultStore) keepFile(c *catalogue, podcast, id string, r fileResult) {
 	}
 	more := len(r.compared)
 	if old := s.files[resultKey{podcast, id}]; old != nil && old.hash != "" {
+		if old.activation != r.activation && old.order > r.order {
+			return // private RSS was turned on again since r was begun
+		}
 		more -= len(old.compared)
 	} else if s.full() {
 		return
@@ -290,6 +299,7 @@ func (s *resultStore) retire(podcast string) {
 	defer s.mu.Unlock()
 	delete(s.texts, podcast)
 	delete(s.forgotten, podcast)
+	delete(s.goneRows, podcast)
 	for key := range s.files {
 		if key.podcast == podcast {
 			s.removeFile(key)
@@ -358,7 +368,21 @@ func (s *resultStore) nextEra(podcast string) uint64 {
 	return s.lastEra
 }
 
-func (s *resultStore) unsaved() int { return len(s.files) + len(s.pictures) + len(s.forgotten) }
+// nextOrder is taken while reading what private RSS was turned on with.
+func (s *resultStore) nextOrder() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastEra++
+	return s.lastEra
+}
+
+func (s *resultStore) unsaved() int {
+	n := len(s.files) + len(s.pictures) + len(s.forgotten) + len(s.goneRows)
+	if s.unreadRows {
+		n++
+	}
+	return n
+}
 
 func (s *resultStore) full() bool {
 	return s.accepted+len(s.pictures) >= maxUnsavedResults || s.bytes >= maxUnsavedBytes
@@ -404,7 +428,7 @@ func (s *resultStore) changed(c *catalogue) {
 		s.running, s.wake = make(chan struct{}), make(chan struct{}, 1)
 		go s.write(ctx, c, s.running, s.wake)
 	}
-	if n >= resultSaveCount || s.bytes >= resultSaveBytes {
+	if !s.failing && (n >= resultSaveCount || s.bytes >= resultSaveBytes) {
 		s.wakeUp()
 	}
 }
@@ -448,6 +472,7 @@ func (s *resultStore) write(ctx context.Context, c *catalogue, ended, wake chan 
 			delay = min(2*delay, resultSaveRetry)
 		}
 		s.mu.Lock()
+		s.failing = !saved
 		if s.unsaved()+len(s.waiting) == 0 && ctx.Err() == nil {
 			s.running = nil
 			s.stop()
@@ -540,6 +565,16 @@ func (s *resultStore) saveSome(ctx context.Context, c *catalogue) (more bool, e 
 	var forgotten map[string]uint64
 	var files map[resultKey]*fileResult
 	var pictures map[resultKey]*pictureResult
+	unread, gone := s.outdated()
+	if unread || gone != "" {
+		if e = c.write(ctx, func(tx *sql.Tx) (e error) { more, e = deleteOutdated(ctx, tx, gone); return e }); e != nil {
+			return false, e
+		}
+		if !more {
+			s.outdatedDeleted(gone)
+		}
+		return true, nil
+	}
 	e = c.write(ctx, func(tx *sql.Tx) error {
 		forgotten = s.toForget()
 		deleting = len(forgotten) != 0
@@ -554,6 +589,87 @@ func (s *resultStore) saveSome(ctx context.Context, c *catalogue) (more bool, e 
 	}
 	s.saved(forgotten, files, pictures)
 	return deleting || len(files)+len(pictures) == resultSaveBatch, nil
+}
+
+const unreadRowsSQL = `SELECT c.rowid FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id WHERE v.status!='verified' AND v.status='unreadable'`
+
+// endUnread ends the stored results of extras that a verification could not
+// read. The process may have ended before they were deleted. Until that is done
+// nobody uses them. Nothing is saved before it, so everything newer counts.
+func (s *resultStore) endUnread(ctx context.Context, c *catalogue) error {
+	var some bool
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS(`+unreadRowsSQL+`)`).Scan(&some)
+	}); e != nil || !some {
+		return e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unreadRows = true
+	s.changed(c)
+	return nil
+}
+
+func (s *resultStore) unreadLeft() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unreadRows
+}
+
+// dropGone has the results of files deleted that a podcast no longer has.
+func (s *resultStore) dropGone(ctx context.Context, c *catalogue, podcast string) {
+	var some bool
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS(`+goneRowsSQL+`)`, podcast).Scan(&some)
+	}); e != nil || !some {
+		return // the next preparation looks again
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goneRows == nil {
+		s.goneRows = map[string]bool{}
+	}
+	s.goneRows[podcast] = true
+	s.changed(c)
+}
+
+func (s *resultStore) outdated() (unread bool, gone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unreadRows {
+		return true, ""
+	}
+	for podcast := range s.goneRows {
+		return false, podcast
+	}
+	return false, ""
+}
+
+func (s *resultStore) outdatedDeleted(gone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gone == "" {
+		s.unreadRows = false
+	} else if delete(s.goneRows, gone); len(s.goneRows) == 0 {
+		s.goneRows = nil
+	}
+}
+
+const goneRowsSQL = `SELECT rowid FROM delivery_checks WHERE podcast_id=? AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=object_id) AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=object_id)`
+
+// deleteOutdated deletes the rows of files that are gone from a podcast, or
+// without one those of unread extras.
+func deleteOutdated(ctx context.Context, tx *sql.Tx, gone string) (more bool, e error) {
+	query, args := unreadRowsSQL, []any{}
+	if gone != "" {
+		query, args = goneRowsSQL, []any{gone}
+	}
+	result, e := tx.ExecContext(ctx, `DELETE FROM delivery_checks WHERE rowid IN (`+query+` LIMIT ?)`, append(args, forgottenRows)...)
+	if e != nil {
+		return false, e
+	}
+	n, e := result.RowsAffected()
+	return n == forgottenRows, e
 }
 
 // empty, toForget, batch and saved take s.mu themselves.

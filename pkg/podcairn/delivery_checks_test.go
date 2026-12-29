@@ -48,7 +48,7 @@ func (v *checkedArchive) open() {
 	var e error
 	v.r, _, e = openStartupArchive(v.t.Context(), v.cfg, false, false)
 	catMust(v.t, e)
-	catMust(v.t, endUnreadExtras(v.t.Context(), v.r))
+	catMust(v.t, v.r.results.endUnread(v.t.Context(), v.r.catalogue))
 	v.g = newRSSNativeTLS(v.t, v.r)
 }
 

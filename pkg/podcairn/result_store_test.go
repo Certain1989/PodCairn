@@ -1537,3 +1537,110 @@ func TestResultOutlastsDeletionOfAllNative(t *testing.T) {
 		t.Fatal("stored after everything was deleted:", n)
 	}
 }
+
+// Rows that are out of date by the catalogue itself are deleted by themselves,
+// however many there are. Until then no feed uses them.
+func TestOutdatedRowsLeaveTheOthers(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	ctx, store := t.Context(), &r.results
+	good, activation := syntheticResult("a"), strings.Repeat("1", 32)
+	const rows, unread, gone = 11000, 4700, 4400 // each more than one step, and than what may wait
+	id := func(n int) string { return fmt.Sprintf("%064x", n) }
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`INSERT OR REPLACE INTO rss_global(singleton,activation_id) VALUES(1,'` + activation + `')`,
+			`INSERT OR REPLACE INTO rss_podcasts(podcast_id,activation_id) SELECT podcast_id,'` + activation + `' FROM podcasts`,
+		} {
+			if _, e := tx.Exec(q); e != nil {
+				return e
+			}
+		}
+		for n := range rows {
+			if n < rows-gone {
+				if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained','file',?)`, id(n), testPodcastID, testEpisodeID, fmt.Sprint("https://example.invalid/", n), good.hash); e != nil {
+					return e
+				}
+				if _, e := tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,1)`, id(n)); e != nil {
+					return e
+				}
+			}
+			if n < unread {
+				if _, e := tx.Exec(`INSERT INTO companion_file_observations(asset_id,status,checked_at) VALUES(?,'unreadable',1)`, id(n)); e != nil {
+					return e
+				}
+			}
+			if _, e := tx.Exec(`INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp) VALUES(?,?,?,?,?,?)`, testPodcastID, id(n), good.hash, deliveryRules, good.facts, good.stamp); e != nil {
+				return e
+			}
+		}
+		return nil
+	}))
+	store.mu.Lock()
+	store.stopped = true // the test saves
+	store.mu.Unlock()
+	d := &rssDelivery{roots: r}
+	loaded := func() int {
+		t.Helper()
+		v := &feedChecks{d: d, podcast: testPodcastID, stored: map[string]fileResult{}}
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error { return v.load(ctx, q) }))
+		return len(v.stored)
+	}
+	catMust(t, store.endUnread(ctx, r.catalogue))
+	if n := loaded(); n != rows-unread {
+		t.Fatal("before the deletion a feed uses", n)
+	}
+	store.dropGone(ctx, r.catalogue, testPodcastID)
+	newer := good
+	newer.activation = rssActivation{global: activation, podcast: activation}
+	store.keepFile(r.catalogue, testPodcastID, id(0), newer) // was read again since
+	for steps := 0; !store.empty(); steps++ {
+		_, e := store.saveSome(ctx, r.catalogue)
+		if catMust(t, e); steps > 20 {
+			t.Fatal("no end")
+		}
+	}
+	if n := loaded(); n != rows-unread-gone+1 || store.goneRows != nil {
+		t.Fatal("left", n)
+	}
+	// Without such rows there is nothing to save.
+	store.dropGone(ctx, r.catalogue, testPodcastID)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM companion_file_observations`); return e }))
+	catMust(t, store.endUnread(ctx, r.catalogue))
+	if !store.empty() {
+		t.Fatal("something is to be saved")
+	}
+}
+
+// After a failed attempt many further results wait like few.
+func TestFailedSaveWaitsWithManyResults(t *testing.T) {
+	s := &resultStore{running: make(chan struct{}), wake: make(chan struct{}, 1)}
+	for _, failing := range []bool{true, false} {
+		s.failing = failing
+		for n := range 2 * resultSaveCount {
+			s.keepFile(nil, testPodcastID, fmt.Sprint(n), syntheticResult("a"))
+		}
+		if woken := len(s.wake) == 1; woken == failing {
+			t.Error("failing", failing, "woken", woken)
+		}
+	}
+}
+
+// Work from before private RSS was turned off and on again ends late.
+func TestLateResultLeavesNewerWaiting(t *testing.T) {
+	s := &resultStore{stopped: true}
+	at := func(order uint64, activation, digit string) fileResult {
+		r := syntheticResult(digit)
+		r.order, r.activation = order, rssActivation{podcast: activation}
+		return r
+	}
+	for _, c := range []struct {
+		r    fileResult
+		want string
+	}{{at(2, "new", "b"), "b"}, {at(1, "old", "a"), "b"}, {at(1, "new", "c"), "c"}, {at(3, "newest", "d"), "d"}} {
+		s.keepFile(nil, testPodcastID, "file", c.r)
+		if got := s.file(testPodcastID, "file"); got.hash[:1] != c.want {
+			t.Error("kept", got.hash[:1], "not", c.want)
+		}
+	}
+}
