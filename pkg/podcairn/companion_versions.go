@@ -240,7 +240,7 @@ func (d *rssDelivery) chapterPicture(ctx context.Context, checks *feedChecks, po
 	if e != nil {
 		return e
 	}
-	f, e := d.openExtra(ctx, dir, podcast, id, v.hash, v.size)
+	f, e := d.openExtra(dir, podcast, id, v.hash, v.size)
 	dir.Close()
 	if e != nil {
 		return e
@@ -298,8 +298,8 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 			if ce == nil {
 				return id, nil
 			}
-			if !refused(ce) && !unseen(ce) {
-				return "", ce
+			if !refused(ce) {
+				return "", ce // an older one takes its place only if it is unfit
 			}
 		}
 		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
@@ -308,7 +308,7 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return e
 			}); e == nil {
 				return id, nil
-			} else if !errors.Is(e, errCover) && !unseen(e) {
+			} else if unseen(e) || !errors.Is(e, errCover) {
 				return "", e
 			}
 		}

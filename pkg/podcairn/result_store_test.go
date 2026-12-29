@@ -1008,7 +1008,7 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 				dir, e := d.extraFolder(t.Context(), v.id, id)
 				if e == nil {
 					defer dir.Close()
-					_, e = d.openExtra(t.Context(), dir, v.id, id, old.hash, info.Size())
+					_, e = d.openExtra(dir, v.id, id, old.hash, info.Size())
 				}
 				if !errors.Is(e, errAcquisitionHeld) {
 					t.Fatal("not refused", e)
@@ -1110,7 +1110,7 @@ func TestUnsafeRecordingEndsForEveryFeedNative(t *testing.T) {
 		if e == nil {
 			t.Fatal("opened")
 		}
-		d.rejectUnopened(t.Context(), verificationClassAudio, v.id, item, everyLook, e)
+		d.rejectUnopened(verificationClassAudio, v.id, item, everyLook, e)
 		look, _ := d.looks.get(id)
 		if look.rejected != c.rejected || c.rejected && before.uses(id, old) {
 			t.Fatal(c.mode, "wrong use of the result", e)
@@ -1203,7 +1203,7 @@ func TestFailedReadIsNoVerdictNative(t *testing.T) {
 			defer dir.Close()
 			id, hash := "synthetic", catalogueDigest(c.body)
 			catMust(t, os.WriteFile(filepath.Join(dir.Name(), companionFilename(id)), c.body, 0600))
-			f, e := d.openExtra(t.Context(), dir, v.id, id, hash, int64(len(c.body)))
+			f, e := d.openExtra(dir, v.id, id, hash, int64(len(c.body)))
 			catMust(t, e)
 			defer f.close()
 			p := companionFilePresentation{f: f, hash: hash, kind: c.kind, meta: meta, encoding: c.encoding, representation: c.typ, typ: c.typ, podcast: v.id, id: id}
@@ -1501,3 +1501,39 @@ func (d *rssDelivery) reject(podcast, id string) {
 }
 
 func (v *feedChecks) reject(id string) { v.d.reject(v.podcast, id) }
+
+// A result that is being saved while everything of its podcast is to be deleted
+// is saved again after that.
+func TestResultOutlastsDeletionOfAllNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	var id string
+	var r fileResult
+	use := v.use()
+	for id, r = range use.stored {
+		if !r.private {
+			break
+		}
+	}
+	if r.private || r.hash == "" {
+		t.Fatal("no picture stored")
+	}
+	s, c := &v.r.results, v.r.catalogue
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error { // keeps the writer of the store waiting
+		s.keepFile(c, v.id, id, r)
+		files, pictures := s.batch()
+		if files[resultKey{v.id, id}] == nil {
+			t.Error("not to be saved")
+		}
+		s.mu.Lock()
+		s.forget(c, v.id)
+		s.mu.Unlock()
+		e := saveResults(t.Context(), tx, files, pictures, s.comparedWith)
+		s.saved(nil, files, pictures)
+		return e
+	}))
+	v.stored()
+	if n := v.rows(); n != 1 {
+		t.Fatal("stored after everything was deleted:", n)
+	}
+}

@@ -419,12 +419,14 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 			}
 			continue
 		}
-		f, allowed, e := d.companionRecordingAllowed(ctx, podcast, v.asset, meta, contextKey)
+		f, withheld, e := d.companionRecordingAllowed(ctx, podcast, v.asset, meta, contextKey)
 		if e != nil {
 			return nil, e
 		}
-		if !allowed {
-			d.noteWithheld(podcast, v.role, "", errMediaHeld)
+		if withheld != nil {
+			if !unseen(withheld) && !errors.Is(withheld, sql.ErrNoRows) {
+				d.noteWithheld(podcast, v.role, "", withheld)
+			}
 			continue
 		}
 		switch v.role {

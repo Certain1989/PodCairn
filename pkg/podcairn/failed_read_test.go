@@ -528,7 +528,7 @@ func TestChapterPictureAtAnyMomentNative(t *testing.T) {
 		dir, e := d.extraFolder(t.Context(), v.id, picture)
 		catMust(t, e)
 		defer dir.Close()
-		f, e := d.openExtra(t.Context(), dir, v.id, picture, claim.hash, claim.size)
+		f, e := d.openExtra(dir, v.id, picture, claim.hash, claim.size)
 		catMust(t, e)
 		t.Cleanup(func() { f.close() })
 		return f
@@ -928,7 +928,7 @@ func TestReplacedPictureIsNotVerifiedNative(t *testing.T) {
 	dir, e := d.extraFolder(t.Context(), v.id, id)
 	catMust(t, e)
 	defer dir.Close()
-	f, e := d.openExtra(t.Context(), dir, v.id, id, c.hash, c.size)
+	f, e := d.openExtra(dir, v.id, id, c.hash, c.size)
 	catMust(t, e)
 	defer f.close()
 	path := filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
@@ -993,6 +993,11 @@ func TestOtherAudioChangedDuringCheckNative(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (d *rssDelivery) otherRecordingAllowed(ctx context.Context, podcast string, item rssFile) (bool, error) {
+	withheld, e := d.otherRecordingWithheld(ctx, podcast, item)
+	return withheld == nil && e == nil, e
 }
 
 // moment is a context that changes something when a check asks it the n-th time
@@ -1387,11 +1392,11 @@ func TestLateEndKeepsNewerResultNative(t *testing.T) {
 			before, gone := row(), false
 			switch end {
 			case "other bytes":
-				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, errRSSDigestMismatch)
+				d.rejectUnverified(verificationClassAudio, v.id, file.object, file.hash, 1, finding, errRSSDigestMismatch)
 			case "refused":
-				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, errAcquisitionHeld)
+				d.rejectUnverified(verificationClassAudio, v.id, file.object, file.hash, 1, finding, errAcquisitionHeld)
 			case "missing":
-				d.rejectFile(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, 1)
+				d.rejectFile(verificationClassAudio, v.id, file.object, file.hash, 1, finding, 1)
 			case "newer one not watched":
 				d.mu.Lock()
 				d.changes.reset()
@@ -1658,7 +1663,7 @@ func TestOwnOldResultKeepsNewerOneNative(t *testing.T) {
 			}
 			dir, e := d.extraFolder(base, v.id, file.id)
 			catMust(t, e)
-			f, e := d.openExtra(base, dir, v.id, file.id, file.hash, int64(len(file.raw)))
+			f, e := d.openExtra(dir, v.id, file.id, file.hash, int64(len(file.raw)))
 			dir.Close()
 			catMust(t, e)
 			_, now, e := d.trustState(f, file.hash, "")
@@ -1718,7 +1723,7 @@ func TestUnsafeOpenKeepsNewerResultNative(t *testing.T) {
 				d.changes.reset()
 				d.mu.Unlock()
 			}
-			d.rejectUnopened(base, verificationClassAudio, v.id, item, before, e)
+			d.rejectUnopened(verificationClassAudio, v.id, item, before, e)
 			if look, _ := d.looks.get(file.object); look.rejected == repaired {
 				t.Error(kind, "repaired:", repaired, "given up:", look.rejected)
 			}
@@ -1913,7 +1918,7 @@ func TestUnreadStateKeepsResultsNative(t *testing.T) {
 	dir, e := d.extraFolder(base, v.id, file.id)
 	catMust(t, e)
 	defer dir.Close()
-	f, e := d.openExtra(base, dir, v.id, file.id, claim.hash, claim.size)
+	f, e := d.openExtra(dir, v.id, file.id, claim.hash, claim.size)
 	catMust(t, e)
 	f.close()
 	if e = d.exactPicture(earlier, feedChecksOf(earlier), v.id, f, claim, time.Now()); !unseen(e) {
@@ -2043,7 +2048,7 @@ func TestOtherBytesCountAfterRequestEndedNative(t *testing.T) {
 		catMust(t, e)
 		dir, e := d.extraFolder(base, v.id, file.id)
 		catMust(t, e)
-		f, e := d.openExtra(base, dir, v.id, file.id, claim.hash, claim.size)
+		f, e := d.openExtra(dir, v.id, file.id, claim.hash, claim.size)
 		dir.Close()
 		catMust(t, e)
 		var stat unix.Stat_t
@@ -2063,5 +2068,207 @@ func TestOtherBytesCountAfterRequestEndedNative(t *testing.T) {
 			t.Error("other bytes:", other, "given up:", look.rejected)
 		}
 		done()
+	}
+}
+
+// An older version of an extra takes the place of one that is damaged, not of
+// one that can't be looked at.
+func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	for _, c := range []struct{ kind, item, path, link string }{
+		{"transcript", versionTranscript, "/transcript.txt", "<podcast:transcript "},
+		{"chapters", versionChaptersItem, "/chapters.json", "<podcast:chapters "},
+		{"chapter-art", versionChaptersItem, "/picture", `"img":`},
+	} {
+		f := newVersionFixture(t, c.item)
+		version := "1"
+		f.body = func(path string) string {
+			switch {
+			case path == "/audio.mp3":
+				return string(raw)
+			case path == "/picture" && c.kind == "chapter-art":
+				return versionPicture(version)
+			case path == "/picture":
+				return versionPicture("1")
+			case path == "/chapters.json" && c.kind == "chapter-art":
+				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter","img":"https://example.invalid/picture"}]}`
+			case path == "/chapters.json":
+				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter ` + version + `"}]}`
+			}
+			return "Synthetic transcript " + version
+		}
+		j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+		catMust(t, e)
+		catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+		f.fetch(t)
+		version = "2"
+		f.fetch(t)
+		ids := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind=? AND state='retained' ORDER BY rowid`, c.kind)
+		if len(ids) != 2 {
+			t.Fatal(c.kind, "versions", len(ids))
+		}
+		g := newRSSNativeTLS(t, f.r)
+		g.delivery.hint = nil
+		g.action(t, "/settings/distribution", "enable", "", 303)
+		page := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+		g.action(t, page, "enable", "", 303)
+		credential := g.action(t, page, "create", "", 200)
+		listed := func(want string) {
+			t.Helper()
+			code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", credential, nil, nil)
+			if c.kind == "chapter-art" && code == 200 {
+				document := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='chapters'`)
+				code, _, body = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+document[0], credential, nil, nil)
+			}
+			if code != 200 || bytes.Contains(body, []byte(c.link)) != (want != "") || want != "" && !bytes.Contains(body, []byte("/asset/"+want+`"`)) {
+				t.Errorf("%s: %d, wanted %q of %v: %s", c.kind, code, want, ids, body)
+			}
+		}
+		listed(ids[1])
+		current := testCompanionPath(t, f.r, ids[1])
+		good, e := os.ReadFile(current)
+		catMust(t, e)
+		catMust(t, os.Chmod(current, 0))
+		listed("")
+		catMust(t, os.Chmod(current, 0600))
+		listed(ids[1])
+		other := bytes.Clone(good)
+		other[len(other)-1] ^= 1
+		catMust(t, os.WriteFile(current, other, 0600))
+		listed(ids[0])
+		catMust(t, os.WriteFile(current, good, 0600))
+		listed(ids[1])
+	}
+}
+
+// A small text that is read completely and has other bytes is damaged, also if
+// nothing else says that the file has changed. Then it is no longer listed.
+func TestOtherBytesWithoutChangeNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range []string{transcriptKind, chaptersKind} {
+		var file struct{ id, hash string }
+		catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT asset_id,a.sha256 FROM companion_assets a JOIN delivery_checks ON object_id=asset_id WHERE kind=? AND state='retained' LIMIT 1`, kind).Scan(&file.id, &file.hash)
+		}))
+		get := func() int {
+			code, _, _ := v.g.exchange(t, "GET", "/archive/"+v.id+"/asset/"+file.id, v.credential, nil, nil)
+			return code
+		}
+		if code := get(); code != 200 || !strings.Contains(v.list(), file.id) {
+			t.Fatal(kind, code)
+		}
+		for _, reads := range []bool{true, false} {
+			d := v.g.delivery
+			d.hint = nil
+			p, e := d.openCompanionFilePresentation(t.Context(), v.r, v.id, file.id, nil)
+			catMust(t, e)
+			catMust(t, d.verify(t.Context(), p.f, p.hash))
+			if !reads {
+				unreadable(t, p.f.file)
+			}
+			// The disk returns other bytes in a file whose state is the same.
+			hash := strings.Repeat("0", 64)
+			d.mu.Lock()
+			known, _ := d.verified.get(rssDigestKey{p.f.id, p.hash})
+			d.verified.put(rssDigestKey{p.f.id, hash}, known)
+			d.mu.Unlock()
+			intact := p.hash
+			p.hash = hash
+			noted := 0
+			d.hint = func(context.Context, verificationHint) { noted++ }
+			_, _, e = d.qualifyCompanionFile(t.Context(), p, io.Discard, "")
+			d.mu.Lock()
+			_, trusted := d.verified.get(rssDigestKey{p.f.id, hash})
+			look, _ := d.looks.get(file.id)
+			d.mu.Unlock()
+			if reads != errors.Is(e, errRSSDigestMismatch) || reads != refused(e) || reads != look.rejected || reads == trusted || reads != (noted == 1) {
+				t.Error(kind, "read:", reads, e, "given up:", look.rejected, "trusted:", trusted, "noted:", noted)
+			}
+			p.f.close()
+			d.hint = nil
+			if code := get(); code != 200 || !strings.Contains(v.list(), file.id) || intact != file.hash {
+				t.Error(kind, "not back", code)
+			}
+		}
+	}
+}
+
+// Nobody waits long for the catalogue to have a file verified, and not at all
+// when PodCairn stops.
+func TestFindingDoesNotWaitForCatalogueNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	d, c := v.g.delivery, v.r.catalogue
+	d.hint = (&archiveScheduler{app: &App{Roots: v.r}, rssHintsEnabled: true, verifyInterval: time.Hour}).enqueueRSSHint
+	for _, stops := range []bool{false, true} {
+		if stops {
+			d.cancel()
+		}
+		c.mu.Lock()
+		start := time.Now()
+		d.rejectFile(verificationClassCompanion, v.id, "file", strings.Repeat("a", 64), 5, foundAt{}, 1)
+		waited := time.Since(start)
+		c.mu.Unlock()
+		if waited > 5*time.Second || stops && waited > time.Second/2 {
+			t.Error("stops:", stops, "waited", waited)
+		}
+	}
+}
+
+// A picture that takes too much work is examined once, one whose check met a
+// program fault again.
+func TestPictureResultIsKeptNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	for i, c := range []struct {
+		e    error
+		want int
+	}{{errCover, 1}, {errCoverWork, 1}, {fmt.Errorf("%w: %w", errCover, errCheckFault), 2}} {
+		ctx := v.r.withPictureResults(t.Context(), v.id)
+		n := 0
+		for range 2 {
+			if e := checkPicture(ctx, pictureServable, strings.Repeat(fmt.Sprint(i), 64), errCover, func() error { n++; return c.e }); !errors.Is(e, errCover) {
+				t.Error(c.e, e)
+			}
+		}
+		if n != c.want {
+			t.Error(c.e, "examined", n)
+		}
+	}
+}
+
+// Audio that can't be looked at is left out without a word about its content.
+func TestUnreadRecordingHasNoReasonNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	file := newKindFile(v, audioKind)
+	v.restart(time.Hour)
+	d := v.g.delivery
+	d.hint = nil
+	catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+	base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+	defer done()
+	item, e := d.episode(base, v.id, file.id)
+	catMust(t, e)
+	item.id, item.name, item.stamp, item.format = file.object, file.object, "", "mp3"
+	for _, c := range []struct {
+		name  string
+		wrong func() error
+		fits  func(error) bool
+	}{
+		{"good", func() error { return nil }, func(e error) bool { return e == nil }},
+		{"unreadable", func() error { return os.Chmod(file.path, 0) }, unseen},
+		{"missing", func() error { return os.Remove(file.path) }, func(e error) bool { return errors.Is(e, unix.ENOENT) && !unseen(e) }},
+		{"other bytes", func() error {
+			raw := bytes.Clone(file.raw)
+			raw[len(raw)-1] ^= 1
+			return os.WriteFile(file.path, raw, file.mode)
+		}, func(e error) bool { return errors.Is(e, errRSSDigestMismatch) }},
+	} {
+		catMust(t, c.wrong())
+		withheld, e := d.otherRecordingWithheld(base, v.id, item)
+		if e != nil || !c.fits(withheld) {
+			t.Error(c.name, withheld, e)
+		}
 	}
 }

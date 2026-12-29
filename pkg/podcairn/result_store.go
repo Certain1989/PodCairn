@@ -596,7 +596,9 @@ func (s *resultStore) saved(forgotten map[string]uint64, files map[resultKey]*fi
 		}
 	}
 	for key, r := range files {
-		if s.files[key] == r {
+		// If everything of the podcast is to be deleted since, its row goes too
+		// and is saved again after that.
+		if s.files[key] == r && s.forgotten[key.podcast] == 0 {
 			s.removeFile(key)
 		}
 	}

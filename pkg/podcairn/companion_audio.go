@@ -111,64 +111,68 @@ func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string
 	return d.openRSSFileAt(podcast, dir, item, privateFileMode)
 }
 
-// companionRecordingAllowed proves a recording for a complete feed.
-func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id string, meta *PodcastMeta, contextKey string) (rssFile, bool, error) {
+// companionRecordingAllowed proves a recording for a complete feed. If it is
+// left out, withheld says why.
+func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id string, meta *PodcastMeta, contextKey string) (item rssFile, withheld, _ error) {
 	item, e := d.companionRecording(ctx, podcast, id, meta, contextKey)
 	if errors.Is(e, sql.ErrNoRows) {
-		return item, false, nil
+		return item, e, nil
 	}
 	if e != nil {
-		return item, false, e
+		return item, nil, e
 	}
 	checks := feedChecksOf(ctx)
 	if checks.unopened(item) {
-		return item, true, nil
+		return item, nil, nil
 	}
-	allowed, e := d.otherRecordingAllowed(ctx, podcast, item)
-	return item, allowed, e
+	withheld, e = d.otherRecordingWithheld(ctx, podcast, item)
+	return item, withheld, e
 }
 
-func (d *rssDelivery) otherRecordingAllowed(ctx context.Context, podcast string, item rssFile) (bool, error) {
-	allowed, e := startingAgain(func() (bool, error) { return d.lookAtRecording(ctx, podcast, item) })
+func (d *rssDelivery) otherRecordingWithheld(ctx context.Context, podcast string, item rssFile) (withheld, _ error) {
+	withheld, e := startingAgain(func() (error, error) { return d.lookAtRecording(ctx, podcast, item) })
 	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
-		return false, nil // left out this time
+		return e, nil // left out this time
 	}
-	return allowed, e
+	return withheld, e
 }
 
 // lookAtRecording checks a recording from opening its file on.
-func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (bool, error) {
+func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (withheld, _ error) {
 	start := time.Now()
 	before := d.fromNow()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
 	if errors.Is(e, errFileChanged) {
-		return false, e
+		return nil, e
 	}
 	stopped := errors.Join(ctx.Err(), d.ctx.Err())
 	if e != nil {
 		// What is known to be wrong with the file counts also if time is up.
-		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, before, e)
-		return false, stopped
+		d.rejectUnopened(verificationClassCompanion, podcast, item, before, e)
+		return e, stopped
 	}
 	defer f.close()
 	if stopped != nil {
-		return false, d.settled(f, stopped)
+		return nil, d.settled(f, stopped)
 	}
 	d.trustStamp(f, item)
 	e = d.settled(f, d.verify(ctx, f, item.hash))
 	if errors.Is(e, errFileChanged) {
-		return false, e
+		return nil, e
 	}
-	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.found(), e)
+	d.rejectUnverified(verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.found(), e)
 	if refused(e) {
-		return false, nil
+		return e, nil
 	} else if e != nil {
-		return false, e
+		return nil, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
 	if e = d.settled(f, e); e != nil {
-		return false, e
+		return nil, e
 	}
 	feedChecksOf(ctx).looked(item.id, "", start, f)
-	return allowed, nil
+	if !allowed {
+		return errMediaHeld, nil
+	}
+	return nil, nil
 }

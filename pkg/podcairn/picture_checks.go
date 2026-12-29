@@ -132,7 +132,7 @@ func checkPicture(ctx context.Context, use pictureUse, hash string, unfit error,
 		return unfit
 	}
 	e := examine()
-	if e != nil && e != unfit || ctx.Err() != nil {
+	if e != nil && (unseen(e) || !errors.Is(e, unfit)) || ctx.Err() != nil {
 		return e
 	}
 	var result pictureResult

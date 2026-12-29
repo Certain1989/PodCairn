@@ -202,7 +202,7 @@ func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *arch
 // openExtra opens the file of an extra for a feed or a request. If the file is
 // missing, unsafe or of another size, the extra is given up for every feed. If
 // it could not be looked at, the error is errInspectionUncertain.
-func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, hash string, size int64) (*intentFile, error) {
+func (d *rssDelivery) openExtra(dir *os.File, podcast, id, hash string, size int64) (*intentFile, error) {
 	name := companionFilename(id)
 	change, e := d.watchName(dir, name)
 	if e != nil {
@@ -228,7 +228,7 @@ func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, 
 	case e != nil:
 		return nil, errInspectionUncertain
 	default:
-		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
+		d.rejectFile(verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
 	}
 	return nil, errAcquisitionHeld
 }
@@ -246,7 +246,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		return v, e
 	}
 	defer d.Close()
-	f, e := delivery.openExtra(ctx, d, podcast, id, evidence.hash, size)
+	f, e := delivery.openExtra(d, podcast, id, evidence.hash, size)
 	if e != nil {
 		return v, e
 	}
@@ -270,7 +270,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 				return v, errMediaHeld
 			}
 			if !errors.Is(e, errFileChanged) {
-				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, f.change.found(), e)
+				delivery.rejectUnverified(verificationClassCompanion, podcast, id, evidence.hash, size, f.change.found(), e)
 			}
 			return v, e
 		}
@@ -295,7 +295,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if e := d.settled(v.f, d.verify(ctx, v.f, v.hash)); errors.Is(e, errFileChanged) {
 		return nil, "", e
 	} else if e != nil {
-		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), e)
+		d.rejectUnverified(verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), e)
 		return nil, "", e
 	}
 	var data []byte
@@ -312,8 +312,11 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		var original []byte
 		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.data(), 0, v.f.size)})
 		if e == nil {
-			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
+			if int64(len(original)) != v.f.size {
 				return nil, "", errFileChanged
+			}
+			if catalogueDigest(original) != v.hash {
+				return nil, "", d.otherBytes(ctx, v)
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
@@ -350,6 +353,22 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", errFileChanged
 	}
 	return data, mime, nil
+}
+
+// otherBytes is for an extra whose bytes are not those that its evidence stands
+// for. If nothing says that the file changed meanwhile, it is damaged.
+func (d *rssDelivery) otherBytes(ctx context.Context, v companionFilePresentation) error {
+	if e := v.f.verdict(nil); e != nil {
+		return e
+	}
+	if e := d.settled(v.f, nil); e != nil {
+		return e
+	}
+	d.mu.Lock()
+	d.verified.remove(rssDigestKey{v.f.id, v.hash})
+	d.mu.Unlock()
+	d.rejectUnverified(verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), errRSSDigestMismatch)
+	return errRSSDigestMismatch
 }
 
 func companionFileFlag(alias string) string {

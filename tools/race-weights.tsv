@@ -431,6 +431,7 @@ TestFileDateBefore1970	7
 TestFilterPreviewLargeCatalogue	81
 TestFilterPreviewRejectsConcurrentSettingsChange	3
 TestFindingCountsAfterRequestEndedNative	28
+TestFindingDoesNotWaitForCatalogueNative	9
 TestFindingEndsResultsOnceNative	45
 TestFindingWithoutTokenNative	6
 TestForeignMediaBlocksWholeFolderDeletion	10
@@ -657,6 +658,7 @@ TestOldRejectionStillHoldsNative	36
 TestOlderFeedPageStoppedByUs	2
 TestOlderFeedPagesAreReadDaily	5
 TestOlderRowNeverReturnsNative	8
+TestOlderVersionOnlyForDamagedOneNative	26
 TestOpaquePublisherMetadataNative	2
 TestOperationalBackupStatusRequiresEvidence	6
 TestOperationalFileCompanionObservation	4
@@ -673,6 +675,7 @@ TestOriginalPublicationAndProtectedRetention	17
 TestOriginalPublicationVariants	96
 TestOtherAudioChangedDuringCheckNative	20
 TestOtherBytesCountAfterRequestEndedNative	9
+TestOtherBytesWithoutChangeNative	9
 TestOtherVersionsSetting	4
 TestOversizedFeedIsExplained	2
 TestOwnGUIDInsideMetadataText	2
@@ -701,6 +704,7 @@ TestPassthroughReplacementRecoveryRemaining	98
 TestPassthroughUpstreamExactRepair	25
 TestPausedAndRetiredNamespaceRecovery	19
 TestPictureDecodingStops	5
+TestPictureResultIsKeptNative	6
 TestPictureResults	2
 TestPictureResultsMerge	4
 TestPictureRulesRevision	1
@@ -950,6 +954,7 @@ TestRestoredBehindFeedKeepsResultNative	10
 TestRestoredJournalKeepsMount	8
 TestRestoredReviewStatePreservesUncertainMarkers	2
 TestRestoredReviewStateUsesCanonicalReviewFlagsAfterMarkerRemoval	3
+TestResultOutlastsDeletionOfAllNative	5
 TestResultsInAnyOrderNative	29
 TestRetainableImage	2
 TestRootInventoryCaptureObservation	5
@@ -1076,6 +1081,7 @@ TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5
 TestUnreadFileIsVerifiedAgainSoonNative	8
+TestUnreadRecordingHasNoReasonNative	8
 TestUnreadStateKeepsResultsNative	6
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2

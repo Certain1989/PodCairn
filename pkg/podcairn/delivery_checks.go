@@ -635,7 +635,7 @@ func (d *rssDelivery) verifyPicture(ctx context.Context, checks *feedChecks, pod
 	}
 	e := d.settled(f, verify(ctx, f, c.hash))
 	if !errors.Is(e, errFileChanged) {
-		d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, f.change.found(), e)
+		d.rejectUnverified(verificationClassCompanion, podcast, c.id, c.hash, c.size, f.change.found(), e)
 	}
 	return e
 }

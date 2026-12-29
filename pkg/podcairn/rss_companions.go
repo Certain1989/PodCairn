@@ -281,6 +281,7 @@ type companionProofKey struct {
 type companionProof struct {
 	key           companionProofKey
 	allowed       bool
+	unread        bool // nobody could look at it, so it is left out this time only
 	mime, excerpt string
 	packed        []byte // the excerpt while it is kept
 	checked       time.Time
@@ -462,7 +463,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return d.companionProofOnce(ctx, podcast, base, a, meta, contextKey, input)
 	})
 	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
-		return companionProof{}, nil
+		return companionProof{unread: true}, nil
 	}
 	return p, e
 }
@@ -502,7 +503,7 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 			return companionProof{}, ctx.Err()
 		}
 		if refused(e) || unseen(e) {
-			return companionProof{}, nil
+			return companionProof{unread: unseen(e)}, nil
 		}
 		if e != nil {
 			return companionProof{}, e
@@ -535,7 +536,7 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 		if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
 			// Only this extra is left out, and only this time. That it can't be
 			// looked at says nothing about it, so its result stays.
-			return companionProof{}, nil
+			return companionProof{unread: true}, nil
 		}
 		if refused(e) {
 			// Whoever found something wrong with the file has ended its results.
@@ -724,7 +725,7 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 			return zero, e
 		}
 		if unread {
-			return zero, nil
+			return companionProof{key: key, unread: true}, nil
 		}
 		if !p.allowed && withheld != nil && !errors.Is(withheld, sql.ErrNoRows) {
 			d.noteWithheld(podcast, a.kind, a.role, withheld)
@@ -798,7 +799,8 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 			return e
 		}
 	}
-	for !p.allowed && a.kind != "artwork" {
+	// An older version takes its place only if this one is unfit or damaged.
+	for !p.allowed && !p.unread && a.kind != "artwork" {
 		a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
 		if errors.Is(e, sql.ErrNoRows) {
 			break

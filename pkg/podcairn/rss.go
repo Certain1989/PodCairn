@@ -453,7 +453,7 @@ func (d *rssDelivery) serveFile(ctx context.Context, w http.ResponseWriter, r *h
 		return true
 	}
 	if e != nil {
-		if errors.Is(e, sql.ErrNoRows) || d.rejectUnopened(ctx, class, p[2], item, before, e) {
+		if errors.Is(e, sql.ErrNoRows) || d.rejectUnopened(class, p[2], item, before, e) {
 			http.NotFound(w, r)
 		} else {
 			http.Error(w, "archive unavailable", 503)
@@ -474,7 +474,7 @@ func (d *rssDelivery) serveFile(ctx context.Context, w http.ResponseWriter, r *h
 	if e = d.awaitEvidence(checkCtx, f, func() error { return d.verify(checkCtx, f, item.hash) }); errors.Is(e, errFileChanged) {
 		return true
 	}
-	d.rejectUnverified(ctx, class, p[2], item.id, item.hash, item.size, f.change.found(), e)
+	d.rejectUnverified(class, p[2], item.id, item.hash, item.size, f.change.found(), e)
 	if refused(e) {
 		http.NotFound(w, r)
 		return
@@ -758,28 +758,31 @@ func rssOpenAt(dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
 
 // rejectFile is called when a file is missing or has other bytes, by a feed or
 // a download. No feed lists it any more, and it is checked soon.
-func (d *rssDelivery) rejectFile(ctx context.Context, class int, podcast, object, digest string, size int64, at foundAt, reason uint8) {
+func (d *rssDelivery) rejectFile(class int, podcast, object, digest string, size int64, at foundAt, reason uint8) {
 	d.mu.Lock()
 	d.rejectLooks(podcast, object, at)
 	d.mu.Unlock()
 	if d.hint == nil {
 		return
 	}
-	// The finding counts also if the request has ended meanwhile.
-	d.hint(context.WithoutCancel(ctx), verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
+	// The finding counts also if the request has ended meanwhile, but nobody
+	// waits long for the catalogue to note it.
+	note, cancel := context.WithTimeout(d.ctx, time.Second)
+	defer cancel()
+	d.hint(note, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
 }
 
 // rejectUnopened is for a recording that could not be opened. It reports whether
 // that is a refusal. If only nobody could look at the file, its result stays.
 // before is from before the file and its folder were opened.
-func (d *rssDelivery) rejectUnopened(ctx context.Context, class int, podcast string, item rssFile, before foundAt, e error) bool {
+func (d *rssDelivery) rejectUnopened(class int, podcast string, item rssFile, before foundAt, e error) bool {
 	at := before
 	if watched := (unopenedError{}); errors.As(e, &watched) {
 		at = watched.at
 	}
 	switch {
 	case errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch):
-		d.rejectFile(ctx, class, podcast, item.id, item.hash, item.size, at, 1)
+		d.rejectFile(class, podcast, item.id, item.hash, item.size, at, 1)
 	case foundUnsafe(e) || errors.Is(e, errAcquisitionHeld):
 		if item.id != "" {
 			d.mu.Lock()
@@ -797,10 +800,10 @@ func (d *rssDelivery) rejectUnopened(ctx context.Context, class int, podcast str
 // rejectUnverified is for a file whose bytes were not confirmed, because they
 // are others, or because it changed or became unsafe meanwhile. If they could
 // only not be read, or not to the end, the result stays.
-func (d *rssDelivery) rejectUnverified(ctx context.Context, class int, podcast, object, digest string, size int64, at foundAt, e error) {
+func (d *rssDelivery) rejectUnverified(class int, podcast, object, digest string, size int64, at foundAt, e error) {
 	switch {
 	case errors.Is(e, errRSSDigestMismatch):
-		d.rejectFile(ctx, class, podcast, object, digest, size, at, 2)
+		d.rejectFile(class, podcast, object, digest, size, at, 2)
 	case refused(e):
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -1202,7 +1205,7 @@ func (d *rssDelivery) episodeAllowedOnce(ctx context.Context, podcast string, di
 		return false, "", e
 	}
 	if e != nil {
-		if d.rejectUnopened(ctx, verificationClassAudio, podcast, item, before, e) {
+		if d.rejectUnopened(verificationClassAudio, podcast, item, before, e) {
 			return false, "", nil
 		}
 		return false, "archive feed unavailable", nil
@@ -1212,7 +1215,7 @@ func (d *rssDelivery) episodeAllowedOnce(ctx context.Context, podcast string, di
 	if e = d.settled(f, d.verify(ctx, f, item.hash)); errors.Is(e, errFileChanged) {
 		return false, "", e
 	}
-	d.rejectUnverified(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, f.change.found(), e)
+	d.rejectUnverified(verificationClassAudio, podcast, item.id, item.hash, item.size, f.change.found(), e)
 	if refused(e) {
 		return false, "", nil
 	}
@@ -1474,7 +1477,7 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 				return "archive feed unavailable"
 			}
 			if n == 0 {
-				d.rejectFile(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, at, 1)
+				d.rejectFile(verificationClassAudio, podcast, item.id, item.hash, item.size, at, 1)
 			}
 			if n != 1 {
 				continue
