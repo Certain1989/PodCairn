@@ -2822,3 +2822,166 @@ func TestRefusedInlineChaptersHaveReasonNative(t *testing.T) {
 		}
 	}
 }
+
+// checkedFeed turns private RSS on for the podcast of a fixture and returns its
+// feed whenever it is asked for.
+func (f *versionFixture) checkedFeed(t *testing.T) (g *rssTestGateway, credential rssTestCredential, feed func() string) {
+	t.Helper()
+	g = newRSSNativeTLS(t, f.r)
+	g.delivery.hint = nil
+	g.action(t, "/settings/distribution", "enable", "", 303)
+	page := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, page, "enable", "", 303)
+	credential = g.action(t, page, "create", "", 200)
+	return g, credential, func() string {
+		t.Helper()
+		code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", credential, nil, nil)
+		if code != 200 {
+			t.Fatal(code)
+		}
+		return string(body)
+	}
+}
+
+// The first version that can be chosen is not always the current one, whether
+// its declaration is known or not. Only the current one leaves nothing else to
+// choose while it can't be read.
+func TestFallbackKnowsCurrentVersionNative(t *testing.T) {
+	f, order := chapterVersions(t, versionChaptersItem)
+	_, _, feed := f.checkedFeed(t)
+	shown := func(want int) {
+		t.Helper()
+		got, body := -1, feed()
+		for i, id := range order {
+			if strings.Contains(body, "/asset/"+id+`"`) {
+				got = i
+			}
+		}
+		if got != want {
+			t.Errorf("version %d instead of %d", got, want)
+		}
+	}
+	mode := func(version int, mode os.FileMode) {
+		catMust(t, os.Chmod(testCompanionPath(t, f.r, order[version]), mode))
+	}
+	shown(0)
+	mode(0, 0)
+	shown(-1)
+	mode(0, 0600)
+	catMust(t, f.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`DELETE FROM companion_version_links WHERE asset_id IN (?,?)`, order[1], order[2]); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`INSERT INTO companion_file_observations(asset_id,status,checked_at) VALUES(?,'missing',1)`, order[0])
+		return e
+	}))
+	shown(1)
+	mode(1, 0)
+	shown(2)
+	mode(2, 0)
+	shown(-1)
+	mode(2, 0600)
+	mode(1, 0600)
+	shown(1)
+}
+
+// Notes and chapters from the feed itself have no declaration at all.
+func TestInlineVersionPlace(t *testing.T) {
+	f, chapters := chapterVersions(t, `<description>Notes 1</description>`, `<description>Notes 2</description>`, `<description>Notes 3</description>`)
+	notes := f.strings(t, `SELECT asset_id FROM companion_assets a WHERE kind='notes' AND `+companionRoleSQL("a")+`='description' ORDER BY generation DESC`)
+	if len(notes) != 3 || len(chapters) != 3 {
+		t.Fatal(len(notes), len(chapters))
+	}
+	for _, ids := range [][]string{notes, chapters} {
+		for i, id := range ids {
+			var a companionRSSRef
+			catMust(t, f.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+				return q.QueryRowContext(t.Context(), `SELECT asset_id,kind,generation,CASE WHEN mime='text/html' THEN 0 ELSE 1 END,`+companionRoleSQL("a")+` FROM companion_assets a WHERE asset_id=?`, id).Scan(&a.id, &a.kind, &a.generation, &a.priority, &a.role)
+			}))
+			current, first, e := companionVersionPlace(t.Context(), f.r.catalogue, testPodcastID, f.strings(t, `SELECT episode_id FROM episodes`)[0], a)
+			if e != nil || current || first != (i == 0) {
+				t.Error(a.kind, i, current, first, e)
+			}
+		}
+	}
+}
+
+// chapterVersions archives three versions of the chapters of an episode, and
+// returns them in the order in which they take each other's place.
+func chapterVersions(t *testing.T, items ...string) (*versionFixture, []string) {
+	t.Helper()
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	if len(items) == 3 {
+		for i := range items {
+			items[i] += fmt.Sprintf(`<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00" title="Chapter %d"/></psc:chapters>`, i)
+		}
+	}
+	f := newVersionFixture(t, items[0])
+	version := 0
+	f.body = func(path string) string {
+		if path == "/audio.mp3" {
+			return string(raw)
+		}
+		return fmt.Sprintf(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter %d"}]}`, version)
+	}
+	j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+	for version = range 3 {
+		if version > 0 && len(items) == 3 {
+			f.accept(t, items[version])
+		}
+		f.fetch(t)
+	}
+	ids := f.strings(t, `SELECT a.asset_id FROM companion_assets a WHERE a.kind='chapters' AND a.state='retained' ORDER BY EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) DESC,a.generation DESC,a.asset_id`)
+	if len(ids) != 3 {
+		t.Fatal("versions", len(ids))
+	}
+	return f, ids
+}
+
+// The log also says why something in the database is left out, and only when a
+// feed leaves it out.
+func TestLeftOutPartsHaveReasonNative(t *testing.T) {
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	f := newVersionFixture(t, `<description>Synthetic notes</description>`+versionChaptersItem+`<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00" title="Inline"/></psc:chapters>`)
+	f.body = func(path string) string {
+		switch path {
+		case "/audio.mp3":
+			return string(raw)
+		case "/chapters.json":
+			return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter","img":"https://example.invalid/picture"}]}`
+		}
+		return versionPicture("1")
+	}
+	j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+	f.fetch(t)
+	g, credential, feed := f.checkedFeed(t)
+	feed()
+	catMust(t, f.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE companion_assets SET body=CAST(body||' ' AS BLOB) WHERE storage_kind='inline'`)
+		return e
+	}))
+	log := captureFaultLog(t)
+	feed()
+	for _, want := range []string{`item="show notes" reason=`, "item=chapters reason=file-mismatch"} {
+		if !strings.Contains(log.String(), want) {
+			t.Error("not logged:", want, log.String())
+		}
+	}
+	// A request of the chapters alone leaves the picture out without a word
+	// about the feed.
+	document := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='chapters' AND storage_kind='file'`)[0]
+	catMust(t, os.Remove(testCompanionPath(t, f.r, f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='chapter-art'`)[0])))
+	log = captureFaultLog(t)
+	if code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+document, credential, nil, nil); code != 200 || bytes.Contains(body, []byte(`"img"`)) {
+		t.Error(code, string(body))
+	}
+	if strings.Contains(log.String(), "left out of the private feed") {
+		t.Error("logged for a request:", log.String())
+	}
+}

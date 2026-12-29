@@ -213,6 +213,9 @@ type feedChecks struct {
 
 type feedChecksKey struct{}
 
+// feedWorkKey marks work for a whole feed, as opposed to a request of one file.
+type feedWorkKey struct{}
+
 func feedChecksOf(ctx context.Context) *feedChecks {
 	v, _ := ctx.Value(feedChecksKey{}).(*feedChecks)
 	return v
@@ -223,6 +226,7 @@ func feedChecksOf(ctx context.Context) *feedChecks {
 // have one; after that they are listed as they were seen last.
 func (d *rssDelivery) withFeedChecks(ctx context.Context, podcast string, meta *PodcastMeta, contextKey string, look time.Duration) (context.Context, *feedChecks) {
 	var v *feedChecks
+	ctx = context.WithValue(ctx, feedWorkKey{}, true)
 	if !meta.MetadataContextRestricted && meta.metadataClassified && d.compareTexts(ctx, podcast, meta, contextKey) == nil {
 		v = &feedChecks{d: d, podcast: podcast, context: contextKey, overlap: disclosureOverlap(meta), stored: map[string]fileResult{}, own: map[string]fileResult{}, look: look, era: d.roots.results.era(podcast)}
 	}
@@ -722,7 +726,7 @@ func (v *feedChecks) keepRecording(item rssFile, compared []byte, f *intentFile)
 
 // withResultsOf hands the results on to work that outlives its request.
 func withResultsOf(work, ctx context.Context) context.Context {
-	for _, key := range []any{pictureResultsKey{}, feedChecksKey{}} {
+	for _, key := range []any{pictureResultsKey{}, feedChecksKey{}, feedWorkKey{}} {
 		work = context.WithValue(work, key, ctx.Value(key))
 	}
 	return work

@@ -264,6 +264,11 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 	r := d.roots
 	ctx = r.withPictureResults(ctx, podcast)
 	checks := feedChecksOf(ctx)
+	unfit := func(e error) {
+		if ctx.Value(feedWorkKey{}) != nil {
+			d.noteWithheld(podcast, chapterArtKind, "", e)
+		}
+	}
 	for {
 		var body []byte
 		var hash, storage string
@@ -302,10 +307,12 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return "", ce // an older one takes its place only if it is unfit
 			}
 			if refused(ce) && !errors.Is(ce, sql.ErrNoRows) {
-				d.noteWithheld(podcast, chapterArtKind, "", ce)
+				unfit(ce)
 			}
 		}
-		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
+		if e == nil && storage == "inline" && catalogueDigest(body) != hash {
+			unfit(errRSSDigestMismatch)
+		} else if e == nil && storage == "inline" {
 			if e = checkPicture(ctx, pictureServable, hash, errCover, func() error {
 				_, e := safeCoverBounded(ctx, body, maxCompanionBytes)
 				return e
@@ -313,6 +320,8 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return id, nil
 			} else if unseen(e) && previous == "" || !unseen(e) && !errors.Is(e, errCover) {
 				return "", e
+			} else if !unseen(e) {
+				unfit(e)
 			}
 		}
 		if (declaration == "" || previous != "") && errors.Is(e, sql.ErrNoRows) {

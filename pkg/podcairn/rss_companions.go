@@ -294,6 +294,25 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 	return v, e
 }
 
+// companionVersionPlace says whether a version is the one that its declaration
+// names now, and whether it is the first of its role. If neither, a version
+// before it was passed over, even if this is the first one selected.
+func companionVersionPlace(ctx context.Context, c *catalogue, podcast, episode string, a companionRSSRef) (current, first bool, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_declarations WHERE current_id=?)`, a.id).Scan(&current); e != nil || current {
+			return e
+		}
+		role := ""
+		args := []any{podcast, dbText(episode), a.kind, a.id, a.generation, a.priority}
+		if a.kind == "notes" || a.kind == "chapters" {
+			role = ` AND n.kind IN ('notes','chapters') AND ` + companionRoleSQL("n") + `=?7`
+			args = append(args, a.role)
+		}
+		return q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM companion_assets n WHERE n.podcast_id=?1 AND n.episode_id IS ?2 AND n.kind=?3 AND n.state='retained'`+role+` AND n.asset_id!=?4 AND (n.generation>?5 OR n.generation=?5 AND (CASE WHEN n.mime='text/html' THEN 0 ELSE 1 END<?6 OR CASE WHEN n.mime='text/html' THEN 0 ELSE 1 END=?6 AND n.asset_id<?4) OR EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=n.asset_id)))`, args...).Scan(&first)
+	})
+	return current, first, e
+}
+
 type companionProofKey struct {
 	id, hash, context string
 	change            *rssChangeToken
@@ -400,6 +419,16 @@ func (d *rssDelivery) inlineProofAsset(ctx context.Context, podcast string, ref 
 	return asset, nil
 }
 
+func invalidInlineProof(asset companionAsset, ref companionRSSRef) error {
+	switch {
+	case validInlineProof(asset, ref):
+		return nil
+	case asset.kind != "" && catalogueDigest(asset.body) != ref.hash:
+		return errRSSDigestMismatch
+	}
+	return errMediaHeld
+}
+
 func validInlineProof(asset companionAsset, ref companionRSSRef) bool {
 	return asset.kind == ref.kind && asset.hash == ref.hash && validInlineCompanionBody(asset) && (asset.kind != "notes" || validNoteScope(asset.locator, asset.effective, asset.hash))
 }
@@ -504,7 +533,8 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 				return companionProof{}, e
 			}
 		}
-		if !validInlineProof(inline, a) {
+		if e := invalidInlineProof(inline, a); e != nil {
+			d.noteWithheld(podcast, a.kind, a.role, e)
 			return companionProof{}, nil
 		}
 		if a.kind == "notes" {
@@ -693,8 +723,10 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 		var e error
 		if !foreground {
 			asset, e = d.inlineProofAsset(work, podcast, a)
-			if e == nil && !validInlineProof(asset, a) {
-				return p, nil
+			if e == nil {
+				if withheld = invalidInlineProof(asset, a); withheld != nil {
+					return p, nil
+				}
 			}
 			if e == nil && a.kind == "notes" && asset.locator != physicalKey {
 				return p, errRSSProofIncomplete
@@ -825,10 +857,18 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 			return e
 		}
 	}
-	// An older version takes its place only if this one is unfit or damaged.
-	// Among the older ones, one that can't be read now is passed over. The first
-	// one here can be an older one itself.
-	for !p.allowed && !(a.id == root && a.preferred && p.unread) && a.kind != "artwork" {
+	// An older version takes the place of the current one only if that is unfit
+	// or damaged. Among the older ones, one that can't be read now is passed over.
+	for !p.allowed && a.kind != "artwork" {
+		if p.unread {
+			current, first, e := companionVersionPlace(ctx, d.roots.catalogue, podcast, episode, a)
+			if e != nil {
+				return e
+			}
+			if current || a.id == root && first {
+				break
+			}
+		}
 		a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
 		if errors.Is(e, sql.ErrNoRows) {
 			break
