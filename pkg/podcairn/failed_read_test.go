@@ -2143,6 +2143,14 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 				t.Errorf("%s: %s, wanted %s: %v", c.kind, status, want, e)
 			}
 		}
+		offered := func(want string) {
+			t.Helper()
+			page, e := readEpisodeInspection(t.Context(), f.r.catalogue, testPodcastID, f.strings(t, `SELECT episode_id FROM companion_assets WHERE asset_id=?`, ids[1])[0], "", ids[1])
+			catMust(t, e)
+			if a := page.Materials[0]; !strings.HasPrefix(a.Distribution, want) || (a.Selection == "") != (want == "Not offered") {
+				t.Errorf("%s: %q, %q, wanted %q", c.kind, a.Distribution, a.Selection, want)
+			}
+		}
 		listed(ids[1])
 		current := testCompanionPath(t, f.r, ids[1])
 		good, e := os.ReadFile(current)
@@ -2159,6 +2167,11 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 			catMust(t, os.Chmod(current, 0600))
 			listed(ids[1])
 			requested(200)
+			if met {
+				offered("Offered whenever")
+			} else {
+				offered("Can be offered")
+			}
 			catMust(t, os.WriteFile(current, other, 0600))
 			if met {
 				verified("mismatch")
@@ -2169,11 +2182,70 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 				listed(ids[0])
 			}
 			requested(404)
+			if met {
+				offered("Not offered")
+			}
 			catMust(t, os.WriteFile(current, good, 0600))
 			if met {
 				verified("verified")
 			}
 			listed(ids[1])
+		}
+	}
+}
+
+// An extra that a verification could not read is still kept, so a move to
+// another feed address replaces it only when that is wanted.
+func TestMoveKeepsUnreadExtraNative(t *testing.T) {
+	f := newVersionFixture(t, versionTranscript)
+	f.body = func(string) string { return "Synthetic transcript" }
+	f.fetch(t)
+	id := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='transcript' AND state='retained'`)[0]
+	file := testCompanionPath(t, f.r, id)
+	for _, c := range []struct {
+		status, content string
+		mode            os.FileMode
+		kept            bool
+	}{
+		{"verified", "Synthetic transcript", 0600, true},
+		{"unreadable", "Synthetic transcript", 0, true},
+		{"mismatch", "Synthetic transcripT", 0600, false},
+	} {
+		catMust(t, os.Chmod(file, 0600))
+		catMust(t, os.WriteFile(file, []byte(c.content), 0600))
+		catMust(t, os.Chmod(file, c.mode))
+		status, _, e := verifyCompanion(t.Context(), f.r, testPodcastID, id, maxRetainedCompanionBytes)
+		if status != c.status {
+			t.Fatal(status, e)
+		}
+		undone := errors.New("undone")
+		e = f.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+			var a companionAsset
+			var episode, key, other string
+			if e := tx.QueryRow(`SELECT recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation FROM companion_declarations WHERE current_id=?`, id).Scan(&key, &a.podcast, &episode, &a.kind, &a.locator, &a.mime, &a.language, &a.source, &a.generation); e != nil {
+				return e
+			}
+			a.episode = episode
+			a.source++
+			if e := recordExternalDeclaration(t.Context(), tx, key, a, "", true); e != nil {
+				return e
+			}
+			a.locator += "-moved"
+			other = companionRecognitionKey(a.podcast, a.episode, a.kind, a.locator, a.mime, a.language, "")
+			if e := recordExternalDeclaration(t.Context(), tx, other, a, "", true); e != nil {
+				return e
+			}
+			var waits, deferred bool
+			if e := tx.QueryRow(`SELECT (SELECT next_at>0 FROM companion_declarations WHERE recognition_key=?),(SELECT migration_deferred FROM companion_declarations WHERE recognition_key=?)`, key, other).Scan(&waits, &deferred); e != nil {
+				return e
+			}
+			if waits != c.kept || deferred != c.kept {
+				t.Errorf("%s: known address waits %v, new address waits %v", c.status, waits, deferred)
+			}
+			return undone
+		})
+		if !errors.Is(e, undone) {
+			t.Fatal(e)
 		}
 	}
 }

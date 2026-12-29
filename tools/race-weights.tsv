@@ -582,6 +582,7 @@ TestMissingRepairRestarts	81
 TestMixedScopedCatalogueScale	681
 TestMoveArchiveRefusals	13
 TestMoveArchiveWithBackupFolder	17
+TestMoveKeepsUnreadExtraNative	3
 TestNativeAcquisitionRejectsIncompleteHTTP	9
 TestNativeAddRefreshAcquiresBacklogAndCover	18
 TestNativeArtworkRechecksScopeAfterResponse	3

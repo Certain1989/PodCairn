@@ -44,7 +44,7 @@ func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key st
 	preserve := len(migration) > 0 && migration[0]
 	var deferMigration bool
 	if preserve && a.kind != "wavpack-correction" {
-		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.podcast_id=? AND ca.episode_id IS ? AND ca.kind=? AND ca.mime=? AND ca.language=? AND ca.parent_id IS ? AND ca.state='retained' AND `+companionIntegritySQL("ca")+`)`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent)).Scan(&deferMigration); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.podcast_id=? AND ca.episode_id IS ? AND ca.kind=? AND ca.mime=? AND ca.language=? AND ca.parent_id IS ? AND ca.state='retained' AND `+deliverableCompanionSQL("ca")+`)`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent)).Scan(&deferMigration); e != nil {
 			return e
 		}
 	}
@@ -66,7 +66,7 @@ func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key st
 		return e
 	}
 	// Verify the exact publisher tuple, not just its recognition fingerprint.
-	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN ?12 AND current_id IS NOT NULL AND EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.asset_id=companion_declarations.current_id AND ca.state='retained' AND `+companionIntegritySQL("ca")+`) AND (source_generation!=?1 OR hint!=?3) THEN max(next_at,?13) WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,migration_deferred=CASE WHEN ?14 AND current_id IS NULL AND (source_generation!=?1 OR hint!=?3) THEN 1 ELSE migration_deferred END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), preserve, time.Now().Add(companionRefreshInterval).UnixMilli(), deferMigration)); e != nil {
+	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN ?12 AND current_id IS NOT NULL AND EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.asset_id=companion_declarations.current_id AND ca.state='retained' AND `+deliverableCompanionSQL("ca")+`) AND (source_generation!=?1 OR hint!=?3) THEN max(next_at,?13) WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,migration_deferred=CASE WHEN ?14 AND current_id IS NULL AND (source_generation!=?1 OR hint!=?3) THEN 1 ELSE migration_deferred END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), preserve, time.Now().Add(companionRefreshInterval).UnixMilli(), deferMigration)); e != nil {
 		return e
 	}
 	var current string
