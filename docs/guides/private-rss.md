@@ -142,9 +142,11 @@ delivered as its [repaired copy](storage.md#repaired-copies-for-podcast-apps), i
 feed then states the size of the copy, and a warning in front of the notes says how much audio
 may be missing. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
-If a recording can't be opened or read for the moment, the feed fails with 503
-rather than silently omitting history. A picture or another extra that can't be
-read is only left out of that feed and returns with a later one.
+If the main recording of an episode can't be opened or read for the moment, the
+feed fails with 503 rather than silently omitting history. A picture, a
+transcript, a chapter file or an [archived other version](ingestion.md#other-languages-and-cuts)
+of the audio that can't be read is only left out of that feed and returns with
+a later one.
 Bounded in-memory least-recently-used caches retain completed digest and
 metadata qualification evidence; the default limit is 131,584 entries per
 completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.

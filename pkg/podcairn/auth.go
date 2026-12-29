@@ -386,7 +386,7 @@ func (g *authGate) admit(ip netip.Addr, hash bool) bool {
 	return limit.requests.take(now, float64(burst), float64(rate)) && shared.requests.take(now, float64(4*burst), float64(4*rate))
 }
 
-// signedIn remembers, until the program ends, that a client had access.
+// signedIn remembers that a client had access, until client makes room for others.
 func (g *authGate) signedIn(ip netip.Addr) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

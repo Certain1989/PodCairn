@@ -430,6 +430,7 @@ TestFileBackedGIFCompleteFrames	7
 TestFileDateBefore1970	7
 TestFilterPreviewLargeCatalogue	81
 TestFilterPreviewRejectsConcurrentSettingsChange	3
+TestFindingCountsAfterRequestEndedNative	28
 TestFindingEndsResultsOnceNative	45
 TestFindingWithoutTokenNative	6
 TestForeignMediaBlocksWholeFolderDeletion	10
@@ -671,6 +672,7 @@ TestOriginalOnlyMediaSQL	3
 TestOriginalPublicationAndProtectedRetention	17
 TestOriginalPublicationVariants	96
 TestOtherAudioChangedDuringCheckNative	20
+TestOtherBytesCountAfterRequestEndedNative	9
 TestOtherVersionsSetting	4
 TestOversizedFeedIsExplained	2
 TestOwnGUIDInsideMetadataText	2

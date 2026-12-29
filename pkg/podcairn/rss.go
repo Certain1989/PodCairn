@@ -765,7 +765,8 @@ func (d *rssDelivery) rejectFile(ctx context.Context, class int, podcast, object
 	if d.hint == nil {
 		return
 	}
-	d.hint(ctx, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
+	// The finding counts also if the request has ended meanwhile.
+	d.hint(context.WithoutCancel(ctx), verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
 }
 
 // rejectUnopened is for a recording that could not be opened. It reports whether

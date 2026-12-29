@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -1919,5 +1921,147 @@ func TestUnreadStateKeepsResultsNative(t *testing.T) {
 	}
 	if look, _ := d.looks.get(file.id); look.rejected || look.stamp == "" {
 		t.Fatal("given up")
+	}
+}
+
+// endsIn has ended when this step of a check itself asks, which is after the
+// folder was opened or the file was read.
+type endsIn struct {
+	context.Context
+	step string
+}
+
+func (c endsIn) Err() error {
+	pc := make([]uintptr, 1)
+	runtime.Callers(2, pc)
+	if f, _ := runtime.CallersFrames(pc).Next(); strings.HasSuffix(f.Function, ")."+c.step) {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// What is known to be wrong with a file ends its results also if the time of the
+// request is up. That the time is up says nothing about the file.
+func TestFindingCountsAfterRequestEndedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	file := newKindFile(v, audioKind)
+	for _, c := range []struct {
+		name         string
+		wrong, right func() error
+		gone, hinted bool
+	}{
+		{"good", func() error { return nil }, func() error { return nil }, false, false},
+		{"missing", func() error { return os.Remove(file.path) }, func() error { return nil }, true, true},
+		{"shorter", func() error { return os.WriteFile(file.path, file.raw[1:], file.mode) }, func() error { return nil }, true, true},
+		{"unsafe", func() error { return os.Chmod(file.path, 0666) }, func() error { return os.Chmod(file.path, file.mode) }, true, false},
+		{"folder missing", func() error { return os.Rename(file.folder, file.folder+"-old") }, func() error { return os.Rename(file.folder+"-old", file.folder) }, true, true},
+		{"folder unsafe", func() error { return os.Chmod(file.folder, 0777) }, func() error { return os.Chmod(file.folder, 0700) }, true, false},
+	} {
+		for _, newer := range []bool{false, true} {
+			v.restart(time.Hour)
+			d := v.g.delivery
+			catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			feed, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+			check := file.checks(feed)
+			accept := func() {
+				t.Helper()
+				if allowed, e := check(feed); !allowed || e != nil {
+					t.Fatal(c.name, allowed, e)
+				}
+			}
+			accept()
+			catMust(t, c.wrong())
+			d.mu.Lock()
+			d.changes.reset() // nobody watched the file meanwhile
+			d.mu.Unlock()
+			hints, put := 0, false
+			d.hint = func(ctx context.Context, h verificationHint) {
+				if h.key.object != file.object {
+					return
+				}
+				hints++
+				if ctx.Err() != nil {
+					t.Error(c.name, "nobody can note it any more")
+				}
+				if newer && hints == 1 {
+					catMust(t, c.right())
+					catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+					accept()
+					d.mu.Lock()
+					d.changes.reset()
+					d.mu.Unlock()
+					put = true
+				}
+			}
+			if allowed, e := check(endsIn{feed, "lookAtRecording"}); allowed || !errors.Is(e, context.Canceled) {
+				t.Error(c.name, allowed, e)
+			}
+			d.mu.Lock()
+			look, _ := d.looks.get(file.object)
+			d.mu.Unlock()
+			if look.rejected != (c.gone && !put) || (hints > 0) != c.hinted || hints > 1 {
+				t.Error(c.name, "newer:", newer, "given up:", look.rejected, "noted:", hints)
+			}
+			if !put {
+				catMust(t, c.right())
+			}
+			done()
+		}
+	}
+}
+
+// A picture that was read completely and has other bytes is given up although
+// the request of the chapters ended with the last byte.
+func TestOtherBytesCountAfterRequestEndedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	file := newKindFile(v, chapterArtKind)
+	for _, other := range []bool{false, true} {
+		v.restart(time.Hour)
+		d := v.g.delivery
+		d.hint = nil
+		catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+		base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+		meta := v.meta(base)
+		feed, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+		if allowed, e := file.checks(feed)(feed); !allowed || e != nil {
+			t.Fatal(allowed, e)
+		}
+		if other {
+			raw := bytes.Clone(file.raw)
+			raw[len(raw)-1] ^= 1
+			catMust(t, os.WriteFile(file.path, raw, file.mode))
+		}
+		d.mu.Lock()
+		d.changes.reset()
+		d.verified = rssEvidenceCache[rssDigestKey, rssDigestEvidence]{limit: d.verified.limit}
+		d.mu.Unlock()
+		claim, e := companionClaim(base, v.r.catalogue, v.id, file.id)
+		catMust(t, e)
+		dir, e := d.extraFolder(base, v.id, file.id)
+		catMust(t, e)
+		f, e := d.openExtra(base, dir, v.id, file.id, claim.hash, claim.size)
+		dir.Close()
+		catMust(t, e)
+		var stat unix.Stat_t
+		catMust(t, unix.Fstat(int(f.file.Fd()), &stat))
+		d.mu.Lock() // another request is reading it
+		d.partial[rssDigestKey{f.id, claim.hash}] = &rssDigestProgress{rssDigestEvidence: rssDigestEvidence{stat, f.change}, hash: sha256.New(), busy: true}
+		d.mu.Unlock()
+		e = d.verifyPicture(endsIn{base, "verifyAlone"}, nil, v.id, f, claim)
+		f.close()
+		if want := map[bool]error{false: context.Canceled, true: errRSSDigestMismatch}[other]; !errors.Is(e, want) {
+			t.Error("other bytes:", other, e)
+		}
+		d.mu.Lock()
+		look, _ := d.looks.get(file.id)
+		d.mu.Unlock()
+		if look.rejected != other {
+			t.Error("other bytes:", other, "given up:", look.rejected)
+		}
+		done()
 	}
 }

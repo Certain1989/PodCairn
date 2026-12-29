@@ -650,14 +650,14 @@ func (d *rssDelivery) verifyAlone(ctx context.Context, f *intentFile, expected s
 	// verify has already looked at the state of the file.
 	hash, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 	switch {
+	case e == nil && !d.currentChange(f):
+		return errRSSVerificationIncomplete
+	case e == nil && hash != expected:
+		return errRSSDigestMismatch // also if time is up now
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case !d.currentChange(f):
-		return errRSSVerificationIncomplete
 	case e != nil:
 		return errInspectionUncertain
-	case hash != expected:
-		return errRSSDigestMismatch
 	}
 	return nil
 }

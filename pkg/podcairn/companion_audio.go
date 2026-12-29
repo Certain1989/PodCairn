@@ -141,21 +141,19 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 	start := time.Now()
 	before := d.fromNow()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
-	if stopped := errors.Join(ctx.Err(), d.ctx.Err()); stopped != nil {
-		if e == nil {
-			stopped = d.settled(f, stopped)
-			f.close()
-		}
-		return false, stopped
-	}
 	if errors.Is(e, errFileChanged) {
 		return false, e
 	}
+	stopped := errors.Join(ctx.Err(), d.ctx.Err())
 	if e != nil {
+		// What is known to be wrong with the file counts also if time is up.
 		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, before, e)
-		return false, nil
+		return false, stopped
 	}
 	defer f.close()
+	if stopped != nil {
+		return false, d.settled(f, stopped)
+	}
 	d.trustStamp(f, item)
 	e = d.settled(f, d.verify(ctx, f, item.hash))
 	if errors.Is(e, errFileChanged) {

@@ -307,8 +307,8 @@ management requests, and partial-cache entries must cover proof workers.
 Each password hash uses 64 MiB. One client is an IPv4 address or an IPv6 /64
 network. RSS rate admission uses a burst for each client
 of at least 32 or the configured RSS request count, whichever is larger. The shared
-burst and sustained rate are four times those values, once for the clients that have
-signed in since the last start, also with the login or address of a private feed, and once for
+burst and sustained rate are four times those values, once for the clients that PodCairn
+remembers as signed in, for private feeds with their login or address, and once for
 all others.
 The separate [limits for signing in](authentication.md#limits-for-signing-in) remain fixed. A proxy must
 provide correct trusted client addressing; multiple clients sharing an address

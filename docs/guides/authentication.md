@@ -137,8 +137,10 @@ catalogue or disable TLS validation to regain access.
 ## Limits for signing in
 
 With Basic Auth and OpenID Connect, attempts to sign in are limited for each client first and then
-for all of them together. One client is an IPv4 address or an IPv6 /64 network. Clients that have
-signed in since the last start share an allowance of their own. With OpenID
+for all of them together. One client is an IPv4 address or an IPv6 /64 network. Clients that PodCairn
+remembers as signed in share an allowance of their own. PodCairn remembers up to 256 clients, at most
+until it restarts. If there are more, it forgets the one that was idle for the longest time, and one that
+has signed in only if there is no other. Management pages and private feeds remember their clients separately. With OpenID
 Connect, one client can have 16 unfinished sign-ins at a time. If PodCairn says that it is busy, wait a few
 seconds and try again. Behind a proxy this needs the right client address, see
 [Basic authentication](installation.md#basic-authentication).
