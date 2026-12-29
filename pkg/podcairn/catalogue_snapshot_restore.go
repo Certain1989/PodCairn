@@ -583,7 +583,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return e
 	}
 	if fresh {
-		e = r.settings.copyTo(r.config)
+		e = r.settings.copyTo(r.config, privateOutput)
 		if e = errors.Join(e, r.settings.Close()); e != nil {
 			return e
 		}

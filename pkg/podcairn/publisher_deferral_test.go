@@ -28,7 +28,7 @@ func TestUndecidedEntriesDoNotHoldFeed(t *testing.T) {
 					}
 					feed = append(feed, again)
 				}
-				feed = append(feed, sampleItem(fmt.Sprint("fresh-", i), fmt.Sprint("Fresh ", i), "Tue, 06 Oct 2026 00:00:00 GMT", fmt.Sprint("https://example.invalid/fresh/", i)))
+				feed = append(feed, sampleItem(fmt.Sprint("fresh-", i), fmt.Sprint("Fresh ", i), fmt.Sprintf("Tue, 06 Oct 2026 %02d:00:00 GMT", i), fmt.Sprint("https://example.invalid/fresh/", i)))
 				mergeNextSnapshot(t, r, feed...)
 				catalogueCount(t, r.catalogue, "episodes", 5+i)
 				catalogueCount(t, r.catalogue, "publisher_deferrals", 3)

@@ -212,10 +212,15 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 	if err != nil {
 		return errInventoryReport
 	}
+	made := createdFiles{}
+	defer made.close()
+	if made.add(partial, f) != nil {
+		return errors.Join(errInventoryReport, f.Close())
+	}
 	published := false
 	defer func() {
 		if !published {
-			if err := unix.Unlinkat(int(dir.Fd()), partial, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			if err := made.remove(dir, partial); err != nil && pathExistsAt(dir, partial) {
 				result = errors.Join(result, fmt.Errorf("inventory partial cleanup failed: %w", err))
 			}
 			if err := dir.Sync(); err != nil {

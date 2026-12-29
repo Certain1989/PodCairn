@@ -84,10 +84,11 @@ func wholePrivateOutput(dir *os.File, name string, write func(io.Writer) error) 
 }
 
 func namedPrivateOutput(dir *os.File, name string, write func(io.Writer) error) error {
-	made := false
-	e := privateOutput(dir, name, func(w io.Writer) error { made = true; return write(w) })
-	if e != nil && made {
-		e = errors.Join(e, unix.Unlinkat(int(dir.Fd()), name, 0), dir.Sync())
+	made := createdFiles{}
+	defer made.close()
+	e := made.output(dir, name, write)
+	if e != nil && made[name] != nil {
+		e = errors.Join(e, made.remove(dir, name), dir.Sync())
 	}
 	return e
 }

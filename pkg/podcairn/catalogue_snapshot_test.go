@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -563,6 +564,68 @@ func TestCatalogueSnapshotSaysWhatStays(t *testing.T) {
 		v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
 		for _, p := range v {
 			catMust(t, errors.Join(os.Chmod(p, 0700), os.RemoveAll(p)))
+		}
+	}
+}
+
+// Only what an attempt has made itself is removed with it, whatever its name.
+func TestCatalogueSnapshotKeepsForeignFiles(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	own := t.TempDir()
+	for _, step := range []string{"snapshot-stage", "snapshot-copied", "snapshot-verified"} {
+		for _, name := range []string{catalogueName, catalogueName + "-journal", settingsName, catalogueSnapshotManifest} {
+			t.Run(step+"/"+name, func(t *testing.T) {
+				log := captureFaultLog(t)
+				var stage, foreign string
+				var before []string
+				_, e := s.publish(t.Context(), time.Now(), func(at string) error {
+					if at != step {
+						return nil
+					}
+					v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
+					stage = v[0]
+					foreign = filepath.Join(stage, name)
+					if _, e := os.Lstat(foreign); e == nil {
+						catMust(t, os.Rename(foreign, filepath.Join(own, step+name)))
+					}
+					catMust(t, os.WriteFile(foreign, []byte("foreign"), 0600))
+					before, _ = filepath.Glob(filepath.Join(stage, "*"))
+					return nil
+				})
+				after, _ := filepath.Glob(filepath.Join(stage, "*"))
+				if b, re := os.ReadFile(foreign); e == nil || re != nil || string(b) != "foreign" || len(after) < len(before) {
+					t.Error("backup", e, "file", string(b), re, "left", len(after), "of", len(before))
+				}
+				if !strings.Contains(log.String(), "the unfinished backup copy was not removed") {
+					t.Error("not logged")
+				}
+				catMust(t, os.RemoveAll(stage))
+			})
+		}
+	}
+}
+
+func TestCreatedFilesKeepForeignFiles(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	stop := errors.New("synthetic")
+	for _, replaced := range []bool{false, true} {
+		e = namedPrivateOutput(dir, "file", func(io.Writer) error {
+			if replaced {
+				catMust(t, os.Remove(filepath.Join(path, "file")))
+				catMust(t, os.WriteFile(filepath.Join(path, "file"), []byte("foreign"), 0600))
+			}
+			return stop
+		})
+		b, re := os.ReadFile(filepath.Join(path, "file"))
+		if !errors.Is(e, stop) || replaced != (re == nil && string(b) == "foreign") {
+			t.Fatal(replaced, e, string(b), re)
 		}
 	}
 }

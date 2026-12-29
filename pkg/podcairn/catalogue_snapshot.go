@@ -54,7 +54,11 @@ type snapshotManifest struct {
 func (m snapshotManifest) name() string { return "snapshot-" + m.SnapshotID }
 
 func writeSnapshotJSON(dir *os.File, name string, value any) error {
-	return privateOutput(dir, name, func(w io.Writer) error { return json.NewEncoder(w).Encode(value) })
+	return privateOutput(dir, name, snapshotJSON(value))
+}
+
+func snapshotJSON(value any) func(io.Writer) error {
+	return func(w io.Writer) error { return json.NewEncoder(w).Encode(value) }
 }
 
 func readSnapshotJSON(dir *os.File, name string, value any) error {
@@ -189,12 +193,18 @@ func (s *snapshotStore) check() error {
 	return nil
 }
 
+// An unfinished copy is never used again: it needs no journal on the disk, and
+// it is written out as a whole afterwards.
+func snapshotStageURI(stage *os.File) string {
+	return strings.NewReplacer("DELETE", "MEMORY", "EXTRA", "OFF").Replace(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"))
+}
+
 // SQLite's online backup API releases its source lock after each successful
 // step. This independent read-only connection does not monopolize the live
 // catalogue's mutex or its single checked writer connection. SQLite restarts
 // the copying pass when a concurrent writer changes the source; bounded time
 // and growth protect the destination, not a fixed total archive size.
-func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limit int64, fault acquisitionFault) error {
+func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, made createdFiles, limit int64, fault acquisitionFault) error {
 	if c.recoveryRequired() || c.checkFile() != nil || limit <= 0 {
 		return errCatalogueSnapshot
 	}
@@ -203,6 +213,13 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		return e
 	}
 	defer f.Close()
+	if e = made.add(catalogueName, f); e != nil {
+		return e
+	}
+	// SQLite would take a journal under its name for one of its own.
+	if !made.exactly(stage) {
+		return errUnsafePath
+	}
 	db, e := cataloguePoolMode(filepath.Join(anchorDir(c.dir), catalogueName), "ro")
 	if e != nil {
 		return e
@@ -224,7 +241,7 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		if !ok {
 			return errCatalogueSnapshot
 		}
-		backup, e := b.NewBackup(strings.Replace(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"), "EXTRA", "OFF", 1))
+		backup, e := b.NewBackup(snapshotStageURI(stage))
 		if e != nil {
 			return e
 		}
@@ -487,6 +504,8 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	defer stage.Close()
+	made := createdFiles{}
+	defer made.close()
 	interrupted := false // fault hooks model a killed process
 	if inject := fault; inject != nil {
 		fault = func(step string) error {
@@ -497,19 +516,19 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	}
 	defer func() {
 		if result != nil && !interrupted {
-			s.discard(pending, stage)
+			s.discard(pending, stage, made)
 		}
 	}()
 	if e = tripAcquisition(fault, "snapshot-stage"); e != nil {
 		return empty, e
 	}
-	if e = copyOnlineCatalogue(ctx, s.archive.catalogue, stage, limit, fault); e != nil {
+	if e = copyOnlineCatalogue(ctx, s.archive.catalogue, stage, made, limit, fault); e != nil {
 		return empty, e
 	}
 	if e = tripAcquisition(fault, "snapshot-copied"); e != nil {
 		return empty, e
 	}
-	if e = s.archive.settings.copyTo(stage); e != nil {
+	if e = s.archive.settings.copyTo(stage, made.output); e != nil {
 		return empty, e
 	}
 	m, e := snapshotDBEvidence(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
@@ -523,7 +542,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if m.CreatedAt <= 0 || m.CreatedAt > 253402300799999 {
 		return empty, errCatalogueSnapshot
 	}
-	if e = writeSnapshotJSON(stage, catalogueSnapshotManifest, m); e != nil {
+	if e = made.output(stage, catalogueSnapshotManifest, snapshotJSON(m)); e != nil {
 		return empty, e
 	}
 	checked, e := readCatalogueSnapshot(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
@@ -545,7 +564,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	}
 	same := sameSnapshotDirectory(current, stage)
 	current.Close()
-	if !same {
+	if !same || !made.exactly(stage) {
 		return empty, errUnsafePath
 	}
 	if e = unix.Renameat2(int(s.dir.Fd()), pending, int(s.dir.Fd()), m.name(), unix.RENAME_NOREPLACE); e != nil {
@@ -576,8 +595,8 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 
 // discard removes the unpublished stage of this attempt. The directory is still
 // open and must be the one under its name; a published or replaced one stays.
-// AT_REMOVEDIR refuses any unexpected entry.
-func (s *snapshotStore) discard(pending string, stage *os.File) {
+// One with a file that this attempt didn't make stays as it is.
+func (s *snapshotStore) discard(pending string, stage *os.File, made createdFiles) {
 	var v unix.Stat_t
 	if unix.Fstatat(int(s.dir.Fd()), pending, &v, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
 		return // published, or gone already
@@ -585,16 +604,16 @@ func (s *snapshotStore) discard(pending string, stage *os.File) {
 	current, e := openChildDir(s.dir, pending)
 	same := e == nil && sameSnapshotDirectory(current, stage)
 	current.Close()
-	if !same || s.check() != nil {
+	if !same || s.check() != nil || !made.exactly(stage) {
 		snapshotStageStays()
 		return
 	}
-	for _, name := range []string{catalogueName, catalogueName + "-journal", settingsName, catalogueSnapshotManifest} {
-		if e = unix.Unlinkat(int(stage.Fd()), name, 0); e != nil && e != unix.ENOENT {
+	for name := range made {
+		if e = made.remove(stage, name); e != nil {
 			break
 		}
 	}
-	if e == nil || e == unix.ENOENT {
+	if e == nil { // refuses a folder that isn't empty
 		e = unix.Unlinkat(int(s.dir.Fd()), pending, unix.AT_REMOVEDIR)
 	}
 	if e != nil {

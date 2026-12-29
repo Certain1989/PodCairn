@@ -342,7 +342,7 @@ func (s *settingsStore) Close() error {
 // copyTo writes an exact private copy. All writers in this process use the same
 // mutex and other processes are excluded by the archive lock, so the closed
 // file is a complete database while the mutex is held.
-func (s *settingsStore) copyTo(dir *os.File) error {
+func (s *settingsStore) copyTo(dir *os.File, output func(*os.File, string, func(io.Writer) error) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil || s.poisoned || pathExistsAt(s.dir, settingsName+"-journal") || s.checkFile() != nil {
@@ -352,7 +352,7 @@ func (s *settingsStore) copyTo(dir *os.File) error {
 	if err != nil {
 		return err
 	}
-	return privateOutput(dir, settingsName, func(w io.Writer) error { _, err := w.Write(data); return err })
+	return output(dir, settingsName, func(w io.Writer) error { _, err := w.Write(data); return err })
 }
 
 func (s *settingsStore) connection(ctx context.Context) (*sql.Conn, error) {
