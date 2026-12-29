@@ -115,7 +115,11 @@ func TestTrustedNetworkCheckedDial(t *testing.T) {
 			if c != nil {
 				c.Close()
 			}
-			if tc.allow && e != nil || !tc.allow && !errors.Is(e, errOutboundPolicy) || lookups != 1 || loads != tc.loads || dials != tc.dials {
+			refusal := errOutboundPolicy
+			if tc.loadError {
+				refusal = errOutboundFetch // not known, so not denied
+			}
+			if tc.allow && e != nil || !tc.allow && !errors.Is(e, refusal) || lookups != 1 || loads != tc.loads || dials != tc.dials {
 				t.Fatalf("admission mismatch: %v, lookup/load/dial %d/%d/%d", e, lookups, loads, dials)
 			}
 		})

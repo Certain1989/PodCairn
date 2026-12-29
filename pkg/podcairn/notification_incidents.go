@@ -283,7 +283,7 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 			blocked = now.Add(delay).UnixMilli()
 		}
 		v.due = sql.NullInt64{Int64: now.Add(delay).UnixMilli(), Valid: true}
-		if e = writeNotificationIncident(ctx, tx, v); e != nil {
+		if e = writeNotificationIncident(ctx, tx, v); e != nil || result.Status == notificationUndecided {
 			return e
 		}
 		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=? WHERE singleton=1 AND revision=?`, now.UnixMilli(), result.Status, blocked, s.Revision)

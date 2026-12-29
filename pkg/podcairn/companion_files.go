@@ -364,6 +364,17 @@ func exactCompanionFile(ctx context.Context, f *intentFile, size int64, hash str
 	return e == nil && h == hash
 }
 
+// otherFile is why exactCompanionFile was not true: these are other files, or
+// one of them could not be read.
+func otherFile(files ...*intentFile) error {
+	for _, f := range files {
+		if f != nil && f.verdict(nil) != nil {
+			return errInspectionUncertain
+		}
+	}
+	return errAcquisitionHeld
+}
+
 func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, fault acquisitionFault) error {
 	v, e := loadCompanionFileIntent(ctx, r.catalogue, podcast)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -395,7 +406,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
-				return errAcquisitionHeld
+				return otherFile(stage)
 			}
 			if e := unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); e != nil {
 				return e
@@ -418,7 +429,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		defer f.close()
 		if !exactCompanionFile(ctx, f, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(f)
 		}
 		return cancel()
 	}
@@ -443,17 +454,17 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	if owned {
 		if !exactCompanionFile(ctx, final, v.size, v.hash) || !stage.matches(v.stageID) || !exactCompanionFile(ctx, stage, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(final, stage)
 		}
 	} else if final == nil {
 		if !stage.matches(v.stageID) || !exactCompanionFile(ctx, stage, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(stage)
 		}
 		if e = unix.Renameat2(int(r.staging.Fd()), v.stage, int(target.Fd()), name, unix.RENAME_NOREPLACE); e != nil {
 			return e
 		}
 	} else if stage != nil || !final.matches(v.stageID) || !exactCompanionFile(ctx, final, v.size, v.hash) {
-		return errAcquisitionHeld
+		return otherFile(final)
 	}
 	// Reopen the live protected namespace and verify the exact published file
 	// before acknowledging catalogue ownership. A detached directory is not an
@@ -473,7 +484,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	defer published.close()
 	if !exactCompanionFile(ctx, published, v.size, v.hash) || !owned && !published.matches(v.stageID) {
-		return errAcquisitionHeld
+		return otherFile(published)
 	}
 	var kind, episode string
 	if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -486,14 +497,14 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	if kind == "chapters" {
 		refs, oversize, e = companionFileChapterReferences(ctx, published)
 		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(published)
 		}
 	}
 	var correctionEnvelope string
 	if kind == wavPackCorrectionKind {
 		correctionEnvelope, e = wavPackEnvelope(ctx, published.data(), published.size, true)
 		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(published)
 		}
 	}
 	if e = target.Sync(); e != nil {

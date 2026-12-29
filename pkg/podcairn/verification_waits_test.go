@@ -91,12 +91,16 @@ func TestBusyFolderHoldsNothing(t *testing.T) {
 	}
 	catMust(t, inventoryPodcastClaims(ctx, r, id))
 
-	// A folder that is not accessible holds the podcast, and nothing is said
-	// about the files in it.
 	st, e := os.Stat(path)
 	catMust(t, e)
 	catMust(t, os.Chmod(path, 0))
 	defer os.Chmod(path, st.Mode())
+	if e = inventoryPodcastClaims(ctx, r, id); !passingInventory(e) || v.hold() != "" {
+		t.Fatal("folder that nobody can open", e, v.hold())
+	}
+	// A folder with other permissions holds the podcast, and nothing is said
+	// about the files in it.
+	catMust(t, os.Chmod(path, 0o777))
 	catMust(t, inventoryPodcastClaims(ctx, r, id))
 	if v.hold() != "folder-unavailable" {
 		t.Fatal(v.hold())

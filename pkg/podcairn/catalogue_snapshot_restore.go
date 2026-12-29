@@ -224,6 +224,11 @@ func compareSnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, 
 		return nil, e
 	}
 	if folders != 0 {
+		var path string
+		if e = expected.QueryRowContext(ctx, `SELECT path FROM expected WHERE state='missing' AND kind='dir' ORDER BY path LIMIT 1`).Scan(&path); e != nil {
+			return nil, e
+		}
+		slog.Error("a folder that belongs to every archive is missing", "path", path, "action", "copy the complete media directory again and run the command again")
 		return nil, errSnapshotMediaMismatch
 	}
 	return result, nil

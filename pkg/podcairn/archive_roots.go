@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -214,6 +215,12 @@ func checkPrivateNamespace(ctx context.Context, media *os.File) error {
 	return nil
 }
 
+// unusableFolder names one of the folders that every archive has.
+func unusableFolder(path string) error {
+	slog.Error("a folder of the archive is missing or has another owner or other permissions", "path", path, "action", "correct this in the media directory; after a move, copy the complete media directory again")
+	return errUnsafePath
+}
+
 func (r *archiveRoots) openPrivateDirs(ctx context.Context) error {
 	if err := checkPrivateNamespace(ctx, r.media); err != nil {
 		return err
@@ -221,7 +228,7 @@ func (r *archiveRoots) openPrivateDirs(ctx context.Context) error {
 	var err error
 	r.private, err = openChildDir(r.media, archivePrivate)
 	if err != nil || !ownedPrivateDir(r.private) {
-		return errUnsafePath
+		return unusableFolder(archivePrivate)
 	}
 	r.mediaLock, err = takeStableArchiveLock(r.private, false)
 	if err != nil {
@@ -234,11 +241,11 @@ func (r *archiveRoots) openPrivateWorkDirs() error {
 	var err error
 	r.staging, err = openChildDir(r.private, archiveStaging)
 	if err != nil || !ownedPrivateDir(r.staging) {
-		return errUnsafePath
+		return unusableFolder(archivePrivate + "/" + archiveStaging)
 	}
 	r.recovery, err = openChildDir(r.private, archiveRecovery)
 	if err != nil || !ownedPrivateDir(r.recovery) {
-		return errUnsafePath
+		return unusableFolder(archivePrivate + "/" + archiveRecovery)
 	}
 	return nil
 }

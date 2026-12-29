@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Initial snapshots are unconditional. Scoped refreshes may send validators
@@ -1590,18 +1588,6 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	})
 }
 
-// folderFinding tells a folder that is not accessible from one that could only
-// not be opened at that moment.
-func folderFinding(e error) error {
-	switch {
-	case errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM):
-		return errors.Join(errUnsafePath, e)
-	case errors.Is(e, errUnsafePath):
-		return e
-	}
-	return errors.Join(errInspectionUncertain, e)
-}
-
 func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id string) error {
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	if e != nil {
@@ -1612,7 +1598,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 	}
 	d, e := r.openMediaDirectory(folder)
 	if e != nil {
-		return folderFinding(e)
+		return e
 	}
 	defer d.Close()
 	snap, e := snapshotDirectory(ctx, d)
@@ -1625,7 +1611,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 	}
 	current, e := r.openMediaDirectory(folder)
 	if e != nil {
-		return folderFinding(e)
+		return e
 	}
 	defer current.Close()
 	if !snap.stable(current) {

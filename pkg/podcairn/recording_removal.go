@@ -93,7 +93,7 @@ func openRemovableRecording(ctx context.Context, r *archiveRoots, podcast, asset
 	}
 	f, e := inspectIntentFile(dir, companionFilename(asset))
 	if e == nil && f != nil && !exactCompanionFile(ctx, f, claim.size, claim.hash) {
-		e = errors.Join(errAcquisitionHeld, ctx.Err())
+		e = errors.Join(otherFile(f), ctx.Err())
 	}
 	if e != nil {
 		f.close()

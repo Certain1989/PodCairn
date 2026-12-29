@@ -192,7 +192,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		}
 		defer f.close()
 		if !exactCompanionFile(ctx, f, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(f)
 		}
 		kept = f.keptFor(time.Now())
 	} else if !errors.Is(e, sql.ErrNoRows) {

@@ -144,6 +144,20 @@ func deliverNotification(ctx context.Context, d notificationDestination, event n
 	return deliverNotificationWith(ctx, d, event, admit, net.DefaultResolver.LookupNetIP, dial.DialContext, nil)
 }
 
+// notificationUndecided is a delivery that did not begin, because whether it is
+// allowed could not be read at that moment. It is no result of the receiver or
+// of the settings, and only this message waits.
+const notificationUndecided = ""
+
+var errNotificationUndecided = errors.New("notification settings could not be read")
+
+func notificationRefusal(e error) error {
+	if errors.Is(e, errOutboundPolicy) || errors.Is(e, context.Canceled) {
+		return e
+	}
+	return errors.Join(errNotificationUndecided, e)
+}
+
 func deliverNotificationWith(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission, resolve lookupIP, dial dialIP, roots *x509.CertPool) notificationResult {
 	result := func(status string) notificationResult { return notificationResult{Status: status} }
 	if normalized, e := normalizeNotificationDestination(d); e != nil || normalized != d || admit == nil {
@@ -156,8 +170,13 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	ctx, cancel := context.WithTimeout(ctx, notificationTimeout)
 	defer cancel()
 	initial, e := admit(ctx, d)
-	if e != nil {
+	switch {
+	case errors.Is(e, errOutboundPolicy):
 		return result("destination-denied")
+	case errors.Is(e, context.Canceled):
+		return result("cancelled")
+	case e != nil:
+		return result(notificationUndecided)
 	}
 	// Check every DNS answer against the same snapshot, including public
 	// addresses. Re-read after resolution and before returning the connection.
@@ -172,13 +191,18 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 			return nil, errOutboundPolicy
 		}
 		var admitted trustedNetworkPolicy
+		var unread error
 		wrappedLookup := func(ctx context.Context, network, name string) ([]netip.Addr, error) {
 			ips, e := resolve(ctx, network, name)
 			if e != nil || len(ips) == 0 || len(ips) > 64 {
 				return nil, errOutboundFetch
 			}
 			admitted, e = admit(ctx, d)
-			if e != nil || admitted.revision() != initial.revision() {
+			if e != nil {
+				unread = notificationRefusal(e)
+				return nil, unread
+			}
+			if admitted.revision() != initial.revision() {
 				return nil, errOutboundPolicy
 			}
 			for _, ip := range ips {
@@ -199,6 +223,9 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		if denied {
 			return nil, errOutboundPolicy
 		}
+		if unread != nil {
+			return nil, unread
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -208,7 +235,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 			return nil, e
 		}
 		current, e := admit(ctx, d)
-		if e != nil || current.revision() != initial.revision() || ctx.Err() != nil {
+		if e != nil {
+			_ = conn.Close()
+			return nil, notificationRefusal(e)
+		}
+		if current.revision() != initial.revision() || ctx.Err() != nil {
 			_ = conn.Close()
 			return nil, errOutboundPolicy
 		}
@@ -270,6 +301,8 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		switch {
 		case errors.Is(e, errOutboundPolicy):
 			return result("destination-denied")
+		case errors.Is(e, errNotificationUndecided):
+			return result(notificationUndecided)
 		case errors.Is(e, context.Canceled):
 			return result("cancelled")
 		case errors.Is(e, context.DeadlineExceeded), errors.As(e, &op) && op.Timeout():

@@ -170,6 +170,15 @@ func (w *notificationWorker) globalObservations(now time.Time) (storageNotificat
 	return storage, scheduler
 }
 func (w *notificationWorker) step(now time.Time) error {
+	// What cannot be brought up to date delays no other message.
+	e := w.observe(now)
+	if w.ctx.Err() != nil {
+		return w.ctx.Err()
+	}
+	return errors.Join(e, w.deliver(now))
+}
+
+func (w *notificationWorker) observe(now time.Time) (result error) {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
 	// In-process timers ordinarily carry monotonic readings. Bound a
@@ -181,9 +190,7 @@ func (w *notificationWorker) step(now time.Time) error {
 		// The summary looks at every podcast, so it is considered less often.
 		w.nextNotices = minTime(w.nextNotices, now.Add(5*time.Minute))
 		summary := !now.Before(w.nextNotices)
-		if e := w.reconcileWith(now, "", summary); e != nil {
-			return e
-		}
+		result = w.reconcileWith(now, "", summary)
 		if summary {
 			w.nextNotices = now.Add(5 * time.Minute)
 		}
@@ -208,19 +215,39 @@ func (w *notificationWorker) step(now time.Time) error {
 			}
 			return rows.Err()
 		}); e != nil {
-			return e
+			return errors.Join(result, e)
 		}
+		pause := 15 * time.Second
 		for _, id := range ids {
-			if e := w.reconcile(now, id); e != nil {
-				return e
-			}
 			w.cursor = id
+			e := w.reconcileOne(now, id)
+			if errors.Is(e, errCheckFault) {
+				pause, e = time.Minute, nil // it is in the log already
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if result == nil {
+				result = e
+			}
 		}
 		if len(ids) < 8 {
 			w.cursor = ""
-			w.nextScopes = now.Add(15 * time.Second)
+			w.nextScopes = now.Add(pause)
 		}
 	}
+	return result
+}
+
+func (w *notificationWorker) reconcileOne(now time.Time, id string) (e error) {
+	defer contained("the messages about a podcast", errCatalogue, &e)
+	checking("podcast notifications")
+	return w.reconcile(now, id)
+}
+
+func (w *notificationWorker) deliver(now time.Time) error {
+	c := w.app.Roots.catalogue
+	ctx := w.ctx
 	s, e := loadNotificationSchedule(ctx, c, now)
 	if e != nil {
 		return e
@@ -234,6 +261,10 @@ func (w *notificationWorker) step(now time.Time) error {
 			w.testRevision, w.testAt = s.Revision, s.TestAttempt
 			w.nextAttempt = now.Add(time.Second)
 			w.testResult = w.attempt(s, event, true).Status
+			if w.testResult == notificationUndecided {
+				w.testRevision = "" // it begins again
+				return nil
+			}
 		}
 		return finishNotificationTest(ctx, c, s.Revision, catalogueTime(s.TestAttempt), w.testResult)
 	}
@@ -247,8 +278,15 @@ func (w *notificationWorker) step(now time.Time) error {
 	} else if e != nil {
 		return e
 	}
+	// Whatever cannot be read for this message delays this one alone.
+	wait := func(e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.Join(e, finishNotification(ctx, c, v, notificationResult{Status: notificationUndecided}, time.Now()))
+	}
 	if e = w.reconcileWith(now, v.scope, v.rule == summaryRule); e != nil {
-		return e
+		return wait(e)
 	}
 	// Do not deliver a stale projection. A deletion, suppression or newer
 	// revision invalidates this exact pending event before any outbound request.
@@ -268,12 +306,12 @@ func (w *notificationWorker) step(now time.Time) error {
 			if e = c.read(ctx, func(q *sql.Conn) error {
 				return q.QueryRowContext(ctx, `SELECT coalesce(sum(1-login),0),coalesce(sum(login),0) FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?`, v.scope).Scan(&event.NewAudio, &event.Logins)
 			}); e != nil {
-				return e
+				return wait(e)
 			}
 		}
 	} else if v.rule == summaryRule {
 		if event.Podcasts, event.PodcastCount, e = w.summaryDetails(ctx, s, now); e != nil {
-			return e
+			return wait(e)
 		}
 	}
 	// Recheck source authority at each transport admission, including after

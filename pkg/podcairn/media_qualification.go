@@ -482,9 +482,10 @@ func qualifyCatalogueMedia(ctx context.Context, dst, file *os.File, size int64, 
 	if e := tripAcquisition(fault, "before-tag-readback"); e != nil {
 		return qualifiedMedia{}, e
 	}
+	// The copy tells nothing about the recording, so it is made again later.
 	st, e := dst.Stat()
 	if e != nil || st.Size() != size {
-		return qualifiedMedia{}, errMediaHeld
+		return qualifiedMedia{}, errBodyRead
 	}
 	var got [64 << 10]byte
 	for pos := int64(0); pos < size; {
@@ -496,7 +497,7 @@ func qualifyCatalogueMedia(ctx context.Context, dst, file *os.File, size int64, 
 			return qualifiedMedia{}, errBodyRead
 		}
 		if _, e := dst.ReadAt(got[:n], pos); e != nil || !bytes.Equal(buf[:n], got[:n]) {
-			return qualifiedMedia{}, errMediaHeld
+			return qualifiedMedia{}, errBodyRead
 		}
 		pos += n
 	}

@@ -201,8 +201,11 @@ func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) 
 			// point. No network operation holds the catalogue lock. A bounded
 			// request admitted before revocation may finish, not a later hop.
 			policy, err = load(ctx)
-			if err != nil {
+			if errors.Is(err, errOutboundPolicy) {
 				return nil, errOutboundPolicy
+			}
+			if err != nil {
+				return nil, errOutboundFetch // nobody could look, so nothing is denied
 			}
 		}
 		for _, ip := range ips {
@@ -524,24 +527,33 @@ func readBounded(r io.Reader, max int64) ([]byte, error) {
 }
 
 // podcastClient scopes client like scopedClient and applies the podcast's
-// plain-HTTP choice and feed login. If they cannot be read, it stays
-// HTTPS-only and unauthenticated.
+// plain-HTTP choice and feed login. If they cannot be read, no server is asked:
+// its answer to a request without them would not be about the podcast.
 func podcastClient(ctx context.Context, c *catalogue, client HTTPClient, budget *passBudget, podcast string) HTTPClient {
 	scoped := scopedClient(ctx, client, budget)
 	var plain bool
 	var source string
 	var login *feedLogin
-	if c == nil || c.read(ctx, func(q *sql.Conn) error {
+	if c == nil {
+		return scoped
+	}
+	if e := c.read(ctx, func(q *sql.Conn) error {
 		e := q.QueryRowContext(ctx, `SELECT plain_http,source_url FROM podcasts WHERE podcast_id=?`, podcast).Scan(&plain, &source)
 		if e == nil {
 			login, e = loadFeedLogin(ctx, q, podcast)
 		}
 		return e
-	}) != nil {
-		return scoped
+	}); e != nil {
+		return unreadyClient{errors.Join(errOutboundFetch, e)}
 	}
 	if plain {
 		scoped = allowPlainHTTP(scoped)
 	}
 	return withFeedLogin(scoped, source, login)
 }
+
+// unreadyClient stands for a client whose settings could not be read.
+type unreadyClient struct{ e error }
+
+func (c unreadyClient) Get(string) (*http.Response, error)       { return nil, c.e }
+func (c unreadyClient) Do(*http.Request) (*http.Response, error) { return nil, c.e }
