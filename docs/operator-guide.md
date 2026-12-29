@@ -236,6 +236,10 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `audio not downloaded`, `feed not read` | A download or poll failed and is retried; `reason` names the category |
 | `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |
 | `backup not completed` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
+| `the unfinished backup copy was not removed` | A failed or stopped backup left a folder `pending-…`; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `a transfer was too slow and was stopped` | A publisher's server sent less than the [lowest average speed](guides/ingestion.md#acquisition-and-interface-limits); the download is tried again |
+| `results of file checks not stored` | The database could not save them; PodCairn tries again by itself |
+| `a program fault was caught` | A fault in PodCairn. `during` and `place` say where. While a file or feed was checked, only that is held back; otherwise PodCairn may stop so that the next start can finish the work. Please report it with this line |
 | `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and

@@ -4,7 +4,7 @@
 
 **2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
+[Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Limits for signing in](#limits-for-signing-in) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
 ## Native OpenID Connect (OIDC)
 
@@ -133,6 +133,15 @@ sessions remain usable until expiry. If access must be recovered, stop and
 restart with explicit Basic mode, a valid `AUTH_USER` and one supported
 password source, or use headless mode for offline maintenance. Do not edit the
 catalogue or disable TLS validation to regain access.
+
+## Limits for signing in
+
+With Basic Auth and OpenID Connect, attempts to sign in are limited for each client first and then
+for all of them together. One client is an IPv4 address or an IPv6 /64 network. Clients that have
+signed in since the last start share an allowance of their own. With OpenID
+Connect, one client can have 16 unfinished sign-ins at a time. If PodCairn says that it is busy, wait a few
+seconds and try again. Behind a proxy this needs the right client address, see
+[Basic authentication](installation.md#basic-authentication).
 
 ## Stopped-writer administrator recovery
 

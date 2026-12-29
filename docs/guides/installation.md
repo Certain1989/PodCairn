@@ -270,7 +270,7 @@ budgets to the destination by default.
 | `RSS_PROOF_WORKERS` | 2 | 1–8 shared background proofs |
 | `RSS_CACHE_ENTRIES` | 131584 | 1024–524288 per completed audio evidence cache |
 | `RSS_PARTIAL_CACHE_ENTRIES` | 16 | 4–256 |
-| `RSS_REQUESTS_PER_SECOND` | 8 | 1–128 per client address |
+| `RSS_REQUESTS_PER_SECOND` | 8 | 1–128 per client |
 | `MANAGEMENT_MAX_REQUESTS` | 16 | 1–64 |
 | `MANAGEMENT_HASH_WORKERS` | 2 | 1–4 |
 | `HTTP_MAX_CONNECTIONS` | 128 | 4–512 |
@@ -304,10 +304,13 @@ start. The message names every setting involved, its value and the value it need
 RSS requests must exceed streams plus long assemblies; HTTP connections must
 cover RSS and management requests together. Hash workers must not exceed
 management requests, and partial-cache entries must cover proof workers.
-Each password hash uses 64 MiB. RSS rate admission uses a per-address burst
-of at least 32 or the configured RSS request count, whichever is larger;
-the global burst and sustained rate are four times the per-address values.
-The separate management authentication rate gates remain fixed. A proxy must
+Each password hash uses 64 MiB. One client is an IPv4 address or an IPv6 /64
+network. RSS rate admission uses a burst for each client
+of at least 32 or the configured RSS request count, whichever is larger. The shared
+burst and sustained rate are four times those values, once for the clients that have
+signed in since the last start, also with the login or address of a private feed, and once for
+all others.
+The separate [limits for signing in](authentication.md#limits-for-signing-in) remain fixed. A proxy must
 provide correct trusted client addressing; multiple clients sharing an address
 share its rate allowance. OPML import is atomic at queue admission and must fit
 remaining queue capacity; export is not constrained by import settings.

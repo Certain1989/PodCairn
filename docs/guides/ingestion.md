@@ -356,8 +356,9 @@ in the meantime, nothing is changed and you decide again.
 **Remove this version** deletes an additional file after confirmation, never
 the original. For another language or cut this is possible once the podcast no
 longer archives other versions. A backup taken before such a removal names a
-file that is gone: restoring only the catalogue then reports the difference
-instead of continuing, so take a new backup after removing files.
+file that is gone: restoring only the catalogue then stops and needs
+[`--accept-missing`](backup-and-restore.md#explicit-catalogue-only-recovery), so take a
+new backup after removing files.
 
 ### Publisher feed changes and source rotation
 

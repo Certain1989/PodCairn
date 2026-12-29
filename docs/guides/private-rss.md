@@ -142,8 +142,9 @@ delivered as its [repaired copy](storage.md#repaired-copies-for-podcast-apps), i
 feed then states the size of the copy, and a warning in front of the notes says how much audio
 may be missing. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
-An uncertain operational error opening or inspecting a file or cover fails
-the feed with 503 rather than silently omitting history.
+If a recording can't be opened or read for the moment, the feed fails with 503
+rather than silently omitting history. A picture or another extra that can't be
+read is only left out of that feed and returns with a later one.
 Bounded in-memory least-recently-used caches retain completed digest and
 metadata qualification evidence; the default limit is 131,584 entries per
 completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.
@@ -202,7 +203,9 @@ Directly after a start, a feed uses the stored results, and the files themselves
 are looked at in the background. For that time a feed can still list a file that
 was changed or removed while PodCairn was stopped, or shortly before if PodCairn
 was killed or could not store that in time. Its download is refused: every
-request for audio, artwork or an extra checks the file itself first. The
+request for audio, artwork or an extra checks the file itself first. An app gets
+404 for a file that is missing or has changed, and 503, which means to try again
+later, for one that can't be read at the moment. The
 same applies to changes made to a running archive if it has more files than
 PodCairn can observe at a time; other changes are noticed at once.
 
