@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,12 +17,11 @@ import (
 type copying struct {
 	context.Context
 	dir string
-	n   *int
+	n   *atomic.Int64
 }
 
 func (c copying) Err() error {
-	*c.n++
-	_ = os.WriteFile(filepath.Join(c.dir, fmt.Sprintf("copied-%d.txt", *c.n)), nil, 0o640)
+	_ = os.WriteFile(filepath.Join(c.dir, fmt.Sprintf("copied-%d.txt", c.n.Add(1))), nil, 0o640)
 	return c.Context.Err()
 }
 
@@ -75,9 +75,9 @@ func TestBusyFolderHoldsNothing(t *testing.T) {
 	if v.statuses() != want {
 		t.Fatal(v.statuses())
 	}
-	busy := copying{ctx, path, new(int)}
-	if e = inventoryPodcastClaims(busy, r, id); !unseen(e) || !passingInventory(e) || *busy.n == 0 {
-		t.Fatal("unfinished listing", e, *busy.n)
+	busy := copying{ctx, path, new(atomic.Int64)}
+	if e = inventoryPodcastClaims(busy, r, id); !unseen(e) || !passingInventory(e) || busy.n.Load() == 0 {
+		t.Fatal("unfinished listing", e, busy.n.Load())
 	}
 	if v.hold() != "" {
 		t.Fatal("an unfinished listing holds the podcast:", v.hold())
