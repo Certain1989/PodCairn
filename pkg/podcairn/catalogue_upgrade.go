@@ -89,6 +89,8 @@ func namedPrivateOutput(dir *os.File, name string, write func(io.Writer) error) 
 	e := made.output(dir, name, write)
 	if e != nil && made[name] != nil {
 		e = errors.Join(e, made.remove(dir, name), dir.Sync())
+	} else if e == nil && !made.owns(dir, name) {
+		return errUnsafePath
 	}
 	return e
 }

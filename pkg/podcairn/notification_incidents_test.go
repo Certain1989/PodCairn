@@ -215,7 +215,7 @@ func TestNotificationStorageRequirementPersistence(t *testing.T) {
 	now := time.Now()
 	available, reserved, floor := int64(100), int64(20), int64(50)
 	d := operationalDevice{Roots: []string{"config", "media"}, State: "available", AvailableBytes: &available, ReservedBytes: &reserved, ReserveBytes: &floor, LastDeferral: &diskDeferral{Bytes: 80, Reason: "insufficient-headroom", Observed: now}}
-	physical := storageNotificationSnapshot{[]operationalDevice{d}, true}
+	physical := storageNotificationSnapshot{devices: []operationalDevice{d}, rootReady: true}
 	project := func(want string) {
 		t.Helper()
 		catMust(t, c.write(ctx, func(tx *sql.Tx) error {

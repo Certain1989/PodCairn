@@ -40,6 +40,8 @@ type archiveRoots struct {
 	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 	covers                                              coverCache
 	results                                             resultStore
+	leftOut                                             leftOutFiles
+	rechecks                                            recheckPauses
 	heldRetried                                         sync.Map // podcast ID to the ordinal up to which held episodes without a current assessment were retried since the start
 }
 

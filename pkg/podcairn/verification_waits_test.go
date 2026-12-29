@@ -205,6 +205,37 @@ func TestFailingFileLeavesOthers(t *testing.T) {
 	}
 }
 
+// A pass that left out a file because nobody could look at it is incomplete.
+func TestLeftOutFileMakesPassIncomplete(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, _, _ := deletionFixture(t)
+	now := time.Now().UTC()
+	left := true
+	for pass, want := range []int{1, 0} {
+		for range 20 {
+			var probe func(context.Context) error
+			if left {
+				left, probe = false, func(context.Context) error { return errInspectionUncertain }
+			}
+			_, done, _, e := scheduledVerificationTurnWithProbe(ctx, r, time.Hour, now, defaultVerificationPassBudget(), probe)
+			if e != nil && !errors.Is(e, errInspectionUncertain) {
+				t.Fatal(e)
+			}
+			if done {
+				break
+			}
+		}
+		var failed int
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT verification_failed FROM archive`).Scan(&failed)
+		}))
+		if failed != want {
+			t.Fatal("pass", pass, "failed", failed)
+		}
+		now = now.Add(2 * time.Hour)
+	}
+}
+
 // A file that takes too long ends the pass, but the next one goes on after it.
 func TestSlowFileLeavesOthers(t *testing.T) {
 	ctx := t.Context()
@@ -318,4 +349,104 @@ func (v *checkedArchive) listed() string {
 	}
 	v.t.Fatal("never served")
 	return ""
+}
+
+// While passes check one file each, the mark stays until the file that was left
+// out has its turn again. A file that nobody looked at ends no mark either.
+func TestLeftOutFileKeepsItsMark(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	now := time.Now().UTC()
+	budget := defaultVerificationPassBudget()
+	budget.objects = 1
+	pass := func(probe func(context.Context) error) (failed bool) {
+		now = now.Add(2 * time.Hour)
+		for range 10 {
+			_, done, _, e := scheduledVerificationTurnWithProbe(ctx, r, time.Hour, now, budget, probe)
+			if e != nil && !errors.Is(e, errInspectionUncertain) {
+				t.Fatal(e)
+			}
+			if done {
+				break
+			}
+		}
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT verification_failed FROM archive`).Scan(&failed)
+		}))
+		return failed
+	}
+	if failed := pass(func(context.Context) error { return errInspectionUncertain }); !failed || len(r.leftOut.files) != 1 {
+		t.Fatal("not marked", r.leftOut.files)
+	}
+	good := 0
+	for len(r.leftOut.files) > 0 {
+		if failed := pass(nil); !failed && len(r.leftOut.files) > 0 {
+			t.Fatal("another file ended the mark")
+		}
+		if good++; good > 10 {
+			t.Fatal("the mark never ends")
+		}
+	}
+	if good < 2 {
+		t.Fatal("no other file came first", good)
+	}
+	// After a restart nobody knows which file it was.
+	v.write(`UPDATE archive SET verification_failed=1`)
+	r.leftOut = leftOutFiles{}
+	for passes := 0; r.leftOut.sweep == 0; passes++ {
+		if failed := pass(nil); failed != (r.leftOut.sweep == 0) || passes > 12 {
+			t.Fatal("a mark of an earlier run", failed, "after", passes)
+		}
+	}
+	recording := verificationKey{verificationClassAudio, v.recording()}
+	for range 12 {
+		if _, last := r.leftOut.others(recording); last {
+			break
+		}
+		pass(func(context.Context) error { return errInspectionUncertain })
+	}
+	v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
+	for range 9 {
+		if failed := pass(nil); !failed {
+			t.Fatal("a file that waits ended the mark")
+		}
+	}
+}
+
+// A file whose check has no result is not read again in every round, and the
+// others don't wait for it.
+func TestUndecidedFileIsReadLessOften(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	v.write(`UPDATE episodes SET checked_at=NULL`)
+	v.write(`CREATE TRIGGER failing BEFORE UPDATE OF checked_at ON episodes WHEN new.checked_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'failing'); END`)
+	first, tried := 0, 0
+	for round := range 5 {
+		for at := (catchUpCursor{}); !at.done; {
+			next, e := verifyCatchUp(ctx, r, at)
+			if e != nil {
+				tried++
+			}
+			at = next
+		}
+		if round == 0 {
+			first = tried
+		}
+	}
+	if first == 0 || tried != first {
+		t.Fatal("read", tried, "times, at first", first)
+	}
+	var p recheckPauses
+	key, now := verificationKey{0, "x"}, time.Now()
+	for _, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour} {
+		p.add(key, now)
+		if !p.waits(key, now.Add(want-time.Second)) || p.waits(key, now.Add(want)) || p.waits(key, now.Add(-2*time.Hour)) {
+			t.Fatal("pause", want)
+		}
+	}
+	if p.end(key); p.waits(key, now) {
+		t.Fatal("still waits")
+	}
 }

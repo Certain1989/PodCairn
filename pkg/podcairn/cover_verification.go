@@ -50,6 +50,7 @@ func verifyOwnedCoverLockedWithSchedule(ctx context.Context, r *archiveRoots, po
 	if v.waiting && !v.held {
 		// Its folder or other work is in the way. That is no result of the file.
 		if cursor != nil {
+			cursor.held = true
 			err = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *cursor) })
 		}
 		return "held", 0, err

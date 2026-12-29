@@ -45,6 +45,7 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 		feed.releaseCapacity()
 		return nil, "", FeedValidators{}, protectionErr
 	}
+	feed.logNotes(podcast)
 	if err == nil {
 		if e := applyAudioFormat(feed, format); e != nil {
 			feed.releaseCapacity()
@@ -523,6 +524,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
+	feed.logNotes(id)
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	privacy := collectFeedPrivacy(feed, locator, effective)
 	if opts.login != nil {
@@ -1029,7 +1031,7 @@ type mediaWorkResult struct {
 	clearReadiness, progress bool
 	caughtUp                 catchUpCursor
 	examined                 promotionOutcome
-	unexamined               bool // the new original, for now
+	unexamined               string // the new original, for now
 	took                     time.Duration
 	verificationErr          error
 	hintErr                  error
@@ -1200,7 +1202,9 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		s.clearRetryContext(ctx, id, "media")
 		s.setMediaState(id, "episode-archived")
 		slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
-		v.unexamined = examineStoredOriginal(ctx, r, j.id)
+		if examineStoredOriginal(ctx, r, j.id) {
+			v.unexamined = j.id
+		}
 		v.progress = true
 		return
 	}
@@ -1311,8 +1315,8 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	if rest := restAfter(v.took); rest > 0 {
 		s.mediaRest[id] = time.Now().Add(rest)
 	}
-	if v.unexamined {
-		s.promotions.soon(time.Now())
+	if v.unexamined != "" {
+		s.promotions.soon(v.unexamined, time.Now())
 	}
 	if v.afterOrdinal != 0 {
 		s.mediaAfter[id] = v.afterOrdinal

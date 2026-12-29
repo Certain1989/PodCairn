@@ -275,3 +275,16 @@ func TestDamagedFeedEntryKeepsEpisodes(t *testing.T) {
 	accept(salvageItem(1), salvageItem(3), salvageItem(4))
 	check(3, 1, 0)
 }
+
+// What was left out of a feed is logged with its podcast.
+func TestFeedNotesNamePodcast(t *testing.T) {
+	log := captureFaultLog(t)
+	feed, e := parseFeedScoped(salvageFeed(salvageItem(1), `<item><title>A</title><title>B</title><guid>x</guid></item>`), nil, "https://example.invalid/feed")
+	catMust(t, e)
+	if log.String() != "" {
+		t.Fatal("logged without the podcast", log.String())
+	}
+	if feed.logNotes(testPodcastID); !strings.Contains(log.String(), "damaged entries of a feed are left out") || !strings.Contains(log.String(), "podcast="+publicID(testPodcastID)) {
+		t.Fatal(log.String())
+	}
+}

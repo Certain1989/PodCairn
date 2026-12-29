@@ -649,16 +649,12 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	if r.catalogue.recoveryRequired() {
 		return
 	}
+	// Whatever a download waits for, removals of other files go on.
+	_ = recoverRecordingRemovals(ctx, r)
 	var id string
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM companion_file_intents WHERE restored=0 ORDER BY podcast_id<=?,podcast_id LIMIT 1`, s.companionRecoveryCursor).Scan(&id)
 	})
-	if errors.Is(e, sql.ErrNoRows) {
-		if e = recoverRecordingRemovals(ctx, r); e != nil && ctx.Err() == nil {
-			slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
-		}
-		return
-	}
 	if e != nil {
 		return
 	}

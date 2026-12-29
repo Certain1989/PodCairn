@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,70 +204,52 @@ func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaP
 	}, expected, observed, permissions, cat)
 }
 
-func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) (result error) {
-	partial := name + ".partial"
-	if !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
+func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
+	if !visibleComponent(name) || pathExistsAt(dir, name) {
 		return errInventoryReport
 	}
-	f, err := openRegularAt(dir, partial, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
-	if err != nil {
-		return errInventoryReport
-	}
-	made := createdFiles{}
-	defer made.close()
-	if made.add(partial, f) != nil {
-		return errors.Join(errInventoryReport, f.Close())
-	}
-	published := false
-	defer func() {
-		if !published {
-			if err := made.remove(dir, partial); err != nil && pathExistsAt(dir, partial) {
-				result = errors.Join(result, fmt.Errorf("inventory partial cleanup failed: %w", err))
-			}
-			if err := dir.Sync(); err != nil {
-				result = errors.Join(result, fmt.Errorf("inventory partial directory sync failed: %w", err))
-			}
+	if e := wholePrivateOutput(dir, name, func(w io.Writer) error {
+		buf := bufio.NewWriterSize(w, 32<<10)
+		if e := errors.Join(writeInventoryReport(ctx, json.NewEncoder(buf), header, expected, observed, permissions, cat), buf.Flush(), ctx.Err()); e != nil {
+			return e
 		}
-	}()
-	buf := bufio.NewWriterSize(f, 32<<10)
-	enc := json.NewEncoder(buf)
-	if err = enc.Encode(header); err == nil {
-		var counts inventoryReportCounts
-		counts, err = compareSnapshotInventory(ctx, expected, observed, permissions, func(row inventoryReportRow) error { return enc.Encode(row) })
-		var unresolved int64
-		if err == nil {
-			err = cat.read(ctx, func(q *sql.Conn) error {
-				for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"} {
-					var present int64
-					if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&present); e != nil {
-						return e
-					}
-					unresolved += present
-				}
-				return nil
-			})
+		return cat.checkFile()
+	}); e != nil {
+		if pathExistsAt(dir, name) {
+			return errors.Join(errInventoryReport, fmt.Errorf("%s is no complete report, or not from PodCairn", name))
 		}
-		if err == nil && unresolved != 0 {
-			err = enc.Encode(inventoryReportRow{Type: "state", Class: "recovery", Status: "unknown", Reason: "unresolved-physical-transactions"})
-		}
-		if err == nil {
-			err = enc.Encode(inventoryReportFooter{Type: "footer", FinishedAt: time.Now().UTC().UnixMilli(), Complete: unresolved == 0, Counts: counts})
-		}
-	}
-	flushErr := buf.Flush()
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if err != nil || flushErr != nil || syncErr != nil || closeErr != nil || ctx.Err() != nil || cat.checkFile() != nil {
-		return errInventoryReport
-	}
-	if unix.Renameat2(int(dir.Fd()), partial, int(dir.Fd()), name, unix.RENAME_NOREPLACE) != nil {
-		return errInventoryReport
-	}
-	published = true
-	if dir.Sync() != nil {
 		return errInventoryReport
 	}
 	return nil
+}
+
+func writeInventoryReport(ctx context.Context, enc *json.Encoder, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
+	if err := enc.Encode(header); err != nil {
+		return err
+	}
+	counts, err := compareSnapshotInventory(ctx, expected, observed, permissions, func(row inventoryReportRow) error { return enc.Encode(row) })
+	if err != nil {
+		return err
+	}
+	var unresolved int64
+	if err = cat.read(ctx, func(q *sql.Conn) error {
+		for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"} {
+			var present int64
+			if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&present); e != nil {
+				return e
+			}
+			unresolved += present
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if unresolved != 0 {
+		if err = enc.Encode(inventoryReportRow{Type: "state", Class: "recovery", Status: "unknown", Reason: "unresolved-physical-transactions"}); err != nil {
+			return err
+		}
+	}
+	return enc.Encode(inventoryReportFooter{Type: "footer", FinishedAt: time.Now().UTC().UnixMilli(), Complete: unresolved == 0, Counts: counts})
 }
 
 type inventoryReportRow struct {

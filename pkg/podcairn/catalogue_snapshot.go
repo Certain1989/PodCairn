@@ -499,7 +499,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	stage, e := mkdirOwned(s.dir, pending)
 	if e != nil {
 		if !errors.Is(e, errOccupied) {
-			snapshotStageStays() // it was made, but can't be used
+			snapshotStageStays(pending) // it was made, but can't be used
 		}
 		return empty, e
 	}
@@ -570,6 +570,13 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if e = unix.Renameat2(int(s.dir.Fd()), pending, int(s.dir.Fd()), m.name(), unix.RENAME_NOREPLACE); e != nil {
 		return empty, e
 	}
+	// Only what was checked may keep the name of a complete copy.
+	if !isExactly(s.dir, m.name(), stage, new(int)) || !made.exactly(stage) {
+		if e = unix.Renameat2(int(s.dir.Fd()), m.name(), int(s.dir.Fd()), pending, unix.RENAME_NOREPLACE); e != nil {
+			slog.Warn("a folder that PodCairn did not write has the name of a backup copy", "folder", m.name())
+		}
+		return empty, errUnsafePath
+	}
 	if e = tripAcquisition(fault, "snapshot-renamed"); e != nil {
 		return empty, e
 	}
@@ -605,7 +612,7 @@ func (s *snapshotStore) discard(pending string, stage *os.File, made createdFile
 	same := e == nil && sameSnapshotDirectory(current, stage)
 	current.Close()
 	if !same || s.check() != nil || !made.exactly(stage) {
-		snapshotStageStays()
+		snapshotStageStays(pending)
 		return
 	}
 	for name := range made {
@@ -614,16 +621,18 @@ func (s *snapshotStore) discard(pending string, stage *os.File, made createdFile
 		}
 	}
 	if e == nil { // refuses a folder that isn't empty
-		e = unix.Unlinkat(int(s.dir.Fd()), pending, unix.AT_REMOVEDIR)
+		e = removeExactly(s.dir, pending, stage)
 	}
 	if e != nil {
-		snapshotStageStays()
+		snapshotStageStays(pending)
 		return
 	}
 	_ = s.dir.Sync()
 }
 
-func snapshotStageStays() { slog.Warn("the unfinished backup copy was not removed") }
+func snapshotStageStays(pending string) {
+	slog.Warn("the unfinished backup copy was not removed", "folder", pending)
+}
 
 func snapshotCandidateName(name string) bool {
 	return strings.HasPrefix(name, "snapshot-") && validRootBinding(strings.TrimPrefix(name, "snapshot-"))

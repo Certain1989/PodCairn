@@ -29,6 +29,7 @@ type notificationWorker struct {
 	testRevision string
 	testAt       sql.NullInt64
 	testResult   string
+	testNext     time.Time
 	send         func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult
 }
 
@@ -155,11 +156,12 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 type storageNotificationSnapshot struct {
 	devices   []operationalDevice
 	rootReady bool
+	noBackup  bool // no scheduled backup can begin
 }
 
 func (w *notificationWorker) globalObservations(now time.Time) (storageNotificationSnapshot, notificationObservation) {
 	r := w.app.Roots
-	storage := storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r)}
+	storage := storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r), w.app.backup.stuck(now)}
 	scheduler := notificationUnknown
 	switch w.app.activity.schedulerStatus(now, nil).State {
 	case "stalled":
@@ -246,33 +248,54 @@ func (w *notificationWorker) reconcileOne(now time.Time, id string) (e error) {
 }
 
 func (w *notificationWorker) deliver(now time.Time) error {
-	c := w.app.Roots.catalogue
-	ctx := w.ctx
-	s, e := loadNotificationSchedule(ctx, c, now)
+	s, e := loadNotificationSchedule(w.ctx, w.app.Roots.catalogue, now)
 	if e != nil {
 		return e
 	}
 	if now.Before(w.nextAttempt) {
 		return nil
 	}
-	if s.TestResult == "pending" && s.TestAttempt.Valid && !s.ReviewRequired {
-		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + catalogueTime(s.TestAttempt).String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: catalogueTime(s.TestAttempt)}
-		if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
-			w.testRevision, w.testAt = s.Revision, s.TestAttempt
-			w.nextAttempt = now.Add(time.Second)
-			w.testResult = w.attempt(s, event, true).Status
-			if w.testResult == notificationUndecided {
-				w.testRevision = "" // it begins again
-				return nil
-			}
-		}
-		return finishNotificationTest(ctx, c, s.Revision, catalogueTime(s.TestAttempt), w.testResult)
+	sent, e := w.deliverTest(s, now)
+	if sent || w.ctx.Err() != nil {
+		return errors.Join(e, w.ctx.Err())
 	}
-	w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, ""
+	return errors.Join(e, w.deliverIncident(s, now))
+}
+
+// deliverTest reports whether it used this turn. A test about which nothing can
+// be found out yet waits for a minute, and the other messages go on.
+func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) (bool, error) {
+	if s.TestResult != "pending" || !s.TestAttempt.Valid || s.ReviewRequired {
+		w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, notificationUndecided
+		return false, nil
+	}
+	at := catalogueTime(s.TestAttempt)
+	if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
+		w.testRevision, w.testAt, w.testResult, w.testNext = s.Revision, s.TestAttempt, notificationUndecided, now
+	}
+	sent := false
+	if w.testResult == notificationUndecided {
+		w.testNext = minTime(w.testNext, now.Add(time.Minute))
+		if now.Before(w.testNext) {
+			return false, nil
+		}
+		w.nextAttempt, w.testNext, sent = now.Add(time.Second), now.Add(time.Minute), true
+		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + at.String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: at}
+		if w.testResult = w.attempt(s, event, true).Status; w.testResult == notificationUndecided {
+			return true, nil
+		}
+	}
+	return sent, finishNotificationTest(w.ctx, w.app.Roots.catalogue, s.Revision, at, w.testResult)
+}
+
+func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Time) error {
+	c := w.app.Roots.catalogue
+	ctx := w.ctx
 	if !s.Enabled {
 		return nil
 	}
 	var v notificationIncident
+	var e error
 	if e = c.read(ctx, func(q *sql.Conn) error { var e error; v, e = nextNotification(ctx, q, s, now); return e }); errors.Is(e, sql.ErrNoRows) {
 		return nil
 	} else if e != nil {

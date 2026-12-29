@@ -274,7 +274,9 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		delay := min(time.Hour, time.Minute*time.Duration(1<<(v.attempts-1)))
 		var blocked any
 		switch result.Status {
-		case "invalid-configuration", "invalid-event", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
+		case "invalid-event": // about this message alone
+			delay = time.Hour
+		case "invalid-configuration", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
 			delay = time.Hour
 			blocked = now.Add(delay).UnixMilli()
 		}

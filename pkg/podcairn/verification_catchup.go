@@ -42,9 +42,6 @@ func (c *verificationCatchUp) ready(now time.Time) bool { return !now.Before(c.a
 // unreadable file cannot keep the lane busy. The next round tries it again.
 func (c *verificationCatchUp) apply(next catchUpCursor, err error, now time.Time) {
 	if err != nil {
-		if !errors.Is(err, errWriterBusy) && !errors.Is(err, context.Canceled) {
-			slog.Warn("verification of new files incomplete", "reason", failureReason(err))
-		}
 		c.after = now.Add(5 * time.Second)
 	}
 	c.next = next
@@ -57,7 +54,7 @@ func (c *verificationCatchUp) apply(next catchUpCursor, err error, now time.Time
 // archived, or could not be read the last time. It returns where to continue.
 func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catchUpCursor, error) {
 	now := time.Now()
-	for ; at.class < verificationClassCount; at = (catchUpCursor{class: at.class + 1}) {
+	for at.class < verificationClassCount {
 		var query string
 		switch at.class {
 		case verificationClassAudio:
@@ -72,19 +69,39 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 			return q.QueryRowContext(ctx, query, at.id, now.Add(-unreadRecheck).UnixMilli(), now.UnixMilli()).Scan(&podcast, &id)
 		})
 		if errors.Is(e, sql.ErrNoRows) {
+			at = catchUpCursor{class: at.class + 1}
 			continue
 		}
 		if e != nil {
+			if !errors.Is(e, errWriterBusy) && ctx.Err() == nil {
+				slog.Warn("verification of new files incomplete", "reason", failureReason(e))
+			}
 			return at, e
 		}
 		at.id = id
+		key := verificationKey{at.class, id}
+		if r.rechecks.waits(key, now) {
+			continue
+		}
+		var status string
+		var n int64
 		switch at.class {
 		case verificationClassAudio:
-			_, _, e = verifyCatalogueEpisode(ctx, r, podcast, id, maxEpisodeBytes)
+			status, n, e = verifyCatalogueEpisode(ctx, r, podcast, id, maxEpisodeBytes)
 		case verificationClassCover:
-			_, _, e = verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
+			status, n, e = verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
 		case verificationClassCompanion:
-			_, _, e = verifyCompanion(ctx, r, podcast, id, maxRetainedCompanionBytes)
+			status, n, e = verifyCompanion(ctx, r, podcast, id, maxRetainedCompanionBytes)
+		}
+		switch {
+		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
+		case e != nil:
+			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[at.class])
+			r.rechecks.add(key, now)
+		case status == "held" && n > 0:
+			r.rechecks.add(key, now)
+		default:
+			r.rechecks.end(key)
 		}
 		return at, e
 	}

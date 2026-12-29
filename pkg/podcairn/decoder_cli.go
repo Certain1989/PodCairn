@@ -171,7 +171,7 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	// Do not label a decoder failure as a verified ordinary acquisition.
 	// Keep the existing protected-original schema while the qualification
 	// model is reconciled; the log reason distinguishes the decoder outcome.
-	slog.Warn("audio could not be decoded completely", "reason", string(result))
+	slog.Warn("audio could not be decoded completely", append(activityNames(ctx), "reason", string(result))...)
 	// The general qualification hold is truthful for an unknown exit cause
 	// and for unavailable or interrupted execution. Reserve codec-specific
 	// reasons for the independent inspectors and budget reasons for observed

@@ -77,10 +77,14 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 	}
 	survivors := make([]snapshotManifest, 0, keep-1)
 	unfinished, unverified := 0, 0
+	var left []string // with a name that PodCairn gives
 	if e = s.scan(ctx, func(name string) error {
 		if strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "pruning-") ||
-			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") {
+			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") || strings.HasPrefix(name, "removing-") {
 			unfinished++
+			if len(left) < 16 && validRootBinding(name[strings.IndexByte(name, '-')+1:]) {
+				left = append(left, name)
+			}
 			return nil
 		}
 		if !snapshotCandidateName(name) || name == newest.name() {
@@ -145,7 +149,7 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 		}
 		for _, m := range victims {
 			if e = s.pruneOne(ctx, m, fault); e != nil {
-				slog.Warn("older backup copy not removed")
+				slog.Warn("older backup copy not removed", "folder", m.name(), "reason", failureReason(e))
 				return errors.Join(errSnapshotPrune, e)
 			}
 		}
@@ -153,7 +157,7 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 
 	if unfinished+unverified > 0 {
 		// Names of foreign entries stay out of the log.
-		slog.Warn("older backup copies kept", "unverified", unverified, "unfinished", unfinished)
+		slog.Warn("older backup copies kept", "unverified", unverified, "unfinished", unfinished, "folders", strings.Join(left, " "))
 		return errSnapshotPrune
 	}
 	return nil
@@ -210,6 +214,8 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	if e = s.check(); e != nil {
 		return e
 	}
+	// From here on it is finished even if the backup is stopped. Otherwise a
+	// part of the copy would stay for good.
 	if ctx.Err() != nil || !sameDir(m.name()) || !sameFile(0) || !sameFile(1) || !sameFile(2) {
 		return errSnapshotPrune
 	}
@@ -227,10 +233,10 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 		if e = s.check(); e != nil {
 			return e
 		}
-		if ctx.Err() != nil || !sameDir(deleting) || !sameFile(i) {
+		if !sameDir(deleting) || !sameFile(i) {
 			return errSnapshotPrune
 		}
-		if e = unix.Unlinkat(int(d.Fd()), name, 0); e != nil {
+		if e = removeExactly(d, name, files[i]); e != nil {
 			return e
 		}
 		if e = d.Sync(); e != nil {
@@ -250,11 +256,11 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	if e = s.check(); e != nil {
 		return e
 	}
-	if ctx.Err() != nil || !sameDir(deleting) {
+	if !sameDir(deleting) {
 		return errSnapshotPrune
 	}
 	// AT_REMOVEDIR refuses any unexpected remaining entry.
-	if e = unix.Unlinkat(int(s.dir.Fd()), deleting, unix.AT_REMOVEDIR); e != nil {
+	if e = removeExactly(s.dir, deleting, d); e != nil {
 		return e
 	}
 	return s.dir.Sync()

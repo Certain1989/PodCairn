@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -986,7 +987,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 	type entry struct{ id, podcast string }
 	var rowsToExpire []entry
 	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND i.preview_expires_at<=? ORDER BY i.preview_expires_at LIMIT 2`, now.UnixMilli())
+		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND i.preview_expires_at<=? ORDER BY i.preview_expires_at LIMIT 64`, now.UnixMilli())
 		if e != nil {
 			return e
 		}
@@ -1003,6 +1004,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 	if e != nil {
 		return e
 	}
+	var result error
 	for _, a := range rowsToExpire {
 		unlock, ok := tryLockPodcast(a.podcast)
 		if !ok {
@@ -1022,10 +1024,14 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 		}
 		unlock()
 		if e != nil && !errors.Is(e, errRepairHeld) {
-			return e
+			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
+				return e
+			}
+			slog.Warn("an expired repair preview could not be removed", "reason", failureReason(e), "podcast", publicID(a.podcast))
+			result = errors.Join(result, e)
 		}
 	}
-	return nil
+	return result
 }
 
 func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, req localRequest) (repairReport, error) {

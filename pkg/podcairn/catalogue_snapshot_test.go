@@ -558,7 +558,7 @@ func TestCatalogueSnapshotSaysWhatStays(t *testing.T) {
 			return nil
 		})
 		cancel()
-		if said := strings.Contains(log.String(), "the unfinished backup copy was not removed"); e == nil || said != c.stays {
+		if said := strings.Contains(log.String(), "the unfinished backup copy was not removed"); e == nil || said != c.stays || said && !strings.Contains(log.String(), "folder=pending-") {
 			t.Error(c.name, e, log.String())
 		}
 		v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
@@ -609,6 +609,68 @@ func TestCatalogueSnapshotKeepsForeignFiles(t *testing.T) {
 	}
 }
 
+// Something else can take a name between the last check and the removal.
+func TestRemovalKeepsWhatTookTheName(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	here := filepath.Join(path, "name")
+	for _, folder := range []bool{false, true} {
+		make := func() *os.File {
+			if folder {
+				catMust(t, os.Mkdir(here, 0o700))
+			} else {
+				catMust(t, os.WriteFile(here, nil, 0o600))
+			}
+			f, e := os.Open(here)
+			catMust(t, e)
+			t.Cleanup(func() { f.Close() })
+			return f
+		}
+		made := make()
+		catMust(t, os.Rename(here, here+"-moved"))
+		foreign := make()
+		if e = removeExactly(dir, "name", made); !errors.Is(e, errUnsafePath) || !isExactly(dir, "name", foreign, new(int)) || !isExactly(dir, "name-moved", made, new(int)) {
+			t.Fatal("folder", folder, e)
+		}
+		catMust(t, removeExactly(dir, "name", foreign))
+		catMust(t, removeExactly(dir, "name-moved", made))
+		if v, e := os.ReadDir(path); e != nil || len(v) != 0 {
+			t.Fatal("left", v, e)
+		}
+	}
+}
+
+// A report is published from the open file, or refused if its name is taken.
+func TestWholeOutputPublishesOnlyItsFile(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	for i, output := range []func(*os.File, string, func(io.Writer) error) error{wholePrivateOutput, namedPrivateOutput} {
+		for _, taken := range []bool{false, true} {
+			name := fmt.Sprint("report-", i, taken)
+			file := filepath.Join(path, name)
+			e = output(dir, name, func(w io.Writer) error {
+				if taken {
+					_ = os.Remove(file)
+					catMust(t, os.WriteFile(file, []byte("foreign"), 0o600))
+				}
+				_, e := io.WriteString(w, "own")
+				return e
+			})
+			want := "own"
+			if taken {
+				want = "foreign"
+			}
+			if b, re := os.ReadFile(file); taken == (e == nil) || re != nil || string(b) != want {
+				t.Error(name, e, string(b), re)
+			}
+		}
+	}
+}
+
 func TestCreatedFilesKeepForeignFiles(t *testing.T) {
 	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
 	dir, e := openAbsoluteDir(path)
@@ -627,5 +689,104 @@ func TestCreatedFilesKeepForeignFiles(t *testing.T) {
 		if !errors.Is(e, stop) || replaced != (re == nil && string(b) == "foreign") {
 			t.Fatal(replaced, e, string(b), re)
 		}
+	}
+}
+
+// A folder that still holds something keeps its name.
+func TestRemovalKeepsFilledFolder(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	catMust(t, os.MkdirAll(filepath.Join(path, "name", "foreign"), 0o700))
+	made, e := os.Open(filepath.Join(path, "name"))
+	catMust(t, e)
+	defer made.Close()
+	if e = removeExactly(dir, "name", made); e == nil || !isExactly(dir, "name", made, new(int)) {
+		t.Fatal(e)
+	}
+}
+
+// Once the removal of an older copy has begun, stopping the backup leaves no
+// part of it behind.
+func TestStoppedPruneLeavesNoPart(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	now := time.Now()
+	for i, at := range []string{"snapshot-prune-renamed", "snapshot-prune-database", "snapshot-prune-settings", "snapshot-prune-manifest"} {
+		now = now.Add(time.Minute)
+		_, e = s.publish(ctx, now, nil)
+		catMust(t, e)
+		now = now.Add(time.Minute)
+		next, e := s.publish(ctx, now, nil)
+		catMust(t, e)
+		stop, cancel := context.WithCancel(ctx)
+		reached := false
+		_ = s.prune(stop, next, 1, func(v string) error {
+			if v == at {
+				reached = true
+				cancel()
+			}
+			return nil
+		})
+		cancel()
+		if e = s.prune(ctx, next, 1, nil); e != nil || !reached {
+			t.Fatal(i, at, reached, e)
+		}
+		if v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "*")); len(v) != 3 {
+			t.Fatal(at, v)
+		}
+	}
+	// What an interruption did leave is named, unless it is foreign.
+	catMust(t, os.Mkdir(filepath.Join(anchorDir(s.dir), "pruning-"+strings.Repeat("a", 32)), 0o700))
+	catMust(t, os.Mkdir(filepath.Join(anchorDir(s.dir), "pending-foreign"), 0o700))
+	next, e := s.publish(ctx, now.Add(time.Minute), nil)
+	catMust(t, e)
+	log := captureFaultLog(t)
+	if e = s.prune(ctx, next, 1, nil); !errors.Is(e, errSnapshotPrune) || !strings.Contains(log.String(), "unfinished=2 folders=pruning-"+strings.Repeat("a", 32)+"\n") {
+		t.Fatal(e, log.String())
+	}
+}
+
+// A backup that can't even begin is reported after an hour, not at once.
+func TestBackupThatNeverBegins(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	s := newSnapshotScheduler(ctx, r, t.TempDir(), false)
+	v.write(`INSERT INTO catalogue_backup_policy(singleton,enabled,weekdays,minute_of_day,timezone,retain_count,next_due,last_attempt,last_success,result,scheduled_result) VALUES(1,1,127,300,'UTC',3,1000,900,950,'success','success')`)
+	v.write(`CREATE TRIGGER failing BEFORE UPDATE ON catalogue_backup_policy BEGIN SELECT RAISE(ABORT,'failing'); END`)
+	log := captureFaultLog(t)
+	now := time.Now()
+	state := func(at time.Time) (state string) {
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return readGlobalNotificationEvidence(ctx, q, storageNotificationSnapshot{noBackup: s.stuck(at)}, notificationHealthy, true, func(_, rule string, o notificationObservation) error {
+				if rule == "snapshot" {
+					state = o.state
+				}
+				return nil
+			})
+		}))
+		return state
+	}
+	for _, after := range []time.Duration{0, 30 * time.Minute, 59 * time.Minute, time.Hour} {
+		_, e := s.start(ctx, now.Add(after), false)
+		if e == nil {
+			t.Fatal("begun")
+		}
+		s.began(e, now.Add(after))
+		if got, want := state(now.Add(after)), notificationHealthy.state; after < time.Hour && got != want || after == time.Hour && got != "active" {
+			t.Fatal(after, got)
+		}
+	}
+	if n := strings.Count(log.String(), "a scheduled backup can't begin yet"); n != 2 {
+		t.Fatal("logged", n)
+	}
+	if s.began(nil, now); s.stuck(now.Add(2 * time.Hour)) {
+		t.Fatal("still reported")
 	}
 }

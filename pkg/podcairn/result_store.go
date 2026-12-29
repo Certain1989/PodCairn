@@ -444,12 +444,12 @@ func (s *resultStore) wakeUp() {
 func (s *resultStore) write(ctx context.Context, c *catalogue, ended, wake chan struct{}) {
 	defer close(ended)
 	defer c.stopOnFault("results of file checks")
-	delay := resultSaveDelay
+	delay, called := resultSaveDelay, wake
 	for {
 		pause := time.NewTimer(delay)
 		select {
 		case <-pause.C:
-		case <-wake:
+		case <-called:
 		case <-ctx.Done():
 		}
 		pause.Stop()
@@ -467,13 +467,17 @@ func (s *resultStore) write(ctx context.Context, c *catalogue, ended, wake chan 
 			done <- saved
 		}
 		if saved {
-			delay = resultSaveDelay
+			delay, called = resultSaveDelay, wake
 		} else {
-			delay = min(2*delay, resultSaveRetry)
+			// Nobody can shorten the pause after a failed attempt.
+			delay, called = min(2*delay, resultSaveRetry), nil
 		}
 		s.mu.Lock()
 		s.failing = !saved
-		if s.unsaved()+len(s.waiting) == 0 && ctx.Err() == nil {
+		if s.failing {
+			s.answer(false)
+		}
+		if saved && s.unsaved()+len(s.waiting) == 0 && ctx.Err() == nil {
 			s.running = nil
 			s.stop()
 			s.mu.Unlock()
@@ -483,15 +487,23 @@ func (s *resultStore) write(ctx context.Context, c *catalogue, ended, wake chan 
 	}
 }
 
+// answer tells everybody who waits how the last attempt ended.
+func (s *resultStore) answer(saved bool) {
+	for _, done := range s.waiting {
+		done <- saved
+	}
+	s.waiting = nil
+}
+
 // finish waits until everything found out before is saved, or an attempt to do
-// so has failed.
+// so has failed. In the pause after that nobody waits.
 func (s *resultStore) finish(ctx context.Context) bool {
 	s.mu.Lock()
 	if s.unsaved() == 0 {
 		s.mu.Unlock()
 		return true
 	}
-	if s.stopped {
+	if s.stopped || s.failing {
 		s.mu.Unlock()
 		return false
 	}

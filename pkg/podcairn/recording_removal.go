@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"time"
 
@@ -177,6 +178,7 @@ func recoverRecordingRemovals(ctx context.Context, r *archiveRoots) (result erro
 			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
 				return e
 			}
+			slog.Warn("an old version could not be removed yet", "reason", failureReason(e), "podcast", publicID(podcast))
 			result = errors.Join(result, e)
 		}
 	}

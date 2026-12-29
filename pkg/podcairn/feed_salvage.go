@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"html"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,7 +54,7 @@ func parseFeedScopedWithBudgets(data []byte, header http.Header, effective strin
 		if !feed.leaveOutUnusable(left) {
 			return nil, refused
 		}
-		slog.Warn("a damaged feed is repaired", "entries left out", feed.omitted, "read", len(feed.Channel.Items), "reason", failureReason(refused))
+		feed.note("a damaged feed is repaired", "entries left out", feed.omitted, "read", len(feed.Channel.Items), "reason", failureReason(refused))
 		return feed, nil
 	}
 	sound, damaged, ok := withoutDamagedEntries(repaired, head, salvageWork(len(data)), func(entry []byte) bool {
@@ -74,7 +73,7 @@ func parseFeedScopedWithBudgets(data []byte, header http.Header, effective strin
 	if !feed.leaveOutUnusable(left) {
 		return nil, refused
 	}
-	slog.Warn("damaged entries of a feed are left out", "entries", feed.omitted, "read", len(feed.Channel.Items), "reason", failureReason(refused))
+	feed.note("damaged entries of a feed are left out", "entries", feed.omitted, "read", len(feed.Channel.Items), "reason", failureReason(refused))
 	return feed, nil
 }
 
@@ -149,7 +148,7 @@ func (f *RSSFeed) leaveOutUnusable(left []feedDeclaration) bool {
 	if len(kept) == 0 || len(kept) == len(items) {
 		return len(kept) > 0
 	}
-	slog.Warn("unusable entries of a feed are left out", "entries", len(items)-len(kept), "read", len(kept))
+	f.note("unusable entries of a feed are left out", "entries", len(items)-len(kept), "read", len(kept))
 	f.partial, f.omitted = true, f.omitted+len(items)-len(kept)
 	f.Channel.Items = kept
 	return true

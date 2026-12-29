@@ -647,7 +647,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.turnContext(), min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
-				slog.Warn("expired repair previews could not be removed")
+				slog.Warn("expired repair previews could not be removed", "reason", failureReason(e))
 			}
 			cancel()
 			if !s.app.Roots.catalogue.recoveryRequired() {

@@ -275,7 +275,7 @@ var incidentLabels = map[string]string{
 	"integrity":    "Archived files are damaged or missing",
 	"storage":      "Disk space or a folder needs a look",
 	"scheduler":    "Regular work was interrupted",
-	"verification": "The scheduled verification was interrupted",
+	"verification": "The scheduled verification is incomplete",
 	"snapshot":     "The scheduled backup failed",
 	decisionRule:   "Something waits for your decision",
 	quietRule:      "A podcast has gone quiet",

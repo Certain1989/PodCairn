@@ -90,6 +90,7 @@ TestBackupRefusesStrictCompanionInventoryMismatch	9
 TestBackupRestoreArchive	6
 TestBackupRestoreSpaceAdmission	5
 TestBackupTamperedLogicalPreflight	6
+TestBackupThatNeverBegins	5
 TestBlankGUIDCapacityRequalificationAndRepair	8
 TestBlankGUIDConflictingScopeAndLiteral	2
 TestBlankGUIDExistingIdentityAndAmbiguity	3
@@ -370,6 +371,7 @@ TestFailedReadIsNoVerdictNative	8
 TestFailedReadOfAudioHasNoResultNative	3
 TestFailedReadOfRecordingNative	6
 TestFailedRepairPreviewsReleaseReservations	23
+TestFailedSaveKeepsItsPause	4
 TestFailedSaveWaitsWithManyResults	8
 TestFailingFileLeavesOthers	8
 TestFallbackKnowsCurrentVersionNative	15
@@ -401,6 +403,7 @@ TestFeedLoginSubscription	7
 TestFeedMarkupBudget	2
 TestFeedNamespaceAttributeAuthority	2
 TestFeedNeedsCurrentDisclosureProof	10
+TestFeedNotesNamePodcast	2
 TestFeedPatienceCountsWaiting	31
 TestFeedPrivacyBeforeAllocation	20
 TestFeedPrivacyDiscardedRoleRefresh	5
@@ -525,6 +528,8 @@ TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
 TestLateResultLeavesNewerWaiting	8
+TestLeftOutFileKeepsItsMark	15
+TestLeftOutFileMakesPassIncomplete	6
 TestLeftOutPartsHaveReasonNative	12
 TestListedFolderIsOlderThanItsNamesNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
@@ -915,6 +920,9 @@ TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
 TestReleasedResultsLeaveNoMemory	5
 TestRemainingHeldEpisodesContinueAtOnce	7
+TestRemovalGoesOnBesideDownload	5
+TestRemovalKeepsFilledFolder	2
+TestRemovalKeepsWhatTookTheName	2
 TestRepairArbitraryDamage	2
 TestRepairCancellationRestartEvidence	54
 TestRepairExpiryMillisecondBoundary	2
@@ -1058,6 +1066,7 @@ TestStopDuringPreparationNative	28
 TestStoppedAdministratorRecoveryPreservesArchive	14
 TestStoppedCompanionRecoveryAdmission	12
 TestStoppedLocalRecoveryAdmission	209
+TestStoppedPruneLeavesNoPart	20
 TestStorageDeviceLedgerAndSparseCatalogue	2
 TestStorageOverviewPaginationAndLargeHistory	76
 TestStorageOverviewProtectedAudio	5
@@ -1096,6 +1105,7 @@ TestTrustedNetworkRulePersistence	4
 TestUnboundHTTPManagementCannotMutate	2
 TestUnboundSchedulerCannotMutate	2
 TestUndecidedEntriesDoNotHoldFeed	8
+TestUndecidedFileIsReadLessOften	6
 TestUndecidedMessageWaitsAlone	8
 TestUnfinishedCheckEndsOnlyItsStep	1
 TestUnicodeNamesLifecycle	13
@@ -1122,6 +1132,7 @@ TestUnsafeOpenKeepsNewerResultNative	30
 TestUnsafeRecordingEndsForEveryFeedNative	5
 TestUnsavedDeletionHoldsForNewFeedsNative	8
 TestUnsavedResultsKeepToTheLimitNative	8
+TestUnusableMessageBlocksNoOther	4
 TestUnusedLocatorTables	2
 TestUnusualFeedsAreRead	7
 TestUpdateWhilePausedNative	41
@@ -1170,6 +1181,7 @@ TestWavPackCompanionJournalRestart	6
 TestWavPackCorrectionNative	20
 TestWavPackCorrectionNegative	3
 TestWebPColours	2
+TestWholeOutputPublishesOnlyItsFile	2
 TestWithheldTitleDiagnostic	2
 TestWriteReleasedArchive	2
 TestWriterLockAndRoot	4

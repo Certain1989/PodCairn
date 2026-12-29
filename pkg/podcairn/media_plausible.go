@@ -48,7 +48,7 @@ func retainPlausibleMedia(ctx context.Context, src io.ReaderAt, size int64, rese
 		// The format was recognized after all.
 		q.protectedReason = failureReason(errMediaHeld)
 	}
-	slog.Warn("audio file not confirmed as intact; the original is kept but not published", "format", q.format, "reason", q.protectedReason, "detail", structureDetail(cause))
+	slog.Warn("audio file not confirmed as intact; the original is kept but not published", append(activityNames(ctx), "format", q.format, "reason", q.protectedReason, "detail", structureDetail(cause))...)
 	return q, nil
 }
 

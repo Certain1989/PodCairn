@@ -814,7 +814,6 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 			return e
 		}
-		slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
 	}
 	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
 		return e

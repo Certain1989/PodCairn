@@ -274,6 +274,7 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 	}
 	if v.waiting {
 		if schedule != nil {
+			schedule.held = true
 			e = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *schedule) })
 		}
 		return "held", 0, e

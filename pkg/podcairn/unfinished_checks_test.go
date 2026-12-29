@@ -168,10 +168,31 @@ func TestUndecidedMessageWaitsAlone(t *testing.T) {
 	if failure.Valid || blocked.Valid || due <= now.UnixMilli() || due > now.Add(5*time.Minute).UnixMilli() {
 		t.Fatal("undecided message", failure, blocked, due-now.UnixMilli())
 	}
-	status = "accepted"
-	catMust(t, w.step(now.Add(6*time.Minute)))
-	if sent != 2 {
-		t.Fatal("not sent again")
+	// A test message that is undecided, too, leaves the turns between to others.
+	s, e := loadNotificationSchedule(ctx, c, now)
+	catMust(t, e)
+	_, e = claimNotificationTest(ctx, c, s.Revision, now)
+	catMust(t, e)
+	tests := 0
+	w.send = func(_ context.Context, _ notificationDestination, event notificationEvent, _ notificationAdmission) notificationResult {
+		if event.Category == "test" {
+			tests++
+			return notificationResult{Status: notificationUndecided}
+		}
+		sent++
+		return notificationResult{Status: "accepted"}
+	}
+	later := now.Add(6 * time.Minute)
+	w.nextGlobal = later.Add(time.Hour)
+	for i := range 5 {
+		catMust(t, w.step(later.Add(time.Duration(2*i)*time.Second)))
+	}
+	if tests != 1 || sent != 2 {
+		t.Fatal("tests", tests, "messages", sent)
+	}
+	catMust(t, w.step(later.Add(2*time.Minute)))
+	if tests != 2 {
+		t.Fatal("the test is not tried again")
 	}
 }
 
@@ -242,5 +263,38 @@ func TestMissingFolderIsNamed(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), archivePrivate+"/"+archiveRecovery) {
 		t.Fatal("folder not named:", log.String())
+	}
+}
+
+// A message that can't be built says nothing about the receiver, so the
+// messages of other podcasts are still sent.
+func TestUnusableMessageBlocksNoOther(t *testing.T) {
+	ctx := t.Context()
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	refused := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		resp := syntheticResponse(req, nil, "text/plain")
+		resp.StatusCode = 403
+		return resp, nil
+	})
+	if e := refreshCatalogue(ctx, app.Roots, refused, id, nil); e == nil {
+		t.Fatal("expected failure")
+	}
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	w := newNotificationWorker(ctx, app)
+	w.send = func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult {
+		return notificationResult{Status: "invalid-event"}
+	}
+	now := time.Now()
+	catMust(t, w.reconcile(now, id))
+	w.nextGlobal = now.Add(time.Hour)
+	catMust(t, w.step(now))
+	var failure, blocked sql.NullString
+	var due int64
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT failure,blocked_until,(SELECT due_at FROM notification_incidents WHERE scope=? AND pending!='') FROM notification_settings`, id).Scan(&failure, &blocked, &due)
+	}))
+	if failure.String != "invalid-event" || blocked.Valid || due < now.Add(time.Hour).UnixMilli() {
+		t.Fatal(failure, blocked, due-now.UnixMilli())
 	}
 }

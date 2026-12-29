@@ -185,12 +185,20 @@ func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) 
 		if err != nil || !validHTTPSPort(port) || load == nil && port != "443" && !plain || !validDNSHost(host) {
 			return nil, errOutboundPolicy
 		}
+		// Another port always needs a rule, so nothing is looked up without one.
+		needsPolicy := port != "443" && !plain
+		if needsPolicy {
+			if rules, err := load(ctx); errors.Is(err, errOutboundPolicy) || err == nil && !rules.names(host, port) {
+				return nil, errOutboundPolicy
+			} else if err != nil {
+				return nil, errOutboundFetch
+			}
+		}
 		// An absolute DNS name prevents search-domain expansion.
 		ips, err := resolve(ctx, "ip", host+".")
 		if err != nil || len(ips) == 0 || len(ips) > 64 {
 			return nil, errOutboundFetch
 		}
-		needsPolicy := port != "443" && !plain
 		for _, ip := range ips {
 			needsPolicy = needsPolicy || !publicAddress(ip)
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 )
@@ -73,7 +72,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 	for next := first.Channel.next; next != ""; first.pages++ {
 		if visited[next] {
 			// Everything the publisher links to has been read.
-			slog.Warn("feed page links to a page that was already read", "pages", first.pages)
+			first.note("feed page links to a page that was already read", "pages", first.pages)
 			return nil
 		}
 		if first.pages == limit {
@@ -85,7 +84,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		}
 		if !validNewLocator(next) {
 			// It can never be read, so refusing the feed would not help.
-			slog.Warn("feed names a further page with an unusable address", "pages", first.pages)
+			first.note("feed names a further page with an unusable address", "pages", first.pages)
 			first.partial = true
 			return nil
 		}
@@ -109,7 +108,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 			return e
 		}
 		if e != nil {
-			slog.Warn("a further page of a feed cannot be read; the pages before it are used", "pages", first.pages, "reason", failureReason(e))
+			first.note("a further page of a feed cannot be read; the pages before it are used", "pages", first.pages, "reason", failureReason(e))
 			first.partial = true
 			return nil
 		}
@@ -138,6 +137,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		}
 		first.partial, first.omitted = first.partial || page.feed.partial, first.omitted+page.feed.omitted
 		first.left = append(first.left, page.feed.left...)
+		first.notes = append(first.notes, page.feed.notes...)
 		repeated := visited[page.effective] && page.effective != next
 		visited[page.effective] = true
 		added := 0

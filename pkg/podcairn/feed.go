@@ -109,6 +109,25 @@ type RSSFeed struct {
 	partial      bool              // further pages could not be read, or entries were left out
 	omitted      int               // damaged entries that were left out
 	left         []feedDeclaration // what those declare
+	notes        []feedNote        // for the log, which names the podcast
+}
+
+type feedNote struct {
+	text string
+	args []any
+}
+
+func (f *RSSFeed) note(text string, args ...any) {
+	f.notes = append(f.notes, feedNote{text, args})
+}
+
+func (f *RSSFeed) logNotes(podcast string) {
+	if f == nil {
+		return
+	}
+	for _, n := range f.notes {
+		slog.Warn(n.text, append(n.args, "podcast", publicID(podcast))...)
+	}
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"

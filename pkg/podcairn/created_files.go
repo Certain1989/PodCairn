@@ -3,6 +3,7 @@ package podcairn
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -64,7 +65,45 @@ func (c createdFiles) remove(dir *os.File, name string) error {
 	if !c.owns(dir, name) {
 		return errUnsafePath
 	}
-	return unix.Unlinkat(int(dir.Fd()), name, 0)
+	return removeExactly(dir, name, c[name])
+}
+
+// removeExactly removes this file or empty folder and nothing that has taken its
+// name meanwhile. The system can only remove by name, so the entry first gets one
+// that nobody else knows. What turns out to be something else gets its name back.
+func removeExactly(dir *os.File, name string, made *os.File) error {
+	aside, e := randomName("removing-")
+	if e != nil {
+		return e
+	}
+	fd := int(dir.Fd())
+	if e = unix.Renameat2(fd, name, fd, aside, unix.RENAME_NOREPLACE); e != nil {
+		return e
+	}
+	flags := 0
+	if isExactly(dir, aside, made, &flags) {
+		if e = unix.Unlinkat(fd, aside, flags); e == nil {
+			return nil
+		}
+		// It is still there, such as a folder that is not empty.
+		return errors.Join(e, unix.Renameat2(fd, aside, fd, name, unix.RENAME_NOREPLACE))
+	}
+	if e = unix.Renameat2(fd, aside, fd, name, unix.RENAME_NOREPLACE); e != nil {
+		slog.Warn("a file that PodCairn did not write has another name now", "file", aside)
+	}
+	return errUnsafePath
+}
+
+// isExactly also says how the entry is removed.
+func isExactly(dir *os.File, name string, made *os.File, remove *int) bool {
+	var a, b unix.Stat_t
+	if unix.Fstat(int(made.Fd()), &a) != nil || unix.Fstatat(int(dir.Fd()), name, &b, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	if a.Mode&unix.S_IFMT == unix.S_IFDIR {
+		*remove = unix.AT_REMOVEDIR
+	}
+	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
 
 // output is privateOutput for a file that this attempt may have to remove.

@@ -1612,6 +1612,28 @@ func TestOutdatedRowsLeaveTheOthers(t *testing.T) {
 	}
 }
 
+// Neither a request that waits for the results nor one that was already on its
+// way shortens the pause after a failed save.
+func TestFailedSaveKeepsItsPause(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	log := captureFaultLog(t)
+	r.catalogue.readOnly = true // so that saving fails
+	r.results.keepFile(r.catalogue, testPodcastID, "a", syntheticResult("a"))
+	for range 5 {
+		if r.results.finish(t.Context()) {
+			t.Fatal("saved")
+		}
+		r.results.mu.Lock()
+		r.results.wakeUp()
+		r.results.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := strings.Count(log.String(), "results of file checks not stored"); n != 1 {
+		t.Fatal(n, "attempts")
+	}
+}
+
 // After a failed attempt many further results wait like few.
 func TestFailedSaveWaitsWithManyResults(t *testing.T) {
 	s := &resultStore{running: make(chan struct{}), wake: make(chan struct{}, 1)}

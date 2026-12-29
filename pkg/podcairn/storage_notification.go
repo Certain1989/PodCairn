@@ -60,7 +60,7 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 		// Preserve prior unmet requirements and coalesce shared devices. A
 		// fresh successful capacity observation can recover another root, but
 		// this known denial must not disappear before durable admission.
-		o := storageNotificationEvidence(storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r)}, configNeed, mediaNeed)
+		o := storageNotificationEvidence(storageNotificationSnapshot{devices: operationalStorage(r), rootReady: archiveRootBindingReady(r)}, configNeed, mediaNeed)
 		if o.state != "active" {
 			o.state, o.severity, o.count = "active", 2, 1
 		}

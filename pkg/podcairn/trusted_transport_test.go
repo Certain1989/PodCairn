@@ -56,14 +56,16 @@ func TestTrustedNetworkCheckedDial(t *testing.T) {
 		loads, dials                int
 	}{
 		{"public", "media.example:443", "8.8.8.8", "", true, false, false, 0, 1},
-		{"private", "media.example:8443", "10.0.0.1 fd00::1", "", true, false, false, 1, 1},
+		{"private", "media.example:8443", "10.0.0.1 fd00::1", "", true, false, false, 2, 1},
 		{"mixed allowed", "media.example:443", "8.8.8.8 10.0.0.1 fd00::1", "", true, false, false, 1, 1},
 		{"mixed denied", "media.example:443", "8.8.8.8 10.0.0.2", "", false, false, false, 1, 0},
-		{"mixed public nonstandard", "media.example:8443", "10.0.0.1 8.8.8.8", "", false, false, false, 1, 0},
-		{"v6", "media.example:8443", "fd00::1", "", true, false, false, 1, 1},
+		{"mixed public nonstandard", "media.example:8443", "10.0.0.1 8.8.8.8", "", false, false, false, 2, 0},
+		{"v6", "media.example:8443", "fd00::1", "", true, false, false, 2, 1},
 		{"cgnat", "other.example:443", "100.64.0.10", "", true, false, false, 1, 1},
 		{"wrong name", "other.example:443", "10.0.0.1", "", false, false, false, 1, 0},
 		{"wrong port", "media.example:444", "10.0.0.1", "", false, false, false, 1, 0},
+		{"wrong host", "other.example:8443", "10.0.0.1", "", false, false, false, 1, 0},
+		{"review, other port", "media.example:8443", "10.0.0.1", "", false, true, false, 1, 0},
 		{"metadata", "media.example:443", "10.0.0.1 169.254.169.254", "", false, false, false, 1, 0},
 		{"loopback", "media.example:443", "10.0.0.1 ::ffff:127.0.0.1", "", false, false, false, 1, 0},
 		{"multicast", "media.example:443", "10.0.0.1 ff02::1", "", false, false, false, 1, 0},
@@ -72,9 +74,10 @@ func TestTrustedNetworkCheckedDial(t *testing.T) {
 		{"mapped", "media.example:443", "::ffff:10.0.0.1", "", true, false, false, 1, 1},
 		{"review", "media.example:443", "10.0.0.1", "", false, true, false, 1, 0},
 		{"loader failure", "media.example:443", "10.0.0.1", "", false, false, true, 1, 0},
-		{"wrong peer", "media.example:8443", "10.0.0.1", "10.0.0.2:8443", false, false, false, 1, 1},
-		{"wrong peer port", "media.example:8443", "10.0.0.1", "10.0.0.1:443", false, false, false, 1, 1},
-		{"wrong peer zone", "media.example:8443", "fd00::1", "[fd00::1%test]:8443", false, false, false, 1, 1},
+		{"loader failure, other port", "media.example:8443", "10.0.0.1", "", false, false, true, 1, 0},
+		{"wrong peer", "media.example:8443", "10.0.0.1", "10.0.0.2:8443", false, false, false, 2, 1},
+		{"wrong peer port", "media.example:8443", "10.0.0.1", "10.0.0.1:443", false, false, false, 2, 1},
+		{"wrong peer zone", "media.example:8443", "fd00::1", "[fd00::1%test]:8443", false, false, false, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups, loads, dials := 0, 0, 0
@@ -119,7 +122,11 @@ func TestTrustedNetworkCheckedDial(t *testing.T) {
 			if tc.loadError {
 				refusal = errOutboundFetch // not known, so not denied
 			}
-			if tc.allow && e != nil || !tc.allow && !errors.Is(e, refusal) || lookups != 1 || loads != tc.loads || dials != tc.dials {
+			asked := 1
+			if port != "443" && tc.loads == 1 {
+				asked = 0 // this port always needs a rule, and none is about it
+			}
+			if tc.allow && e != nil || !tc.allow && !errors.Is(e, refusal) || lookups != asked || loads != tc.loads || dials != tc.dials {
 				t.Fatalf("admission mismatch: %v, lookup/load/dial %d/%d/%d", e, lookups, loads, dials)
 			}
 		})
@@ -240,7 +247,8 @@ func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
 		}
 	}
 	fetch("/redirect", true)
-	if dials.Load() != 2 || loads.Load() != 2 || requests.Load() != 2 {
+	// The rules for this port are read before and after each lookup.
+	if dials.Load() != 2 || loads.Load() != 4 || requests.Load() != 2 {
 		t.Fatal("redirect did not receive independent admission")
 	}
 	fetch("/finish", true) // admitted bounded response may finish
@@ -261,7 +269,7 @@ func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
 	}
 	changed.Store(false)
 	fetch("/feed", true)
-	if dials.Load() != 5 || requests.Load() != 5 || lookups.Load() != loads.Load() {
+	if dials.Load() != 5 || requests.Load() != 5 || loads.Load() != 2*lookups.Load()+2 {
 		t.Fatal("correction did not recover or reused connection")
 	}
 	// A trusted address is not certificate authority. Use a fresh transport

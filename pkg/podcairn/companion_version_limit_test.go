@@ -310,3 +310,32 @@ func TestVersionLimitSetting(t *testing.T) {
 		}
 	}
 }
+
+// Whatever a download waits for, removals that were interrupted go on.
+func TestRemovalGoesOnBesideDownload(t *testing.T) {
+	ctx := t.Context()
+	f := newVersionFixture(t, versionTranscript)
+	catMust(t, saveCompanionVersionPolicy(ctx, f.r.catalogue, 0))
+	for _, v := range "123" {
+		f.body = func(string) string { return string(v) }
+		f.fetch(t)
+	}
+	declaration := f.strings(t, `SELECT declaration_id FROM companion_declarations`)[0]
+	catMust(t, saveCompanionVersionPolicy(ctx, f.r.catalogue, 1))
+	if e := trimCompanionVersions(ctx, f.r, testPodcastID, declaration, func(at string) error {
+		if at == "recording-journaled" {
+			return errors.New("stopped")
+		}
+		return nil
+	}); e == nil || len(f.strings(t, `SELECT asset_id FROM companion_removals`)) == 0 {
+		t.Fatal("no removal waits", e)
+	}
+	catMust(t, f.r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'x','1','1','1',0,0,'https://example.invalid/x','receiving')`, testPodcastID, declaration)
+		return e
+	}))
+	newScheduler(ctx, &App{Roots: f.r}).retryCompanionFileIntent(ctx)
+	if v := f.strings(t, `SELECT asset_id FROM companion_removals WHERE phase!='removed'`); len(v) != 0 {
+		t.Fatal("still waiting", v)
+	}
+}

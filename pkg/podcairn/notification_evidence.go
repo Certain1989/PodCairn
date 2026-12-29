@@ -369,6 +369,9 @@ func readGlobalNotificationEvidence(ctx context.Context, q catalogueQuery, physi
 		default:
 			b = notificationImpaired(1, 1)
 		}
+		if physical.noBackup {
+			b = notificationImpaired(1, 1)
+		}
 	}
 	for _, rule := range []struct {
 		name string

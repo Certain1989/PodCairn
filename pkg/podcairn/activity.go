@@ -39,6 +39,23 @@ type activityOperation struct {
 	omitted bool
 }
 
+// activityNames says for the log which podcast and episode the work is about.
+func activityNames(ctx context.Context) (names []any) {
+	op, _ := ctx.Value(activityContextKey{}).(*activityOperation)
+	if op == nil {
+		return nil
+	}
+	op.update(func(v *acquisitionObservation) {
+		if v.Archive != "" {
+			names = append(names, "podcast", v.Archive)
+		}
+		if v.Episode != "" {
+			names = append(names, "episode", v.Episode)
+		}
+	})
+	return names
+}
+
 func (a *acquisitionActivity) begin(ctx context.Context, kind, archive, episode string) (context.Context, *activityOperation) {
 	op := &activityOperation{owner: a}
 	a.mu.Lock()
