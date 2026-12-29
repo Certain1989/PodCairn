@@ -35,6 +35,7 @@ type schedulerJob struct {
 // A manual verification covers the whole podcast in bounded steps, so that
 // other scheduler work continues in between.
 type verificationRun struct {
+	passed  passedOver
 	started time.Time
 	total   int
 	report  verificationReport
@@ -441,15 +442,22 @@ func (s *archiveScheduler) runVerify(ctx context.Context, job schedulerJob) {
 	p := job.verify
 	if e == nil {
 		var step verificationReport
-		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started)
+		passed := len(p.passed.ids)
+		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started, &p.passed)
 		bytes := p.report.Bytes + step.Bytes
-		if e == nil && step.Status == "partial" && step.checked() == 0 {
+		if e == nil && step.Status == "partial" && step.checked() == 0 && len(p.passed.ids) == passed {
 			e = errVerificationDeferred // nothing left that fits a step
 		}
 		// A cancelled step still tells what was observed until then.
 		report, total, re := observedSince(context.WithoutCancel(ctx), s.app.Roots.catalogue, job.podcastID, job.episode, p.started)
 		if re == nil {
 			p.report, p.total = report, total
+			for status, n := range p.passed.held.AudioOutcomes {
+				p.report.record("audio", status, n)
+			}
+			if status := p.passed.held.CoverStatus; status != "" {
+				p.report.record("cover", status, 1)
+			}
 		} else if e == nil {
 			e = re
 		}

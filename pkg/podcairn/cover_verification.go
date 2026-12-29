@@ -40,11 +40,19 @@ func verifyOwnedCoverLockedWithSchedule(ctx context.Context, r *archiveRoots, po
 	var claim, previous string
 	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT p.folder_name,n.exact_name,a.claim_key,a.sha256,a.size,a.verification_status,
-			NOT EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.exact_name=p.folder_name AND f.reason='owned') OR EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=p.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key)) OR EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)
-			FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key WHERE a.podcast_id=? AND n.reason='sidecar' AND n.exact_name='cover.jpg'`, podcast).Scan(&v.folder, &v.name, &claim, &v.hash, &v.size, &previous, &v.held)
+			EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=p.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key)),
+			coalesce(p.held_reason,'') IN ('folder-alias','folder-unavailable') OR NOT EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.exact_name=p.folder_name AND f.reason='owned') OR EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)
+			FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key WHERE a.podcast_id=? AND n.reason='sidecar' AND n.exact_name='cover.jpg'`, podcast).Scan(&v.folder, &v.name, &claim, &v.hash, &v.size, &previous, &v.held, &v.waiting)
 	})
 	if err != nil {
 		return "", 0, err
+	}
+	if v.waiting && !v.held {
+		// Its folder or other work is in the way. That is no result of the file.
+		if cursor != nil {
+			err = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *cursor) })
+		}
+		return "held", 0, err
 	}
 	status, n, err := observeVerification(ctx, r.media, v, min(remaining, maxCoverBytes), nil, r.permissions)
 	if cursor != nil {

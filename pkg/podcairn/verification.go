@@ -28,29 +28,32 @@ type verificationTarget struct {
 	format                                       string
 	size, generation                             int64
 	held, namespaceHold, protected               bool
+	waiting                                      bool    // held, but not because of this file
 	stamp                                        *string // receives the state of a verified file
 }
 
 // Load only a known archived episode. Retain privacy, alias and recovery holds;
-// verification cannot grant ownership or approve a repair.
+// verification cannot grant ownership or approve a repair. A hold of the podcast
+// or other work on the file says nothing about its bytes: it only waits.
 func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode string) (verificationTarget, error) {
 	v := verificationTarget{podcast: podcast, episode: episode}
 	err := c.read(ctx, func(conn *sql.Conn) error {
 		e := conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
-			(p.held_reason IS NOT NULL OR `+mediaProtectionIncompleteSQL+` OR `+historicalArchiveHoldSQL+` OR n.episode_id IS NULL OR
+			(p.held_reason IS NOT NULL OR `+mediaProtectionIncompleteSQL+` OR `+historicalArchiveHoldSQL+` OR
 			NOT EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name) OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
-			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR
-			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
+			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key)),
+			(n.episode_id IS NULL OR EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
  (coalesce(p.held_reason,'') IN ('folder-alias','folder-unavailable') OR coalesce(e.error_code,'')='physical-name-alias')
 			FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned'
-			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.held, &v.namespaceHold)
+			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.waiting, &v.held, &v.namespaceHold)
 		if e != nil {
 			return e
 		}
 
 		var pending bool
 		e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?1), EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?1)`, v.episode).Scan(&v.protected, &pending)
-		v.held = v.held || pending
+		v.waiting = (v.waiting || pending) && !v.held
+		v.held = v.held || v.waiting
 		return e
 	})
 	return v, err
@@ -69,11 +72,21 @@ func verificationOpen(parent *os.File, name string, flags int) (*os.File, error)
 	return os.NewFile(uintptr(fd), name), nil
 }
 
-func verificationError(err error) string {
-	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, errUnsafePath) || errors.Is(err, errOccupied) {
-		return "ambiguous"
+func verificationError(err error, consumed int64, ctx context.Context) (string, int64, error) {
+	if ctx.Err() != nil {
+		return "", consumed, ctx.Err()
 	}
-	return "unreadable"
+	if unseen(err) {
+		return "", consumed, err // a look that did not finish is not a result
+	}
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, errUnsafePath) || errors.Is(err, errOccupied) {
+		return "ambiguous", consumed, nil
+	}
+	return "unreadable", consumed, nil
+}
+
+func sameFolder(a, b unix.Stat_t) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid
 }
 
 // Observe only; never modify or remove a media path. hook is a test seam for
@@ -86,11 +99,11 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 		return "ambiguous", 0, nil
 	}
 	if e := checkFolderName(ctx, root, v.folder); e != nil {
-		return verificationError(e), 0, ctx.Err()
+		return verificationError(e, 0, ctx)
 	}
 	d, e := verificationOpen(root, v.folder, unix.O_DIRECTORY)
 	if e != nil {
-		return verificationError(e), 0, ctx.Err()
+		return verificationError(e, 0, ctx)
 	}
 	defer d.Close()
 	var dirBefore unix.Stat_t
@@ -98,25 +111,25 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 		return "unreadable", 0, nil
 	}
 	if e = checkFinalNames(ctx, d, v.name, true); e != nil {
-		return verificationError(e), 0, ctx.Err()
+		return verificationError(e, 0, ctx)
 	}
 	f, e := verificationOpen(d, v.name, 0)
 	if errors.Is(e, unix.ENOENT) {
 		// Definite absence is only meaningful under the still-bound folder.
 		current, reopen := verificationOpen(root, v.folder, unix.O_DIRECTORY)
 		if reopen != nil {
-			return "unstable", 0, ctx.Err()
+			return verificationError(errInspectionUncertain, 0, ctx)
 		}
 		defer current.Close()
 		var now unix.Stat_t
 		if unix.Fstat(int(current.Fd()), &now) != nil || !statStable(dirBefore, now) {
-			return "unstable", 0, nil
+			return verificationError(errInspectionUncertain, 0, ctx)
 		}
 		if e = checkFolderName(ctx, root, v.folder); e != nil {
-			return verificationError(e), 0, ctx.Err()
+			return verificationError(e, 0, ctx)
 		}
 		if e = checkFinalNames(ctx, current, v.name, true); e != nil {
-			return verificationError(e), 0, ctx.Err()
+			return verificationError(e, 0, ctx)
 		}
 		second, e := verificationOpen(current, v.name, 0)
 		if second != nil {
@@ -124,15 +137,15 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 			return "unstable", 0, nil
 		}
 		if !errors.Is(e, unix.ENOENT) {
-			return verificationError(e), 0, ctx.Err()
+			return verificationError(e, 0, ctx)
 		}
 		if unix.Fstat(int(current.Fd()), &now) != nil || !statStable(dirBefore, now) {
-			return "unstable", 0, ctx.Err()
+			return verificationError(errInspectionUncertain, 0, ctx)
 		}
 		return "missing", 0, ctx.Err()
 	}
 	if e != nil {
-		return verificationError(e), 0, ctx.Err()
+		return verificationError(e, 0, ctx)
 	}
 	defer f.Close()
 	var before, after, named, dirAfter unix.Stat_t
@@ -192,7 +205,8 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 		return "unstable", consumed, nil
 	}
 	defer d2.Close()
-	if unix.Fstat(int(d2.Fd()), &dirAfter) != nil || !statStable(dirBefore, dirAfter) {
+	// Other files may come and go meanwhile. The name itself is checked below.
+	if unix.Fstat(int(d2.Fd()), &dirAfter) != nil || !sameFolder(dirBefore, dirAfter) {
 		return "unstable", consumed, nil
 	}
 	f2, e := verificationOpen(d2, v.name, 0)
@@ -204,10 +218,10 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 		return "unstable", consumed, nil
 	}
 	if e = checkFinalNames(ctx, d2, v.name, true); e != nil {
-		return verificationError(e), consumed, ctx.Err()
+		return verificationError(e, consumed, ctx)
 	}
 	if e = checkFolderName(ctx, root, v.folder); e != nil {
-		return verificationError(e), consumed, ctx.Err()
+		return verificationError(e, consumed, ctx)
 	}
 	if ctx.Err() != nil {
 		return "", consumed, ctx.Err()
@@ -257,6 +271,12 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 		if e != nil {
 			return "", 0, e
 		}
+	}
+	if v.waiting {
+		if schedule != nil {
+			e = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *schedule) })
+		}
+		return "held", 0, e
 	}
 	var stamp string
 	v.stamp = &stamp
@@ -413,12 +433,12 @@ func (r verificationReport) checked() int {
 }
 
 func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
-	return verifyPodcastStep(ctx, r, podcast, episode, time.Time{})
+	return verifyPodcastStep(ctx, r, podcast, episode, time.Time{}, &passedOver{})
 }
 
 // verifyPodcastStep checks one bounded part of the material that was not
 // observed since before. Status "partial" means that more is left.
-func verifyPodcastStep(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time) (report verificationReport, err error) {
+func verifyPodcastStep(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time, passed *passedOver) (report verificationReport, err error) {
 	defer func() {
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -439,7 +459,7 @@ func verifyPodcastStep(ctx context.Context, r *archiveRoots, podcast, episode st
 		return report, err
 	}
 
-	return verifyArchiveMaterial(ctx, r, podcast, episode, before)
+	return verifyArchiveMaterial(ctx, r, podcast, episode, before, passed)
 
 }
 
@@ -450,7 +470,7 @@ func observeOwnedVerification(ctx context.Context, r *archiveRoots, v verificati
 	if v.protected {
 		d, e := protectedDirectory(ctx, r, v.podcast, false)
 		if e != nil {
-			return verificationError(e), 0, nil
+			return verificationError(e, 0, ctx)
 		}
 		d.Close()
 		v.folder = protectedFolder(v.podcast)

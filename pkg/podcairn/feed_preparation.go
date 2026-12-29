@@ -379,6 +379,10 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 		item, dir, mode := files[0], dir, d.roots.permissions.fileMode(false)
 		if item.copy != nil {
 			if e = private.open(ctx, d, podcast); e != nil {
+				if d.rejectUnopened(verificationClassAudio, podcast, item, private.listed, e) {
+					after = item.ordinal
+					continue
+				}
 				return e
 			}
 			dir, mode = private.dir, privateFileMode

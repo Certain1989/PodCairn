@@ -1,0 +1,282 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// copying is a context in which something else keeps putting files into a folder.
+type copying struct {
+	context.Context
+	dir string
+	n   *int
+}
+
+func (c copying) Err() error {
+	*c.n++
+	_ = os.WriteFile(filepath.Join(c.dir, fmt.Sprintf("copied-%d.txt", *c.n)), nil, 0o640)
+	return c.Context.Err()
+}
+
+type archivedState struct {
+	t  *testing.T
+	r  *archiveRoots
+	id string
+}
+
+func (v archivedState) hold() (hold string) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(v.t.Context(), `SELECT coalesce(held_reason,'') FROM podcasts WHERE podcast_id=?`, v.id).Scan(&hold)
+	}))
+	return hold
+}
+
+func (v archivedState) statuses() (all string) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(v.t.Context(), `SELECT (SELECT group_concat(verification_status,' ') FROM (SELECT verification_status FROM episodes WHERE podcast_id=?1 AND phase='archived' ORDER BY ordinal))||' '||(SELECT verification_status FROM artwork_evidence WHERE podcast_id=?1)`, v.id).Scan(&all)
+	}))
+	return all
+}
+
+func (v archivedState) write(query string, args ...any) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.write(v.t.Context(), func(tx *sql.Tx) error { _, e := tx.Exec(query, args...); return e }))
+}
+
+func (v archivedState) catchUp() {
+	v.t.Helper()
+	at := catchUpCursor{}
+	for steps := 0; !at.done; steps++ {
+		var e error
+		if at, e = verifyCatchUp(v.t.Context(), v.r, at); e != nil || steps > 50 {
+			v.t.Fatal("catch-up", steps, e)
+		}
+	}
+}
+
+func TestBusyFolderHoldsNothing(t *testing.T) {
+	ctx := t.Context()
+	r, _, media, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	path := filepath.Join(media, folder)
+	catMust(t, verifyAll(ctx, r, id))
+	want := "verified verified verified"
+	if v.statuses() != want {
+		t.Fatal(v.statuses())
+	}
+	busy := copying{ctx, path, new(int)}
+	if e = inventoryPodcastClaims(busy, r, id); !unseen(e) || !passingInventory(e) || *busy.n == 0 {
+		t.Fatal("unfinished listing", e, *busy.n)
+	}
+	if v.hold() != "" {
+		t.Fatal("an unfinished listing holds the podcast:", v.hold())
+	}
+	recording := v.recording()
+	if status, _, e := verifyCatalogueEpisode(busy, r, id, recording, maxEpisodeBytes); status != "verified" && !unseen(e) {
+		t.Fatal("while files are copied into the folder:", status, e)
+	}
+	if v.statuses() != want {
+		t.Fatal("an unfinished look has a result:", v.statuses())
+	}
+	catMust(t, inventoryPodcastClaims(ctx, r, id))
+
+	// A folder that is not accessible holds the podcast, and nothing is said
+	// about the files in it.
+	st, e := os.Stat(path)
+	catMust(t, e)
+	catMust(t, os.Chmod(path, 0))
+	defer os.Chmod(path, st.Mode())
+	catMust(t, inventoryPodcastClaims(ctx, r, id))
+	if v.hold() != "folder-unavailable" {
+		t.Fatal(v.hold())
+	}
+	if status, _, e := verifyCatalogueEpisode(ctx, r, id, recording, maxEpisodeBytes); status != "held" || e != nil {
+		t.Fatal(status, e)
+	}
+	report, e := verifyPodcast(ctx, r, id, "")
+	if e != nil || report.AudioOutcomes["held"] != 2 || report.CoverStatus != "held" || report.Status != "degraded" {
+		t.Fatal(report, e)
+	}
+	v.catchUp()
+	if v.statuses() != want {
+		t.Fatal("a hold is taken for a result:", v.statuses())
+	}
+	catMust(t, os.Chmod(path, st.Mode()))
+	catMust(t, inventoryPodcastClaims(ctx, r, id))
+	if v.hold() != "" {
+		t.Fatal(v.hold())
+	}
+
+	// Unclear results are looked at again soon.
+	for _, status := range []string{"ambiguous", "unstable"} {
+		old := time.Now().Add(-2 * time.Hour).UnixMilli()
+		v.write(`UPDATE episodes SET verification_status=?,checked_at=?`, status, old)
+		v.write(`UPDATE artwork_evidence SET verification_status=?,checked_at=?`, status, old)
+		v.catchUp()
+		if v.statuses() != want {
+			t.Fatal(status, "stays:", v.statuses())
+		}
+	}
+}
+
+func (v archivedState) recording() (id string) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(v.t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(v.t.Context(), `SELECT episode_id FROM episodes WHERE podcast_id=? AND phase='archived' ORDER BY episode_id LIMIT 1`, v.id).Scan(&id)
+	}))
+	return id
+}
+
+func verifyAll(ctx context.Context, r *archiveRoots, id string) error {
+	_, e := verifyPodcast(ctx, r, id, "")
+	return e
+}
+
+// One file that cannot be verified does not keep the others from it.
+func TestFailingFileLeavesOthers(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	recording := v.recording()
+	v.write(`CREATE TRIGGER failing BEFORE UPDATE OF checked_at ON episodes WHEN new.episode_id='` + recording + `' AND new.checked_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'failing'); END`)
+	checked := func() (failing, others, cover, failed int) {
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT (SELECT count(checked_at) FROM episodes WHERE episode_id=?1),(SELECT count(checked_at) FROM episodes WHERE episode_id!=?1),(SELECT count(checked_at) FROM artwork_evidence),verification_failed FROM archive`, recording).Scan(&failing, &others, &cover, &failed)
+		}))
+		return
+	}
+	reset := func() {
+		v.write(`UPDATE episodes SET checked_at=NULL`)
+		v.write(`UPDATE artwork_evidence SET checked_at=NULL`)
+	}
+	reset()
+	report, e := verifyPodcast(ctx, r, id, "")
+	if e == nil || report.Status != "incomplete" {
+		t.Fatal(report, e)
+	}
+	if failing, others, cover, _ := checked(); failing != 0 || others != 1 || cover != 1 {
+		t.Fatal("manual verification:", failing, others, cover)
+	}
+
+	// The same within one regular pass, which stays marked as incomplete.
+	reset()
+	now := time.Now().UTC()
+	if e = runScheduledVerification(ctx, r, time.Hour, now, verificationPassBytes, nil); e != nil && !strings.Contains(e.Error(), "failing") {
+		t.Fatal(e)
+	}
+	for range 20 {
+		_, done, _, e := scheduledVerificationTurn(ctx, r, time.Hour, now, defaultVerificationPassBudget())
+		if done {
+			break
+		}
+		if e != nil && !strings.Contains(e.Error(), "failing") {
+			t.Fatal(e)
+		}
+	}
+	if failing, others, cover, failed := checked(); failing != 0 || others != 1 || cover != 1 || failed != 1 {
+		t.Fatal("regular pass:", failing, others, cover, failed)
+	}
+	v.write(`DROP TRIGGER failing`)
+	v.write(`UPDATE archive SET verification_started=NULL`)
+	for range 20 {
+		_, done, _, e := scheduledVerificationTurn(ctx, r, time.Hour, now.Add(2*time.Hour), defaultVerificationPassBudget())
+		catMust(t, e)
+		if done {
+			break
+		}
+	}
+	if _, _, _, failed := checked(); failed != 0 {
+		t.Fatal("a complete pass stays marked")
+	}
+}
+
+// A file that takes too long ends the pass, but the next one goes on after it.
+func TestSlowFileLeavesOthers(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	cursors := map[string]bool{}
+	now := time.Now().UTC()
+	tried := 0
+	for range 6 {
+		for range 10 {
+			_, done, _, e := scheduledVerificationTurnWithProbe(ctx, r, time.Hour, now, defaultVerificationPassBudget(), func(context.Context) error {
+				tried++
+				return context.DeadlineExceeded
+			})
+			if e != nil && !errors.Is(e, context.DeadlineExceeded) {
+				t.Fatal(e)
+			}
+			if done {
+				break
+			}
+		}
+		var cursor string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT verification_cursor FROM archive`).Scan(&cursor)
+		}))
+		cursors[cursor] = true
+		now = now.Add(2 * time.Hour)
+	}
+	if !cursors[v.recording()] || tried > 7 {
+		t.Fatal("no progress", cursors, tried)
+	}
+}
+
+// Without its private folder a feed leaves out only the recordings from it.
+func TestPrivateFolderHoldsOnlyItsRecordings(t *testing.T) {
+	for _, how := range []string{"missing", "unsafe"} {
+		t.Run(how, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			var copies int
+			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+				return q.QueryRowContext(t.Context(), `SELECT count(*) FROM delivery_copies c JOIN episodes e USING(episode_id) WHERE e.podcast_id=?`, v.id).Scan(&copies)
+			}))
+			before := strings.Count(v.list(), "<item>")
+			if copies == 0 || before <= copies {
+				t.Fatal("fixture", before, copies)
+			}
+			path := filepath.Join(v.media, archivePrivate, protectedFolder(v.id))
+			if how == "missing" {
+				catMust(t, os.Rename(path, path+"-away"))
+			} else {
+				catMust(t, os.Chmod(path, 0o777))
+			}
+			if n := strings.Count(v.listed(), "<item>"); n != before-copies {
+				t.Fatal("listed", n, "of", before, "with", copies, "copies")
+			}
+			if how == "missing" {
+				catMust(t, os.Rename(path+"-away", path))
+			} else {
+				catMust(t, os.Chmod(path, 0o700))
+			}
+			if n := strings.Count(v.listed(), "<item>"); n < before-copies {
+				t.Fatal("afterwards", n)
+			}
+		})
+	}
+}
+
+// listed is the feed as soon as it is served.
+func (v *checkedArchive) listed() string {
+	v.t.Helper()
+	for range 40 {
+		if s := v.list(); s != "later" {
+			return s
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	v.t.Fatal("never served")
+	return ""
+}

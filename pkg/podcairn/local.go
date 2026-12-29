@@ -144,7 +144,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
 		return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
 	}
-	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
+	if err = inventoryRootClaims(ctx, root); err != nil && !passingInventory(err) {
 		return err
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {

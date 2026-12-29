@@ -45,4 +45,10 @@ func inventoryStemKey(name string) string {
 // A trusted directory may exceed the finite enumeration budget. Unlike an
 // unavailable root or failed database transaction this is local evidence
 // incompleteness, not an archive-wide loss of trust.
+// passingInventory reports whether a folder was only not listed to its end. That
+// ends neither the start nor work on other podcasts.
+func passingInventory(e error) bool {
+	return errors.Is(e, errInspectionUncertain) || errors.Is(e, errBudget)
+}
+
 var errDirectoryInventoryBudget = errors.Join(errBudget, errors.New("directory inventory exceeds entry limit"))

@@ -194,10 +194,10 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("reading the certificate", err)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {
-		if !errors.Is(err, errDirectoryInventoryBudget) {
+		if !passingInventory(err) {
 			return startupError("listing the media folder", err)
 		}
-		slog.Warn("the media folder could not be listed completely", "reason", "entry-limit")
+		slog.Warn("the media folder could not be listed completely", "reason", failureReason(err))
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return startupError("cleaning up interrupted work", err)
@@ -213,7 +213,11 @@ func run(cfg Config, initIfEmpty bool) error {
 		if m.Deleting {
 			return nil
 		}
-		return inventoryPodcastClaims(ctx, root, id)
+		if e = inventoryPodcastClaims(ctx, root, id); passingInventory(e) {
+			slog.Warn("a podcast folder could not be listed completely", "reason", failureReason(e), "podcast", publicID(id))
+			return nil // its next check lists it again before anything else
+		}
+		return e
 	}); err != nil {
 		return startupError("listing the podcast folders", err)
 	}

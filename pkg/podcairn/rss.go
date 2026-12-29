@@ -1063,6 +1063,7 @@ type privateOriginals struct {
 	names *directoryIndex
 
 	listed foundAt // see listFolder
+	gone   error   // there is no such folder, or it is unsafe
 }
 
 // listFolder reads the names in a folder. That one is missing applies to looks
@@ -1074,10 +1075,14 @@ func (d *rssDelivery) listFolder(ctx context.Context, dir *os.File) (*directoryI
 }
 
 func (v *privateOriginals) open(ctx context.Context, d *rssDelivery, podcast string) (e error) {
-	if v.dir != nil {
-		return nil
+	if v.dir != nil || v.gone != nil {
+		return v.gone
 	}
+	v.listed = d.fromNow()
 	dir, e := protectedDirectory(ctx, d.roots, podcast, false)
+	if errors.Is(e, unix.ENOENT) || foundUnsafe(e) {
+		v.gone = e // for all of its episodes in this feed
+	}
 	if e != nil {
 		return e
 	}
@@ -1479,6 +1484,9 @@ func (d *rssDelivery) assembleFeed(w http.ResponseWriter, r *http.Request, podca
 			dir, snap, at, mode := dir, snap, listed, d.roots.permissions.fileMode(false)
 			if item.copy != nil {
 				if e := private.open(ctx, d, podcast); e != nil {
+					if d.rejectUnopened(verificationClassAudio, podcast, item, private.listed, e) {
+						continue // the others are in an ordinary folder
+					}
 					return "archive unavailable"
 				}
 				dir, snap, at, mode = private.dir, private.names, private.listed, privateFileMode

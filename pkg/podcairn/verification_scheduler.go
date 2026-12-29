@@ -32,6 +32,7 @@ type verificationScheduleCursor struct {
 	claim        string
 	wrapped      bool
 	complete     bool
+	unfinished   bool // nobody could look at the file, so an earlier failure stays
 }
 
 type scheduledVerificationState struct {
@@ -237,9 +238,28 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 			deferred := errors.Is(err, errVerificationDeferred)
 			busy := errors.Is(err, errWriterBusy)
 			parentCanceled := ctx.Err() != nil
-			finish := deferred || (!busy && !parentCanceled)
 			failed := !deferred && !busy && !parentCanceled
+			// Without space on the disk no other file can be verified either.
+			general := errors.Is(err, errBudget) || errors.Is(err, errStorageEvidenceUnavailable)
+			// A file is passed over until the next sweep, unless only its share of
+			// the time was too short. Then the next pass begins with it.
+			late := errors.Is(err, context.DeadlineExceeded)
+			finish := deferred || failed && (late || general)
 			persistCtx := recording(ctx)
+			if failed && !general && (!late || st.objects == 0) {
+				cursor.consumed, cursor.unfinished = consumed, unseen(err)
+				cursor.complete = finish || st.bytes+consumed >= budget.bytes || st.objects+1 >= int64(budget.objects)
+				persistErr := r.catalogue.write(persistCtx, func(tx *sql.Tx) error {
+					if e := advanceScheduledVerificationCursor(persistCtx, tx, cursor); e != nil {
+						return e
+					}
+					if cursor.unfinished {
+						return nil
+					}
+					return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_failed=1 WHERE singleton=1`))
+				})
+				return true, cursor.complete || persistErr != nil, consumed, errors.Join(err, persistErr)
+			}
 			persistErr := r.catalogue.write(persistCtx, func(tx *sql.Tx) error {
 				return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_bytes=verification_bytes+?,verification_objects=verification_objects-?,verification_failed=CASE WHEN ? THEN 1 ELSE verification_failed END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END,verification_class=CASE WHEN ? THEN ? ELSE verification_class END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, consumed-cursor.reserved, deferred, failed, finish, failed || busy, (class+1)%verificationClassCount, anchor, class, st.bytes+cursor.reserved, st.objects+1))
 			})
@@ -395,19 +415,19 @@ func advanceScheduledVerificationCursor(ctx context.Context, tx *sql.Tx, c verif
 		if c.wrapped {
 			cur = ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=?,verification_bytes=verification_bytes+?,verification_failed=0,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, cur, c.consumed-c.reserved, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN verification_objects=1 AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, cur, c.consumed-c.reserved, !c.unfinished, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	case verificationClassCover:
 		p, claim := c.podcast, c.claim
 		if c.wrapped {
 			p, claim = "", ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cover_podcast_cursor=?,verification_cover_claim_cursor=?,verification_bytes=verification_bytes+?,verification_failed=0,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, p, claim, c.consumed-c.reserved, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cover_podcast_cursor=?,verification_cover_claim_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN verification_objects=1 AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, p, claim, c.consumed-c.reserved, !c.unfinished, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	case verificationClassCompanion:
 		id := c.id
 		if c.wrapped {
 			id = ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_companion_cursor=?,verification_bytes=verification_bytes+?,verification_failed=0,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, id, c.consumed-c.reserved, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_companion_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN verification_objects=1 AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, id, c.consumed-c.reserved, !c.unfinished, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	default:
 		return errSettings
 	}

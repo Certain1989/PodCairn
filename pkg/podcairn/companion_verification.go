@@ -3,7 +3,9 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -115,10 +117,14 @@ func observedSince(ctx context.Context, c *catalogue, podcast, episode string, s
 
 // before limits the selection to material not observed since then; the zero
 // time selects everything.
-func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, before time.Time) ([]mixedVerificationRow, error) {
+func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, before time.Time, without ...string) ([]mixedVerificationRow, error) {
 	var rows []mixedVerificationRow
-	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (`+mixedVerificationSQL+`) WHERE ?4 IS NULL OR checked_at IS NULL OR checked_at<?4 ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?3`, podcast, episode, maxVerificationRows+1, verificationCutoff(before))
+	passed, e := json.Marshal(append([]string{}, without...))
+	if e != nil {
+		return nil, e
+	}
+	e = c.read(ctx, func(q *sql.Conn) error {
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (`+mixedVerificationSQL+`) WHERE (?4 IS NULL OR checked_at IS NULL OR checked_at<?4) AND id NOT IN (SELECT value FROM json_each(?5)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?3`, podcast, episode, maxVerificationRows+1, verificationCutoff(before), string(passed))
 		if e != nil {
 			return e
 		}
@@ -135,19 +141,28 @@ func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode s
 	return rows, e
 }
 
+// passedOver are the files of a manual verification that could not be looked at
+// for another reason than their own state. Everything else is still verified.
+// After an error the verification counts as incomplete at the end.
+type passedOver struct {
+	ids   []string
+	held  verificationReport // left for later, because something else is in the way
+	first error
+}
+
 // A manual archive verification selects audio and companions from one oldest-
 // first queue. This keeps both kinds progressing within the same byte and row
 // budgets, including when a single large audio file needs an isolated pass.
-func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time) (verificationReport, error) {
+func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episode string, before time.Time, passed *passedOver) (verificationReport, error) {
 	report := verificationReport{Status: "complete"}
 	if episode != "" && !validRootBinding(episode) {
 		return report, errSettings
 	}
-	rows, e := mixedVerificationRows(ctx, r.catalogue, podcast, episode, before)
+	rows, e := mixedVerificationRows(ctx, r.catalogue, podcast, episode, before, passed.ids...)
 	if e != nil {
 		return report, e
 	}
-	if len(rows) == 0 && episode != "" {
+	if len(rows) == 0 && episode != "" && len(passed.ids) == 0 {
 		return report, sql.ErrNoRows
 	}
 	if len(rows) > maxVerificationRows {
@@ -165,11 +180,19 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			}
 			if e == nil {
 				report.record("audio", status, 1)
+				if status == "held" {
+					passed.ids = append(passed.ids, v.id)
+					passed.held.record("audio", status, 1)
+				}
 			}
 		} else if v.kind == "cover" {
 			status, n, e = verifyOwnedCover(ctx, r, podcast, remaining)
 			if e == nil {
 				report.record("cover", status, 1)
+				if status == "held" {
+					passed.ids = append(passed.ids, v.id)
+					passed.held.record("cover", status, 1)
+				}
 			}
 		} else {
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
@@ -182,14 +205,35 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			report.Status = "partial"
 			break
 		}
+		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		if late && i > 0 {
+			report.Status = "partial" // the next step has all its time for this file
+			break
+		}
 		if e != nil {
-			report.Status = "incomplete"
-			return report, e
+			if ctx.Err() != nil && !late || errors.Is(e, errWriterBusy) || r.catalogue.recoveryRequired() {
+				report.Status = "incomplete"
+				return report, e
+			}
+			slog.Warn("a file could not be verified", "podcast", publicID(podcast), "kind", v.kind, "reason", failureReason(e))
+			passed.ids = append(passed.ids, v.id)
+			if passed.first == nil {
+				passed.first = e
+			}
+			if late {
+				report.Status = "partial"
+				break
+			}
+			continue
 		}
 		if report.Bytes >= verificationPassBytes && i+1 < len(rows) {
 			report.Status = "partial"
 			break
 		}
+	}
+	if report.Status == "complete" && passed.first != nil {
+		report.Status = "incomplete"
+		return report, passed.first
 	}
 	if report.Status == "complete" {
 		report.settle(episode)

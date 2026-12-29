@@ -66,7 +66,7 @@ func TestOfflineVerifyNeverRecoversPublication(t *testing.T) {
 			for range 2 {
 				out, e := localFixtureCommand(t, cfg, localRequest{Action: "verify", Archive: publicID(testPodcastID), Episode: testEpisodeID})
 				catMust(t, e)
-				if !bytes.Contains(out, []byte(`"status":"ambiguous"`)) {
+				if !bytes.Contains(out, []byte(`"status":"held"`)) {
 					t.Fatalf("unexpected observation %s", out)
 				}
 				if damaged {

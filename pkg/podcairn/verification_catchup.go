@@ -13,12 +13,17 @@ import (
 // download is ready, one file at a time, so acquisition always goes first.
 const catchUpInterval = time.Minute
 
-// A file that could not be read, or changed at that moment, is out of the feeds
-// and on the Problems page. That says nothing for good about it, so it does not
-// wait for the next regular round, which can take weeks.
+// A file that could not be read or clearly assigned, or changed at that moment,
+// is out of the feeds and on the Problems page. That says nothing for good about
+// it, so it does not wait for the next regular round, which can take weeks.
 const unreadRecheck = time.Hour
 
-const unreadStatusSQL = `IN ('unreadable','unstable')`
+const unreadStatusSQL = `IN ('unreadable','unstable','unknown','ambiguous')`
+
+// Nothing can be found out about the files of a podcast that is held itself.
+func unheldSQL(podcast string) string {
+	return `NOT EXISTS(SELECT 1 FROM podcasts h WHERE h.podcast_id=` + podcast + ` AND h.held_reason IS NOT NULL)`
+}
 
 type catchUpCursor struct {
 	class int // verificationClass…
@@ -56,9 +61,9 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		var query string
 		switch at.class {
 		case verificationClassAudio:
-			query = `SELECT podcast_id,episode_id FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL) AND (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND episode_id>?1 ORDER BY episode_id LIMIT 1`
+			query = `SELECT podcast_id,episode_id FROM episodes INDEXED BY episode_operational_unchecked WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL) AND (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND ` + unheldSQL("episodes.podcast_id") + ` AND episode_id>?1 ORDER BY episode_id LIMIT 1`
 		case verificationClassCover:
-			query = `SELECT podcast_id,podcast_id FROM artwork_evidence WHERE (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND podcast_id>?1 ORDER BY podcast_id LIMIT 1`
+			query = `SELECT podcast_id,podcast_id FROM artwork_evidence WHERE (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND ` + unheldSQL("artwork_evidence.podcast_id") + ` AND podcast_id>?1 ORDER BY podcast_id LIMIT 1`
 		case verificationClassCompanion:
 			query = `SELECT podcast_id,asset_id FROM companion_assets a WHERE state='retained' AND asset_id>?1 AND NOT EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM companion_file_observations f WHERE f.asset_id=a.asset_id AND NOT (f.status ` + unreadStatusSQL + ` AND f.checked_at NOT BETWEEN ?2 AND ?3)) ORDER BY asset_id LIMIT 1`
 		}

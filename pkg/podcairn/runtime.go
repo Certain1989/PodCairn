@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Initial snapshots are unconditional. Scoped refreshes may send validators
@@ -1577,15 +1579,27 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(e, errBudget) || errors.Is(e, errInspectionUncertain) || errors.Is(e, errUnsafePath) {
-		if r.catalogue.recoveryRequired() {
-			return e
-		}
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+	// Only a finding about the folder holds the podcast. A listing that did not
+	// finish, such as while files are being copied into it, says nothing: the
+	// caller gets the error, and the next one lists it again.
+	if !errors.Is(e, errDirectoryInventoryBudget) && (unseen(e) || !errors.Is(e, errUnsafePath)) || r.catalogue.recoveryRequired() {
+		return e
 	}
-	return e
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
+	})
+}
+
+// folderFinding tells a folder that is not accessible from one that could only
+// not be opened at that moment.
+func folderFinding(e error) error {
+	switch {
+	case errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM):
+		return errors.Join(errUnsafePath, e)
+	case errors.Is(e, errUnsafePath):
+		return e
+	}
+	return errors.Join(errInspectionUncertain, e)
 }
 
 func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id string) error {
@@ -1594,18 +1608,11 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		return e
 	}
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
-		if !errors.Is(e, errUnsafePath) {
-			return e
-		}
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+		return e
 	}
 	d, e := r.openMediaDirectory(folder)
 	if e != nil {
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+		return folderFinding(e)
 	}
 	defer d.Close()
 	snap, e := snapshotDirectory(ctx, d)
@@ -1618,7 +1625,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 	}
 	current, e := r.openMediaDirectory(folder)
 	if e != nil {
-		return e
+		return folderFinding(e)
 	}
 	defer current.Close()
 	if !snap.stable(current) {
@@ -1630,8 +1637,22 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, id, folder); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder); e != nil {
+		released, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder)
+		if e != nil {
 			return e
+		}
+		if n, e := released.RowsAffected(); e != nil {
+			return e
+		} else if n != 0 {
+			// What was found out about its files meanwhile was about the folder.
+			for _, query := range []string{
+				`UPDATE episodes SET checked_at=NULL WHERE podcast_id=? AND phase='archived' AND verification_status='ambiguous'`,
+				`UPDATE artwork_evidence SET checked_at=NULL WHERE podcast_id=? AND verification_status='ambiguous'`,
+			} {
+				if _, e = tx.ExecContext(ctx, query, id); e != nil {
+					return e
+				}
+			}
 		}
 		batch := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer batch.close()
@@ -1702,7 +1723,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		// For archived files, clearing the namespace diagnostic is not a
 		// successful digest check. Verification must re-establish integrity.
 		// Never change an owned path, phase or immutable digest here.
-		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
+		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END,checked_at=CASE WHEN phase='archived' THEN NULL ELSE checked_at END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
 		return e
 	})
 }
