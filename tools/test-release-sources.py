@@ -87,7 +87,19 @@ class SourceRelease(unittest.TestCase):
         records[0]['expires_at'] = (now + dt.timedelta(days=7)).isoformat()
         with self.assertRaisesRegex(ValueError, 'expires before'):
             check()
-        records[0]['expires_at'] = (now + dt.timedelta(days=10)).isoformat()
+        # The files of a pull request are kept for a shorter time.
+        for days, enough in ((2, True), (1, False)):
+            for item in records:
+                item['expires_at'] = (now + dt.timedelta(days=days)).isoformat()
+            short = lambda: s.check_ci_retention(payload, self.revision, '123', '1', ('amd64', 'arm64'), now,
+                                                 retention=s.PULL_REQUEST_RETENTION)
+            if enough:
+                short()
+            else:
+                with self.assertRaisesRegex(ValueError, 'expires before'):
+                    short()
+        for item in records:
+            item['expires_at'] = (now + dt.timedelta(days=10)).isoformat()
         records[1]['workflow_run']['id'] = 124
         with self.assertRaisesRegex(ValueError, 'identity'):
             check()

@@ -246,7 +246,7 @@ linked Debian libc and GCC inputs to the decoder and corresponding source. The
 runtime SBOM covers the exact distributed image. Both evidence sets are bound
 to the same attempt and verified again during release preparation.
 
-PR candidate binaries are retained for seven days. Full canonical `main`
+PR candidate binaries are retained for one day, their sources for two. Full canonical `main`
 candidates and security evidence are retained for 35 days to support weekly
 monitoring between reconstructions. The exact source packages outlive their
 binary recipients by at least one hour, verified after each binary upload.
