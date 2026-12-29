@@ -823,32 +823,30 @@ func fileStamp(v unix.Stat_t) string {
 // while the opened file is unchanged since then, so that a restart or a first
 // subscription does not read a whole archive again.
 func (d *rssDelivery) trustStamp(f *intentFile, item rssFile) bool {
-	same, _ := d.trustState(f, item.hash, item.stamp)
+	same, _, _ := d.trustState(f, item.hash, item.stamp)
 	return same
 }
 
-// trustState reports whether the file is as it was when it had this stamp.
-func (d *rssDelivery) trustState(f *intentFile, hash, stamp string) (bool, error) {
+// trustState reports whether the file is as it was when it had this stamp, and
+// which one it has now.
+func (d *rssDelivery) trustState(f *intentFile, hash, stamp string) (same bool, now string, _ error) {
 	var v unix.Stat_t
-	if stamp == "" {
-		return false, nil
-	}
 	if unix.Fstat(int(f.file.Fd()), &v) != nil {
-		return false, errInspectionUncertain
+		return false, "", errInspectionUncertain
 	}
-	if fileStamp(v) != stamp || v.Size != f.size {
-		return false, nil
+	if now = fileStamp(v); stamp == "" || now != stamp || v.Size != f.size {
+		return false, now, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.changes.valid(f.change) {
-		return false, errInspectionUncertain
+		return false, now, errInspectionUncertain
 	}
 	key := rssDigestKey{f.id, hash}
 	if old, ok := d.verified.get(key); !ok || old.change != f.change || !statStable(old.stat, v) {
 		d.verified.put(key, rssDigestEvidence{v, f.change})
 	}
-	return true, nil
+	return true, now, nil
 }
 
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {

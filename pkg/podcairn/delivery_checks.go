@@ -463,7 +463,8 @@ func (v *feedChecks) knows(id string) bool {
 // Another check may have accepted the file after this was found out. Its result
 // stays, unless the file is known to have changed again. If the finding itself
 // is without a token, the file must still be watched, because it may have gone
-// after that check. The caller holds d.mu.
+// after that check. For the same reason whoever finds something out rejects the
+// results once, and no caller does so again later. The caller holds d.mu.
 func (d *rssDelivery) rejectLooks(podcast, id string, at foundAt) {
 	look, _ := d.looks.get(id)
 	if look.rejected {
@@ -479,36 +480,20 @@ func (d *rssDelivery) rejectLooks(podcast, id string, at foundAt) {
 	d.roots.results.drop(d.roots.catalogue, podcast, id)
 }
 
-// rejectKnown does so for a file that is no longer as its result says. Without a
-// result this says nothing about the file. Whoever finds that a file is missing
-// or has other bytes always uses rejectLooks.
-func (v *feedChecks) rejectKnown(id string, at foundAt) {
+// rejectStamp ends the results of an extra that is not in the state named by the
+// result of this feed. now is the state of its open file f. If another check has
+// accepted the file in that state, only this feed's own result is out of date.
+// Without a result this says nothing about the file.
+func (v *feedChecks) rejectStamp(id, now string, f *intentFile) {
 	if v == nil {
 		return
 	}
-	v.d.mu.Lock()
-	defer v.d.mu.Unlock()
-	if v.knows(id) {
-		v.d.rejectLooks(v.podcast, id, at)
-	}
-}
-
-// rejectStamp is rejectKnown for the open file f of an extra that is not in the
-// state named by the result of this feed. If another check has accepted the file
-// in the state it has now, only this feed's own result is out of date.
-func (v *feedChecks) rejectStamp(id string, f *intentFile) {
-	if v == nil {
-		return
-	}
-	var now unix.Stat_t
-	unreadable := unix.Fstat(int(f.file.Fd()), &now) != nil
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
 	if !v.knows(id) {
 		return
 	}
-	look, _ := v.d.looks.get(id)
-	if !unreadable && look.stamp != "" && look.stamp == fileStamp(now) {
+	if look, _ := v.d.looks.get(id); look.stamp != "" && look.stamp == now {
 		delete(v.own, id)
 		delete(v.stored, id)
 		return
@@ -630,12 +615,12 @@ func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) 
 // request of the chapters alone, which has no checks.
 func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podcast string, f *intentFile, c companionFileClaim, start time.Time) error {
 	stamp := checks.extraStamp(c.id, c.hash, pictureFacts)
-	if same, e := d.trustState(f, c.hash, stamp); e != nil {
+	if same, now, e := d.trustState(f, c.hash, stamp); e != nil {
 		return d.settled(f, e)
 	} else if same {
 		checks.looked(c.id, stamp, start, f)
 	} else {
-		checks.rejectStamp(c.id, f)
+		checks.rejectStamp(c.id, now, f)
 	}
 	return d.verifyPicture(ctx, checks, podcast, f, c)
 }

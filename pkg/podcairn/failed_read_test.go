@@ -1321,7 +1321,7 @@ func TestLateEndKeepsNewerResultNative(t *testing.T) {
 	_ = v.list()
 	for _, kind := range fileKinds {
 		file := newKindFile(v, kind)
-		for _, end := range []string{"changed", "folder moved", "other bytes", "missing", "refused", "earlier result", "newer one not watched", "watching begun again", "changed again", "moved again"} {
+		for _, end := range []string{"changed", "folder moved", "other bytes", "missing", "refused", "newer one not watched", "watching begun again", "changed again", "moved again"} {
 			moves := end == "folder moved" || end == "moved again"
 			if kind == "recording" && moves {
 				continue // the folder of the episodes has its own test
@@ -1390,8 +1390,6 @@ func TestLateEndKeepsNewerResultNative(t *testing.T) {
 				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, errAcquisitionHeld)
 			case "missing":
 				d.rejectFile(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, 1)
-			case "earlier result":
-				feedChecksOf(work()).rejectKnown(file.object, finding)
 			case "newer one not watched":
 				d.mu.Lock()
 				d.changes.reset()
@@ -1661,7 +1659,9 @@ func TestOwnOldResultKeepsNewerOneNative(t *testing.T) {
 			f, e := d.openExtra(base, dir, v.id, file.id, file.hash, int64(len(file.raw)))
 			dir.Close()
 			catMust(t, e)
-			feedChecksOf(earlier).rejectStamp(file.id, f)
+			_, now, e := d.trustState(f, file.hash, "")
+			catMust(t, e)
+			feedChecksOf(earlier).rejectStamp(file.id, now, f)
 			f.close()
 			v.stored()
 			var rows int
@@ -1796,5 +1796,128 @@ func TestListedFolderIsOlderThanItsNamesNative(t *testing.T) {
 	defer r.names.close()
 	if n, e := r.names.stemCount(t.Context(), "synthetic"); e != nil || n == 0 && change.order <= r.at.last {
 		t.Fatal("an older list ends a newer result", n, e)
+	}
+}
+
+// Something wrong with a file ends its results once. If the file is put back and
+// accepted right after that, no later step of the check that found it ends the
+// newer result, also if nobody watches the file any more.
+func TestFindingEndsResultsOnceNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range fileKinds {
+		file := newKindFile(v, kind)
+		for _, wrong := range []string{"missing", "shorter", "other bytes", "other beginning", "folder missing"} {
+			if wrong == "folder missing" && kind != audioKind {
+				continue // nobody is told about it for the others
+			}
+			v.restart(time.Hour)
+			d := v.g.delivery
+			d.hint = nil
+			put := func(b []byte) {
+				t.Helper()
+				catMust(t, os.WriteFile(file.path, b, file.mode))
+				catMust(t, os.Chmod(file.path, file.mode))
+			}
+			put(file.raw)
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			check := func() (bool, error) {
+				ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				return file.checks(ctx)(ctx)
+			}
+			must := func() {
+				t.Helper()
+				if allowed, e := check(); !allowed || e != nil {
+					t.Fatal(kind, wrong, allowed, e)
+				}
+			}
+			must()
+			other := bytes.Clone(file.raw)
+			switch wrong {
+			case "missing":
+				catMust(t, os.Remove(file.path))
+			case "shorter":
+				put(file.raw[1:])
+			case "other bytes":
+				other[len(other)-1] ^= 1
+				put(other)
+			case "other beginning":
+				copy(other, []byte{0xfe, 0xff})
+				put(other)
+			case "folder missing":
+				catMust(t, os.Rename(file.folder, file.folder+"-old"))
+			}
+			var found int
+			d.hint = func(_ context.Context, h verificationHint) {
+				if h.key.object != file.object {
+					return
+				}
+				if found++; found > 1 {
+					return
+				}
+				d.mu.Lock()
+				look, _ := d.looks.get(file.object)
+				d.mu.Unlock()
+				if !look.rejected {
+					t.Error(kind, wrong, "not given up")
+				}
+				if wrong == "folder missing" {
+					catMust(t, os.Rename(file.folder+"-old", file.folder))
+				} else {
+					put(file.raw)
+				}
+				must()
+				d.mu.Lock()
+				d.changes.reset()
+				d.mu.Unlock()
+			}
+			if _, e := check(); e != nil { // it may have begun again and found the good file
+				t.Error(kind, wrong, e)
+			}
+			d.proofDone.Wait()
+			if look, _ := d.looks.get(file.object); found != 1 || look.rejected {
+				t.Error(kind, wrong, "found:", found, "newer result given up:", look.rejected)
+			}
+			done()
+		}
+	}
+}
+
+// If the state of an open extra can't be read, that is not another state, and
+// every result stays.
+func TestUnreadStateKeepsResultsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.restart(time.Hour)
+	d := v.g.delivery
+	d.hint = nil
+	file := newKindFile(v, chapterArtKind)
+	base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+	defer done()
+	meta := v.meta(base)
+	feed := func() context.Context {
+		ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+		if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+			t.Fatal(allowed, e)
+		}
+		return ctx
+	}
+	earlier := feed()
+	catMust(t, os.WriteFile(file.path, file.raw, 0600))
+	_ = feed()
+	claim, e := companionClaim(base, v.r.catalogue, v.id, file.id)
+	catMust(t, e)
+	dir, e := d.extraFolder(base, v.id, file.id)
+	catMust(t, e)
+	defer dir.Close()
+	f, e := d.openExtra(base, dir, v.id, file.id, claim.hash, claim.size)
+	catMust(t, e)
+	f.close()
+	if e = d.exactPicture(earlier, feedChecksOf(earlier), v.id, f, claim, time.Now()); !unseen(e) {
+		t.Fatal(e)
+	}
+	if look, _ := d.looks.get(file.id); look.rejected || look.stamp == "" {
+		t.Fatal("given up")
 	}
 }

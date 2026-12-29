@@ -524,7 +524,6 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 	var current companionFilePresentation
 	if a.file {
 		var e error
-		before := d.fromNow()
 		// Feed assembly holds this podcast's exclusion for the entire
 		// selection and projection. The selected page contains live evidence;
 		// other callers and historical fallbacks still query by asset ID.
@@ -539,7 +538,7 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 			return companionProof{}, nil
 		}
 		if refused(e) {
-			checks.rejectKnown(a.id, before)
+			// Whoever found something wrong with the file has ended its results.
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -551,13 +550,14 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 			facts, listed.mime = checks.textFacts(a, current.representation, current.f.size), deliveredTextMIME(a.kind, current.representation)
 		}
 		stamp := checks.extraStamp(a.id, a.hash, facts)
-		if trusted, e = d.trustState(current.f, a.hash, stamp); e != nil {
+		var now string
+		if trusted, now, e = d.trustState(current.f, a.hash, stamp); e != nil {
 			return companionProof{}, d.settled(current.f, e)
 		}
 		if trusted {
 			checks.looked(a.id, stamp, start, current.f)
 		} else {
-			checks.rejectStamp(a.id, current.f)
+			checks.rejectStamp(a.id, now, current.f)
 		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}

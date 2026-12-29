@@ -142,7 +142,7 @@ func TestRejectionReachesEveryFeedNative(t *testing.T) {
 	request, end := context.WithCancel(context.WithValue(t.Context(), feedChecksKey{}, feeds[1]))
 	end()
 	late := feedChecksOf(withResultsOf(t.Context(), request))
-	late.rejectKnown(id, everyLook)
+	late.reject(id)
 	for _, feed := range append(feeds, v.use()) {
 		if feed.uses(id, stored) || feed.extraStamp(id, stored.hash, stored.facts) != "" {
 			t.Fatal("a rejected file is still used")
@@ -245,7 +245,7 @@ func TestEarlierActivationKeepsOffNative(t *testing.T) {
 	if v.row(id) != stored.hash {
 		t.Fatal("the earlier activation changed a current result")
 	}
-	earlier.rejectKnown(id, everyLook)
+	earlier.reject(id)
 	if current.uses(id, stored) {
 		t.Fatal("a file listed that was found to have changed")
 	}
@@ -274,7 +274,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	d.startPreparing(nil)
 	release := v.block()
 	soon(t, "finding something out", time.Second, func() {
-		feed.rejectKnown(id, everyLook)
+		feed.reject(id)
 		feed.take(id, stored, file)
 		v.r.results.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Bool: true, Valid: true}})
 		d.prepareSoon()
@@ -297,7 +297,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	v.stored()
 
 	release = v.block()
-	feed.rejectKnown(id, everyLook)
+	feed.reject(id)
 	d.stopAndWait()
 	soon(t, "the end", resultSaveLimit+time.Second, v.r.results.close)
 	soon(t, "asking after the end", time.Second, func() { _ = v.r.results.finish(t.Context()) })
@@ -1026,7 +1026,7 @@ func TestDamagedExtraEndsForEveryFeedNative(t *testing.T) {
 				if look, _ := d.looks.get("picture"); !look.rejected {
 					t.Fatal("a picture in it is still listed")
 				}
-				if _, e := d.openCompanionRecording(t.Context(), v.id, rssFile{id: "recording", name: "recording"}); !errors.Is(e, errAcquisitionHeld) {
+				if allowed, e := d.otherRecordingAllowed(t.Context(), v.id, rssFile{id: "recording", name: "recording"}); allowed || e != nil {
 					t.Fatal("not refused", e)
 				}
 				if look, _ := d.looks.get("recording"); !look.rejected {
@@ -1499,3 +1499,5 @@ func (d *rssDelivery) reject(podcast, id string) {
 	defer d.mu.Unlock()
 	d.rejectLooks(podcast, id, everyLook)
 }
+
+func (v *feedChecks) reject(id string) { v.d.reject(v.podcast, id) }

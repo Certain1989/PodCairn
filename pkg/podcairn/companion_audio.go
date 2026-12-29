@@ -103,7 +103,7 @@ func (d *rssDelivery) companionRecording(ctx context.Context, podcast, id string
 }
 
 func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string, item rssFile) (*intentFile, error) {
-	dir, e := d.extraFolder(ctx, podcast, item.id)
+	dir, e := d.readingFolder(ctx, podcast)
 	if e != nil {
 		return nil, e
 	}
