@@ -234,17 +234,20 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `item left out of the private feed` | Show notes, chapters, a transcript, a picture or another version of the audio were left out, because the file is missing or damaged or did not pass its checks; `reason` says which. An original that is there stays archived |
 | `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
 | `audio not downloaded`, `feed not read` | A download or poll failed and is retried; `reason` names the category |
-| `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |
-| `a file could not be verified` | A check ended without a result about this file, for example because its folder could not be opened. The other files are verified all the same |
+| `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that ended early and goes on later |
+| `a file could not be verified` | A check ended without a result about this file, for example because its folder could not be opened. `podcast` and `kind` say where it belongs. The other files are verified all the same |
 | `a podcast folder could not be listed completely` | Something was changing in the folder, for example because files were copied into it, or it could not be opened. The podcast stays as it is, and PodCairn lists the folder again |
 | `a folder of the archive is missing or has another owner or other permissions`, `a folder that belongs to every archive is missing` | PodCairn does not start, or the restore stops. `path` names the folder and `action` says what to do |
 | `private values could not be compared` | A read from temporary storage failed while a file or text was checked. That check has no result and is repeated |
-| `backup not completed` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
-| `the unfinished backup copy was not removed` | A failed or stopped backup left a folder `pending-…`, for example because it holds files that the backup did not write; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `backup not completed` | No new backup was written; `meaning` says why |
+| `backup written and verified, but older copies are left over` | The new backup is complete. The lines before this one say which older copies stay |
+| `a scheduled backup can't begin yet` | The database could not be read or saved to at that moment. PodCairn tries again every 15 seconds and repeats the line once an hour. After an hour this also counts as a failed backup for notifications |
+| `the unfinished backup copy was not removed` | A failed or stopped backup left the named `folder`, for example because it holds files that the backup did not write; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 | `a transfer was too slow and was stopped` | A publisher's server sent less than the [lowest average speed](guides/ingestion.md#acquisition-and-interface-limits); the download is tried again |
+| `a file that PodCairn did not write has another name now` | While PodCairn removed a file of its own from a backup or report folder, something else took its name and could not get it back. `file` is its present name |
 | `results of file checks not stored` | The database could not save them; PodCairn tries again by itself |
 | `a program fault was caught` | A fault in PodCairn. `during` and `place` say where. While a file or feed was checked, only that is held back; otherwise PodCairn may stop so that the next start can finish the work. Please report it with this line |
-| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified. `folders` names the unfinished ones; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
 withheld items once a day per podcast.
@@ -514,8 +517,10 @@ metadata without reading their contents. A stable individually unreadable
 expected regular file has unknown byte evidence, not an invented digest.
 Byte matches and namespace ownership are separate: missing required
 directories or incorrect directory ownership/mode are reported, even when
-retained file bytes match. Unsafe or incomplete traversal publishes no final
-report. Protect the output as archive metadata. This comparison is evidence for
+retained file bytes match. Unsafe or incomplete traversal publishes no
+report. The report gets its name only when it is complete, and a file that already has that
+name is not replaced. Where the filesystem doesn't support that, an interrupted command can
+leave an incomplete file with this name; the command then says so. Protect the output as archive metadata. This comparison is evidence for
 operator review and does not repair or certify the mounted filesystem.
 
 ## Filtering episodes

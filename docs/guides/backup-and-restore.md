@@ -209,13 +209,15 @@ every new backup that was verified, also one from **Backup now**, removes the co
 beyond that number. While it is off, **Backup now** works too and never removes older copies. Missed runs coalesce into one attempt;
 nonexistent civil times are skipped, repeated times run once at their first
 occurrence. Settings cannot be changed during an admitted attempt. Cancellation
-stops copying and future pruning; a publication or individual deletion already
-admitted at a durable boundary may finish. Restart never invents success for an
+stops copying and future pruning; a publication or the removal of one older copy that
+has begun is finished. Restart never invents success for an
 interrupted attempt. A backup that fails or is stopped tries to remove its unfinished copy. It
 deletes only the files that it has written itself, so a folder with anything else in it stays. If
-the copy can't be removed, the log says so. Then, or if PodCairn is killed meanwhile, a folder
-`pending-…` stays under `/backup/catalogue`, and later backups say that some older copies could not be checked or removed. If
-there is nothing of yours in it, you can delete such a folder while PodCairn is stopped.
+the copy can't be removed, the log names its folder. Then, or if PodCairn is killed meanwhile, a folder
+`pending-…` stays under `/backup/catalogue`. If it is killed while it removes an older copy, the
+rest stays as `pruning-…` or, rarely, `removing-…`. Later backups then say that some older copies
+could not be checked or removed, and the log names these folders. If there is nothing of yours in
+one, you can delete it while PodCairn is stopped.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.

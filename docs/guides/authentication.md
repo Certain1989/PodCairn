@@ -244,7 +244,9 @@ requests; downloaded files still pass the ordinary qualification before
 delivery. The choice affects only that podcast. Explicit enabled trusted network rules may authorize narrowly
 scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
 All resolved addresses must be authorized; rules match address, optional exact
-hostname and port together. Other special-purpose ranges, literal IP URLs,
+hostname and port together. The name of a server on port 443 is always looked up first,
+because only the answer shows whether it needs a rule. For another port, nothing is looked up
+unless an enabled rule names that port and, if it has one, that hostname. Other special-purpose ranges, literal IP URLs,
 userinfo and downgrade redirects remain denied. Ordinary TLS chain and hostname
 verification apply. Directory provider traffic is always public-only.
 Acquisition uses a fresh HTTP/1 connection for every request and redirect;
