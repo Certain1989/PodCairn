@@ -521,3 +521,48 @@ func TestCatalogueSnapshotRemovesUnfinishedCopy(t *testing.T) {
 		t.Fatal("no backup afterwards")
 	}
 }
+
+// Whatever the reason, the log says that an unfinished copy stays, and only then.
+func TestCatalogueSnapshotSaysWhatStays(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	for _, c := range []struct {
+		name  string
+		does  func(string) error
+		stays bool
+	}{
+		{"nothing", func(string) error { return nil }, false},
+		{"unknown file", func(p string) error { return os.WriteFile(filepath.Join(p, "foreign"), []byte("x"), 0600) }, true},
+		{"replaced", func(p string) error { return errors.Join(os.Rename(p, p+"-moved"), os.Mkdir(p, 0700)) }, true},
+		{"closed", func(p string) error { return os.Chmod(p, 0) }, true},
+		{"gone", func(p string) error { return os.Rename(p, p+"-moved") }, false},
+	} {
+		log := captureFaultLog(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		_, e := s.publish(ctx, time.Now(), func(at string) error {
+			if at != "snapshot-copied" {
+				return nil
+			}
+			defer cancel()
+			v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-"+strings.Repeat("?", 32)))
+			for _, p := range v {
+				if m, e := filepath.Glob(filepath.Join(p, "*")); e == nil && len(m) > 0 && !strings.Contains(strings.Join(m, ""), "foreign") {
+					return c.does(p)
+				}
+			}
+			t.Fatal("no stage")
+			return nil
+		})
+		cancel()
+		if said := strings.Contains(log.String(), "the unfinished backup copy was not removed"); e == nil || said != c.stays {
+			t.Error(c.name, e, log.String())
+		}
+		v, _ := filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
+		for _, p := range v {
+			catMust(t, errors.Join(os.Chmod(p, 0700), os.RemoveAll(p)))
+		}
+	}
+}

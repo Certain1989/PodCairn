@@ -216,6 +216,7 @@ func (d *rssDelivery) openExtra(dir *os.File, podcast, id, hash string, size int
 		f.change, f.podcast, f.object = change, podcast, id
 		return f, nil
 	}
+	missing := f == nil
 	f.close()
 	if changed := d.settledName(change, podcast, id, nil); changed != nil {
 		return nil, changed
@@ -225,12 +226,15 @@ func (d *rssDelivery) openExtra(dir *os.File, podcast, id, hash string, size int
 		d.mu.Lock()
 		d.rejectLooks(podcast, id, change.found())
 		d.mu.Unlock()
+		return nil, errors.Join(errAcquisitionHeld, e)
 	case e != nil:
 		return nil, errInspectionUncertain
-	default:
-		d.rejectFile(verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
 	}
-	return nil, errAcquisitionHeld
+	d.rejectFile(verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
+	if missing {
+		return nil, errors.Join(errAcquisitionHeld, unix.ENOENT)
+	}
+	return nil, errRSSSizeMismatch
 }
 
 func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {

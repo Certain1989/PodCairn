@@ -2416,3 +2416,238 @@ func TestUnreadRecordingHasNoReasonNative(t *testing.T) {
 		}
 	}
 }
+
+// A stored result doesn't list an extra that the last verification could not
+// read, not even in a feed that has no time left to look at files.
+func TestUnreadExtraNeedsLookNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	for _, kind := range []string{transcriptKind, chaptersKind, artworkKind, chapterArtKind} {
+		func() {
+			file := newKindFile(v, kind)
+			if kind == transcriptKind { // the first one is not in the feed
+				for _, id := range feedAssets(t, v, kind) {
+					if strings.Contains(first, id) {
+						file.id, file.path = id, filepath.Join(file.folder, companionFilename(id))
+					}
+				}
+			}
+			look := time.Duration(0)
+			listed := func() bool {
+				page := v.list()
+				if kind == chapterArtKind {
+					var parent string
+					catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+						return q.QueryRowContext(t.Context(), `SELECT parent_id FROM companion_assets WHERE asset_id=?`, file.id).Scan(&parent)
+					}))
+					base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+					defer done()
+					meta := v.meta(base)
+					ctx, _ := v.g.delivery.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), look)
+					var key string
+					catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+						return q.QueryRowContext(t.Context(), `SELECT recognition_key FROM companion_declarations WHERE current_id=?`, file.id).Scan(&key)
+					}))
+					id, e := v.g.delivery.qualifiedChapterArtwork(ctx, v.id, parent, key)
+					if e != nil && !unseen(e) && !refused(e) {
+						t.Fatal(e)
+					}
+					return id == file.id
+				}
+				return strings.Contains(page, file.id)
+			}
+			verified := func(want string) {
+				t.Helper()
+				if status, _, e := verifyCompanion(t.Context(), v.r, v.id, file.id, maxRetainedCompanionBytes); status != want {
+					t.Fatal(kind, status, e)
+				}
+			}
+			ready := func() feedReadiness {
+				t.Helper()
+				s, e := v.g.delivery.feedReadiness(t.Context(), v.id)
+				catMust(t, e)
+				return s
+			}
+			before := ready()
+			if !listed() || before.Extras != before.CheckedExtras {
+				t.Fatal(kind, "not listed at first", before)
+			}
+			catMust(t, os.Chmod(file.path, 0))
+			verified("unreadable")
+			for _, restarted := range []bool{false, true} {
+				if restarted {
+					v.restart(0)
+				}
+				v.g.delivery.feedLook = 0
+				if listed() {
+					t.Error(kind, "listed without a look, restarted", restarted)
+				}
+				if s := ready(); s.Extras != before.Extras || s.CheckedExtras != before.CheckedExtras-1 {
+					t.Error(kind, "counted as checked", s)
+				}
+			}
+			catMust(t, os.Chmod(file.path, file.mode))
+			if !listed() {
+				t.Error(kind, "not listed after a look")
+			}
+			verified("verified")
+			v.restart(0)
+			if !listed() || v.list() != first || ready().CheckedExtras != before.CheckedExtras {
+				t.Error(kind, "not as before")
+			}
+			catMust(t, os.Rename(file.path, file.path+"-away"))
+			look = time.Hour
+			v.restart(look)
+			log := captureFaultLog(t)
+			if listed() || !strings.Contains(log.String(), "item="+kind+" reason=file-missing") {
+				t.Error(kind, "missing file", log.String())
+			}
+			catMust(t, os.Rename(file.path+"-away", file.path))
+			v.restart(look)
+			if !listed() {
+				t.Error(kind, "not listed when it is back")
+			}
+		}()
+	}
+}
+
+func feedAssets(t *testing.T, v *checkedArchive, kind string) (ids []string) {
+	t.Helper()
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) (e error) {
+		ids, e = companionIDs(t.Context(), q, `SELECT a.asset_id FROM delivery_checks c JOIN companion_assets a ON a.asset_id=c.object_id JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.kind=? AND a.state='retained'`, kind)
+		return e
+	}))
+	return ids
+}
+
+// If the current version is damaged, one of the older ones that can't be read
+// doesn't keep a still older one from taking its place.
+func TestFallbackPassesUnreadVersionNative(t *testing.T) {
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	for _, c := range []struct{ kind, item string }{
+		{"transcript", versionTranscript}, {"chapters", versionChaptersItem}, {"chapter-art", versionChaptersItem},
+	} {
+		f := newVersionFixture(t, c.item)
+		version := "1"
+		f.body = func(path string) string {
+			switch {
+			case path == "/audio.mp3":
+				return string(raw)
+			case path == "/picture" && c.kind == "chapter-art":
+				return versionPicture(version)
+			case path == "/picture":
+				return versionPicture("1")
+			case path == "/chapters.json" && c.kind == "chapter-art":
+				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter","img":"https://example.invalid/picture"}]}`
+			case path == "/chapters.json":
+				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter ` + version + `"}]}`
+			}
+			return "Synthetic transcript " + version
+		}
+		j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+		catMust(t, e)
+		catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+		for _, version = range []string{"1", "2", "3"} {
+			f.fetch(t)
+		}
+		g := newRSSNativeTLS(t, f.r)
+		g.delivery.hint = nil
+		g.action(t, "/settings/distribution", "enable", "", 303)
+		page := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+		g.action(t, page, "enable", "", 303)
+		credential := g.action(t, page, "create", "", 200)
+		ids := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind=? AND state='retained'`, c.kind)
+		listed := func() string {
+			t.Helper()
+			code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", credential, nil, nil)
+			if c.kind == "chapter-art" && code == 200 {
+				document := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='chapters'`)
+				code, _, body = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+document[0], credential, nil, nil)
+			}
+			if code != 200 {
+				t.Fatal(c.kind, code)
+			}
+			for _, id := range ids {
+				if bytes.Contains(body, []byte("/asset/"+id+`"`)) {
+					return id
+				}
+			}
+			return ""
+		}
+		// The versions in the order in which they take each other's place.
+		var order []string
+		for range 3 {
+			id := listed()
+			if id == "" || slices.Contains(order, id) || len(ids) != 3 {
+				t.Fatal(c.kind, "versions", order, id, len(ids))
+			}
+			order = append(order, id)
+			catMust(t, os.Rename(testCompanionPath(t, f.r, id), testCompanionPath(t, f.r, id)+"-away"))
+		}
+		if id := listed(); id != "" {
+			t.Fatal(c.kind, "a missing file is listed", id)
+		}
+		for _, id := range order[1:] {
+			catMust(t, os.Rename(testCompanionPath(t, f.r, id)+"-away", testCompanionPath(t, f.r, id)))
+		}
+		for _, stored := range []bool{false, true} {
+			catMust(t, os.Chmod(testCompanionPath(t, f.r, order[1]), 0))
+			if stored {
+				for i, want := range []string{"missing", "unreadable"} {
+					if status, _, e := verifyCompanion(t.Context(), f.r, testPodcastID, order[i], maxRetainedCompanionBytes); status != want {
+						t.Fatal(status, e)
+					}
+				}
+			}
+			if id := listed(); id != order[2] {
+				t.Errorf("%s: %q instead of %q of %v, verified %v", c.kind, id, order[2], order, stored)
+			}
+			catMust(t, os.Chmod(testCompanionPath(t, f.r, order[1]), 0600))
+			if id := listed(); id != order[1] {
+				t.Errorf("%s: %q instead of %q of %v, verified %v", c.kind, id, order[1], order, stored)
+			}
+		}
+	}
+}
+
+// The log says why the file of an extra was refused when it was opened.
+func TestRefusedExtraHasReasonNative(t *testing.T) {
+	for reason, wrong := range map[string]func(string) error{
+		"file-missing":  os.Remove,
+		"file-mismatch": func(path string) error { return os.Truncate(path, 1) },
+		"unsafe-path":   func(path string) error { return os.Chmod(path, 0666) },
+	} {
+		f := newVersionFixture(t, versionTranscript)
+		raw, e := os.ReadFile("testdata/media/plain.mp3")
+		catMust(t, e)
+		f.body = func(path string) string {
+			if path == "/audio.mp3" {
+				return string(raw)
+			}
+			return "Synthetic transcript"
+		}
+		j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+		catMust(t, e)
+		catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+		f.fetch(t)
+		g := newRSSNativeTLS(t, f.r)
+		g.delivery.hint = nil
+		g.action(t, "/settings/distribution", "enable", "", 303)
+		page := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+		g.action(t, page, "enable", "", 303)
+		credential := g.action(t, page, "create", "", 200)
+		id := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind='transcript' AND state='retained'`)[0]
+		catMust(t, wrong(testCompanionPath(t, f.r, id)))
+		log := captureFaultLog(t)
+		if code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", credential, nil, nil); code != 200 || bytes.Contains(body, []byte(id)) {
+			t.Error(reason, code)
+		}
+		if out := log.String(); !strings.Contains(out, "item=transcript reason="+reason) {
+			t.Errorf("%s: %q", reason, out)
+		}
+		if code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, credential, nil, nil); code != 404 {
+			t.Error(reason, "request", code)
+		}
+	}
+}

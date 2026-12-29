@@ -481,6 +481,9 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	pending := "pending-" + id
 	stage, e := mkdirOwned(s.dir, pending)
 	if e != nil {
+		if !errors.Is(e, errOccupied) {
+			snapshotStageStays() // it was made, but can't be used
+		}
 		return empty, e
 	}
 	defer stage.Close()
@@ -575,13 +578,15 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 // open and must be the one under its name; a published or replaced one stays.
 // AT_REMOVEDIR refuses any unexpected entry.
 func (s *snapshotStore) discard(pending string, stage *os.File) {
-	current, e := openChildDir(s.dir, pending)
-	if e != nil {
-		return
+	var v unix.Stat_t
+	if unix.Fstatat(int(s.dir.Fd()), pending, &v, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
+		return // published, or gone already
 	}
-	same := sameSnapshotDirectory(current, stage)
+	current, e := openChildDir(s.dir, pending)
+	same := e == nil && sameSnapshotDirectory(current, stage)
 	current.Close()
 	if !same || s.check() != nil {
+		snapshotStageStays()
 		return
 	}
 	for _, name := range []string{catalogueName, catalogueName + "-journal", settingsName, catalogueSnapshotManifest} {
@@ -593,11 +598,13 @@ func (s *snapshotStore) discard(pending string, stage *os.File) {
 		e = unix.Unlinkat(int(s.dir.Fd()), pending, unix.AT_REMOVEDIR)
 	}
 	if e != nil {
-		slog.Warn("the unfinished backup copy was not removed")
+		snapshotStageStays()
 		return
 	}
 	_ = s.dir.Sync()
 }
+
+func snapshotStageStays() { slog.Warn("the unfinished backup copy was not removed") }
 
 func snapshotCandidateName(name string) bool {
 	return strings.HasPrefix(name, "snapshot-") && validRootBinding(strings.TrimPrefix(name, "snapshot-"))

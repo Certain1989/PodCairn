@@ -231,7 +231,7 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `management action not completed` | A button or form was refused; the reason is the one shown on the page |
 | `private feed not delivered` | A podcast client got a 503; the reason says whether the archive was busy or files were still being checked |
 | `private feed access denied` | A client uses an unknown, revoked or replaced credential |
-| `item left out of the private feed` | Show notes, chapters or a transcript were withheld; the original stays archived |
+| `item left out of the private feed` | Show notes, chapters, a transcript, a picture or another version of the audio were left out, because the file is missing or damaged or did not pass its checks; `reason` says which. An original that is there stays archived |
 | `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
 | `audio not downloaded`, `feed not read` | A download or poll failed and is retried; `reason` names the category |
 | `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |

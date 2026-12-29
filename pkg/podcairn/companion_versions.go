@@ -298,8 +298,11 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 			if ce == nil {
 				return id, nil
 			}
-			if !refused(ce) {
+			if !refused(ce) && (previous == "" || !unseen(ce)) {
 				return "", ce // an older one takes its place only if it is unfit
+			}
+			if refused(ce) && !errors.Is(ce, sql.ErrNoRows) {
+				d.noteWithheld(podcast, chapterArtKind, "", ce)
 			}
 		}
 		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
@@ -308,7 +311,7 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return e
 			}); e == nil {
 				return id, nil
-			} else if unseen(e) || !errors.Is(e, errCover) {
+			} else if unseen(e) && previous == "" || !unseen(e) && !errors.Is(e, errCover) {
 				return "", e
 			}
 		}

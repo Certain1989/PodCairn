@@ -161,6 +161,7 @@ TestCatalogueSnapshotPublicationRefusals	11
 TestCatalogueSnapshotRemovesUnfinishedCopy	8
 TestCatalogueSnapshotReserveFailure	5
 TestCatalogueSnapshotRetention	20
+TestCatalogueSnapshotSaysWhatStays	8
 TestCatalogueSourceRotationAndScope	4
 TestCatalogueSyntheticForwardTransition	53
 TestCatalogueUnsupportedVersionRefused	33
@@ -365,6 +366,7 @@ TestFailedReadIsNoVerdictNative	8
 TestFailedReadOfAudioHasNoResultNative	3
 TestFailedReadOfRecordingNative	6
 TestFailedRepairPreviewsReleaseReservations	23
+TestFallbackPassesUnreadVersionNative	45
 TestFaultEndsBackupAndBulk	10
 TestFaultHoldsDownload	19
 TestFaultInCatalogueUse	3
@@ -893,6 +895,7 @@ TestRecoveryStaleAcquisitionPreAndPost	5
 TestRecoveryUnallocatedIdentityCapacity	6
 TestRedirectAndTransportPolicy	2
 TestRefusedDownloadLeavesFeedNative	26
+TestRefusedExtraHasReasonNative	30
 TestRejectionReachesEveryFeedNative	8
 TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
@@ -1082,6 +1085,7 @@ TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5
 TestUnreadEpisodeAfterVerificationNative	9
+TestUnreadExtraNeedsLookNative	45
 TestUnreadFileIsVerifiedAgainSoonNative	8
 TestUnreadRecordingHasNoReasonNative	8
 TestUnreadStateKeepsResultsNative	6

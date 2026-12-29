@@ -149,8 +149,8 @@ without this episode until a later verification can read it. A picture, a
 transcript, a chapter file or an [archived other version](ingestion.md#other-languages-and-cuts)
 of the audio that can't be read is only left out of that feed and returns with
 a later one. An older version of a transcript, chapter file or chapter picture
-takes the place of the current one only if that is damaged or doesn't pass its
-checks.
+takes the place of the current one only if that is missing, damaged or doesn't
+pass its checks. Of the older ones, the first that can be read and passes is used.
 Bounded in-memory least-recently-used caches retain completed digest and
 metadata qualification evidence; the default limit is 131,584 entries per
 completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.

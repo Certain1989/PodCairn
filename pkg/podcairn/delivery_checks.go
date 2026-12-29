@@ -200,6 +200,9 @@ type feedChecks struct {
 	began   rssActivation
 	context string // what is private in this feed
 	overlap int    // see disclosureOverlap
+	// Extras that the last verification could not read. They are never listed
+	// without a look, whatever is stored about them.
+	unread map[string]bool
 
 	// The rest needs d.mu.
 	stored map[string]fileResult
@@ -264,10 +267,19 @@ func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
 		}
 		v.stored[id] = r
 	}
-	if e = rows.Err(); e == nil {
-		v.d.roots.results.current(v.podcast, v.context, v.stored)
+	if e = rows.Err(); e != nil {
+		return e
 	}
-	return e
+	v.d.roots.results.current(v.podcast, v.context, v.stored)
+	unread, e := companionIDs(ctx, q, `SELECT v.asset_id FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND v.status='unreadable' AND a.podcast_id=?`, v.podcast)
+	if e != nil {
+		return e
+	}
+	v.unread = make(map[string]bool, len(unread))
+	for _, id := range unread {
+		v.unread[id] = true
+	}
+	return nil
 }
 
 // compareTexts compares every stored text with what is private now, unless
@@ -552,8 +564,12 @@ func (v *feedChecks) hasTime() bool {
 	return v.look > 0
 }
 
-// skip leaves out the look at a file that has a result.
+// skip leaves out the look at a file that has a result. This is the only place
+// that lists a file without one.
 func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
+	if v.unread[id] {
+		return false
+	}
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
 	r, seen, ok := v.usable(id, hash, facts, false)
