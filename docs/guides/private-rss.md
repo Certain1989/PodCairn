@@ -202,8 +202,9 @@ stored texts may contain private values, like the rest of the catalogue. The
 finished feed is not stored. When private values change, for example after a
 new episode or a new address, the stored texts are compared again with all
 current values. A file is read again if it changed, if a comparison finds
-anything, or if a new version has different rules. Switching RSS distribution
-off deletes the results; switching it on prepares them again.
+anything, if a verification could not read an extra, or if a new version has
+different rules. Switching RSS distribution off deletes the results; switching
+it on prepares them again.
 
 Directly after a start, a feed uses the stored results, and the files themselves
 are looked at in the background. For that time a feed can still list a file that
