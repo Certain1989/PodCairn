@@ -896,6 +896,7 @@ TestRecoveryUnallocatedIdentityCapacity	6
 TestRedirectAndTransportPolicy	2
 TestRefusedDownloadLeavesFeedNative	26
 TestRefusedExtraHasReasonNative	30
+TestRefusedInlineChaptersHaveReasonNative	8
 TestRejectionReachesEveryFeedNative	8
 TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
@@ -1085,6 +1086,8 @@ TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5
 TestUnreadEpisodeAfterVerificationNative	9
+TestUnreadExtraEndsStoredResultNative	15
+TestUnreadExtraIsReadAgainNative	45
 TestUnreadExtraNeedsLookNative	45
 TestUnreadFileIsVerifiedAgainSoonNative	8
 TestUnreadRecordingHasNoReasonNative	8

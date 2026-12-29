@@ -59,6 +59,7 @@ type resultStore struct {
 	wake    chan struct{}
 	waiting []chan bool // for the end of the next attempt
 	running chan struct{}
+	unread  func(podcast, id string) // see rssDelivery.unread
 	stopped bool
 	stop    context.CancelFunc
 }
@@ -251,6 +252,18 @@ func (s *resultStore) drop(c *catalogue, podcast, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deleteFile(c, podcast, id)
+}
+
+// unreadExtra is told about every extra that a verification could not read.
+func (s *resultStore) unreadExtra(c *catalogue, podcast, id string) {
+	s.mu.Lock()
+	tell := s.unread
+	s.mu.Unlock()
+	if tell != nil {
+		tell(podcast, id)
+	} else {
+		s.drop(c, podcast, id)
+	}
 }
 
 func (s *resultStore) keepPicture(c *catalogue, podcast, hash string, r pictureResult) {

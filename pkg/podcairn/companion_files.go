@@ -724,6 +724,9 @@ func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v com
 		}
 		return nil
 	})
+	if e == nil && status == "unreadable" {
+		r.results.unreadExtra(r.catalogue, v.podcast, v.id)
+	}
 	return status, consumed, e
 }
 

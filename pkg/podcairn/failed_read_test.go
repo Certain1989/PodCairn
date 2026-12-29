@@ -2651,3 +2651,174 @@ func TestRefusedExtraHasReasonNative(t *testing.T) {
 		}
 	}
 }
+
+// losesFile makes the reads of a digest fail, although the file can be opened
+// and has not changed. Others may ask at the same time whether they are to stop.
+type losesFile struct {
+	context.Context
+	path string
+	n    *int
+}
+
+func (l losesFile) Err() error {
+	callers := make([]uintptr, 8)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for more := true; more; {
+		var f runtime.Frame
+		if f, more = frames.Next(); strings.HasSuffix(f.Function, ".verifyStep") || strings.HasSuffix(f.Function, ".digestIntentFileBounded") {
+			*l.n += lostFile(l.path)
+			break
+		}
+	}
+	return l.Context.Err()
+}
+
+// What was found out about an extra before a verification could not read it no
+// longer counts, even if the file can be opened and is as it was. Somebody has
+// to read it again first.
+func TestUnreadExtraIsReadAgainNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	defer faultProbe.Store(nil)
+	for _, kind := range []string{transcriptKind, chaptersKind, artworkKind, chapterArtKind} {
+		file := newKindFile(v, kind)
+		for _, id := range feedAssets(t, v, kind) {
+			if strings.Contains(first, id) {
+				file.id, file.path = id, filepath.Join(file.folder, companionFilename(id))
+			}
+		}
+		path, e := filepath.EvalSymlinks(file.path)
+		catMust(t, e)
+		file.path = path
+		// passes makes a feed, or checks the picture of a chapter for one.
+		passes := func(look time.Duration, lost bool) (ok bool, n int) {
+			v.g.delivery.feedLook = look
+			if lost {
+				probe := func(string) { n += lostFile(path) }
+				faultProbe.Store(&probe)
+				defer faultProbe.Store(nil)
+			}
+			if kind != chapterArtKind {
+				return strings.Contains(v.list(), file.id), n
+			}
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			defer done()
+			meta := v.meta(base)
+			ctx, checks := v.g.delivery.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), look)
+			if checks.unopenedExtra(ctx, file.id, file.hash, pictureFacts) {
+				return true, n
+			}
+			if lost {
+				ctx = losesFile{ctx, path, &n}
+			}
+			e := v.g.delivery.chapterPicture(ctx, checks, v.id, file.id, file.hash)
+			if e != nil && !unseen(e) {
+				t.Fatal(kind, e)
+			}
+			v.stored()
+			return e == nil, n
+		}
+		verify := func(ctx context.Context, want string) {
+			t.Helper()
+			if status, _, e := verifyCompanion(ctx, v.r, v.id, file.id, maxRetainedCompanionBytes); e != nil || status != want {
+				t.Fatal(kind, status, e)
+			}
+		}
+		for _, restarted := range []bool{false, true} {
+			for _, look := range []time.Duration{0, time.Hour} {
+				if ok, _ := passes(look, false); !ok {
+					t.Fatal(kind, "not listed at first")
+				}
+				before, e := v.g.delivery.feedReadiness(t.Context(), v.id)
+				catMust(t, e)
+				n := 0
+				verify(losesFile{t.Context(), path, &n}, "unreadable")
+				if n == 0 {
+					t.Fatal(kind, "the verification was not disturbed")
+				}
+				if s, e := v.g.delivery.feedReadiness(t.Context(), v.id); e != nil || s.CheckedExtras != before.CheckedExtras-1 {
+					t.Error(kind, "counted as checked", e, s)
+				}
+				if restarted {
+					v.restart(look)
+				}
+				for range 2 {
+					if ok, n := passes(look, true); ok || n == 0 {
+						t.Error(kind, "listed without a read, restarted", restarted, "look", look, "reads", n)
+					}
+				}
+				if ok, _ := passes(look, false); !ok {
+					t.Error(kind, "not listed after a read, restarted", restarted, "look", look)
+				}
+				// This read is a result again, even before the next verification.
+				if ok, n := passes(0, true); !ok || n != 0 {
+					t.Error(kind, "the new result does not count", n)
+				}
+				if s, e := v.g.delivery.feedReadiness(t.Context(), v.id); e != nil || s.CheckedExtras != before.CheckedExtras {
+					t.Error(kind, "not counted as checked again", e, s)
+				}
+				verify(t.Context(), "verified")
+			}
+		}
+	}
+	if v.list() != first {
+		t.Error("the feed is not as before")
+	}
+}
+
+// Results of before stay ended if the process ends before that is saved, and if
+// an earlier version left them.
+func TestUnreadExtraEndsStoredResultNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	var ids []string
+	for _, id := range feedAssets(t, v, transcriptKind) {
+		if strings.Contains(first, id) {
+			ids = append(ids, id)
+		}
+	}
+	v.write(`INSERT INTO companion_file_observations(asset_id,status,checked_at) SELECT value,'unreadable',1 FROM json_each(?) WHERE true ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=NULL,status='unreadable'`, `["`+strings.Join(ids, `","`)+`"]`)
+	v.restart(0)
+	v.stored()
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		var n int
+		if e := q.QueryRowContext(t.Context(), `SELECT count(*) FROM delivery_checks WHERE object_id IN (SELECT value FROM json_each(?))`, `["`+strings.Join(ids, `","`)+`"]`).Scan(&n); e != nil || n != 0 || len(ids) == 0 {
+			t.Error("results left", n, ids, e)
+		}
+		return nil
+	}))
+	if v.list() != first {
+		t.Error("not listed after a read")
+	}
+}
+
+// The log also says why chapters from the feed itself are left out.
+func TestRefusedInlineChaptersHaveReasonNative(t *testing.T) {
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	f := newVersionFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00" title="Synthetic"/></psc:chapters>`)
+	f.body = func(string) string { return string(raw) }
+	j, e := nextCatalogueJob(t.Context(), f.r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
+	g := newRSSNativeTLS(t, f.r)
+	g.delivery.hint = nil
+	g.action(t, "/settings/distribution", "enable", "", 303)
+	page := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, page, "enable", "", 303)
+	credential := g.action(t, page, "create", "", 200)
+	for _, bad := range []bool{false, true} {
+		if bad {
+			body := []byte(`{"version":"1.2","chapters":[{"start":"nonsense","title":"x"}]}`)
+			catMust(t, f.r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+				_, e := tx.Exec(`UPDATE companion_assets SET body=?,sha256=? WHERE kind='chapters'`, body, catalogueDigest(body))
+				return e
+			}))
+		}
+		log := captureFaultLog(t)
+		code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", credential, nil, nil)
+		if code != 200 || bytes.Contains(body, []byte("<podcast:chapters")) == bad || strings.Contains(log.String(), "item=chapters reason=") != bad {
+			t.Error(bad, code, log.String())
+		}
+	}
+}

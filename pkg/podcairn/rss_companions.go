@@ -45,7 +45,7 @@ func deliverableCompanionSQL(alias string) string {
 }
 
 // unreadCompanionSQL is for the extras that the last verification could not
-// read. A feed lists them only after a look of its own.
+// read. That they were complete when they were archived is not enough then.
 func unreadCompanionSQL(alias string) string {
 	return "EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status='unreadable')"
 }
@@ -522,6 +522,9 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 		if ctx.Err() != nil {
 			return companionProof{}, ctx.Err()
 		}
+		if refused(e) && !errors.Is(e, sql.ErrNoRows) {
+			d.noteWithheld(podcast, a.kind, a.role, e)
+		}
 		if refused(e) || unseen(e) {
 			return companionProof{unread: unseen(e)}, nil
 		}
@@ -825,7 +828,7 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 	// An older version takes its place only if this one is unfit or damaged.
 	// Among the older ones, one that can't be read now is passed over. The first
 	// one here can be an older one itself.
-	for !p.allowed && !(a.preferred && p.unread) && a.kind != "artwork" {
+	for !p.allowed && !(a.id == root && a.preferred && p.unread) && a.kind != "artwork" {
 		a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
 		if errors.Is(e, sql.ErrNoRows) {
 			break

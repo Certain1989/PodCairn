@@ -197,6 +197,18 @@ func (c *rssChanges) observe(dir *os.File, name string) (*rssChangeToken, error)
 	return token, nil
 }
 
+// forget ends the observation of a name in every folder, as if the file had
+// changed.
+func (c *rssChanges) forget(name string) {
+	for _, e := range c.dirs.entries {
+		key := rssWatchedName{e.Value.(rssEvidenceEntry[[2]uint64, *rssWatchedDir]).value, name}
+		if token, ok := c.names.get(key); ok {
+			token.changed = true
+			c.names.remove(key)
+		}
+	}
+}
+
 func (c *rssChanges) valid(token *rssChangeToken) bool {
 	if token == nil || !c.drain() || c.byWD[token.name.dir.wd] != token.name.dir {
 		return false

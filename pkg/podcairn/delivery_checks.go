@@ -200,9 +200,6 @@ type feedChecks struct {
 	began   rssActivation
 	context string // what is private in this feed
 	overlap int    // see disclosureOverlap
-	// Extras that the last verification could not read. They are never listed
-	// without a look, whatever is stored about them.
-	unread map[string]bool
 
 	// The rest needs d.mu.
 	stored map[string]fileResult
@@ -267,19 +264,10 @@ func (v *feedChecks) load(ctx context.Context, q *sql.Conn) error {
 		}
 		v.stored[id] = r
 	}
-	if e = rows.Err(); e != nil {
-		return e
+	if e = rows.Err(); e == nil {
+		v.d.roots.results.current(v.podcast, v.context, v.stored)
 	}
-	v.d.roots.results.current(v.podcast, v.context, v.stored)
-	unread, e := companionIDs(ctx, q, `SELECT v.asset_id FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND v.status='unreadable' AND a.podcast_id=?`, v.podcast)
-	if e != nil {
-		return e
-	}
-	v.unread = make(map[string]bool, len(unread))
-	for _, id := range unread {
-		v.unread[id] = true
-	}
-	return nil
+	return e
 }
 
 // compareTexts compares every stored text with what is private now, unless
@@ -492,6 +480,37 @@ func (d *rssDelivery) rejectLooks(podcast, id string, at foundAt) {
 	d.roots.results.drop(d.roots.catalogue, podcast, id)
 }
 
+// unread ends all that was found out about an extra which a verification could
+// not read, with the observation that all of it depends on. So nobody lists the
+// extra before somebody has read it again, even if the file can be opened and
+// has not changed.
+func (d *rssDelivery) unread(podcast, id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.changes.forget(companionFilename(id))
+	d.rejectLooks(podcast, id, foundAt{last: d.changes.order})
+}
+
+// endUnreadExtras does the same at the start for what is stored. The process may
+// have ended before that was deleted.
+func endUnreadExtras(ctx context.Context, r *archiveRoots) error {
+	return r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT c.podcast_id,c.object_id FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id WHERE v.status!='verified' AND v.status='unreadable'`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var podcast, id string
+			if e = rows.Scan(&podcast, &id); e != nil {
+				return e
+			}
+			r.results.drop(r.catalogue, podcast, id)
+		}
+		return rows.Err()
+	})
+}
+
 // rejectStamp ends the results of an extra that is not in the state named by the
 // result of this feed. now is the state of its open file f. If another check has
 // accepted the file in that state, only this feed's own result is out of date.
@@ -564,12 +583,8 @@ func (v *feedChecks) hasTime() bool {
 	return v.look > 0
 }
 
-// skip leaves out the look at a file that has a result. This is the only place
-// that lists a file without one.
+// skip leaves out the look at a file that has a result.
 func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
-	if v.unread[id] {
-		return false
-	}
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
 	r, seen, ok := v.usable(id, hash, facts, false)

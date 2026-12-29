@@ -127,6 +127,11 @@ func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin 
 		longHints: rssEvidenceCache[string, bool]{limit: budgets.RSSCacheEntries},
 	}
 	context.AfterFunc(work, func() { d.mu.Lock(); d.changes.reset(); d.mu.Unlock() })
+	if roots != nil {
+		roots.results.mu.Lock()
+		roots.results.unread = d.unread
+		roots.results.mu.Unlock()
+	}
 	return d
 }
 
