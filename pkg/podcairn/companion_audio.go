@@ -139,6 +139,7 @@ func (d *rssDelivery) otherRecordingAllowed(ctx context.Context, podcast string,
 // lookAtRecording checks a recording from opening its file on.
 func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (bool, error) {
 	start := time.Now()
+	before := d.fromNow()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
 	if stopped := errors.Join(ctx.Err(), d.ctx.Err()); stopped != nil {
 		if e == nil {
@@ -151,7 +152,7 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 		return false, e
 	}
 	if e != nil {
-		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, e)
+		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, before, e)
 		return false, nil
 	}
 	defer f.close()
@@ -160,7 +161,7 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 	if errors.Is(e, errFileChanged) {
 		return false, e
 	}
-	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.order, e)
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.found(), e)
 	if refused(e) {
 		return false, nil
 	} else if e != nil {
@@ -170,6 +171,6 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 	if e = d.settled(f, e); e != nil {
 		return false, e
 	}
-	feedChecksOf(ctx).looked(item.id, start, f)
+	feedChecksOf(ctx).looked(item.id, "", start, f)
 	return allowed, nil
 }

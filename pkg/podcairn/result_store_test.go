@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -141,7 +142,7 @@ func TestRejectionReachesEveryFeedNative(t *testing.T) {
 	request, end := context.WithCancel(context.WithValue(t.Context(), feedChecksKey{}, feeds[1]))
 	end()
 	late := feedChecksOf(withResultsOf(t.Context(), request))
-	late.rejectKnown(id, anyLook)
+	late.rejectKnown(id, everyLook)
 	for _, feed := range append(feeds, v.use()) {
 		if feed.uses(id, stored) || feed.extraStamp(id, stored.hash, stored.facts) != "" {
 			t.Fatal("a rejected file is still used")
@@ -244,7 +245,7 @@ func TestEarlierActivationKeepsOffNative(t *testing.T) {
 	if v.row(id) != stored.hash {
 		t.Fatal("the earlier activation changed a current result")
 	}
-	earlier.rejectKnown(id, anyLook)
+	earlier.rejectKnown(id, everyLook)
 	if current.uses(id, stored) {
 		t.Fatal("a file listed that was found to have changed")
 	}
@@ -273,7 +274,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	d.startPreparing(nil)
 	release := v.block()
 	soon(t, "finding something out", time.Second, func() {
-		feed.rejectKnown(id, anyLook)
+		feed.rejectKnown(id, everyLook)
 		feed.take(id, stored, file)
 		v.r.results.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Bool: true, Valid: true}})
 		d.prepareSoon()
@@ -296,7 +297,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	v.stored()
 
 	release = v.block()
-	feed.rejectKnown(id, anyLook)
+	feed.rejectKnown(id, everyLook)
 	d.stopAndWait()
 	soon(t, "the end", resultSaveLimit+time.Second, v.r.results.close)
 	soon(t, "asking after the end", time.Second, func() { _ = v.r.results.finish(t.Context()) })
@@ -1109,7 +1110,7 @@ func TestUnsafeRecordingEndsForEveryFeedNative(t *testing.T) {
 		if e == nil {
 			t.Fatal("opened")
 		}
-		d.rejectUnopened(t.Context(), verificationClassAudio, v.id, item, e)
+		d.rejectUnopened(t.Context(), verificationClassAudio, v.id, item, everyLook, e)
 		look, _ := d.looks.get(id)
 		if look.rejected != c.rejected || c.rejected && before.uses(id, old) {
 			t.Fatal(c.mode, "wrong use of the result", e)
@@ -1488,4 +1489,13 @@ func TestPreparationForgetsPodcastsWithoutRSSNative(t *testing.T) {
 	if _, ok := p.finished[v.id]; !ok || len(p.finished) != 1 {
 		t.Fatal("wrong podcasts noted", p.finished)
 	}
+}
+
+// everyLook is for a finding that is newer than everything known about a file.
+var everyLook = foundAt{math.MaxUint64, true}
+
+func (d *rssDelivery) reject(podcast, id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rejectLooks(podcast, id, everyLook)
 }

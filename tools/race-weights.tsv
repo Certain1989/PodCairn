@@ -430,6 +430,7 @@ TestFileBackedGIFCompleteFrames	7
 TestFileDateBefore1970	7
 TestFilterPreviewLargeCatalogue	81
 TestFilterPreviewRejectsConcurrentSettingsChange	3
+TestFindingWithoutTokenNative	6
 TestForeignMediaBlocksWholeFolderDeletion	10
 TestForeignMediaInventoryProgressAndStemProtection	10
 TestForeignPartialOnNewMount	6
@@ -510,6 +511,7 @@ TestLargeWebPCompanionNative	2
 TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
+TestListedFolderIsOlderThanItsNamesNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
 TestLocalPreferenceDefinition	2
 TestLocalPreferencePrecedence	2
@@ -671,6 +673,7 @@ TestOtherAudioChangedDuringCheckNative	20
 TestOtherVersionsSetting	4
 TestOversizedFeedIsExplained	2
 TestOwnGUIDInsideMetadataText	2
+TestOwnOldResultKeepsNewerOneNative	45
 TestOwnerRuleMatroskaOpaqueElement	2
 TestOwnerRuleOwnGUIDOriginalDelivered	3
 TestOwnerRuleRefusesCredentialLinks	2
@@ -1073,6 +1076,7 @@ TestUnreadFileIsVerifiedAgainSoonNative	8
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
+TestUnsafeOpenKeepsNewerResultNative	30
 TestUnsafeRecordingEndsForEveryFeedNative	5
 TestUnsavedDeletionHoldsForNewFeedsNative	8
 TestUnsavedResultsKeepToTheLimitNative	8

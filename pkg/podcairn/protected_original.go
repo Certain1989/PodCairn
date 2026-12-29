@@ -47,12 +47,15 @@ func protectedDirectory(ctx context.Context, r *archiveRoots, podcast string, cr
 // extraFolder is protectedDirectory for reading an extra. If the folder is
 // missing or unsafe, the extra is given up for every feed.
 func (d *rssDelivery) extraFolder(ctx context.Context, podcast, id string) (*os.File, error) {
+	before := d.fromNow()
 	dir, e := protectedDirectory(ctx, d.roots, podcast, false)
 	switch {
 	case e == nil:
 		return dir, nil
 	case errors.Is(e, unix.ENOENT) || foundUnsafe(e):
-		d.reject(podcast, id)
+		d.mu.Lock()
+		d.rejectLooks(podcast, id, before)
+		d.mu.Unlock()
 		return nil, errors.Join(errAcquisitionHeld, e)
 	}
 	return nil, errInspectionUncertain

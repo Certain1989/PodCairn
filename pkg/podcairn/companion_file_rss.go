@@ -222,11 +222,13 @@ func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, 
 	}
 	switch {
 	case foundUnsafe(e):
-		d.reject(podcast, id)
+		d.mu.Lock()
+		d.rejectLooks(podcast, id, change.found())
+		d.mu.Unlock()
 	case e != nil:
 		return nil, errInspectionUncertain
 	default:
-		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, change.order, 1)
+		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
 	}
 	return nil, errAcquisitionHeld
 }
@@ -268,7 +270,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 				return v, errMediaHeld
 			}
 			if !errors.Is(e, errFileChanged) {
-				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, f.change.order, e)
+				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, f.change.found(), e)
 			}
 			return v, e
 		}
@@ -293,7 +295,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if e := d.settled(v.f, d.verify(ctx, v.f, v.hash)); errors.Is(e, errFileChanged) {
 		return nil, "", e
 	} else if e != nil {
-		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.order, e)
+		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), e)
 		return nil, "", e
 	}
 	var data []byte

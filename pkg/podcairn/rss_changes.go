@@ -212,13 +212,31 @@ func (c *rssChanges) state(token *rssChangeToken) (current, changed bool) {
 	return current, !current && token != nil && (token.changed || token.name.dir.changed)
 }
 
-// lastChange returns the number of the last token. What is found out now applies
-// to every look with that number or a lower one.
-func (d *rssDelivery) lastChange() uint64 {
+// foundAt says to which looks at a file a finding applies: to those whose token
+// has the number last or a lower one. See rejectLooks.
+type foundAt struct {
+	last    uint64
+	watched bool // the name was watched, so any later token is newer than the finding
+}
+
+// found is for a finding about the name while its token was valid.
+func (t *rssChangeToken) found() foundAt { return foundAt{t.order, true} }
+
+// fromNow is for a finding from what is read from now on, without a token. So it
+// is taken before anything is read.
+func (d *rssDelivery) fromNow() foundAt {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.changes.order
+	return foundAt{last: d.changes.order}
 }
+
+// unopenedError is why a file with a watched name could not be opened.
+type unopenedError struct {
+	error
+	at foundAt
+}
+
+func (e unopenedError) Unwrap() error { return e.error }
 
 func (d *rssDelivery) watchName(dir *os.File, name string) (*rssChangeToken, error) {
 	d.mu.Lock()
@@ -248,7 +266,7 @@ func (d *rssDelivery) settledName(change *rssChangeToken, podcast, object string
 	defer d.mu.Unlock()
 	current, changed := d.changes.state(change)
 	if changed && object != "" {
-		d.rejectLooks(podcast, object, change.order)
+		d.rejectLooks(podcast, object, change.found())
 	}
 	if !current {
 		return errFileChanged

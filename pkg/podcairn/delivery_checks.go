@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"mime"
 	"path/filepath"
 	"sync"
@@ -182,6 +181,7 @@ type fileLook struct {
 	podcast  string
 	change   *rssChangeToken // its state at the last finished look
 	rejected bool            // missing or changed; only a newer result clears that
+	stamp    string          // the state of an extra that was accepted last
 	large    *fileResult     // a result whose texts are too many to be stored
 }
 
@@ -457,61 +457,63 @@ func (v *feedChecks) knows(id string) bool {
 	return v.own[id].hash != "" || v.stored[id].hash != "" || look.large != nil || v.d.roots.results.file(v.podcast, id) != nil
 }
 
-// reject ends the use of every result for a file that is missing or has other
-// bytes, for all feeds at once and until a newer look accepts the file.
-func (d *rssDelivery) reject(podcast, id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.rejectLooks(podcast, id, anyLook)
-}
-
-const anyLook = math.MaxUint64
-
-// rejectLooks is reject for something found out while last was the number of the
-// last change token. Another check may have accepted the file since then. Its
-// result stays, unless the file is known to have changed again. The caller holds
-// d.mu.
-func (d *rssDelivery) rejectLooks(podcast, id string, last uint64) {
+// rejectLooks ends the use of every result for a file that is missing or has
+// other bytes, for all feeds at once and until a newer look accepts the file.
+//
+// Another check may have accepted the file after this was found out. Its result
+// stays, unless the file is known to have changed again. If the finding itself
+// is without a token, the file must still be watched, because it may have gone
+// after that check. The caller holds d.mu.
+func (d *rssDelivery) rejectLooks(podcast, id string, at foundAt) {
 	look, _ := d.looks.get(id)
 	if look.rejected {
 		return
 	}
-	if look.change != nil && look.change.order > last {
-		if _, changed := d.changes.state(look.change); !changed {
+	if look.change != nil && look.change.order > at.last {
+		if current, changed := d.changes.state(look.change); current || at.watched && !changed {
 			return
 		}
 	}
-	look.rejected, look.large = true, nil
+	look.rejected, look.large, look.stamp = true, nil, ""
 	d.setLook(podcast, id, look)
 	d.roots.results.drop(d.roots.catalogue, podcast, id)
 }
 
 // rejectKnown does so for a file that is no longer as its result says. Without a
 // result this says nothing about the file. Whoever finds that a file is missing
-// or has other bytes always uses reject.
-func (v *feedChecks) rejectKnown(id string, last uint64) {
+// or has other bytes always uses rejectLooks.
+func (v *feedChecks) rejectKnown(id string, at foundAt) {
 	if v == nil {
 		return
 	}
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
 	if v.knows(id) {
-		v.d.rejectLooks(v.podcast, id, last)
+		v.d.rejectLooks(v.podcast, id, at)
 	}
 }
 
-// rejectStamp is rejectKnown for an extra that is not in the state named by its
-// result, which extraStamp returned. Another check may have replaced that result
-// since then.
-func (v *feedChecks) rejectStamp(id, hash, facts, stamp string) {
+// rejectStamp is rejectKnown for the open file f of an extra that is not in the
+// state named by the result of this feed. If another check has accepted the file
+// in the state it has now, only this feed's own result is out of date.
+func (v *feedChecks) rejectStamp(id string, f *intentFile) {
 	if v == nil {
 		return
 	}
+	var now unix.Stat_t
+	unreadable := unix.Fstat(int(f.file.Fd()), &now) != nil
 	v.d.mu.Lock()
 	defer v.d.mu.Unlock()
-	if v.knows(id) && v.stamp(id, hash, facts) == stamp {
-		v.d.rejectLooks(v.podcast, id, anyLook)
+	if !v.knows(id) {
+		return
 	}
+	look, _ := v.d.looks.get(id)
+	if !unreadable && look.stamp != "" && look.stamp == fileStamp(now) {
+		delete(v.own, id)
+		delete(v.stored, id)
+		return
+	}
+	v.d.rejectLooks(v.podcast, id, f.change.found())
 }
 
 // accept takes a positive result for the open file f, unless the file has
@@ -525,7 +527,7 @@ func (v *feedChecks) accept(id string, r fileResult, f *intentFile) {
 	if r.private {
 		r.context = v.context
 	}
-	look := fileLook{change: f.change}
+	look := fileLook{change: f.change, stamp: r.stamp}
 	if r.private && r.compared == nil {
 		look.large = &r
 	}
@@ -578,8 +580,8 @@ func (v *feedChecks) skip(id, hash, facts string, stamped bool) bool {
 }
 
 // looked takes the time for one opened file with a result from what is left,
-// and remembers the state in which it was seen.
-func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
+// and remembers the state in which it was seen, for an extra with its stamp.
+func (v *feedChecks) looked(id, stamp string, start time.Time, f *intentFile) {
 	if v == nil {
 		return
 	}
@@ -591,7 +593,7 @@ func (v *feedChecks) looked(id string, start time.Time, f *intentFile) {
 	v.look -= time.Since(start)
 	if v.d.changes.valid(f.change) {
 		look, _ := v.d.looks.get(id)
-		look.change = f.change
+		look.change, look.stamp = f.change, stamp
 		v.d.setLook(v.podcast, id, look)
 	}
 }
@@ -631,9 +633,9 @@ func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podc
 	if same, e := d.trustState(f, c.hash, stamp); e != nil {
 		return d.settled(f, e)
 	} else if same {
-		checks.looked(c.id, start, f)
+		checks.looked(c.id, stamp, start, f)
 	} else {
-		checks.rejectStamp(c.id, c.hash, pictureFacts, stamp)
+		checks.rejectStamp(c.id, f)
 	}
 	return d.verifyPicture(ctx, checks, podcast, f, c)
 }
@@ -648,7 +650,7 @@ func (d *rssDelivery) verifyPicture(ctx context.Context, checks *feedChecks, pod
 	}
 	e := d.settled(f, verify(ctx, f, c.hash))
 	if !errors.Is(e, errFileChanged) {
-		d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, f.change.order, e)
+		d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, f.change.found(), e)
 	}
 	return e
 }

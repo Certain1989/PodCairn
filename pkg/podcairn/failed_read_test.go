@@ -1362,7 +1362,7 @@ func TestLateEndKeepsNewerResultNative(t *testing.T) {
 			} else {
 				rewrite()
 			}
-			last := d.lastChange()
+			finding := change.found()
 			if end == "watching begun again" {
 				d.mu.Lock()
 				_ = d.changes.valid(change) // notices the change
@@ -1385,14 +1385,13 @@ func TestLateEndKeepsNewerResultNative(t *testing.T) {
 			before, gone := row(), false
 			switch end {
 			case "other bytes":
-				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, errRSSDigestMismatch)
+				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, errRSSDigestMismatch)
 			case "refused":
-				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, errAcquisitionHeld)
+				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, errAcquisitionHeld)
 			case "missing":
-				d.rejectFile(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, 1)
+				d.rejectFile(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, finding, 1)
 			case "earlier result":
-				feedChecksOf(work()).rejectKnown(file.object, last)
-				feedChecksOf(work()).rejectStamp(file.object, file.hash, pictureFacts, "synthetic earlier stamp")
+				feedChecksOf(work()).rejectKnown(file.object, finding)
 			case "newer one not watched":
 				d.mu.Lock()
 				d.changes.reset()
@@ -1610,5 +1609,192 @@ func TestRestoredBehindFeedKeepsResultNative(t *testing.T) {
 	_ = v.list()
 	if !missed.Load() || rejected.Load() {
 		t.Fatal("checked:", once.Load(), "missed by the feed:", missed.Load(), "given up:", rejected.Load())
+	}
+}
+
+// A feed that still has the result of an earlier state of an extra doesn't end
+// the newer one that another feed has saved, also if nobody watches any more.
+// If there is no newer one, the result ends for every feed.
+func TestOwnOldResultKeepsNewerOneNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range []string{transcriptKind, chaptersKind, artworkKind, chapterArtKind} {
+		file := newKindFile(v, kind)
+		for _, c := range []struct {
+			name             string
+			again, unwatched bool
+			trusted          bool // the newer feed relies on what an earlier one saved
+		}{{name: "newer"}, {name: "newer, trusted", trusted: true}, {name: "newer, not watched", unwatched: true}, {name: "none", again: true, unwatched: true}} {
+			v.restart(time.Hour)
+			d := v.g.delivery
+			d.hint = nil
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			feed := func() context.Context {
+				t.Helper()
+				ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+					t.Fatal(kind, c.name, allowed, e)
+				}
+				v.stored()
+				return ctx
+			}
+			earlier := feed()
+			catMust(t, os.WriteFile(file.path, file.raw, 0600))
+			_ = feed()
+			if c.trusted {
+				d.mu.Lock()
+				d.looks.remove(file.id)
+				d.mu.Unlock()
+				_ = feed()
+			}
+			if c.unwatched {
+				d.mu.Lock()
+				d.changes.reset()
+				d.mu.Unlock()
+			}
+			if c.again {
+				catMust(t, os.WriteFile(file.path, file.raw, 0600))
+			}
+			dir, e := d.extraFolder(base, v.id, file.id)
+			catMust(t, e)
+			f, e := d.openExtra(base, dir, v.id, file.id, file.hash, int64(len(file.raw)))
+			dir.Close()
+			catMust(t, e)
+			feedChecksOf(earlier).rejectStamp(file.id, f)
+			f.close()
+			v.stored()
+			var rows int
+			catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+				return q.QueryRowContext(t.Context(), `SELECT count(*) FROM delivery_checks WHERE object_id=?`, file.id).Scan(&rows)
+			}))
+			if look, _ := d.looks.get(file.id); look.rejected != c.again || (rows == 0) != c.again {
+				t.Error(kind, c.name, "given up:", look.rejected, "rows:", rows)
+			}
+			done()
+		}
+	}
+}
+
+// An unsafe extra or recording ends the results up to when it was opened, and
+// not one that was accepted after its repair.
+func TestUnsafeOpenKeepsNewerResultNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range fileKinds {
+		file := newKindFile(v, kind)
+		for _, repaired := range []bool{false, true} {
+			v.restart(time.Hour)
+			d := v.g.delivery
+			d.hint = nil
+			catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			check := func() {
+				t.Helper()
+				ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+					t.Fatal(kind, repaired, allowed, e)
+				}
+			}
+			check()
+			catMust(t, os.Chmod(file.path, 0666))
+			dir, e := os.Open(file.folder)
+			catMust(t, e)
+			before := d.fromNow()
+			item := rssFile{id: file.object, name: filepath.Base(file.path), size: int64(len(file.raw))}
+			_, e = d.openRSSFileAt(v.id, dir, item, uint32(file.mode))
+			dir.Close()
+			var why unopenedError
+			if !errors.As(e, &why) || !why.at.watched || why.at.last <= before.last {
+				t.Fatal(kind, "doesn't say when", e)
+			}
+			catMust(t, os.Chmod(file.path, file.mode))
+			if repaired {
+				check()
+				d.mu.Lock()
+				d.changes.reset()
+				d.mu.Unlock()
+			}
+			d.rejectUnopened(base, verificationClassAudio, v.id, item, before, e)
+			if look, _ := d.looks.get(file.object); look.rejected == repaired {
+				t.Error(kind, "repaired:", repaired, "given up:", look.rejected)
+			}
+			check()
+			done()
+		}
+	}
+}
+
+// A finding without a token leaves a newer result only while the file is watched.
+func TestFindingWithoutTokenNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	d := v.g.delivery
+	d.hint = nil
+	file := newKindFile(v, transcriptKind)
+	for _, c := range []struct {
+		name          string
+		newer, watch  bool
+		watched, gone bool
+	}{{"older", false, true, false, true}, {"newer", true, true, false, false}, {"newer, not watched", true, false, false, true}, {"newer, not watched, with token", true, false, true, false}} {
+		base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+		meta := v.meta(base)
+		check := func() {
+			ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+			if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+				t.Fatal(c.name, allowed, e)
+			}
+		}
+		check()
+		at := d.fromNow()
+		at.watched = c.watched
+		if c.newer {
+			catMust(t, os.WriteFile(file.path, file.raw, 0600))
+			check()
+		}
+		d.mu.Lock()
+		if !c.watch {
+			d.changes.reset()
+		}
+		d.rejectLooks(v.id, file.id, at)
+		look, _ := d.looks.get(file.id)
+		d.mu.Unlock()
+		if look.rejected != c.gone {
+			t.Error(c.name, "given up:", look.rejected)
+		}
+		done()
+	}
+}
+
+// A file that is put back right after a feed has read its folder has a higher
+// number than what the feed then says about it.
+func TestListedFolderIsOlderThanItsNamesNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	d := v.g.delivery
+	folder := t.TempDir()
+	dir, e := os.Open(folder)
+	catMust(t, e)
+	defer dir.Close()
+	type list struct {
+		names *directoryIndex
+		at    foundAt
+		e     error
+	}
+	result := make(chan list)
+	d.mu.Lock()
+	go func() {
+		names, at, e := d.listFolder(t.Context(), dir)
+		result <- list{names, at, e}
+	}()
+	time.Sleep(200 * time.Millisecond) // it waits for its number, before it reads
+	catMust(t, os.WriteFile(filepath.Join(folder, "synthetic"), nil, 0600))
+	change, e := d.changes.observe(dir, "synthetic")
+	d.mu.Unlock()
+	r := <-result
+	catMust(t, errors.Join(e, r.e))
+	defer r.names.close()
+	if n, e := r.names.stemCount(t.Context(), "synthetic"); e != nil || n == 0 && change.order <= r.at.last {
+		t.Fatal("an older list ends a newer result", n, e)
 	}
 }
