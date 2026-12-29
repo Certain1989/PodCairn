@@ -450,3 +450,46 @@ func TestUndecidedFileIsReadLessOften(t *testing.T) {
 		t.Fatal("still waits")
 	}
 }
+
+// A mark also ends if the first file of every pass waits, and a file that was
+// left out stays remembered while it waits itself.
+func TestWaitingFileKeepsNoMarkForGood(t *testing.T) {
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	now := time.Now().UTC()
+	pass := func(probe func(context.Context) error) (failed bool) {
+		now = now.Add(2 * time.Hour)
+		if probe == nil {
+			v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
+		}
+		for range 30 {
+			_, done, _, e := scheduledVerificationTurnWithProbe(t.Context(), r, time.Hour, now, defaultVerificationPassBudget(), probe)
+			if e != nil && !errors.Is(e, errInspectionUncertain) {
+				t.Fatal(e)
+			}
+			probe = nil
+			v.write(`UPDATE podcasts SET held_reason=NULL`)
+			if done {
+				break
+			}
+		}
+		catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT verification_failed FROM archive`).Scan(&failed)
+		}))
+		return failed
+	}
+	v.write(`UPDATE archive SET verification_failed=1`)
+	for passes := 0; pass(nil); passes++ {
+		if passes > 3 {
+			t.Fatal("the mark never ends")
+		}
+	}
+	if !pass(func(context.Context) error { return errInspectionUncertain }) {
+		t.Fatal("not marked")
+	}
+	for range 4 {
+		if !pass(nil) {
+			t.Fatal("a file that waits was forgotten")
+		}
+	}
+}

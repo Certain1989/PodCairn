@@ -97,9 +97,9 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
 		case e != nil:
 			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[at.class])
-			r.rechecks.add(key, now)
+			r.rechecks.add(key, time.Now())
 		case status == "held" && n > 0:
-			r.rechecks.add(key, now)
+			r.rechecks.add(key, time.Now())
 		default:
 			r.rechecks.end(key)
 		}

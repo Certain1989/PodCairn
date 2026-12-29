@@ -275,6 +275,9 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 			persistErr := r.catalogue.write(persistCtx, func(tx *sql.Tx) error {
 				return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_bytes=verification_bytes+?,verification_objects=verification_objects-?,verification_failed=CASE WHEN ? THEN 1 ELSE verification_failed END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END,verification_class=CASE WHEN ? THEN ? ELSE verification_class END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, consumed-cursor.reserved, deferred, failed, finish, failed && !late || busy, (class+1)%verificationClassCount, anchor, class, st.bytes+cursor.reserved, st.objects+1))
 			})
+			if failed && persistErr == nil {
+				r.leftOut.pass(cursor.key())
+			}
 			if deferred && persistErr == nil {
 				return true, true, 0, nil
 			}
@@ -282,6 +285,8 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 		}
 		if !cursor.held {
 			r.leftOut.checked(cursor.key())
+		} else if cursor.last {
+			r.leftOut.pass(cursor.key())
 		}
 		cursor.complete = cursor.complete || st.bytes+consumed >= budget.bytes || st.objects+1 >= int64(budget.objects) || passElapsed >= budget.duration
 		if cursor.complete {
@@ -430,19 +435,19 @@ func advanceScheduledVerificationCursor(ctx context.Context, tx *sql.Tx, c verif
 		if c.wrapped {
 			cur = ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN (verification_objects=1 OR ?) AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, cur, c.consumed-c.reserved, c.last, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, cur, c.consumed-c.reserved, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	case verificationClassCover:
 		p, claim := c.podcast, c.claim
 		if c.wrapped {
 			p, claim = "", ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cover_podcast_cursor=?,verification_cover_claim_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN (verification_objects=1 OR ?) AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, p, claim, c.consumed-c.reserved, c.last, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cover_podcast_cursor=?,verification_cover_claim_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, p, claim, c.consumed-c.reserved, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	case verificationClassCompanion:
 		id := c.id
 		if c.wrapped {
 			id = ""
 		}
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_companion_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN (verification_objects=1 OR ?) AND ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, id, c.consumed-c.reserved, c.last, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_companion_cursor=?,verification_bytes=verification_bytes+?,verification_failed=CASE WHEN ? THEN 0 ELSE verification_failed END,verification_class=?,verification_wrapped=CASE WHEN ? THEN verification_wrapped|? ELSE verification_wrapped&~? END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, id, c.consumed-c.reserved, !c.others && !c.held, (c.class+1)%verificationClassCount, c.wrapped, bit, bit, c.complete, c.anchor, c.class, c.passBytes+c.reserved, c.passObjects+1))
 	default:
 		return errSettings
 	}

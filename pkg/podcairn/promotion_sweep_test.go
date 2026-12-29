@@ -126,7 +126,7 @@ func TestPromotionSweepNative(t *testing.T) {
 	failing.soon("gone", now)
 	failing.soon(v.episode, now)
 	soon := now.Add(promotionSweepRetry)
-	if failing.due(false, now) || !failing.due(false, soon) || failing.before != 1 {
+	if failing.due(false, now) || !failing.due(false, soon) || !failing.wakeAt().Equal(soon) || failing.before != 1 {
 		t.Fatal("the new original starts a sweep")
 	}
 	if _, ok := failing.next(ctx, r.catalogue, soon); ok || len(failing.fresh) != 1 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -281,5 +282,38 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	}
 	if admits.Load() < 3 {
 		t.Fatal("no admission recheck")
+	}
+}
+
+// A rule for another port admits the receiver, and without one nothing is asked.
+func TestNotificationToAnotherPort(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	const endpoint = "https://notify.example.org:8443/x"
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: endpoint, CredentialAction: "clear", Enabled: true}))
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	for _, rule := range []bool{false, true} {
+		if rule {
+			p, e := loadTrustedNetworkPolicy(ctx, c)
+			catMust(t, e)
+			catMust(t, changeTrustedNetworkRule(ctx, c, p.revision(), "add", trustedNetworkRule{CIDR: "10.0.0.1/32", Host: "notify.example.org", Ports: "8443", Enabled: true}))
+		}
+		lookups, dials := 0, 0
+		got := deliverNotificationWith(ctx, notificationDestination{Provider: "webhook", Endpoint: endpoint}, notificationEvent{ID: strings.Repeat("a", 32), Category: "test", Transition: "test", Severity: "info", OccurredAt: time.Now()}, notificationAdmissionFor(c, s.Revision, false), func(context.Context, string, string) ([]netip.Addr, error) {
+			lookups++
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}, func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, errors.New("synthetic")
+		}, nil)
+		want, status := 0, "destination-denied"
+		if rule {
+			want, status = 1, "connection-failed"
+		}
+		if got.Status != status || lookups != want || dials != want {
+			t.Fatal("rule", rule, got.Status, lookups, dials)
+		}
 	}
 }

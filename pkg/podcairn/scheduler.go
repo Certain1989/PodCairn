@@ -783,7 +783,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		// Nothing else wakes the coordinator for the next try of the sweep.
 		var sweep <-chan time.Time
 		if s.mediaActive == "" {
-			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.notBefore)))
+			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.wakeAt())))
 		}
 		select {
 		case <-s.ctx.Done():

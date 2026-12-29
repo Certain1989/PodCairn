@@ -90,7 +90,7 @@ TestBackupRefusesStrictCompanionInventoryMismatch	9
 TestBackupRestoreArchive	6
 TestBackupRestoreSpaceAdmission	5
 TestBackupTamperedLogicalPreflight	6
-TestBackupThatNeverBegins	5
+TestBackupThatNeverBegins	11
 TestBlankGUIDCapacityRequalificationAndRepair	8
 TestBlankGUIDConflictingScopeAndLiteral	2
 TestBlankGUIDExistingIdentityAndAmbiguity	3
@@ -528,8 +528,8 @@ TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
 TestLateResultLeavesNewerWaiting	8
-TestLeftOutFileKeepsItsMark	15
-TestLeftOutFileMakesPassIncomplete	6
+TestLeftOutFileKeepsItsMark	29
+TestLeftOutFileMakesPassIncomplete	17
 TestLeftOutPartsHaveReasonNative	12
 TestListedFolderIsOlderThanItsNamesNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
@@ -650,6 +650,7 @@ TestNotificationStorageRequirementPersistence	4
 TestNotificationStorageSplitDeviceEvidence	2
 TestNotificationTestAndRestore	4
 TestNotificationTestClockCorrection	6
+TestNotificationToAnotherPort	4
 TestNotificationTransportWireAndPolicy	6
 TestNotificationWorkerSourceAdmissionAndIsolation	5
 TestOIDCAuthorizationPolicies	2
@@ -920,9 +921,10 @@ TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
 TestReleasedResultsLeaveNoMemory	5
 TestRemainingHeldEpisodesContinueAtOnce	7
-TestRemovalGoesOnBesideDownload	5
+TestRemovalGoesOnBesideDownload	11
 TestRemovalKeepsFilledFolder	2
 TestRemovalKeepsWhatTookTheName	2
+TestRemovalWithoutRename	2
 TestRepairArbitraryDamage	2
 TestRepairCancellationRestartEvidence	54
 TestRepairExpiryMillisecondBoundary	2
@@ -1066,7 +1068,7 @@ TestStopDuringPreparationNative	28
 TestStoppedAdministratorRecoveryPreservesArchive	14
 TestStoppedCompanionRecoveryAdmission	12
 TestStoppedLocalRecoveryAdmission	209
-TestStoppedPruneLeavesNoPart	20
+TestStoppedPruneLeavesNoPart	45
 TestStorageDeviceLedgerAndSparseCatalogue	2
 TestStorageOverviewPaginationAndLargeHistory	76
 TestStorageOverviewProtectedAudio	5
@@ -1105,7 +1107,7 @@ TestTrustedNetworkRulePersistence	4
 TestUnboundHTTPManagementCannotMutate	2
 TestUnboundSchedulerCannotMutate	2
 TestUndecidedEntriesDoNotHoldFeed	8
-TestUndecidedFileIsReadLessOften	6
+TestUndecidedFileIsReadLessOften	16
 TestUndecidedMessageWaitsAlone	8
 TestUnfinishedCheckEndsOnlyItsStep	1
 TestUnicodeNamesLifecycle	13
@@ -1177,6 +1179,7 @@ TestVisibleStorageNamespace	38
 TestVisibleStorageRefusesMixedNamespace	3
 TestVisitQueryValuesProtectsSuperset	2
 TestVocabularyWordsAreBoundedTokens	2
+TestWaitingFileKeepsNoMarkForGood	25
 TestWavPackCompanionJournalRestart	6
 TestWavPackCorrectionNative	20
 TestWavPackCorrectionNegative	3

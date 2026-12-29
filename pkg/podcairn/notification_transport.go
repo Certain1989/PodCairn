@@ -190,7 +190,7 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		if address != net.JoinHostPort(u.Hostname(), port) {
 			return nil, errOutboundPolicy
 		}
-		var admitted trustedNetworkPolicy
+		admitted := initial
 		var unread error
 		wrappedLookup := func(ctx context.Context, network, name string) ([]netip.Addr, error) {
 			ips, e := resolve(ctx, network, name)

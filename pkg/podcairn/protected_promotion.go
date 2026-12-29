@@ -606,6 +606,13 @@ func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) 
 	return v, e == nil
 }
 
+func (p *promotionSweep) wakeAt() time.Time {
+	if len(p.fresh) > 0 {
+		return minTime(p.notBefore, p.freshAt)
+	}
+	return p.notBefore
+}
+
 func (p *promotionSweep) freshDue(now time.Time) bool {
 	return len(p.fresh) > 0 && !now.Before(p.freshAt)
 }

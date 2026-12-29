@@ -68,6 +68,8 @@ func (c createdFiles) remove(dir *os.File, name string) error {
 	return removeExactly(dir, name, c[name])
 }
 
+var renameAside = unix.Renameat2 // tests replace it
+
 // removeExactly removes this file or empty folder and nothing that has taken its
 // name meanwhile. The system can only remove by name, so the entry first gets one
 // that nobody else knows. What turns out to be something else gets its name back.
@@ -76,11 +78,18 @@ func removeExactly(dir *os.File, name string, made *os.File) error {
 	if e != nil {
 		return e
 	}
-	fd := int(dir.Fd())
-	if e = unix.Renameat2(fd, name, fd, aside, unix.RENAME_NOREPLACE); e != nil {
+	fd, flags := int(dir.Fd()), 0
+	e = renameAside(fd, name, fd, aside, unix.RENAME_NOREPLACE)
+	if errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS) || errors.Is(e, unix.EOPNOTSUPP) {
+		// This filesystem can't rename like that, so there is only the look before.
+		if !isExactly(dir, name, made, &flags) {
+			return errUnsafePath
+		}
+		return unix.Unlinkat(fd, name, flags)
+	}
+	if e != nil {
 		return e
 	}
-	flags := 0
 	if isExactly(dir, aside, made, &flags) {
 		if e = unix.Unlinkat(fd, aside, flags); e == nil {
 			return nil

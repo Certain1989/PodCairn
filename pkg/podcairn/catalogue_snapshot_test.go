@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestCatalogueSnapshotConcurrentWriter(t *testing.T) {
@@ -639,6 +641,30 @@ func TestRemovalKeepsWhatTookTheName(t *testing.T) {
 		if v, e := os.ReadDir(path); e != nil || len(v) != 0 {
 			t.Fatal("left", v, e)
 		}
+	}
+}
+
+// Filesystems without this kind of rename still get their files removed.
+func TestRemovalWithoutRename(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	renameAside = func(int, string, int, string, uint) error { return unix.EINVAL }
+	defer func() { renameAside = unix.Renameat2 }()
+	here := filepath.Join(path, "name")
+	catMust(t, os.WriteFile(here, nil, 0o600))
+	made, e := os.Open(here)
+	catMust(t, e)
+	defer made.Close()
+	catMust(t, os.Rename(here, here+"-moved"))
+	catMust(t, os.WriteFile(here, []byte("foreign"), 0o600))
+	if e = removeExactly(dir, "name", made); !errors.Is(e, errUnsafePath) {
+		t.Fatal("another file was removed", e)
+	}
+	catMust(t, removeExactly(dir, "name-moved", made))
+	if v, e := os.ReadDir(path); e != nil || len(v) != 1 {
+		t.Fatal(v, e)
 	}
 }
 
