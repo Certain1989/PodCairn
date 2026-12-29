@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type companionRSSRef struct {
@@ -30,11 +32,23 @@ type companionRSSRef struct {
 const maxRSSCompanionRefs = 50000
 const rssCompanionPageSize = 4096
 
+// companionIntegritySQL is for the extras that the last verification found
+// intact, if there was one.
 func companionIntegritySQL(alias string) string {
+	return companionStateSQL(alias, "!='verified'")
+}
+
+// deliverableCompanionSQL also takes those that it could not read. That says
+// nothing about them, so whoever delivers them has to look, as always.
+func deliverableCompanionSQL(alias string) string {
+	return companionStateSQL(alias, "NOT IN ('verified','unreadable')")
+}
+
+func companionStateSQL(alias, unfit string) string {
 
 	base := "NOT EXISTS(SELECT 1 FROM companion_verifications cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
 
-	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
+	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status " + unfit + ")"
 
 	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_repairs cr WHERE cr.asset_id=" + alias + ".asset_id AND cr.phase IN ('approved','cleanup'))"
 
@@ -48,7 +62,7 @@ const artworkCurrentVersionSQL = `EXISTS(SELECT 1 FROM companion_versions v WHER
 const artworkPresentationGenerationSQL = `CASE WHEN a.asset_id=r.fallback_asset_id AND NOT ` + artworkCurrentVersionSQL + ` THEN r.fallback_generation ELSE r.last_generation END`
 
 func currentArtworkJoin(podcast, episode string) string {
-	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=coalesce((SELECT ca.asset_id FROM companion_assets ca WHERE ca.asset_id=d.current_id AND ca.state='retained' AND ` + companionIntegritySQL("ca") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=ca.asset_id AND v.source_generation=r.source_generation)),r.fallback_asset_id) AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + companionIntegritySQL("a")
+	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=coalesce((SELECT ca.asset_id FROM companion_assets ca WHERE ca.asset_id=d.current_id AND ca.state='retained' AND ` + deliverableCompanionSQL("ca") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=ca.asset_id AND v.source_generation=r.source_generation)),r.fallback_asset_id) AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 }
 
 // One bounded catalogue pass, not one query per episode of an entire history.
@@ -142,7 +156,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
 	historySource = "companion_assets n INDEXED BY companion_role_order"
 
 	base := func(src string) string {
-		return `SELECT a.asset_id FROM ` + src + ` WHERE a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind=k.kind AND a.state='retained' AND ` + companionIntegritySQL("a")
+		return `SELECT a.asset_id FROM ` + src + ` WHERE a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind=k.kind AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 	}
 	order := ` ORDER BY a.generation DESC,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END,a.asset_id LIMIT 1`
 	selectOne := func(q string) string {
@@ -171,7 +185,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
  SELECT e.episode,e.ordinal,a.asset_id,0 AS artwork_roles FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,0 FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,sum(CASE k.role WHEN 'itunes' THEN 1 WHEN 'media' THEN 2 ELSE 4 END) FROM eligible e CROSS JOIN (SELECT 'itunes' AS role UNION ALL SELECT 'media' UNION ALL SELECT 'rss') k` + currentArtworkJoin("?1", "coalesce(e.episode,'')") + ` WHERE a.asset_id IS NOT NULL AND ` + position + ` GROUP BY e.episode,e.ordinal,a.asset_id
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s CROSS JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + deliverableCompanionSQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s CROSS JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -224,7 +238,7 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 		if prev.kind == "notes" || prev.kind == "chapters" {
 			source += " INDEXED BY companion_role_order"
 		}
-		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,` + companionFileFlag("a") + `,` + captionDeclarationSQL("a") + ` FROM ` + source + ` WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + companionIntegritySQL("a")
+		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,` + companionFileFlag("a") + `,` + captionDeclarationSQL("a") + ` FROM ` + source + ` WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 		keyset := ` AND (a.generation<?4 OR (a.generation=?4 AND (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END>?5 OR (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END=?5 AND a.asset_id>?6))))`
 		order := ` ORDER BY a.generation DESC,priority,a.asset_id LIMIT 1`
 		args := []any{podcast, dbText(episode), prev.kind, prev.generation, prev.priority, prev.id}
@@ -917,6 +931,12 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 // feed leaves something out, and why. No publisher text is logged.
 func (d *rssDelivery) noteWithheld(podcast, kind, role string, e error) {
 	reason, action := failureReason(e), "inspect the companion files on the episode page"
+	switch {
+	case errors.Is(e, unix.ENOENT):
+		reason = "file-missing"
+	case errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errRSSSizeMismatch):
+		reason = "file-mismatch"
+	}
 	switch kind {
 	case "notes":
 		kind, reason, action = "show notes", "contain a private address or value of this podcast's feed, or cannot be read", "the original stays archived; see it on the episode page"

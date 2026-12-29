@@ -278,12 +278,12 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
-				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
+				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+deliverableCompanionSQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
 				if e != nil {
 					return e
 				}
 			}
-			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
+			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+deliverableCompanionSQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e

@@ -899,7 +899,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 // The recorded digest is only a baseline; verify the returned bytes after
 // releasing the catalogue lock. A selected RSS ref also binds the exact hash.
 func inlineCompanionQuery() string {
-	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + companionIntegritySQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssEpisodeSQL + `))`
+	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + deliverableCompanionSQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssRequestSQL + `))`
 }
 
 func scanInlineCompanion(row *sql.Row) (companionAsset, error) {

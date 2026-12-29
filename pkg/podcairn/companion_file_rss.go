@@ -191,7 +191,7 @@ func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *arch
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
+		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssRequestSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
 	})
 	if e != nil {
 		return v, e
@@ -316,7 +316,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 				return nil, "", errFileChanged
 			}
 			if catalogueDigest(original) != v.hash {
-				return nil, "", d.otherBytes(ctx, v)
+				return nil, "", d.otherBytes(v)
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
@@ -357,7 +357,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 
 // otherBytes is for an extra whose bytes are not those that its evidence stands
 // for. If nothing says that the file changed meanwhile, it is damaged.
-func (d *rssDelivery) otherBytes(ctx context.Context, v companionFilePresentation) error {
+func (d *rssDelivery) otherBytes(v companionFilePresentation) error {
 	if e := v.f.verdict(nil); e != nil {
 		return e
 	}

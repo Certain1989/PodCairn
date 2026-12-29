@@ -658,7 +658,7 @@ TestOldRejectionStillHoldsNative	36
 TestOlderFeedPageStoppedByUs	2
 TestOlderFeedPagesAreReadDaily	5
 TestOlderRowNeverReturnsNative	8
-TestOlderVersionOnlyForDamagedOneNative	26
+TestOlderVersionOnlyForDamagedOneNative	45
 TestOpaquePublisherMetadataNative	2
 TestOperationalBackupStatusRequiresEvidence	6
 TestOperationalFileCompanionObservation	4
@@ -1080,6 +1080,7 @@ TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnprovenTransferKeepsItsReason	5
+TestUnreadEpisodeAfterVerificationNative	9
 TestUnreadFileIsVerifiedAgainSoonNative	8
 TestUnreadRecordingHasNoReasonNative	8
 TestUnreadStateKeepsResultsNative	6

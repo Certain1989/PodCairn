@@ -143,7 +143,9 @@ feed then states the size of the copy, and a warning in front of the notes says 
 may be missing. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 If the main recording of an episode can't be opened or read for the moment, the
-feed fails with 503 rather than silently omitting history. A picture, a
+feed fails with 503 rather than silently omitting history. If a verification
+finds that it still can't be read, **Problems** shows that, and the feed goes on
+without this episode until a later verification can read it. A picture, a
 transcript, a chapter file or an [archived other version](ingestion.md#other-languages-and-cuts)
 of the audio that can't be read is only left out of that feed and returns with
 a later one. An older version of a transcript, chapter file or chapter picture

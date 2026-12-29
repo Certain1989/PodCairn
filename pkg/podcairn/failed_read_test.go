@@ -2072,7 +2072,7 @@ func TestOtherBytesCountAfterRequestEndedNative(t *testing.T) {
 }
 
 // An older version of an extra takes the place of one that is damaged, not of
-// one that can't be looked at.
+// one that can't be looked at, whether a verification has met it or not.
 func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -2080,6 +2080,7 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 		{"transcript", versionTranscript, "/transcript.txt", "<podcast:transcript "},
 		{"chapters", versionChaptersItem, "/chapters.json", "<podcast:chapters "},
 		{"chapter-art", versionChaptersItem, "/picture", `"img":`},
+		{"artwork", versionImageItem("1"), "", "<itunes:image "},
 	} {
 		f := newVersionFixture(t, c.item)
 		version := "1"
@@ -2093,6 +2094,8 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 				return versionPicture("1")
 			case path == "/chapters.json" && c.kind == "chapter-art":
 				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter","img":"https://example.invalid/picture"}]}`
+			case strings.HasPrefix(path, "/image-"):
+				return versionPicture(strings.TrimPrefix(path, "/image-"))
 			case path == "/chapters.json":
 				return `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Chapter ` + version + `"}]}`
 			}
@@ -2103,6 +2106,9 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 		catMust(t, ingestCatalogueEpisode(t.Context(), f.r, f.client, j))
 		f.fetch(t)
 		version = "2"
+		if c.kind == "artwork" {
+			f.accept(t, versionImageItem(version))
+		}
 		f.fetch(t)
 		ids := f.strings(t, `SELECT asset_id FROM companion_assets WHERE kind=? AND state='retained' ORDER BY rowid`, c.kind)
 		if len(ids) != 2 {
@@ -2125,21 +2131,87 @@ func TestOlderVersionOnlyForDamagedOneNative(t *testing.T) {
 				t.Errorf("%s: %d, wanted %q of %v: %s", c.kind, code, want, ids, body)
 			}
 		}
+		requested := func(want int) {
+			t.Helper()
+			if code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+ids[1], credential, nil, nil); code != want {
+				t.Errorf("%s: request %d, wanted %d", c.kind, code, want)
+			}
+		}
+		verified := func(want string) {
+			t.Helper()
+			if status, _, e := verifyCompanion(t.Context(), f.r, testPodcastID, ids[1], maxRetainedCompanionBytes); status != want {
+				t.Errorf("%s: %s, wanted %s: %v", c.kind, status, want, e)
+			}
+		}
 		listed(ids[1])
 		current := testCompanionPath(t, f.r, ids[1])
 		good, e := os.ReadFile(current)
 		catMust(t, e)
-		catMust(t, os.Chmod(current, 0))
-		listed("")
-		catMust(t, os.Chmod(current, 0600))
-		listed(ids[1])
 		other := bytes.Clone(good)
 		other[len(other)-1] ^= 1
-		catMust(t, os.WriteFile(current, other, 0600))
-		listed(ids[0])
-		catMust(t, os.WriteFile(current, good, 0600))
-		listed(ids[1])
+		for _, met := range []bool{false, true} {
+			catMust(t, os.Chmod(current, 0))
+			if met {
+				verified("unreadable")
+			}
+			listed("")
+			requested(503)
+			catMust(t, os.Chmod(current, 0600))
+			listed(ids[1])
+			requested(200)
+			catMust(t, os.WriteFile(current, other, 0600))
+			if met {
+				verified("mismatch")
+			}
+			if c.kind == "artwork" && !met {
+				listed("") // an older picture is chosen only after a verification
+			} else {
+				listed(ids[0])
+			}
+			requested(404)
+			catMust(t, os.WriteFile(current, good, 0600))
+			if met {
+				verified("verified")
+			}
+			listed(ids[1])
+		}
 	}
+}
+
+func versionImageItem(version string) string {
+	return `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/image-` + version + `"/>`
+}
+
+// An episode whose recording could not be read when it was verified no longer
+// holds up the feed. A request of it is answered with what is found then.
+func TestUnreadEpisodeAfterVerificationNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	file := newKindFile(v, "recording")
+	answers := func(when string, feed, listed bool, media int) {
+		t.Helper()
+		body := v.list()
+		code, _, _ := v.g.exchange(t, "GET", "/archive/"+v.id+"/media/"+file.id, v.credential, nil, nil)
+		if (body != "later") != feed || strings.Contains(body, file.id) != listed || code != media {
+			t.Error(when, "feed:", body != "later", "listed:", strings.Contains(body, file.id), "request:", code)
+		}
+	}
+	verified := func(want string) {
+		t.Helper()
+		if status, _, e := verifyCatalogueEpisode(t.Context(), v.r, v.id, file.id, maxEpisodeBytes); status != want {
+			t.Error(status, "instead of", want, e)
+		}
+	}
+	answers("good", true, true, 200)
+	catMust(t, os.Chmod(file.path, 0))
+	verified("unreadable")
+	answers("unreadable", true, false, 503)
+	catMust(t, os.Chmod(file.path, file.mode))
+	answers("readable again", true, false, 200)
+	verified("verified")
+	answers("verified again", true, true, 200)
+	catMust(t, os.Remove(file.path))
+	verified("missing")
+	answers("missing", true, false, 404)
 }
 
 // A small text that is read completely and has other bytes is damaged, also if

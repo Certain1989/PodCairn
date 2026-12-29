@@ -39,7 +39,13 @@ const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQ
 // An original without a problem is delivered from the podcast folder, a damaged
 // one as a repaired copy.
 const rssEpisodeSQL = `NOT ` + undeliveredOriginalSQL + ` AND ` + rssArchivedSQL
-const rssArchivedSQL = `e.phase='archived' AND NOT ` + historicalArchiveHoldSQL + ` AND e.verification_status='verified' AND e.hash_origin IN ('acquired_final','approved_replacement') AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
+const rssArchivedSQL = `e.verification_status='verified' AND ` + rssUnverifiedSQL
+
+// rssRequestSQL is for the request of one file. An episode whose recording could
+// not be read when it was verified is not in the feed, so that it can't hold it
+// up for good. A request of it is answered with what is found then.
+const rssRequestSQL = `NOT ` + undeliveredOriginalSQL + ` AND e.verification_status IN ('verified','unreadable','unstable') AND ` + rssUnverifiedSQL
+const rssUnverifiedSQL = `e.phase='archived' AND NOT ` + historicalArchiveHoldSQL + ` AND e.hash_origin IN ('acquired_final','approved_replacement') AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // Cache capacity is only a memory/performance budget, not feed capacity.
 // Different files with identical bytes require independent evidence.
@@ -680,7 +686,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		f.proofMeta = &meta
 		f.proofContext = archiveProofContext(&meta)
 		var protected bool
-		if e := c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,''),coalesce(e.final_scan,''),EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid, &f.stamp, &f.scan, &protected); e != nil {
+		if e := c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.ordinal,e.published,e.published_subms,CASE WHEN e.identity_kind='guid' THEN e.guid ELSE '' END,coalesce(e.final_stamp,''),coalesce(e.final_scan,''),EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssRequestSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &f.ordinal, &f.published.ms, &f.published.subms, &f.guid, &f.stamp, &f.scan, &protected); e != nil {
 			return e
 		}
 		return f.loadCopy(ctx, c, protected)
