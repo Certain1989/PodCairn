@@ -167,6 +167,7 @@ TestCatalogueUnsupportedVersionRefused	33
 TestCatalogueVocabularyIsEnforcedPerTransaction	5
 TestChangeBetweenStepsNative	260
 TestChangeDuringCheckNative	240
+TestChangeDuringTrustedCheckNative	123
 TestChangedPictureIsNotRememberedNative	6
 TestChapterLocalArtworkNative	2
 TestChapterPictureAtAnyMomentNative	8
@@ -486,6 +487,7 @@ TestInventoryReportSeparatesMissingMismatchUnsafeAndUnmatched	2
 TestInventoryScratchDirectory	2
 TestJournalDeletionIOError	2
 TestJournalIdentitiesComplete	2
+TestKnownChangeEndsUnopenedUseNative	44
 TestLargeCompanionArtworkAndChapters	8
 TestLargeCompanionBackupRestore	17
 TestLargeCompanionPrivacyWindow	2
@@ -505,6 +507,7 @@ TestLargeTagsAreArchived	4
 TestLargeTextsCountWhileRunningNative	7
 TestLargeWavPackCorrectionNative	21
 TestLargeWebPCompanionNative	2
+TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
 TestLoadConfigRecordsExplicitDeploymentPresence	2
@@ -937,6 +940,7 @@ TestRestoreRemapPreparedAlias	14
 TestRestoreRemapPreservesVerificationProgress	10
 TestRestoreRemapRefusalAndInterruption	25
 TestRestoreReviewChoicesAndStoppedProjection	4
+TestRestoredBehindFeedKeepsResultNative	10
 TestRestoredJournalKeepsMount	8
 TestRestoredReviewStatePreservesUncertainMarkers	2
 TestRestoredReviewStateUsesCanonicalReviewFlagsAfterMarkerRemoval	3

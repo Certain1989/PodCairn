@@ -399,7 +399,7 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 	for start := time.Now(); len(files) > 0 && (after == cursor.after || time.Since(start) < preparationStep); files = files[1:] {
 		item, dir, mode := files[0], dir, d.roots.permissions.fileMode(false)
 		if item.copy != nil {
-			if e = private.open(ctx, d.roots, podcast); e != nil {
+			if e = private.open(ctx, d, podcast); e != nil {
 				return e
 			}
 			dir, mode = private.dir, privateFileMode

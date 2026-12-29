@@ -147,6 +147,9 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 		}
 		return false, stopped
 	}
+	if errors.Is(e, errFileChanged) {
+		return false, e
+	}
 	if e != nil {
 		d.rejectUnopened(ctx, verificationClassCompanion, podcast, item, e)
 		return false, nil
@@ -157,7 +160,7 @@ func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item 
 	if errors.Is(e, errFileChanged) {
 		return false, e
 	}
-	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, e)
+	d.rejectUnverified(ctx, verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.order, e)
 	if refused(e) {
 		return false, nil
 	} else if e != nil {

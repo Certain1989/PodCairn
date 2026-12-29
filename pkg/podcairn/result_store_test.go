@@ -141,7 +141,7 @@ func TestRejectionReachesEveryFeedNative(t *testing.T) {
 	request, end := context.WithCancel(context.WithValue(t.Context(), feedChecksKey{}, feeds[1]))
 	end()
 	late := feedChecksOf(withResultsOf(t.Context(), request))
-	late.rejectKnown(id)
+	late.rejectKnown(id, anyLook)
 	for _, feed := range append(feeds, v.use()) {
 		if feed.uses(id, stored) || feed.extraStamp(id, stored.hash, stored.facts) != "" {
 			t.Fatal("a rejected file is still used")
@@ -244,7 +244,7 @@ func TestEarlierActivationKeepsOffNative(t *testing.T) {
 	if v.row(id) != stored.hash {
 		t.Fatal("the earlier activation changed a current result")
 	}
-	earlier.rejectKnown(id)
+	earlier.rejectKnown(id, anyLook)
 	if current.uses(id, stored) {
 		t.Fatal("a file listed that was found to have changed")
 	}
@@ -273,7 +273,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	d.startPreparing(nil)
 	release := v.block()
 	soon(t, "finding something out", time.Second, func() {
-		feed.rejectKnown(id)
+		feed.rejectKnown(id, anyLook)
 		feed.take(id, stored, file)
 		v.r.results.keepPicture(v.r.catalogue, v.id, strings.Repeat("c", 64), pictureResult{{Bool: true, Valid: true}})
 		d.prepareSoon()
@@ -296,7 +296,7 @@ func TestNobodyWaitsForSavingNative(t *testing.T) {
 	v.stored()
 
 	release = v.block()
-	feed.rejectKnown(id)
+	feed.rejectKnown(id, anyLook)
 	d.stopAndWait()
 	soon(t, "the end", resultSaveLimit+time.Second, v.r.results.close)
 	soon(t, "asking after the end", time.Second, func() { _ = v.r.results.finish(t.Context()) })

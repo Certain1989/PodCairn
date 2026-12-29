@@ -212,19 +212,22 @@ func (d *rssDelivery) openExtra(ctx context.Context, dir *os.File, podcast, id, 
 	if e == nil && f != nil {
 		e = checkPrivate(f.file, false)
 	}
-	switch {
-	case foundUnsafe(e):
-		d.reject(podcast, id)
-	case e != nil:
-		f.close()
-		return nil, errInspectionUncertain
-	case f == nil || f.size != size:
-		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, 1)
-	default:
+	if e == nil && f != nil && f.size == size {
 		f.change, f.podcast, f.object = change, podcast, id
 		return f, nil
 	}
 	f.close()
+	if changed := d.settledName(change, podcast, id, nil); changed != nil {
+		return nil, changed
+	}
+	switch {
+	case foundUnsafe(e):
+		d.reject(podcast, id)
+	case e != nil:
+		return nil, errInspectionUncertain
+	default:
+		d.rejectFile(ctx, verificationClassCompanion, podcast, id, hash, size, change.order, 1)
+	}
 	return nil, errAcquisitionHeld
 }
 
@@ -246,8 +249,8 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 		return v, e
 	}
 	if unix.Fstat(int(f.file.Fd()), &v.stat) != nil {
-		f.close()
-		return v, errInspectionUncertain
+		defer f.close()
+		return v, delivery.settled(f, errInspectionUncertain)
 	}
 	if size > maxLargeCompanionBytes {
 		f.close()
@@ -265,7 +268,7 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 				return v, errMediaHeld
 			}
 			if !errors.Is(e, errFileChanged) {
-				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, e)
+				delivery.rejectUnverified(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, f.change.order, e)
 			}
 			return v, e
 		}
@@ -290,7 +293,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if e := d.settled(v.f, d.verify(ctx, v.f, v.hash)); errors.Is(e, errFileChanged) {
 		return nil, "", e
 	} else if e != nil {
-		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, e)
+		d.rejectUnverified(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.order, e)
 		return nil, "", e
 	}
 	var data []byte

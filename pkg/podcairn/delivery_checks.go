@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"path/filepath"
 	"sync"
@@ -391,7 +392,7 @@ func (d *rssDelivery) forgetOldestLook() {
 	oldest := d.looks.order.Back().Value.(rssEvidenceEntry[string, fileLook])
 	d.looks.remove(oldest.key)
 	podcast, change := oldest.value.podcast, oldest.value.change
-	changed := change != nil && !d.changes.valid(change) && change.changed
+	_, changed := d.changes.state(change)
 	if !oldest.value.rejected && !changed {
 		return
 	}
@@ -424,7 +425,8 @@ func (v *feedChecks) usable(id, hash, facts string, opened bool) (r fileResult, 
 		return r, false, false
 	}
 	if !opened && look.change != nil {
-		if seen = v.d.changes.valid(look.change); !seen && look.change.changed {
+		var changed bool
+		if seen, changed = v.d.changes.state(look.change); changed {
 			return r, false, false
 		}
 	}
@@ -460,9 +462,24 @@ func (v *feedChecks) knows(id string) bool {
 func (d *rssDelivery) reject(podcast, id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.rejectLooks(podcast, id, anyLook)
+}
+
+const anyLook = math.MaxUint64
+
+// rejectLooks is reject for something found out while last was the number of the
+// last change token. Another check may have accepted the file since then. Its
+// result stays, unless the file is known to have changed again. The caller holds
+// d.mu.
+func (d *rssDelivery) rejectLooks(podcast, id string, last uint64) {
 	look, _ := d.looks.get(id)
 	if look.rejected {
 		return
+	}
+	if look.change != nil && look.change.order > last {
+		if _, changed := d.changes.state(look.change); !changed {
+			return
+		}
 	}
 	look.rejected, look.large = true, nil
 	d.setLook(podcast, id, look)
@@ -472,15 +489,28 @@ func (d *rssDelivery) reject(podcast, id string) {
 // rejectKnown does so for a file that is no longer as its result says. Without a
 // result this says nothing about the file. Whoever finds that a file is missing
 // or has other bytes always uses reject.
-func (v *feedChecks) rejectKnown(id string) {
+func (v *feedChecks) rejectKnown(id string, last uint64) {
 	if v == nil {
 		return
 	}
 	v.d.mu.Lock()
-	known := v.knows(id)
-	v.d.mu.Unlock()
-	if known {
-		v.d.reject(v.podcast, id)
+	defer v.d.mu.Unlock()
+	if v.knows(id) {
+		v.d.rejectLooks(v.podcast, id, last)
+	}
+}
+
+// rejectStamp is rejectKnown for an extra that is not in the state named by its
+// result, which extraStamp returned. Another check may have replaced that result
+// since then.
+func (v *feedChecks) rejectStamp(id, hash, facts, stamp string) {
+	if v == nil {
+		return
+	}
+	v.d.mu.Lock()
+	defer v.d.mu.Unlock()
+	if v.knows(id) && v.stamp(id, hash, facts) == stamp {
+		v.d.rejectLooks(v.podcast, id, anyLook)
 	}
 }
 
@@ -597,12 +627,13 @@ func (v *feedChecks) unopenedExtra(ctx context.Context, id, hash, facts string) 
 // exactPicture verifies the open picture of a chapter, for a feed or for a
 // request of the chapters alone, which has no checks.
 func (d *rssDelivery) exactPicture(ctx context.Context, checks *feedChecks, podcast string, f *intentFile, c companionFileClaim, start time.Time) error {
-	if same, e := d.trustState(f, c.hash, checks.extraStamp(c.id, c.hash, pictureFacts)); e != nil {
-		return e
+	stamp := checks.extraStamp(c.id, c.hash, pictureFacts)
+	if same, e := d.trustState(f, c.hash, stamp); e != nil {
+		return d.settled(f, e)
 	} else if same {
 		checks.looked(c.id, start, f)
 	} else {
-		checks.rejectKnown(c.id)
+		checks.rejectStamp(c.id, c.hash, pictureFacts, stamp)
 	}
 	return d.verifyPicture(ctx, checks, podcast, f, c)
 }
@@ -617,7 +648,7 @@ func (d *rssDelivery) verifyPicture(ctx context.Context, checks *feedChecks, pod
 	}
 	e := d.settled(f, verify(ctx, f, c.hash))
 	if !errors.Is(e, errFileChanged) {
-		d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, e)
+		d.rejectUnverified(ctx, verificationClassCompanion, podcast, c.id, c.hash, c.size, f.change.order, e)
 	}
 	return e
 }
@@ -647,7 +678,7 @@ func (d *rssDelivery) verifyAlone(ctx context.Context, f *intentFile, expected s
 func (d *rssDelivery) keepExactPicture(ctx context.Context, checks *feedChecks, podcast string, c companionFileClaim, f *intentFile) error {
 	var s unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &s) != nil {
-		return errInspectionUncertain
+		return d.settled(f, errInspectionUncertain)
 	}
 	// This reads the file again if it is no longer as it was when it was exact.
 	e := d.verifyPicture(ctx, checks, podcast, f, c)

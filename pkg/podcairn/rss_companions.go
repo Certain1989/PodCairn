@@ -520,10 +520,11 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 	if a.file && checks.unopenedExtra(ctx, a.id, a.hash, facts) {
 		return listed, nil
 	}
-	start := time.Now()
+	start, trusted := time.Now(), false
 	var current companionFilePresentation
 	if a.file {
 		var e error
+		last := d.lastChange()
 		// Feed assembly holds this podcast's exclusion for the entire
 		// selection and projection. The selected page contains live evidence;
 		// other callers and historical fallbacks still query by asset ID.
@@ -538,7 +539,7 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 			return companionProof{}, nil
 		}
 		if refused(e) {
-			checks.rejectKnown(a.id)
+			checks.rejectKnown(a.id, last)
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -549,17 +550,14 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 		if !picture {
 			facts, listed.mime = checks.textFacts(a, current.representation, current.f.size), deliveredTextMIME(a.kind, current.representation)
 		}
-		trusted, e := d.trustState(current.f, a.hash, checks.extraStamp(a.id, a.hash, facts))
-		if e != nil {
-			return companionProof{}, nil
+		stamp := checks.extraStamp(a.id, a.hash, facts)
+		if trusted, e = d.trustState(current.f, a.hash, stamp); e != nil {
+			return companionProof{}, d.settled(current.f, e)
 		}
 		if trusted {
 			checks.looked(a.id, start, current.f)
-			if !picture {
-				return listed, nil
-			}
 		} else {
-			checks.rejectKnown(a.id)
+			checks.rejectStamp(a.id, a.hash, facts, stamp)
 		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
@@ -574,6 +572,9 @@ func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base stri
 	}
 	if stopped != nil {
 		return zero, stopped
+	}
+	if trusted && !picture {
+		return listed, nil
 	}
 	d.mu.Lock()
 	c := &d.companionProofs

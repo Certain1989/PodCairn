@@ -1014,6 +1014,97 @@ func (m moment) Err() error {
 	return m.Context.Err()
 }
 
+// kindFile is one file of a kind and the check of it for a feed.
+type kindFile struct {
+	v              *checkedArchive
+	kind, id, hash string
+	object         string // under which its results are known
+	folder, path   string
+	mode           os.FileMode
+	raw            []byte
+}
+
+func newKindFile(v *checkedArchive, kind string) *kindFile {
+	t := v.t
+	t.Helper()
+	var id, hash string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		if kind == audioKind || kind == "recording" {
+			return q.QueryRowContext(t.Context(), `SELECT episode_id,final_sha256 FROM episodes WHERE phase='archived' AND format='mp3' AND episode_id NOT IN (SELECT episode_id FROM protected_originals) LIMIT 1`).Scan(&id, &hash)
+		}
+		return q.QueryRowContext(t.Context(), `SELECT a.asset_id,a.sha256 FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.kind=? AND a.state='retained' LIMIT 1`, kind).Scan(&id, &hash)
+	}))
+	folder := filepath.Join(anchorDir(v.r.private), protectedFolder(v.id))
+	path := filepath.Join(folder, companionFilename(id))
+	source, object := path, id
+	mode := os.FileMode(0600)
+	if kind == "recording" {
+		item, e := v.g.delivery.episode(t.Context(), v.id, id)
+		catMust(t, e)
+		folder = filepath.Join(v.media, item.folder)
+		path = filepath.Join(folder, item.name)
+		source, mode = path, os.FileMode(v.r.permissions.fileMode(false))
+	} else if kind == audioKind { // no episode of this archive has other audio
+		item, e := v.g.delivery.episode(t.Context(), v.id, id)
+		catMust(t, e)
+		source, path, object = filepath.Join(v.media, item.folder, item.name), filepath.Join(folder, "synthetic-other-audio"), "synthetic-other-audio"
+	}
+	raw, e := os.ReadFile(source)
+	catMust(t, e)
+	return &kindFile{v, kind, id, hash, object, folder, path, mode, raw}
+}
+
+// checks prepares the checks of the file for a feed with this context.
+func (f *kindFile) checks(work context.Context) func(context.Context) (bool, error) {
+	v, t, d := f.v, f.v.t, f.v.g.delivery
+	t.Helper()
+	meta := v.meta(work)
+	return func(ctx context.Context) (bool, error) {
+		checks := feedChecksOf(ctx)
+		switch f.kind {
+		case "recording":
+			item, e := d.episode(work, v.id, f.id)
+			catMust(t, e)
+			dir, e := os.Open(f.folder)
+			catMust(t, e)
+			defer dir.Close()
+			allowed, reason := d.episodeAllowed(ctx, v.id, dir, item, uint32(f.mode))
+			if reason != "" {
+				return false, errors.New(reason)
+			}
+			return allowed, nil
+		case audioKind:
+			item, e := d.episode(work, v.id, f.id)
+			catMust(t, e)
+			item.id, item.name, item.stamp, item.format = f.object, f.object, "", "mp3"
+			return d.otherRecordingAllowed(ctx, v.id, item)
+		case chapterArtKind:
+			return startingAgain(func() (bool, error) {
+				e := d.chapterPicture(ctx, checks, v.id, f.id, f.hash)
+				if refused(e) || unseen(e) {
+					return false, nil
+				}
+				return e == nil, e
+			})
+		}
+		p, e := d.companionProof(ctx, v.id, d.origin+"/archive/"+v.id, companionRSSRef{id: f.id, kind: f.kind, hash: f.hash, file: true}, &meta, archiveProofContext(&meta), nil)
+		return p.allowed, e
+	}
+}
+
+func (v *checkedArchive) meta(ctx context.Context) (meta PodcastMeta) {
+	v.t.Helper()
+	catMust(v.t, v.r.catalogue.read(ctx, func(q *sql.Conn) (e error) {
+		if meta, e = catalogueMeta(ctx, q, v.id); e == nil {
+			e = v.r.catalogue.classify(ctx, q, v.id, &meta)
+		}
+		return e
+	}))
+	return meta
+}
+
+var fileKinds = []string{"recording", transcriptKind, chaptersKind, artworkKind, chapterArtKind, audioKind}
+
 // A change between any two steps of a check ends every earlier result, also if
 // the check then meets a program fault or runs out of time. What is there now is
 // checked from the beginning, in the background if necessary, and nothing about
@@ -1021,31 +1112,9 @@ func (m moment) Err() error {
 func TestChangeBetweenStepsNative(t *testing.T) {
 	v := newCheckedArchive(t)
 	_ = v.list()
-	for _, kind := range []string{"recording", transcriptKind, chaptersKind, artworkKind, chapterArtKind, audioKind} {
-		var id, hash string
-		catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
-			if kind == audioKind || kind == "recording" {
-				return q.QueryRowContext(t.Context(), `SELECT episode_id,final_sha256 FROM episodes WHERE phase='archived' AND format='mp3' AND episode_id NOT IN (SELECT episode_id FROM protected_originals) LIMIT 1`).Scan(&id, &hash)
-			}
-			return q.QueryRowContext(t.Context(), `SELECT a.asset_id,a.sha256 FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.kind=? AND a.state='retained' LIMIT 1`, kind).Scan(&id, &hash)
-		}))
-		folder := filepath.Join(anchorDir(v.r.private), protectedFolder(v.id))
-		path := filepath.Join(folder, companionFilename(id))
-		source, object := path, id
-		mode := os.FileMode(0600)
-		if kind == "recording" {
-			item, e := v.g.delivery.episode(t.Context(), v.id, id)
-			catMust(t, e)
-			folder = filepath.Join(v.media, item.folder)
-			path = filepath.Join(folder, item.name)
-			source, mode = path, os.FileMode(v.r.permissions.fileMode(false))
-		} else if kind == audioKind { // no episode of this archive has other audio
-			item, e := v.g.delivery.episode(t.Context(), v.id, id)
-			catMust(t, e)
-			source, path, object = filepath.Join(v.media, item.folder, item.name), filepath.Join(folder, "synthetic-other-audio"), "synthetic-other-audio"
-		}
-		raw, e := os.ReadFile(source)
-		catMust(t, e)
+	for _, kind := range fileKinds {
+		file := newKindFile(v, kind)
+		folder, path, object, mode, raw := file.folder, file.path, file.object, file.mode, file.raw
 		// Decoders and parsers refuse these bytes, texts already when opened.
 		damaged := append([]byte{0xfe, 0xff}, bytes.Repeat([]byte{0xff}, len(raw)-2)...)
 		inPlace := func(b []byte) {
@@ -1096,43 +1165,7 @@ func TestChangeBetweenStepsNative(t *testing.T) {
 				d.looks.remove(object)
 				d.mu.Unlock()
 				work, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
-				var meta PodcastMeta
-				catMust(t, v.r.catalogue.read(work, func(q *sql.Conn) (e error) {
-					if meta, e = catalogueMeta(work, q, v.id); e == nil {
-						e = v.r.catalogue.classify(work, q, v.id, &meta)
-					}
-					return e
-				}))
-				check := func(ctx context.Context) (bool, error) {
-					switch kind {
-					case "recording":
-						item, e := d.episode(work, v.id, id)
-						catMust(t, e)
-						dir, e := os.Open(folder)
-						catMust(t, e)
-						defer dir.Close()
-						allowed, reason := d.episodeAllowed(ctx, v.id, dir, item, uint32(mode))
-						if reason != "" {
-							return false, errors.New(reason)
-						}
-						return allowed, nil
-					case audioKind:
-						item, e := d.episode(work, v.id, id)
-						catMust(t, e)
-						item.id, item.name, item.stamp, item.format = object, object, "", "mp3"
-						return d.otherRecordingAllowed(ctx, v.id, item)
-					case chapterArtKind:
-						return startingAgain(func() (bool, error) {
-							e := d.chapterPicture(ctx, nil, v.id, id, hash)
-							if refused(e) || unseen(e) {
-								return false, nil
-							}
-							return e == nil, e
-						})
-					}
-					p, e := d.companionProof(ctx, v.id, d.origin+"/archive/"+v.id, companionRSSRef{id: id, kind: kind, hash: hash, file: true}, &meta, archiveProofContext(&meta), nil)
-					return p.allowed, e
-				}
+				check := file.checks(work)
 				var n atomic.Int32
 				var fault atomic.Bool
 				var opened bool
@@ -1278,5 +1311,304 @@ func TestBackgroundCheckNoticesChangeNative(t *testing.T) {
 	d.proofDone.Wait()
 	if look, _ := d.looks.get(item.id); !look.rejected {
 		t.Fatal("an earlier result still counts")
+	}
+}
+
+// A check that ends after a newer one accepted the file changes nothing about
+// the newer result, whatever it found out about the file before.
+func TestLateEndKeepsNewerResultNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range fileKinds {
+		file := newKindFile(v, kind)
+		for _, end := range []string{"changed", "folder moved", "other bytes", "missing", "refused", "earlier result", "newer one not watched", "watching begun again", "changed again", "moved again"} {
+			moves := end == "folder moved" || end == "moved again"
+			if kind == "recording" && moves {
+				continue // the folder of the episodes has its own test
+			}
+			v.restart(time.Hour)
+			d := v.g.delivery
+			d.hint = nil
+			catMust(t, os.WriteFile(file.path, file.raw, file.mode))
+			catMust(t, os.Chmod(file.path, file.mode))
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			work := func() context.Context {
+				ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				return ctx
+			}
+			check := func() {
+				t.Helper()
+				ctx := work()
+				if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+					t.Fatal(kind, end, "not allowed", e)
+				}
+			}
+			dir, e := os.Open(file.folder)
+			catMust(t, e)
+			change, e := d.watchName(dir, filepath.Base(file.path))
+			dir.Close()
+			catMust(t, e)
+			old := &intentFile{change: change, podcast: v.id, object: file.object}
+			move := func() {
+				catMust(t, os.Rename(file.folder, file.folder+"-old"))
+				catMust(t, os.Rename(file.folder+"-old", file.folder))
+			}
+			rewrite := func() {
+				catMust(t, os.WriteFile(file.path, file.raw, 0600))
+			}
+			if moves {
+				move()
+			} else {
+				rewrite()
+			}
+			last := d.lastChange()
+			if end == "watching begun again" {
+				d.mu.Lock()
+				_ = d.changes.valid(change) // notices the change
+				d.changes.reset()
+				d.mu.Unlock()
+			}
+			check() // the newer one
+			row := func() (n int) {
+				if kind == audioKind {
+					return 0 // unknown to the catalogue, so it is not stored
+				}
+				if !v.r.results.finish(t.Context()) {
+					t.Fatal("not stored")
+				}
+				catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+					return q.QueryRowContext(t.Context(), `SELECT count(*) FROM delivery_checks WHERE object_id=?`, file.object).Scan(&n)
+				}))
+				return n
+			}
+			before, gone := row(), false
+			switch end {
+			case "other bytes":
+				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, errRSSDigestMismatch)
+			case "refused":
+				d.rejectUnverified(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, errAcquisitionHeld)
+			case "missing":
+				d.rejectFile(t.Context(), verificationClassAudio, v.id, file.object, file.hash, 1, last, 1)
+			case "earlier result":
+				feedChecksOf(work()).rejectKnown(file.object, last)
+				feedChecksOf(work()).rejectStamp(file.object, file.hash, pictureFacts, "synthetic earlier stamp")
+			case "newer one not watched":
+				d.mu.Lock()
+				d.changes.reset()
+				d.mu.Unlock()
+			case "changed again":
+				rewrite()
+				gone = true
+			case "moved again":
+				move()
+				gone = true
+			}
+			if e := d.settled(old, nil); !errors.Is(e, errFileChanged) {
+				t.Error(kind, end, e)
+			}
+			d.mu.Lock()
+			look, _ := d.looks.get(file.object)
+			d.mu.Unlock()
+			if look.rejected != gone || !gone && row() != before || gone && row() != 0 || kind != audioKind && before != 1 {
+				t.Error(kind, end, "given up:", look.rejected, "rows:", before, row())
+			}
+			check()
+			done()
+		}
+	}
+}
+
+// A result is not used without opening its file if the file or its folder is
+// known to have changed or moved, also after a look had to make room. If only
+// nobody watched any more, it is.
+func TestKnownChangeEndsUnopenedUseNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range []string{"recording", transcriptKind, chaptersKind, artworkKind, chapterArtKind} {
+		file := newKindFile(v, kind)
+		for _, change := range []string{"none", "not watched", "file written", "folder moved", "folder moved, look forgotten"} {
+			v.restart(time.Hour)
+			d := v.g.delivery
+			d.hint = nil
+			base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+			meta := v.meta(base)
+			ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+			if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+				t.Fatal(kind, change, allowed, e)
+			}
+			if !v.r.results.finish(t.Context()) {
+				t.Fatal("not stored")
+			}
+			ctx, _ = d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), 0) // no time to open anything
+			checks := feedChecksOf(ctx)
+			unopened := func() bool {
+				if kind == "recording" {
+					item, e := d.episode(ctx, v.id, file.id)
+					catMust(t, e)
+					item.proofContext = checks.context
+					return checks.unopened(item)
+				}
+				facts := pictureFacts
+				if !pictureKind(kind) {
+					var evidence companionFileEvidence
+					catMust(t, v.r.catalogue.read(ctx, func(q *sql.Conn) error {
+						return q.QueryRowContext(ctx, `SELECT mime FROM companion_assets WHERE asset_id=?`, file.id).Scan(&evidence.representation)
+					}))
+					facts = checks.textFacts(companionRSSRef{kind: kind}, evidence.representation, int64(len(file.raw)))
+				}
+				return checks.unopenedExtra(ctx, file.id, file.hash, facts)
+			}
+			if !unopened() {
+				t.Fatal(kind, change, "has no result")
+			}
+			switch change {
+			case "not watched":
+				d.mu.Lock()
+				d.changes.reset()
+				d.mu.Unlock()
+			case "file written":
+				catMust(t, os.WriteFile(file.path, file.raw, 0600))
+			case "folder moved", "folder moved, look forgotten":
+				catMust(t, os.Rename(file.folder, file.folder+"-old"))
+				if change != "folder moved" {
+					d.mu.Lock()
+					for d.looks.entries[file.object] != nil {
+						d.forgetOldestLook()
+					}
+					d.mu.Unlock()
+				}
+			}
+			if used := unopened(); used != (change == "none" || change == "not watched") {
+				t.Error(kind, change, "used:", used)
+			}
+			if strings.HasPrefix(change, "folder moved") {
+				catMust(t, os.Rename(file.folder+"-old", file.folder))
+			}
+			ctx, _ = d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+			if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+				t.Error(kind, change, "not listed any more", allowed, e)
+			}
+			done()
+		}
+	}
+}
+
+// A check that trusts an earlier result notices a change between any two of its
+// steps, too, and then doesn't list what is no longer there.
+func TestChangeDuringTrustedCheckNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	for _, kind := range []string{transcriptKind, chaptersKind, artworkKind, chapterArtKind} {
+		file := newKindFile(v, kind)
+		for _, end := range []string{"changed", "changed, not watched", "late"} {
+			steps, trusted := 0, false
+			for changed := true; changed; steps++ {
+				v.restart(time.Hour)
+				d := v.g.delivery
+				d.hint = nil
+				base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+				meta := v.meta(base)
+				ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+					t.Fatal(kind, end, allowed, e)
+				}
+				ctx, _ = d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				d.mu.Lock()
+				d.looks.remove(file.object)
+				d.mu.Unlock()
+				var n atomic.Int32
+				n.Store(int32(steps + 1))
+				allowed, e := file.checks(ctx)(moment{ctx, &n, end == "late", func() {
+					catMust(t, os.WriteFile(file.path, make([]byte, len(file.raw)), 0600))
+					if d.mu.TryLock() {
+						look, _ := d.looks.get(file.object)
+						trusted = trusted || look.change != nil
+						if end == "changed, not watched" {
+							d.changes.reset()
+						}
+						d.mu.Unlock()
+					}
+				}})
+				d.proofDone.Wait()
+				if changed = n.Load() <= 0; allowed == changed || e != nil && end != "late" {
+					t.Error(kind, end, steps, "allowed:", allowed, e)
+				}
+				catMust(t, os.WriteFile(file.path, file.raw, 0600))
+				ctx, _ = d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+				if allowed, e := file.checks(ctx)(ctx); !allowed || e != nil {
+					t.Error(kind, end, steps, "not listed any more", allowed, e)
+				}
+				done()
+			}
+			if !trusted {
+				t.Error(kind, end, "never changed after its result was trusted")
+			}
+		}
+	}
+}
+
+// An episode whose file was missing when the feed read the folder, and that was
+// put back and checked by a download before the feed came to it, keeps that
+// result.
+func TestRestoredBehindFeedKeepsResultNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.restart(time.Hour)
+	d := v.g.delivery
+	var ids []string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `SELECT episode_id FROM episodes WHERE phase='archived' AND episode_id NOT IN (SELECT episode_id FROM protected_originals) ORDER BY ordinal`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e = rows.Scan(&id); e != nil {
+				return e
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}))
+	first, last := ids[0], ids[len(ids)-1]
+	base, done := withMetadataScope(v.r.withPictureResults(t.Context(), v.id))
+	defer done()
+	item, e := d.episode(base, v.id, last)
+	catMust(t, e)
+	path := filepath.Join(v.media, item.folder, item.name)
+	away := v.media + "-away" // the feed would find another name with the same beginning
+	catMust(t, os.Rename(path, away))
+	v.write(`DELETE FROM delivery_checks WHERE object_id=?`, first)
+	var once, missed, rejected atomic.Bool
+	d.hint = func(_ context.Context, h verificationHint) {
+		if h.key.object == last && once.Load() {
+			d.mu.Lock()
+			look, _ := d.looks.get(last)
+			d.mu.Unlock()
+			missed.Store(true)
+			rejected.Store(look.rejected)
+		}
+	}
+	probe := func(what string) {
+		if what != "recording" || once.Swap(true) {
+			return
+		}
+		catMust(t, os.Rename(away, path))
+		meta := v.meta(base)
+		ctx, _ := d.withFeedChecks(base, v.id, &meta, archiveProofContext(&meta), time.Hour)
+		dir, e := os.Open(filepath.Dir(path))
+		catMust(t, e)
+		defer dir.Close()
+		if allowed, reason := d.episodeAllowed(ctx, v.id, dir, item, d.roots.permissions.fileMode(false)); !allowed {
+			t.Error("not allowed", reason)
+		}
+	}
+	faultProbe.Store(&probe)
+	t.Cleanup(func() { faultProbe.Store(nil) })
+	_ = v.list()
+	if !missed.Load() || rejected.Load() {
+		t.Fatal("checked:", once.Load(), "missed by the feed:", missed.Load(), "given up:", rejected.Load())
 	}
 }
