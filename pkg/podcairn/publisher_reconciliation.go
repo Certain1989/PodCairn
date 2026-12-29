@@ -325,6 +325,7 @@ func deferredEvidenceAgrees(ctx context.Context, q *sql.Stmt, podcast string, en
 	}
 	defer rows.Close()
 	n := 0
+	described := map[string]bool{}
 	for rows.Next() {
 		var old EpisodeEntry
 		var date publicationDate
@@ -336,12 +337,19 @@ func deferredEvidenceAgrees(ctx context.Context, q *sql.Stmt, podcast string, en
 		if n > 8 || conflictingIndependentEvidence(old, ep) || ((old.Title == "" || old.PubDate.IsZero()) && old.EnclosureURL != ep.EnclosureURL) {
 			return false, nil
 		}
+		described[witnessDescription(old.Title, date, old.EnclosureLength)] = true
 	}
-	return n > 0, rows.Err()
+	// A full set of different descriptions may leave out a further one.
+	return n > 0 && len(described) < reconciliationWitnessLimit, rows.Err()
 }
 
-// Store only distinct evidence, not a poll journal. The cap is an atomic
-// admission refusal, not truncation or permission to forget an older hold.
+func witnessDescription(title string, date publicationDate, length int64) string {
+	b, _ := json.Marshal([]any{title, date.ms, date.subms, length})
+	return string(b)
+}
+
+// Store only distinct evidence, not a poll journal. The limit concerns this
+// entry alone: it stays undecided and the rest of the feed is accepted.
 func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast string, source, generation int64, entry reconciliationEntry) error {
 	ep := entry.observation.ep
 	if _, err := tx.ExecContext(ctx, `INSERT INTO publisher_deferrals(podcast_id,kind,value,source_generation,generation,reason) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, entry.kind, entry.value, source, generation, entry.reason); err != nil {
@@ -365,10 +373,78 @@ func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast 
 		return nil
 	}
 	if count >= reconciliationWitnessLimit {
-		return errIdentityCapacity
+		room, err := makeWitnessRoom(ctx, tx, podcast, entry, ep)
+		if err != nil || !room {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO publisher_deferral_witnesses(podcast_id,kind,value,digest,locator,title,published,published_subms,advisory_length) VALUES(?,?,?,?,?,?,?,?,?)`, podcast, entry.kind, entry.value, digest, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength))
 	return err
+}
+
+// At the limit a further address for the same title, date and length says
+// nothing new, unless an episode has it. Of several addresses with one
+// description, one gives way to evidence that does say something new. When
+// every description differs, the entry stays ambiguous for good.
+func makeWitnessRoom(ctx context.Context, tx feedMutationQuery, podcast string, entry reconciliationEntry, ep EpisodeEntry) (bool, error) {
+	owned := func(locator string) (known bool, err error) {
+		err = scanCatalogueRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM episodes WHERE podcast_id=?1 AND exact_locator=?2) OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=?1 AND current_locator=?2) OR EXISTS(SELECT 1 FROM publisher_identity_links WHERE podcast_id=?1 AND locator=?2)`, []any{podcast, locator}, &known)
+		return known, err
+	}
+	type stored struct{ digest, locator, description string }
+	var held []stored
+	described := map[string]int{}
+	rows, err := tx.QueryContext(ctx, `SELECT digest,locator,title,published,published_subms,coalesce(advisory_length,0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=? ORDER BY digest`, podcast, entry.kind, entry.value)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w stored
+		var title string
+		var date publicationDate
+		var length int64
+		if err = rows.Scan(&w.digest, &w.locator, &title, &date.ms, &date.subms, &length); err != nil {
+			return false, err
+		}
+		w.description = witnessDescription(title, date, length)
+		described[w.description]++
+		held = append(held, w)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	date := publicationDate{subms: dbSubms(ep.PubDate)}
+	date.ms.Int64, date.ms.Valid = dbTime(ep.PubDate).(int64)
+	news := described[witnessDescription(ep.Title, date, max(ep.EnclosureLength, 0))] == 0
+	if !news {
+		known, err := owned(ep.EnclosureURL)
+		if err != nil || !known {
+			return false, err
+		}
+	}
+	victim := ""
+	for _, w := range held {
+		if described[w.description] < 2 {
+			continue
+		}
+		known, err := owned(w.locator)
+		if err != nil {
+			return false, err
+		}
+		if !known {
+			victim = w.digest
+			break
+		}
+		if news && victim == "" {
+			victim = w.digest
+		}
+	}
+	if victim == "" {
+		return false, nil
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=? AND digest=?`, podcast, entry.kind, entry.value, victim)
+	return err == nil, err
 }
 
 // The current exact identity, when independently accepted, still has ordinary
