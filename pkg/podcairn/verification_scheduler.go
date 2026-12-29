@@ -261,7 +261,7 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 				return true, cursor.complete || persistErr != nil, consumed, errors.Join(err, persistErr)
 			}
 			persistErr := r.catalogue.write(persistCtx, func(tx *sql.Tx) error {
-				return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_bytes=verification_bytes+?,verification_objects=verification_objects-?,verification_failed=CASE WHEN ? THEN 1 ELSE verification_failed END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END,verification_class=CASE WHEN ? THEN ? ELSE verification_class END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, consumed-cursor.reserved, deferred, failed, finish, failed || busy, (class+1)%verificationClassCount, anchor, class, st.bytes+cursor.reserved, st.objects+1))
+				return exactlyOne(tx.ExecContext(persistCtx, `UPDATE archive SET verification_bytes=verification_bytes+?,verification_objects=verification_objects-?,verification_failed=CASE WHEN ? THEN 1 ELSE verification_failed END,verification_pass_complete=CASE WHEN ? THEN 1 ELSE verification_pass_complete END,verification_class=CASE WHEN ? THEN ? ELSE verification_class END WHERE singleton=1 AND verification_started=? AND verification_class=? AND verification_bytes=? AND verification_objects=?`, consumed-cursor.reserved, deferred, failed, finish, failed && !late || busy, (class+1)%verificationClassCount, anchor, class, st.bytes+cursor.reserved, st.objects+1))
 			})
 			if deferred && persistErr == nil {
 				return true, true, 0, nil

@@ -319,7 +319,9 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 // readback. Only a fully prepared final inode enters the publication protocol.
 // Caller holds the podcast's writer exclusion and a worst-case disk budget.
 func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob) error {
-	return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
+	return withOwnMetadata(ctx, func(ctx context.Context) error {
+		return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
+	})
 }
 func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault) error {
 	// Fault-boundary tests exercise a single transaction. Production fallback

@@ -237,6 +237,7 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |
 | `a file could not be verified` | A check ended without a result about this file, for example because its folder could not be opened. The other files are verified all the same |
 | `a podcast folder could not be listed completely` | Something was changing in the folder, for example because files were copied into it, or it could not be opened. The podcast stays as it is, and PodCairn lists the folder again |
+| `a folder of the archive is missing or has another owner or other permissions`, `a folder that belongs to every archive is missing` | PodCairn does not start, or the restore stops. `path` names the folder and `action` says what to do |
 | `private values could not be compared` | A read from temporary storage failed while a file or text was checked. That check has no result and is repeated |
 | `backup not completed` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
 | `the unfinished backup copy was not removed` | A failed or stopped backup left a folder `pending-…`, for example because it holds files that the backup did not write; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |

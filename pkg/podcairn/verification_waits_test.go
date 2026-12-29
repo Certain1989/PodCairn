@@ -238,6 +238,41 @@ func TestSlowFileLeavesOthers(t *testing.T) {
 	}
 }
 
+// The same for a file that is too slow only because others came before it.
+func TestSlowFileAfterOthersIsPassed(t *testing.T) {
+	ctx := t.Context()
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	now := time.Now().UTC()
+	v.write(`UPDATE archive SET verification_class=1,verification_started=1,verification_pass_complete=1`)
+	tried := 0
+	for range 6 {
+		// New pictures and extras are due in every pass.
+		v.write(`UPDATE archive SET verification_cover_podcast_cursor='',verification_cover_claim_cursor='',verification_companion_cursor='',verification_wrapped=verification_wrapped&1`)
+		for range 10 {
+			var class int
+			var cursor string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT verification_class,verification_cursor FROM archive`).Scan(&class, &cursor)
+			}))
+			if tried > 0 && cursor != "" {
+				return
+			}
+			var probe func(context.Context) error
+			if class == verificationClassAudio {
+				tried++
+				probe = func(context.Context) error { return context.DeadlineExceeded }
+			}
+			worked, done, _, _ := scheduledVerificationTurnWithProbe(ctx, r, time.Hour, now, defaultVerificationPassBudget(), probe)
+			if done || !worked {
+				break
+			}
+		}
+		now = now.Add(2 * time.Hour)
+	}
+	t.Fatal("never passed over", tried)
+}
+
 // Without its private folder a feed leaves out only the recordings from it.
 func TestPrivateFolderHoldsOnlyItsRecordings(t *testing.T) {
 	for _, how := range []string{"missing", "unsafe"} {

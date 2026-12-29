@@ -844,7 +844,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified {
-		if e = acceptCompanionNotModified(ctx, r, a, p, resp); e != nil {
+		if e = withOwnMetadata(ctx, func(ctx context.Context) error { return acceptCompanionNotModified(ctx, r, a, p, resp) }); e != nil {
 			return fail(e)
 		}
 		return false, nil
@@ -872,7 +872,9 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 	}
 	// Every external original follows the same checked owned-file lifecycle.
-	e = retainCompanionFileWithLimit(ctx, r, a, p, effective, resp.Body, resp.ContentLength, framedTransfer(resp), resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil, limit)
+	e = withOwnMetadata(ctx, func(ctx context.Context) error {
+		return retainCompanionFileWithLimit(ctx, r, a, p, effective, resp.Body, resp.ContentLength, framedTransfer(resp), resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil, limit)
+	})
 	if e != nil {
 		// Never reinterpret a prepared or uncertain publication as a
 		// failed HTTP refresh. Reconciliation owns that outcome.

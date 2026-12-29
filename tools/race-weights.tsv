@@ -1036,6 +1036,7 @@ TestSimpleChaptersNative	14
 TestSingleCompanionWriteUsesScopedInvariants	2
 TestSizeSettingsManagementRoundTrip	4
 TestSizeTextRoundTrips	2
+TestSlowFileAfterOthersIsPassed	8
 TestSlowFileLeavesOthers	8
 TestSmallCompanionFilePresentation	48
 TestSnapshotCivilSchedule	2
@@ -1096,6 +1097,7 @@ TestUnboundHTTPManagementCannotMutate	2
 TestUnboundSchedulerCannotMutate	2
 TestUndecidedEntriesDoNotHoldFeed	8
 TestUndecidedMessageWaitsAlone	8
+TestUnfinishedCheckEndsOnlyItsStep	1
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5

@@ -50,6 +50,38 @@ func TestUnreadPrivateValuesEndCheck(t *testing.T) {
 	}
 }
 
+// A step whose lookup failed is tried again after the usual pause, and other
+// work of the same turn goes on.
+func TestUnfinishedCheckEndsOnlyItsStep(t *testing.T) {
+	ctx, closeMetadata := withMetadataScope(t.Context())
+	defer closeMetadata()
+	unread := func(result error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			metadataLookupFailed(ctx, errors.New("not readable now"))
+			if ctx.Err() == nil {
+				t.Error("the step goes on")
+			}
+			return result
+		}
+	}
+	for _, result := range []error{context.Canceled, errMediaHeld, errAcquisitionHeld} {
+		if e := withOwnMetadata(ctx, unread(result)); !errors.Is(e, errBodyRead) || errors.Is(e, errMediaHeld) || ctx.Err() != nil {
+			t.Error(result, e, ctx.Err())
+		}
+	}
+	if e := withOwnMetadata(ctx, unread(errCatalogueUncertain)); !errors.Is(e, errCatalogueUncertain) {
+		t.Error(e)
+	}
+	if e := withOwnMetadata(ctx, unread(nil)); e != nil {
+		t.Error("a finished step failed", e)
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if e := withOwnMetadata(ended, func(ctx context.Context) error { return ctx.Err() }); !errors.Is(e, context.Canceled) {
+		t.Error(e)
+	}
+}
+
 func TestUnreadRulesDenyNothing(t *testing.T) {
 	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)

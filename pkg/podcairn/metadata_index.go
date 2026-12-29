@@ -113,6 +113,20 @@ func withMetadataScope(ctx context.Context) (context.Context, func()) {
 		}
 	}
 }
+
+// withOwnMetadata runs one step in a scope of its own. A failed lookup in it is
+// then an ordinary failure of this step, with the usual pause before the next
+// attempt, and doesn't end the work around it.
+func withOwnMetadata(ctx context.Context, step func(context.Context) error) error {
+	scoped, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	e := step(scoped)
+	if e != nil && scoped.Err() != nil && ctx.Err() == nil && !errors.Is(e, errCatalogueUncertain) {
+		return errBodyRead
+	}
+	return e
+}
+
 func (i *metadataIndex) retain() bool {
 	for {
 		n := i.refs.Load()
