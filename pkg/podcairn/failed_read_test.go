@@ -2601,6 +2601,9 @@ func TestFallbackPassesUnreadVersionNative(t *testing.T) {
 			d.preparePodcast(testPodcastID, nil)
 			s, e := d.feedReadiness(t.Context(), testPodcastID)
 			catMust(t, e)
+			if s.looked != s.Ready() || !s.looked && len(s.open.files) == 0 != s.Missed() {
+				t.Errorf("%s: %+v", c.kind, s)
+			}
 			return s.looked
 		}
 		for _, stored := range []bool{false, true} {

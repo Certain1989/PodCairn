@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"maps"
@@ -34,10 +35,17 @@ const (
 
 var errPrivateRSSOff = errors.New("private RSS is off")
 
+// unchecked is what had no result at the end of a pass.
 type unchecked struct {
-	episodes, extras int
-	deleted          uint64 // see resultStore.deletions; with another number this no longer holds
+	files   map[uint64]bool // see fileKey
+	state   uint64          // of all files of the podcast and their results
+	deleted uint64          // see resultStore.deletions; with another number this no longer holds
 }
+
+var fileSeed = maphash.MakeSeed()
+
+// fileKey stands for this version of a file.
+func fileKey(id, hash string) uint64 { return maphash.String(fileSeed, id+" "+hash) }
 
 type feedPreparation struct {
 	mu      sync.Mutex
@@ -51,8 +59,8 @@ type feedPreparation struct {
 	// they hold something private.
 	finished map[string]unchecked
 	current  string
-	// Podcasts with files whose check gave no result. They are tried again less
-	// and less often, unless something else is new.
+	// Podcasts whose last pass is unfinished. If the check of a file gave no
+	// result, they are tried again less and less often, unless something is new.
 	unfinished map[string]unchecked
 	pauses     recheckPauses
 }
@@ -184,16 +192,30 @@ type feedReadiness struct {
 	Episodes, Checked     int
 	Extras, CheckedExtras int
 	looked                bool // all files were looked at since the start
+	missed                bool // the last pass is unfinished
 	working               bool // they are being looked at, or are next in line
-	left                  unchecked
+	open, left            unchecked
+	files                 uint64 // changes with every file that comes or goes
 }
 
 // Ready reports that every file has a result, so that an app gets the feed
-// without waiting for files, except for what Rechecking says.
+// without waiting for files, except for what Rechecking says. The numbers leave
+// out some files, such as older versions of a picture; the last pass did not.
 func (v feedReadiness) Ready() bool {
-	done := func(missing, left int) bool { return missing <= 0 || v.looked && missing <= left }
-	return done(v.Episodes-v.Checked, v.left.episodes) && done(v.Extras-v.CheckedExtras, v.left.extras)
+	if v.missed {
+		return false
+	}
+	for file := range v.open.files {
+		if !v.looked || !v.left.files[file] {
+			return false
+		}
+	}
+	return true
 }
+
+// Missed reports that every file that is counted has a result, but the last
+// pass did not reach another one.
+func (v feedReadiness) Missed() bool { return v.missed && len(v.open.files) == 0 }
 
 // Rechecking reports that the results come from before the start or an earlier
 // pass, and the files are still to be looked at again. A result that no longer
@@ -218,10 +240,12 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 		if d.roots.results.unreadLeft() {
 			usable += ` AND c.rowid NOT IN (` + unreadRowsSQL + `)`
 		}
-		if e := q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=?1`+usable+` WHERE a.podcast_id=?4 AND a.state='retained' AND a.storage_kind='file' AND a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`))`, deliveryRules, all, string(deleted), podcast).Scan(&v.Extras, &v.CheckedExtras); e != nil {
+		// All files of extras count for what is new, but only those that the feed
+		// uses at present are shown as numbers.
+		if e := v.count(ctx, q, &v.Extras, &v.CheckedExtras, `SELECT a.asset_id,a.sha256,c.object_id IS NOT NULL,a.kind IN ('`+artworkKind+`','`+chaptersKind+`','`+transcriptKind+`','`+chapterArtKind+`','`+noteImageKind+`') AND EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`)) FROM companion_assets a LEFT JOIN delivery_checks c ON c.podcast_id=a.podcast_id AND c.object_id=a.asset_id AND c.sha256=a.sha256 AND c.rules=?1`+usable+` WHERE a.podcast_id=?4 AND a.state='retained' AND a.storage_kind='file'`, deliveryRules, all, string(deleted), podcast); e != nil {
 			return e
 		}
-		return q.QueryRowContext(ctx, `SELECT count(*),count(c.object_id) FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=?1`+usable+` WHERE e.podcast_id=?4 AND `+rssEpisodeSQL, deliveryRules, all, string(deleted), podcast).Scan(&v.Episodes, &v.Checked)
+		return v.count(ctx, q, &v.Episodes, &v.Checked, `SELECT e.episode_id,e.final_sha256,c.object_id IS NOT NULL,1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' LEFT JOIN delivery_checks c ON c.podcast_id=e.podcast_id AND c.object_id=e.episode_id AND c.sha256=e.final_sha256 AND c.rules=?1`+usable+` WHERE e.podcast_id=?4 AND `+rssEpisodeSQL, deliveryRules, all, string(deleted), podcast)
 	})
 	p := &d.preparation
 	p.mu.Lock()
@@ -229,9 +253,48 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	if left, ok := p.finished[podcast]; ok && left.deleted == deletions {
 		v.left, v.looked = left, true
 	}
-	v.left.deleted = deletions
+	_, v.missed = p.unfinished[podcast]
+	v.open.deleted = deletions
 	v.working = p.all || p.looking || p.current == podcast || slices.Contains(p.queue, podcast)
 	return v, e
+}
+
+type fileState struct {
+	key         uint64
+	shown, done bool
+}
+
+// count reads files with whether they have a result and whether they are shown.
+func (v *feedReadiness) count(ctx context.Context, q *sql.Conn, all, checked *int, query string, args ...any) error {
+	rows, e := q.QueryContext(ctx, query, args...)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, hash string
+		var done, shown bool
+		if e = rows.Scan(&id, &hash, &done, &shown); e != nil {
+			return e
+		}
+		key := fileKey(id, hash)
+		// The order of the rows doesn't matter for a sum.
+		v.files += maphash.Comparable(fileSeed, fileState{key: key, shown: shown})
+		v.open.state += maphash.Comparable(fileSeed, fileState{key, shown, done})
+		if !shown {
+			continue
+		}
+		*all++
+		if done {
+			*checked++
+			continue
+		}
+		if v.open.files == nil {
+			v.open.files = map[uint64]bool{}
+		}
+		v.open.files[key] = true
+	}
+	return rows.Err()
 }
 
 func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
@@ -264,17 +327,12 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 			if tries++; tries == preparationTries && !step.passOver {
 				step.passOver, tries = true, 0
 			} else if tries == preparationTries {
-				slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(e), "action", "none; PodCairn tries again later")
+				d.unprepared(podcast, e)
 				return
 			}
 			rest = max(rest, time.Duration(tries)*time.Second)
 		case step.done && step.missed:
-			if d.limiter.logDue(podcast+"/preparation", 24*time.Hour) {
-				slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(errRSSProofIncomplete), "action", "none; PodCairn tries again later")
-			}
-			if v, e := d.feedReadiness(d.ctx, podcast); e == nil {
-				d.preparation.rest(podcast, v)
-			}
+			d.unprepared(podcast, nil)
 			return
 		case step.done:
 			// What was deleted meanwhile may belong to a file that this pass
@@ -283,7 +341,7 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 			if e != nil {
 				return
 			}
-			if after.left.deleted == before.left.deleted || passes == preparationPasses {
+			if after.open.deleted == before.open.deleted || passes == preparationPasses {
 				d.finishPreparation(podcast, before, after)
 				return
 			}
@@ -303,37 +361,58 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 
 // finishPreparation notes the end of a pass.
 func (d *rssDelivery) finishPreparation(podcast string, before, v feedReadiness) {
-	if v.Episodes != before.Episodes || v.Extras != before.Extras {
+	if v.files != before.files {
 		return // the pass may have missed what arrived meanwhile; the next one won't
 	}
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished[podcast] = v.missing()
+	p.finished[podcast] = v.open
 	delete(p.unfinished, podcast)
 	p.pauses.end(verificationKey{id: podcast})
 }
 
-func (v feedReadiness) missing() unchecked {
-	return unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras, v.left.deleted}
-}
-
-// rest notes a pass in which a check gave no result.
-func (p *feedPreparation) rest(podcast string, v feedReadiness) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.unfinished != nil {
-		p.unfinished[podcast] = v.missing()
-		p.pauses.add(verificationKey{id: podcast}, time.Now())
+// unprepared notes an unfinished pass. Without an error, the check of a file
+// gave no result, and only then the next attempts come less often.
+func (d *rssDelivery) unprepared(podcast string, cause error) {
+	reason := failureReason(cause)
+	if cause == nil {
+		reason = failureReason(errRSSProofIncomplete)
+	}
+	if d.limiter.logDue(podcast+"/preparation/"+reason, 24*time.Hour) {
+		slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", reason, "action", "none; PodCairn tries again later")
+	}
+	if errors.Is(cause, errWriterBusy) {
+		return // this says nothing about the files
+	}
+	if v, e := d.feedReadiness(d.ctx, podcast); e == nil {
+		d.preparation.rest(podcast, v, cause == nil)
 	}
 }
 
-// rests reports whether to wait after such a pass, as nothing is new since.
+// rest notes an unfinished pass, with or without a pause.
+func (p *feedPreparation) rest(podcast string, v feedReadiness, pause bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unfinished == nil {
+		p.unfinished = map[string]unchecked{}
+	}
+	delete(p.finished, podcast)
+	p.unfinished[podcast] = v.open
+	if pause {
+		p.pauses.add(verificationKey{id: podcast}, time.Now())
+	} else {
+		p.pauses.end(verificationKey{id: podcast})
+	}
+}
+
+// rests reports whether to wait after such a pass, as nothing is new since. The
+// numbers alone don't tell, as one file can take the place of another.
 func (p *feedPreparation) rests(podcast string, v feedReadiness) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	last, ok := p.unfinished[podcast]
-	return ok && last == v.missing() && p.pauses.waits(verificationKey{id: podcast}, time.Now())
+	return ok && last.state == v.open.state && last.deleted == v.open.deleted && p.pauses.waits(verificationKey{id: podcast}, time.Now())
 }
 
 type preparationCursor struct {

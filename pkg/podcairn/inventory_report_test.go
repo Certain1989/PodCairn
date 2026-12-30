@@ -315,4 +315,29 @@ func TestInventoryReportWithoutUnnamedFiles(t *testing.T) {
 	if b, e := os.ReadFile(filepath.Join(path, "report")); e != nil || !strings.HasSuffix(string(b), "\n") || pathExistsAt(dir, "report.partial") {
 		t.Fatal(string(b), e)
 	}
+	// Another one can come while this one is written.
+	defer func() { renameExclusively = unix.Renameat2 }()
+	report := filepath.Join(path, "report")
+	for _, unnamed := range []bool{false, true} {
+		catMust(t, os.Remove(report))
+		arrive := func() {
+			if !pathExistsAt(dir, "report") {
+				catMust(t, os.WriteFile(report, []byte("foreign"), 0o600))
+			}
+		}
+		renameExclusively = func(a int, from string, b int, to string, flags uint) error {
+			arrive()
+			return unix.Renameat2(a, from, b, to, flags)
+		}
+		if unnamed {
+			openUnnamed = func(at int, name string, flags int, mode uint32) (int, error) {
+				arrive()
+				return unix.Openat(at, name, flags, mode)
+			}
+		}
+		if text := InventoryReportDiagnostic(publish()); text != reportExists("report").Error() {
+			t.Error(unnamed, text)
+		}
+		assertUpgradeBytes(t, report, []byte("foreign"))
+	}
 }

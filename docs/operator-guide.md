@@ -255,7 +255,7 @@ passwords, tokens, private feed addresses, show notes or titles.
 
 Repeated refusals from outside are logged at most once a minute per reason, and
 withheld items once a day per podcast. That a private feed was not prepared completely
-because the check of a file ended without a result is also logged once a day.
+is also logged once a day for each reason.
 
 ## Headless management
 
@@ -529,7 +529,8 @@ name is not replaced. On a filesystem without files that have no name yet, the r
 it before the next try. A filesystem that can't rename without the risk of replacing a file
 either, such as NFS, is refused before anything is written; an empty file `….check` then stays,
 because it can't be removed safely there. The next try uses it again. If a file stays after a
-failure, the command names it and says whether it is complete. Protect the output as archive
+failure, the command names it and says whether it is complete. A file that has the name of the
+report already is never replaced, and the command says that it is there. Protect the output as archive
 metadata. This comparison is evidence for operator review and does not repair or certify the
 mounted filesystem.
 

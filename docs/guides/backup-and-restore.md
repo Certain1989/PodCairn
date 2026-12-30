@@ -225,7 +225,7 @@ with mode 0700, so that nobody else but root can exchange files there in that mo
 must be able to rename without replacing anything. NFS and some FUSE drives can't: a backup to
 one fails before anything is copied, and the *Backup* page and the log give this as a possible
 reason. One empty folder `pending-check` then stays under `/backup/catalogue`. It is used for
-the next attempt.
+the next attempt. If something else has that name, an empty folder `pending-…` takes its place.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.

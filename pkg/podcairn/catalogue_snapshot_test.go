@@ -716,6 +716,26 @@ func TestFirstStageKeepsWhatIsThere(t *testing.T) {
 	_, e = s.publish(t.Context(), time.Now(), nil)
 	catMust(t, e)
 	assertUpgradeBytes(t, file, []byte("foreign"))
+	// Where nothing can be removed, only one more folder stays.
+	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
+	defer func() { renameExclusively = unix.Renameat2 }()
+	var folders []string
+	for range 3 {
+		if _, e = s.publish(t.Context(), time.Now(), nil); !errors.Is(e, errDriveUnsupported) {
+			t.Fatal(e)
+		}
+		folders, e = filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
+		if e != nil || len(folders) != 2 {
+			t.Fatal(folders, e)
+		}
+	}
+	renameExclusively = unix.Renameat2
+	_, e = s.publish(t.Context(), time.Now(), nil) // it becomes the next copy
+	catMust(t, e)
+	if folders, e = filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*")); e != nil || len(folders) != 1 {
+		t.Fatal(folders, e)
+	}
+	assertUpgradeBytes(t, file, []byte("foreign"))
 }
 
 // The error of a report says which file stays and in which state it is.
@@ -758,6 +778,18 @@ func TestReportNamesWhatStays(t *testing.T) {
 		}
 		if text := InventoryReportDiagnostic(e); e == nil || !strings.Contains(text, c.stays) || strings.Contains(text, "NFS") != (i == 0) || strings.Contains(text, "no complete report") != (i == 3) || !pathExistsAt(dir, strings.Fields(c.stays)[0]) {
 			t.Error(i, e)
+		}
+		if i == 1 || i == 2 { // the next attempt doesn't deny what is there
+			before, e := os.ReadFile(filepath.Join(path, "report"))
+			catMust(t, e)
+			e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
+			if text := InventoryReportDiagnostic(e); !strings.HasPrefix(text, "report exists already") || strings.Contains(text, "no complete report") {
+				t.Error(i, text)
+			}
+			assertUpgradeBytes(t, filepath.Join(path, "report"), before)
+			if e = CompareCatalogueSnapshotInventory(t.Context(), path, path, filepath.Join(path, "report")); !strings.HasPrefix(InventoryReportDiagnostic(e), "report exists already") {
+				t.Error(i, e)
+			}
 		}
 		observed.close()
 		dir.Close()

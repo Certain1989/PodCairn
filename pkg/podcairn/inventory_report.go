@@ -74,6 +74,10 @@ func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaP
 	if ctx == nil || ctx.Err() != nil || snapshotPath == "" || mediaPath == "" || outputPath == "" {
 		return errInventoryReport
 	}
+	// Before the comparison, which can take hours.
+	if _, e := os.Lstat(outputPath); e == nil && visibleComponent(filepath.Base(outputPath)) {
+		return errors.Join(errInventoryReport, reportExists(filepath.Base(outputPath)))
+	}
 	snapshot, err := openAbsoluteDir(snapshotPath)
 	if err != nil {
 		return errInventoryReport
@@ -211,6 +215,10 @@ func InventoryReportDiagnostic(e error) string {
 		return "the report is written; " + kept.Error()
 	}
 	text := "the comparison did not finish; there is no complete report"
+	var exists reportExists
+	if errors.As(e, &exists) {
+		text = exists.Error()
+	}
 	if errors.Is(e, errDriveUnsupported) {
 		text = "the drive can’t rename without the risk of replacing files, as with NFS; write the report to another one"
 	}
@@ -223,6 +231,13 @@ func InventoryReportDiagnostic(e error) string {
 	return text
 }
 
+// reportExists says nothing about what is in it, which was not looked at.
+type reportExists string
+
+func (n reportExists) Error() string {
+	return string(n) + " exists already and was not replaced; look whether it is the report of an earlier run, or write to another name"
+}
+
 type reportInTheWay string
 
 func (n reportInTheWay) Error() string {
@@ -230,8 +245,15 @@ func (n reportInTheWay) Error() string {
 }
 
 func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
-	if !visibleComponent(name) || pathExistsAt(dir, name) {
+	if !visibleComponent(name) {
 		return errInventoryReport
+	}
+	occupied := func() bool {
+		var st unix.Stat_t
+		return unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
+	}
+	if occupied() {
+		return errors.Join(errInventoryReport, reportExists(name))
 	}
 	write := func(w io.Writer) error {
 		buf := bufio.NewWriterSize(w, 32<<10)
@@ -252,7 +274,11 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 		result = errors.Join(result, errDriveUnsupported)
 	}
 	var kept keptOutput
-	if errors.As(e, &kept) {
+	errors.As(e, &kept)
+	if kept.state != outputUncertain && occupied() { // it came meanwhile
+		result = errors.Join(result, reportExists(name))
+	}
+	if kept.name != "" {
 		return errors.Join(result, kept)
 	}
 	for _, other := range []string{name + ".partial", name + ".check"} {

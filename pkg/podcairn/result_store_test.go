@@ -1307,8 +1307,25 @@ func TestReadinessLeavesOutDeletionsNative(t *testing.T) {
 	store.mu.Unlock()
 	s, e := d.feedReadiness(t.Context(), v.id)
 	catMust(t, e)
+	left, episode := s.open, v.episode()
+	left.files = map[uint64]bool{}
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `SELECT episode_id,final_sha256 FROM episodes WHERE episode_id=?1 UNION ALL SELECT asset_id,sha256 FROM companion_assets`, episode)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, hash string
+			if e = rows.Scan(&id, &hash); e != nil {
+				return e
+			}
+			left.files[fileKey(id, hash)] = true
+		}
+		return rows.Err()
+	}))
 	d.preparation.mu.Lock() // a pass ended with one unchecked episode
-	d.preparation.finished = map[string]unchecked{v.id: {episodes: 1, extras: s.Extras, deleted: s.left.deleted}}
+	d.preparation.finished = map[string]unchecked{v.id: left}
 	d.preparation.mu.Unlock()
 	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() {
 		t.Fatal("not ready", e)
@@ -1761,7 +1778,7 @@ func TestPreparationRestsAfterUnreadExtraNative(t *testing.T) {
 		t.Fatal("no pause")
 	}
 	d.preparation.mu.Lock()
-	d.preparation.unfinished[v.id] = unchecked{episodes: 9} // something is new
+	d.preparation.unfinished[v.id] = unchecked{state: 9} // something is new
 	d.preparation.mu.Unlock()
 	if !queued() {
 		t.Fatal("something new waits")
@@ -1769,6 +1786,81 @@ func TestPreparationRestsAfterUnreadExtraNative(t *testing.T) {
 	catMust(t, os.Chmod(file.path, 0o600))
 	d.preparePodcast(v.id, nil)
 	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() || len(d.preparation.unfinished) != 0 {
+		t.Fatalf("%+v %v", s, e)
+	}
+}
+
+// The numbers can be the same although one file has taken the place of another.
+func TestPreparationComparesFilesNotNumbersNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	d := v.g.delivery
+	d.preparation.mu.Lock()
+	d.preparation.finished, d.preparation.unfinished = map[string]unchecked{}, map[string]unchecked{}
+	d.preparation.mu.Unlock()
+	look := func() feedReadiness {
+		t.Helper()
+		s, e := d.feedReadiness(t.Context(), v.id)
+		catMust(t, e)
+		return s
+	}
+	_ = v.list()
+	v.stored()
+	asset := feedAssets(t, v, transcriptKind)[0]
+	v.write(`DELETE FROM delivery_checks WHERE object_id='` + asset + `'`)
+	before := look()
+	if again := look(); again.files != before.files || again.open.state != before.open.state {
+		t.Fatal("something new although nothing changed")
+	}
+	d.preparation.rest(v.id, before, true)
+	if s := look(); s.Ready() || !d.preparation.rests(v.id, s) {
+		t.Fatalf("no pause: %+v", s)
+	}
+	d.finishPreparation(v.id, before, before)
+	if s := look(); !s.looked || !s.Ready() || s.missed {
+		t.Fatalf("not finished: %+v", s)
+	}
+	// The same file with other content.
+	v.write(`UPDATE companion_assets SET sha256='` + strings.Repeat("ab", 32) + `' WHERE asset_id='` + asset + `'`)
+	after := look()
+	if after.Extras != before.Extras || after.CheckedExtras != before.CheckedExtras {
+		t.Fatal("the numbers changed")
+	}
+	if after.Ready() {
+		t.Error("ready although the new file was never looked at")
+	}
+	d.preparation.rest(v.id, before, true)
+	if d.preparation.rests(v.id, look()) {
+		t.Error("the new file waits for the pause of the old one")
+	}
+	d.finishPreparation(v.id, before, look())
+	if s := look(); s.looked {
+		t.Error("a pass counts as complete that began before the new file came")
+	}
+}
+
+// A fault that concerns the whole podcast leaves it unfinished too, but it is
+// tried again as soon as before. A busy podcast says nothing about its files.
+func TestUnpreparedPodcastNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.stored()
+	d := v.g.delivery
+	d.preparation.mu.Lock()
+	d.preparation.finished = map[string]unchecked{}
+	d.preparation.mu.Unlock()
+	d.preparePodcast(v.id, nil)
+	for _, c := range []struct {
+		cause         error
+		ready, pauses bool
+	}{{errWriterBusy, true, false}, {errUnsafePath, false, false}, {nil, false, true}} {
+		d.unprepared(v.id, c.cause)
+		s, e := d.feedReadiness(t.Context(), v.id)
+		if e != nil || s.Ready() != c.ready || s.Missed() == c.ready || d.preparation.rests(v.id, s) != c.pauses {
+			t.Errorf("%v: %+v %v", c.cause, s, e)
+		}
+	}
+	d.preparePodcast(v.id, nil)
+	if s, e := d.feedReadiness(t.Context(), v.id); e != nil || !s.Ready() || s.Missed() || !s.looked {
 		t.Fatalf("%+v %v", s, e)
 	}
 }

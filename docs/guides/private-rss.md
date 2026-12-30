@@ -195,7 +195,9 @@ ones have arrived. PodCairn looks for such podcasts every five minutes. If the c
 ends without a result again and again, for example because it can't be read, it waits longer,
 up to an hour. It prepares one podcast after the other and waits while apps load feeds, so with
 many or large podcasts, or with apps that keep loading, the next attempt can come much later. A
-file that can't be read doesn't keep the others from being prepared. Until it succeeds, the
+file that can't be read doesn't keep the others from being prepared. The numbers beside it leave
+out some files, such as older versions of a picture; if all others are checked, the page says that
+the last attempt was not completed. Until it succeeds, the
 feed can lack episodes or extras whose files can't be read, or an app gets no feed; if it stays
 like this, look at **Problems** and the log. If an app asks before the feed is ready, the feed
 is completed in its request, and preparation continues if the app gives up.
