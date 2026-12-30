@@ -104,7 +104,11 @@ func failureCategory(cause error) string {
 	var begun *newArchiveError
 	switch {
 	case errors.As(cause, &begun):
-		category = "the new archive was not set up completely: " + failureCategory(begun.cause) + ". Correct this and start again with new, empty folders, because these can hold some of its files already"
+		category = "the new archive was not set up completely"
+		if errors.Is(begun.cause, errBudget) {
+			category += ": not enough free space, or a limit was exceeded"
+		}
+		category += ". Check the free space, the owner and the permissions of both folders, then start again with new, empty folders, because the present ones can hold some of its files already"
 	case errors.Is(cause, errRestoreUnsynced):
 		category = "the backup is restored completely, but the disk did not confirm the last step. Check the disk, then start again"
 	case errors.As(cause, &moved):
@@ -117,6 +121,12 @@ func failureCategory(cause error) string {
 		category = "downloads, repairs or deletions are unfinished. Start the previous version, let them finish, then upgrade"
 	case errors.Is(cause, errUpgradeSchema):
 		category = "the database upgrade failed. Keep the backup made before it and see the recovery guide before you try again"
+	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
+		category = "it is not certain that the last change was saved; see the recovery guide"
+	case errors.Is(cause, errUnfinishedStart):
+		category = "a restore, or a recovery of the settings, was not finished here; see the recovery guide"
+	case errors.Is(cause, context.Canceled):
+		category = "it was interrupted"
 	case errors.Is(cause, errBudget):
 		category = "not enough free space, or a limit was exceeded"
 	case errors.Is(cause, errUnsafePath):
@@ -125,8 +135,6 @@ func failureCategory(cause error) string {
 		category = "the folder is not empty, or it is unclear which archive it belongs to"
 	case errors.Is(cause, errWriterBusy):
 		category = "another PodCairn is using this archive, or its lock file is missing"
-	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
-		category = "it is not certain that the last change was saved; see the recovery guide"
 	case errors.Is(cause, errCatalogueNewer):
 		category = "this database was created by a newer PodCairn version; start that version or a later one, nothing was changed"
 	case errors.Is(cause, errCatalogueSkipped):
@@ -134,7 +142,7 @@ func failureCategory(cause error) string {
 	case errors.Is(cause, errCatalogueOlder):
 		category = "this database was created by an earlier version whose format is no longer supported; nothing was changed"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
-		category = "there is no archive here, or its database is missing or damaged"
+		category = "there is no archive here, or its database or the backup is missing, damaged or can’t be read or written"
 	case errors.Is(cause, errLocalSettings):
 		category = "the saved settings can’t be read; see the recovery guide"
 	case errors.Is(cause, errManagementConfig):
@@ -162,7 +170,7 @@ func restoreRefusal(cause error) string {
 	case errors.Is(cause, context.Canceled):
 		return "interrupted"
 	}
-	return "the backup folder is incomplete, renamed, damaged or from an incompatible version, or the media directory belongs to another archive"
+	return "the backup folder is incomplete, renamed, damaged or from an incompatible version, or the media directory belongs to another archive, or a file could not be read or written"
 }
 
 // OfflineDiagnostic names a fixed category for a failed stopped command.
@@ -185,9 +193,27 @@ func StartupDiagnostic(err error) string {
 	return "PodCairn could not start. The log may name the reason."
 }
 
-func run(cfg Config, initIfEmpty bool) error {
+// interruptedStart names the reason if the start was stopped. What it was doing
+// then failed only because of that. What may be left behind is still named.
+func interruptedStart(ctx context.Context, e error) error {
+	var failure *startupFailure
+	var begun *newArchiveError
+	var moved *movedArchiveError
+	switch {
+	case ctx.Err() == nil, !errors.As(e, &failure), failure.phase == servePhase, errors.As(e, &begun):
+		return e
+	case errors.Is(e, errRestoreUnsynced), errors.Is(e, errCatalogueUncertain), errors.Is(e, errSettingsUncertain):
+		return e
+	case errors.As(e, &moved):
+		return startupError(failure.phase, &movedArchiveError{context.Canceled})
+	}
+	return startupError(failure.phase, context.Canceled)
+}
+
+func run(cfg Config, initIfEmpty bool) (result error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer func() { result = interruptedStart(ctx, result) }()
 	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
 	if err != nil {
 		return startupError("opening the archive and its settings", err)
@@ -302,9 +328,8 @@ func run(cfg Config, initIfEmpty bool) error {
 	root.catalogue.stop()
 	if srv != nil {
 		shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		if e := srv.Shutdown(shutdown); e != nil {
-			_ = srv.Close()
-			err = e
+		if srv.Shutdown(shutdown) != nil {
+			_ = srv.Close() // what still ran is ended; that is no fault of its own
 		}
 		cancel()
 		gate.stopAndWait()

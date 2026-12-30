@@ -258,6 +258,7 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 			} else {
 				// The attempted severity, not the current possibly escalated severity.
 				v.delivered = attempt.severity
+				v.evidence = attempt.evidence // what came while it was sent is not in it
 				v.clearPending()
 				if v.delivered < v.severity {
 					v.queue("escalation", now)

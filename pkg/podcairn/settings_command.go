@@ -51,6 +51,8 @@ func RunConfigure(cfg Config, action string, input io.Reader, output io.Writer) 
 	return runConfigure(context.Background(), cfg, action, input, output, true)
 }
 
+var errSettingsValid = errors.New("the saved settings can be read; use reset")
+
 // errSavedUnanswered: the change is saved, only the answer is missing.
 var errSavedUnanswered = errors.New("the settings are saved, but the answer could not be written")
 
@@ -61,8 +63,30 @@ func ConfigureDiagnostic(e error) string {
 		return errSavedUnanswered.Error()
 	case errors.Is(e, errSettingsUncertain), errors.Is(e, errCatalogueUncertain):
 		return OfflineDiagnostic(e)
+	case errors.Is(e, errSettingsConflict), errors.Is(e, errStaleSettings):
+		return "the settings were not changed: they have changed since they were read; read them again"
+	case errors.Is(e, errSettingsValid):
+		return "the settings were not changed: " + errSettingsValid.Error()
 	}
-	return "the settings were not changed"
+	return "the settings were not changed" + knownRefusal(e)
+}
+
+// ManageDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func ManageDiagnostic(e error) string {
+	return "the action did not finish; look at the podcast before you repeat it" + knownRefusal(e)
+}
+
+// knownRefusal gives a reason that is certain and that the user can end.
+func knownRefusal(e error) string {
+	switch {
+	case errors.Is(e, errCatalogueUncertain), errors.Is(e, errSettingsUncertain):
+		return ": " + failureCategory(e)
+	case errors.Is(e, context.Canceled): // whatever failed after that says nothing else
+		return ": it was interrupted"
+	case errors.Is(e, errWriterBusy), errors.Is(e, errBudget), errors.Is(e, errUnfinishedStart), errors.Is(e, errCatalogueNewer), errors.Is(e, errCatalogueSkipped), errors.Is(e, errCatalogueOlder):
+		return ": " + failureCategory(e)
+	}
+	return ""
 }
 
 // answer writes what a command has read, or what holds after its change.
@@ -181,7 +205,7 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	}
 	if existing, e := openSettingsStore(ctx, r.config, id, true); e == nil {
 		existing.Close()
-		return errors.New("local settings are valid; use reset")
+		return errSettingsValid
 	} else if errors.Is(e, errSettingsVersion) {
 		return e
 	}

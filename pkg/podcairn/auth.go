@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -35,6 +36,7 @@ const (
 )
 
 var errManagementConfig = errors.New("management configuration missing or invalid")
+var errPasswordFile = fmt.Errorf("no password file can be written: %w", errManagementConfig)
 
 // Fixed, qualified parameters. No attacker-controlled PHC cost or allocation.
 type passwordHash struct {
@@ -103,11 +105,11 @@ func readPasswordHash(path string) (passwordHash, error) {
 // create a different hash file and change the configured file on restart.
 func SetPasswordFile(path string, r io.Reader) error {
 	if !filepath.IsAbs(path) {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	password, err := readBounded(r, maxPasswordBytes+1)
 	if err != nil {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	defer clear(password)
 	if len(password) > 0 && password[len(password)-1] == '\n' {
@@ -115,11 +117,11 @@ func SetPasswordFile(path string, r io.Reader) error {
 	}
 	h, err := derivePasswordHash(password)
 	if err != nil {
-		return err
+		return errPasswordFile
 	}
 	dir, err := openAbsoluteDir(filepath.Dir(path))
 	if err != nil {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	defer dir.Close()
 	if err = commandOutput(dir, filepath.Base(path), func(w io.Writer) error {
@@ -133,7 +135,11 @@ func SetPasswordFile(path string, r io.Reader) error {
 
 // PasswordFileDiagnostic is safe for a CLI diagnostic, even for an unknown error.
 func PasswordFileDiagnostic(e error) string {
-	return commandOutputDiagnostic("the password file", e)
+	text := commandOutputDiagnostic("the password file", e)
+	if errors.Is(e, errPasswordFile) {
+		text += fmt.Sprintf("; name it with its full path, in a folder that can be used, and give a password of 12 to %d bytes in one line", maxPasswordBytes)
+	}
+	return text
 }
 
 type tokenBucket struct {

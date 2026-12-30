@@ -320,3 +320,29 @@ func TestRefusedMessageHoldsBackNoOther(t *testing.T) {
 		}
 	}
 }
+
+// Evidence that arrives while a message is sent gets a message of its own.
+func TestNotificationKeepsEvidenceDuringSending(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "gotify", Endpoint: "https://notify.example.invalid/message", Token: "fixture-only", CredentialAction: "replace", Enabled: true}))
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	observe := func(evidence int64) (v notificationIncident) {
+		t.Helper()
+		o := notificationImpaired(1, evidence)
+		o.evidence = evidence
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error { return observeNotification(ctx, tx, s, testPodcastID, decisionRule, o, now) }))
+		_ = c.read(ctx, func(q *sql.Conn) error { v, e = nextNotification(ctx, q, s, now); return e })
+		return v
+	}
+	first := observe(1)
+	observe(2)
+	catMust(t, finishNotification(ctx, c, first, notificationResult{Status: "accepted"}, now))
+	if again := observe(2); again.pending != "opening" || again.occurrence == first.occurrence {
+		t.Fatal("never reported", again)
+	}
+}

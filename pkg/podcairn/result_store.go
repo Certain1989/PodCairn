@@ -321,10 +321,10 @@ func (s *resultStore) deleteFile(c *catalogue, podcast, id string) {
 	if s.files[key] == nil && s.forgotten[podcast] != 0 {
 		return // all of them are deleted
 	}
-	s.setFile(c, key, &fileResult{})
-	if t := s.texts[podcast]; t != nil {
-		t.deleted++
+	if r := s.files[key]; r != nil && r.hash != "" {
+		s.lost(podcast) // a stored one counts when it is deleted, see saveSome
 	}
+	s.setFile(c, key, &fileResult{})
 	if len(s.files)-s.accepted <= maxUnsavedDeletions {
 		return
 	}
@@ -339,14 +339,20 @@ func (s *resultStore) deleteFile(c *catalogue, podcast, id string) {
 	s.forget(c, most)
 }
 
+// lost counts a result that is gone. A file without one loses nothing, however
+// often it is rejected.
+func (s *resultStore) lost(podcast string) {
+	if t := s.texts[podcast]; t != nil {
+		t.deleted++
+	}
+}
+
 // forget has everything deleted that is stored for a podcast, instead of
 // remembering which of it. Its files are then examined again. What was found
 // out and is not saved yet stays: it is saved after that.
 func (s *resultStore) forget(c *catalogue, podcast string) {
 	era := s.nextEra(podcast)
-	if t := s.texts[podcast]; t != nil {
-		t.deleted++
-	}
+	s.lost(podcast)
 	for key, r := range s.files {
 		if key.podcast == podcast && r.hash == "" {
 			s.removeFile(key)
@@ -577,6 +583,7 @@ func (s *resultStore) saveSome(ctx context.Context, c *catalogue) (more bool, e 
 	var forgotten map[string]uint64
 	var files map[resultKey]*fileResult
 	var pictures map[resultKey]*pictureResult
+	var lost []string // podcasts, once for each result
 	unread, gone := s.outdated()
 	if unread || gone != "" {
 		if e = c.write(ctx, func(tx *sql.Tx) (e error) { more, e = deleteOutdated(ctx, tx, gone); return e }); e != nil {
@@ -594,12 +601,14 @@ func (s *resultStore) saveSome(ctx context.Context, c *catalogue) (more bool, e 
 			return e
 		}
 		files, pictures = s.batch()
-		return saveResults(ctx, tx, files, pictures, s.comparedWith)
+		var e error
+		lost, e = saveResults(ctx, tx, files, pictures, s.comparedWith)
+		return e
 	})
 	if e != nil {
 		return false, e
 	}
-	s.saved(forgotten, files, pictures)
+	s.saved(forgotten, files, pictures, lost)
 	return deleting || len(files)+len(pictures) == resultSaveBatch, nil
 }
 
@@ -728,9 +737,12 @@ func (s *resultStore) batch() (files map[resultKey]*fileResult, pictures map[res
 }
 
 // saved removes what is still exactly as it was saved.
-func (s *resultStore) saved(forgotten map[string]uint64, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult) {
+func (s *resultStore) saved(forgotten map[string]uint64, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, lost []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, podcast := range lost {
+		s.lost(podcast)
+	}
 	for podcast, era := range forgotten {
 		if s.forgotten[podcast] == era {
 			delete(s.forgotten, podcast)
@@ -788,25 +800,25 @@ func deleteForgotten(ctx context.Context, tx *sql.Tx, forgotten map[string]uint6
 // was turned off, texts compared with something else, and what belongs to a
 // podcast that is gone. If the row was to be deleted before such a result came,
 // that is done now. Otherwise the row stays: it can be from after the change.
-func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, comparedWith func(podcast, contextKey string) bool) error {
+func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResult, pictures map[resultKey]*pictureResult, comparedWith func(podcast, contextKey string) bool) (lost []string, e error) {
 	keep, e := tx.PrepareContext(ctx, `INSERT INTO delivery_checks(podcast_id,object_id,sha256,rules,facts,stamp,compared) SELECT podcast_id,?4,?5,?6,?7,?8,?9 FROM rss_podcasts WHERE podcast_id=?1 AND activation_id=?2 AND EXISTS(SELECT 1 FROM rss_global WHERE activation_id=?3) ON CONFLICT(podcast_id,object_id) DO UPDATE SET sha256=excluded.sha256,rules=excluded.rules,facts=excluded.facts,stamp=excluded.stamp,compared=excluded.compared`)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer keep.Close()
 	drop, e := tx.PrepareContext(ctx, `DELETE FROM delivery_checks WHERE podcast_id=? AND object_id=?`)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer drop.Close()
 	for key, r := range files {
 		if r.hash != "" && (!r.private || comparedWith(key.podcast, r.context)) {
 			result, e := keep.ExecContext(ctx, key.podcast, r.activation.podcast, r.activation.global, key.id, r.hash, deliveryRules, r.facts, r.stamp, r.compared)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			if n, e := result.RowsAffected(); e != nil {
-				return e
+				return nil, e
 			} else if n != 0 {
 				continue
 			}
@@ -814,20 +826,26 @@ func saveResults(ctx context.Context, tx *sql.Tx, files map[resultKey]*fileResul
 		if r.hash != "" && !r.ends {
 			continue
 		}
-		if _, e = drop.ExecContext(ctx, key.podcast, key.id); e != nil {
-			return e
+		result, e := drop.ExecContext(ctx, key.podcast, key.id)
+		if e != nil {
+			return nil, e
+		}
+		if n, e := result.RowsAffected(); e != nil {
+			return nil, e
+		} else if n != 0 {
+			lost = append(lost, key.podcast)
 		}
 	}
 	// Each use of a picture is found out by itself, so one never clears the other.
 	picture, e := tx.PrepareContext(ctx, `INSERT INTO picture_checks(podcast_id,sha256,rules,whole,servable) SELECT podcast_id,?2,?3,?4,?5 FROM podcasts WHERE podcast_id=?1 ON CONFLICT(podcast_id,sha256) DO UPDATE SET rules=excluded.rules,whole=CASE WHEN rules=excluded.rules THEN coalesce(excluded.whole,whole) ELSE excluded.whole END,servable=CASE WHEN rules=excluded.rules THEN coalesce(excluded.servable,servable) ELSE excluded.servable END`)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer picture.Close()
 	for key, r := range pictures {
 		if _, e = picture.ExecContext(ctx, key.podcast, key.id, pictureRules, r[pictureWhole], r[pictureServable]); e != nil {
-			return e
+			return nil, e
 		}
 	}
-	return nil
+	return lost, nil
 }

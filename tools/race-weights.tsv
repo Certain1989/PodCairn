@@ -497,6 +497,7 @@ TestInlineVersionPlace	8
 TestInspectPlayablePassthrough	2
 TestInspectRIFXPCM8BoundedProfile	2
 TestInterpretedPublicationDateIsRetained	2
+TestInterruptedCommandSaysSo	2
 TestInterruptedCompanionTextProof	2
 TestInterruptedContextRestrictionLifted	20
 TestInterruptedNativeRestoreKeepsMarker	10
@@ -603,6 +604,7 @@ TestMediaReaderQualification	2
 TestMediaReceipt	6
 TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
+TestMissingFileEndsPreparationNative	5
 TestMissingFolderIsNamed	8
 TestMissingRepairCopiedIntentHeld	22
 TestMissingRepairPlanPreviewAndConfirmation	7
@@ -647,6 +649,7 @@ TestNoticesAreSentOncePerOccasion	40
 TestNotificationClockCorrection	13
 TestNotificationCompanionProducer	7
 TestNotificationDestinationValidation	2
+TestNotificationKeepsEvidenceDuringSending	2
 TestNotificationLifecycleAndRevision	5
 TestNotificationManagementAndExplicitTest	5
 TestNotificationOwnedCoverFailureAndRecovery	12
@@ -691,6 +694,7 @@ TestOlderFeedPageStoppedByUs	2
 TestOlderFeedPagesAreReadDaily	5
 TestOlderRowNeverReturnsNative	8
 TestOlderVersionOnlyForDamagedOneNative	45
+TestOnlyLostResultsAreCountedNative	5
 TestOpaquePublisherMetadataNative	2
 TestOperationalBackupStatusRequiresEvidence	6
 TestOperationalFileCompanionObservation	4
@@ -935,6 +939,7 @@ TestRecoveryRootInventoryProvenance	4
 TestRecoveryStaleAcquisitionPreAndPost	5
 TestRecoveryUnallocatedIdentityCapacity	6
 TestRedirectAndTransportPolicy	2
+TestRefusedCommandNamesReason	2
 TestRefusedDownloadLeavesFeedNative	26
 TestRefusedDriveIsStored	3
 TestRefusedExtraHasReasonNative	30

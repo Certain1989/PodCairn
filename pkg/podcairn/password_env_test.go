@@ -192,7 +192,11 @@ func TestPasswordFileTellsWhatIsThere(t *testing.T) {
 	}
 	assertUpgradeBytes(t, path, b)
 	e = SetPasswordFile(filepath.Join(filepath.Dir(path), "missing", "auth.hash"), strings.NewReader(envPasswordFixture+"\n"))
-	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "or not at all") {
+	if text := PasswordFileDiagnostic(e); !strings.HasPrefix(text, "the password file was not written; ") {
+		t.Fatal(text)
+	}
+	// A refused password says nothing about a file that is there.
+	if text := PasswordFileDiagnostic(SetPasswordFile(path, strings.NewReader("short"))); !strings.HasPrefix(text, "the password file was not written; ") {
 		t.Fatal(text)
 	}
 	// One that ended in between is no complete file, and nobody is told to delete it.

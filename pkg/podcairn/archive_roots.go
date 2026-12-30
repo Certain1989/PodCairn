@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -186,6 +187,8 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 	return r, nil
 }
 
+var errUnfinishedStart = fmt.Errorf("a restore or recovery is unfinished: %w", errCatalogue)
+
 func takeStableArchiveLock(dir *os.File, create bool) (*os.File, error) {
 	flags := unix.O_RDWR
 	var mode uint64
@@ -281,6 +284,9 @@ func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (
 	r.configLock, err = takeStableArchiveLock(r.config, false)
 	if err != nil {
 		return fail(err)
+	}
+	if seenAt(r.config, restoreMarker) || seenAt(r.config, settingsRecoveryPending) {
+		return fail(errUnfinishedStart)
 	}
 	if restorePending(r.config) || metadataWritePending(r.config) || pathExistsAt(r.config, "config.json") || pathExistsAt(r.config, settingsRecoveryPending) {
 		return fail(errCatalogue)

@@ -56,22 +56,21 @@ func privateOutput(dir *os.File, name string, write func(io.Writer) error) error
 }
 
 // commandOutput is privateOutput for a file that a command leaves to its user.
-// Two outcomes are certain, and its error names them: another file has the name,
-// or this one is complete. After any other error nothing is known about a file
-// that has the name then.
+// Its error names what is known: another file has the name, this one is complete,
+// or something of it may be there. Any other error is from before that.
 func commandOutput(dir *os.File, name string, write func(io.Writer) error) error {
-	if !visibleComponent(name) {
+	if !safeComponent(name) {
 		return errUnsafePath
 	}
 	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if errors.Is(e, unix.EEXIST) {
 		return errOccupied
 	}
-	if e != nil {
-		return e
+	if e == nil {
+		e = errors.Join(write(f), f.Sync(), f.Close())
 	}
-	if e = errors.Join(write(f), f.Sync(), f.Close()); e != nil {
-		return e
+	if e != nil {
+		return errors.Join(e, keptOutput{name, outputIncomplete})
 	}
 	return syncOutput(dir, name)
 }
@@ -82,10 +81,12 @@ func commandOutputDiagnostic(what string, e error) string {
 	switch {
 	case errors.As(e, &kept) && kept.state == outputUncertain:
 		return what + " is written completely, but may not outlast a power failure; check the disk"
+	case errors.As(e, &kept):
+		return what + " was not written completely, or not at all; don’t use a file that has its name now"
 	case errors.Is(e, errOccupied):
 		return what + " was not written, because its name is taken already; what has that name was not changed"
 	}
-	return what + " was not written completely, or not at all; don’t use a file that has its name now"
+	return what + " was not written"
 }
 
 func privateInput(dir *os.File, name string, max int64) ([]byte, error) {

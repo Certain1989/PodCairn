@@ -353,7 +353,7 @@ func TestUnfinishedNewArchiveNamesReason(t *testing.T) {
 	cfg.ManagementMode = "headless"
 	catMust(t, os.Chmod(cfg.MediaDir, 0o700))
 	_, e := initializeArchiveConfig(t.Context(), cfg, false)
-	if text := OfflineDiagnostic(e); !strings.Contains(text, "not set up completely: a folder or file") || !strings.Contains(text, "new, empty folders") {
+	if text := OfflineDiagnostic(e); !strings.Contains(text, "not set up completely. Check") || !strings.Contains(text, "new, empty folders") {
 		t.Fatal(text)
 	}
 	e = &newArchiveError{errors.Join(errBudget, errStorageEvidenceUnavailable)}

@@ -118,10 +118,11 @@ func main() {
 			os.Exit(1)
 		}
 		if os.Args[1] == "manage" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "import") {
-			if podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout) == nil {
+			e := podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout)
+			if e == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the action did not finish; look at the podcast before you repeat it")
+			fmt.Fprintln(os.Stderr, podcairn.ManageDiagnostic(e))
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "unknown command\n\n"+usage)

@@ -322,6 +322,38 @@ func TestStopDuringPreparationNative(t *testing.T) {
 	}
 }
 
+// The number of deletions changes with every result that is gone, saved or not,
+// but not with a file that has none.
+func TestOnlyLostResultsAreCountedNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.stored()
+	id, feed, file, store := v.episode(), v.use(), v.watched("file"), &v.r.results
+	number := func() uint64 { _, _, n := store.deletions(v.id); return n }
+	before := number()
+	store.drop(v.r.catalogue, v.id, id)
+	v.stored()
+	stored := number()
+	if stored == before {
+		t.Fatal("a stored result")
+	}
+	for range 3 {
+		store.drop(v.r.catalogue, v.id, id)
+		v.stored()
+	}
+	if number() != stored {
+		t.Fatal("nothing was lost")
+	}
+	release := v.block()
+	feed.take(id, syntheticResult("a"), file)
+	store.drop(v.r.catalogue, v.id, id)
+	release()
+	v.stored()
+	if number() == stored {
+		t.Fatal("a result that was not saved yet")
+	}
+}
+
 // Saving takes what is newest when it gets the catalogue, and what replaces an
 // entry while it is being saved stays.
 func TestSavingTakesTheNewestNative(t *testing.T) {
@@ -341,7 +373,7 @@ func TestSavingTakesTheNewestNative(t *testing.T) {
 	feed.take(id, syntheticResult("a"), file)
 	files, pictures := store.batch()
 	feed.take(id, syntheticResult("c"), file)
-	store.saved(nil, files, pictures)
+	store.saved(nil, files, pictures, nil)
 	v.stored()
 	if v.row(id) != syntheticResult("c").hash {
 		t.Fatal("a later result lost")
@@ -1546,8 +1578,8 @@ func TestResultOutlastsDeletionOfAllNative(t *testing.T) {
 		s.mu.Lock()
 		s.forget(c, v.id)
 		s.mu.Unlock()
-		e := saveResults(t.Context(), tx, files, pictures, s.comparedWith)
-		s.saved(nil, files, pictures)
+		_, e := saveResults(t.Context(), tx, files, pictures, s.comparedWith)
+		s.saved(nil, files, pictures, nil)
 		return e
 	}))
 	v.stored()
@@ -1980,5 +2012,27 @@ func TestPreparationNotesEveryUnreadExtraNative(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A file that is missing for good loses no result when it is looked at again, so
+// it doesn't keep its podcast in line, also if there are more files than looks.
+func TestMissingFileEndsPreparationNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	v.stored()
+	catMust(t, os.Remove(newKindFile(v, "recording").path))
+	v.restart(time.Hour)
+	d := v.g.delivery
+	d.hint = nil
+	d.mu.Lock()
+	d.looks.limit = 3
+	d.mu.Unlock()
+	d.preparation.mu.Lock()
+	d.preparation.finished = map[string]unchecked{}
+	d.preparation.mu.Unlock()
+	d.preparePodcast(v.id, nil)
+	if s, e := d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() {
+		t.Fatal("still in line", e)
 	}
 }

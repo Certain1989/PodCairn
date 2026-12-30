@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -304,5 +306,83 @@ func TestCommandsTellWhatHolds(t *testing.T) {
 	}
 	if text := OfflineDiagnostic(endRestore(dir)); strings.Contains(text, "is complete") { // no mark there
 		t.Fatal(text)
+	}
+}
+
+// A refusal names the reason that is known, and nothing that is only likely.
+func TestRefusedCommandNamesReason(t *testing.T) {
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	list := func() error {
+		return runConfigure(t.Context(), cfg, "list", strings.NewReader(""), io.Discard, false)
+	}
+	expect := func(text, want string) {
+		t.Helper()
+		if !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
+	}
+	expect(ConfigureDiagnostic(list()), "not changed: another PodCairn is using this archive")
+	catMust(t, r.Close())
+	expect(ManageDiagnostic(errors.Join(errWriterBusy, unix.EIO)), "repeat it: another PodCairn")
+	expect(ManageDiagnostic(errors.Join(context.Canceled, errWriterBusy)), "repeat it: it was interrupted")
+	expect(ManageDiagnostic(errors.Join(context.Canceled, errCatalogueUncertain)), "not certain")
+	expect(ConfigureDiagnostic(runConfigure(t.Context(), cfg, "recover-defaults", strings.NewReader(`{"archive_id":"`+id+`","confirm":true}`), io.Discard, false)), "can be read; use reset")
+	expect(ConfigureDiagnostic(errSettingsConflict), "read them again")
+	for _, more := range []error{errBudget, errUnsafePath, errOccupied} {
+		expect(ConfigureDiagnostic(errors.Join(errSettingsUncertain, more)), "not certain")
+	}
+
+	for _, name := range []string{restoreMarker, settingsRecoveryPending} {
+		path := filepath.Join(cfg.ConfigDir, name)
+		catMust(t, os.WriteFile(path, nil, 0o600))
+		_, _, e = openStartupArchive(t.Context(), cfg, false, false)
+		expect(StartupDiagnostic(startupError("opening the archive", e)), "was not finished here; see the recovery guide")
+		expect(ConfigureDiagnostic(list()), "was not finished here")
+		catMust(t, os.Remove(path))
+	}
+
+	stopped, stop := context.WithCancel(t.Context())
+	phase := "opening the archive"
+	after := func(ctx context.Context, e error) string {
+		return StartupDiagnostic(interruptedStart(ctx, startupError(phase, e)))
+	}
+	expect(after(stopped, errUnsafePath), "wrong owner")
+	stop()
+	expect(after(stopped, errUnsafePath), phase+": it was interrupted")
+	expect(after(stopped, errCatalogueUncertain), "not certain")
+	expect(after(stopped, errRestoreUnsynced), "restored completely")
+	expect(after(stopped, &newArchiveError{errUnsafePath}), "new, empty folders")
+	moved := after(stopped, &movedArchiveError{errUnsafePath})
+	expect(moved, "interrupted")
+	expect(moved, "remove the other files")
+}
+
+// interruptingInput interrupts the command that reads it.
+type interruptingInput struct{ io.Reader }
+
+func (in interruptingInput) Read(b []byte) (int, error) {
+	n, e := in.Reader.Read(b)
+	if e == io.EOF {
+		_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+		time.Sleep(50 * time.Millisecond)
+	}
+	return n, e
+}
+
+func TestInterruptedCommandSaysSo(t *testing.T) {
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGINT) // it never ends the tests
+	defer signal.Stop(guard)
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	catMust(t, r.Close())
+	// The input ends too early, so another error comes after the interruption.
+	e = runLocalWithMount(cfg, true, interruptingInput{strings.NewReader(`<opml version="2.0"><body>`)}, io.Discard, false)
+	if text := ManageDiagnostic(e); !strings.HasSuffix(text, ": it was interrupted") {
+		t.Fatal(e, text)
 	}
 }

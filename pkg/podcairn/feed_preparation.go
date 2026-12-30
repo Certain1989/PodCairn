@@ -232,10 +232,11 @@ func (v feedReadiness) Working() bool { return v.working }
 
 func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feedReadiness, e error) {
 	var deletions uint64
+	var deleting bool // a result is still to be deleted
 	e = d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		// A result that is still to be deleted is of no use to a feed.
 		files, all, number := d.roots.results.deletions(podcast)
-		deletions = number
+		deletions, deleting = number, all || len(files) > 0
 		deleted, e := json.Marshal(append([]string{}, files...))
 		if e != nil {
 			return e
@@ -254,7 +255,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if left, ok := p.finished[podcast]; ok && left.deleted == deletions {
+	if left, ok := p.finished[podcast]; ok && !deleting && left.deleted == deletions {
 		v.left, v.looked = left, left.all == v.files
 	}
 	_, v.missed = p.unfinished[podcast]
