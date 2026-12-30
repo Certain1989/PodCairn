@@ -92,7 +92,7 @@ func main() {
 				return
 			}
 			if backupCopyComplete {
-				fmt.Fprintln(os.Stderr, "the backup is complete and verified, but its report could not be written")
+				fmt.Fprintln(os.Stderr, "the backup is complete and verified, but its report is missing, incomplete or not confirmed by the disk; a file that already has the name of the report is not replaced")
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(offlineErr))
@@ -105,7 +105,7 @@ func main() {
 				fmt.Println(id)
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the new archive was not set up completely; leave the files as they are")
+			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(err))
 			os.Exit(1)
 		}
 

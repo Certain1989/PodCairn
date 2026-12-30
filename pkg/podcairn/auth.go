@@ -136,10 +136,10 @@ func SetPasswordFile(path string, r io.Reader) error {
 	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(h.salt[:])+":"+hex.EncodeToString(h.digest[:])+"\n")
 	syncErr := f.Sync()
 	closeErr := f.Close()
-	if writeErr != nil {
+	if writeErr != nil || syncErr != nil || closeErr != nil { // a full network drive can say so only at the end
 		return errors.Join(errManagementConfig, keptOutput{name, outputIncomplete})
 	}
-	if syncErr != nil || closeErr != nil || syncFolder(dir) != nil {
+	if syncFolder(dir) != nil {
 		return errors.Join(errManagementConfig, keptOutput{name, outputUncertain})
 	}
 	return nil
@@ -153,7 +153,7 @@ func PasswordFileDiagnostic(e error) string {
 	case errors.Is(e, errOccupied):
 		return "a file with this name exists already and was not replaced; choose another name"
 	case kept.state == outputIncomplete:
-		return "the password file is there, but incomplete; delete it before the next try"
+		return "the password file is there, but may be incomplete; delete it before the next try"
 	case kept.state == outputUncertain:
 		return "the password file is written completely, but may not outlast a power failure; check the disk"
 	}
