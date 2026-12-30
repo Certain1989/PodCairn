@@ -298,12 +298,21 @@ func TestCommandsTellWhatHolds(t *testing.T) {
 	if text := StartupDiagnostic(startupError("opening the archive", &movedArchiveError{errors.Join(errRestoreUnsynced, unix.EIO)})); !strings.Contains(text, "restored completely") || strings.Contains(text, "remove") {
 		t.Fatal(text)
 	}
+	defer func() { syncFolder = (*os.File).Sync }()
+	syncFolder = func(*os.File) error { return unix.EIO }
+	// The mark of a recovery is there, but nothing after it was done.
+	catMust(t, os.Remove(filepath.Join(cfg.ConfigDir, settingsName)))
+	e = runConfigure(t.Context(), cfg, "recover-defaults", strings.NewReader(`{"archive_id":"`+id+`","confirm":true}`), io.Discard, false)
+	if text := ConfigureDiagnostic(e); !strings.Contains(text, "not certain") {
+		t.Fatal(text)
+	}
+	if _, e = os.Stat(filepath.Join(cfg.ConfigDir, settingsRecoveryPending)); e != nil {
+		t.Fatal(e)
+	}
 	path := privateTestDir(t, filepath.Join(t.TempDir(), "config"))
 	dir, e := openAbsoluteDir(path)
 	catMust(t, e)
 	defer dir.Close()
-	defer func() { syncFolder = (*os.File).Sync }()
-	syncFolder = func(*os.File) error { return unix.EIO }
 	catMust(t, os.WriteFile(filepath.Join(path, restoreMarker), nil, 0o600))
 	if text := OfflineDiagnostic(endRestore(dir)); !strings.Contains(text, "The restore is complete") {
 		t.Fatal(text)

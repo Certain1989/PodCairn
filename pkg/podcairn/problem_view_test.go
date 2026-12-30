@@ -89,6 +89,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		"companion-damaged":   func(p *problemArchive) { p.Integrity.CompanionDamaged = 1 },
 		"companion-stale":     func(p *problemArchive) { p.Integrity.CompanionStale = 1 },
 		"companion-unchecked": func(p *problemArchive) { p.Integrity.CompanionUnchecked = 1 },
+		"unavailable":         func(p *problemArchive) { p.CoverGone = 1 },
 		"conflict":            func(p *problemArchive) { p.Integrity.Conflicts = 1 },
 		"unknown":             func(p *problemArchive) { p.Integrity.UnknownPaths = 1 },
 		"recovery":            func(p *problemArchive) { p.Integrity.RepairPending = 1 },
@@ -100,7 +101,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		},
 	}
 	// Work that PodCairn repeats by itself does not ask for the owner.
-	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream", "acknowledged"}
+	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream", "acknowledged", "unavailable"}
 	for _, k := range problemCategories {
 		if k.Key == "degraded" {
 			continue // only repeats the other categories
@@ -113,7 +114,10 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 				t.Fatal("category does not count its own evidence")
 			}
 			p.describe()
-			if len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" && !p.Sentences[0].Known {
+			if k.Key == "unavailable" { // stands apart from the problems
+				p.Sentences, p.NotOffered = p.NotOffered, p.Sentences
+			}
+			if len(p.NotOffered) != 0 || len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" && !p.Sentences[0].Known {
 				t.Fatalf("sentences: %+v", p.Sentences)
 			}
 			if want := !slices.Contains(waiting, k.Key); p.NeedsOwner != want {

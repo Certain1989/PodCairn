@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -462,6 +463,33 @@ func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
 	if len(app.scheduler.queue) != 0 {
 		t.Fatal("unbound mutation queued work")
 	}
+}
+
+// A new address that can't be subscribed now doesn't pause the old podcast.
+func TestReplacementNeedsRoomInQueue(t *testing.T) {
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	g := testGate(t, app)
+	h, session := g.middleware(app.routes()), sessionFor(t, g)
+	var jobs []schedulerJob
+	for i := range app.budgets.effective().QueueJobs {
+		jobs = append(jobs, schedulerJob{kind: "add", locator: fmt.Sprintf("https://example.invalid/%d", i)})
+	}
+	_, e := app.scheduler.enqueue(jobs)
+	catMust(t, e)
+	replace := func(code int, paused bool) {
+		t.Helper()
+		w := request(h, postRequest("/podcasts/"+publicID(id)+"/source", session, currentPauseForm(t, app.Roots.catalogue, id, url.Values{"url": {"https://example.invalid/new"}, "confirm": {"yes"}, "mode": {"new"}})))
+		m, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
+		catMust(t, e)
+		if w.Code != code || m.Paused != paused {
+			t.Fatal(w.Code, m.Paused, w.Body.String())
+		}
+	}
+	replace(http.StatusServiceUnavailable, false)
+	app.scheduler.mu.Lock()
+	app.scheduler.queue = app.scheduler.queue[1:]
+	app.scheduler.mu.Unlock()
+	replace(http.StatusAccepted, true)
 }
 
 func TestOPMLImportQueued(t *testing.T) {

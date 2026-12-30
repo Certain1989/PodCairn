@@ -98,7 +98,7 @@ func (i problemItem) matchesProblem(kind, cause string) bool {
 	if i.Kind != kind || i.Cause == causeUnknown {
 		return false
 	}
-	if (kind == problemEpisode || kind == problemExtra) && i.rule == "" {
+	if (kind == problemEpisode || kind == problemExtra || i.notOffered()) && i.rule == "" {
 		return false // only the latest of a few attempts failed so far
 	}
 	return cause == "" || i.Cause == cause || cause == "ambiguous" && i.Cause == "unstable"

@@ -129,9 +129,9 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 	} else {
 		var feedFirst, coverFirst sql.NullInt64
 		var feedCount, coverCount int
-		var accepted, hasCover, retainedCover bool
+		var accepted, hasCover, retainedCover, coverGone bool
 		var feedState, coverState string
-		if e = q.QueryRowContext(ctx, `SELECT feed_failed_at,feed_failures,feed_failure_state,cover_failed_at,cover_failures,cover_failure_state,coalesce(accepted_source_generation=source_generation AND accepted_generation=generation,0),image_url!='',EXISTS(SELECT 1 FROM artwork_evidence WHERE podcast_id=p.podcast_id AND verification_status='verified') FROM podcasts p WHERE podcast_id=?`, id).Scan(&feedFirst, &feedCount, &feedState, &coverFirst, &coverCount, &coverState, &accepted, &hasCover, &retainedCover); e != nil {
+		if e = q.QueryRowContext(ctx, `SELECT feed_failed_at,feed_failures,feed_failure_state,cover_failed_at,cover_failures,cover_failure_state,coalesce(accepted_source_generation=source_generation AND accepted_generation=generation,0),image_url!='',EXISTS(SELECT 1 FROM artwork_evidence WHERE podcast_id=p.podcast_id AND verification_status='verified'),`+goneAnswerSQL("?1", problemCover, "''", "cover_failure_state")+` FROM podcasts p WHERE podcast_id=?1`, id).Scan(&feedFirst, &feedCount, &feedState, &coverFirst, &coverCount, &coverState, &accepted, &hasCover, &retainedCover, &coverGone); e != nil {
 			return e
 		}
 		for _, v := range []struct {
@@ -141,7 +141,7 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 			state string
 		}{{"feed", feedFirst, feedCount, feedState}, {"cover", coverFirst, coverCount, coverState}} {
 			o := notificationUnknown
-			if v.rule == "cover" && accepted && !hasCover {
+			if v.rule == "cover" && accepted && (!hasCover || v.count > 0 && coverGone) {
 				o = notificationSuppressed
 			} else if v.rule == "cover" && !accepted {
 				o = notificationUnknown
@@ -248,7 +248,7 @@ func companionNotificationCounts(ctx context.Context, q catalogueQuery, id strin
 	rows, err := failingCompanions(ctx, q, id, now)
 	for _, v := range rows {
 		failed++
-		if v.skipped || v.settled {
+		if v.skipped || v.settled || v.gone {
 			skipped++
 		} else if v.active {
 			active++
@@ -263,17 +263,24 @@ func companionNotificationCounts(ctx context.Context, q catalogueQuery, id strin
 type failingCompanion struct {
 	id, kind, episode, state string
 	active, skipped, settled bool
+	gone                     bool // the publisher's server doesn't have it
 }
 
 // replacedExtraSQL holds for an extra (a) that the feed offers at another address
 // by now. The old address is still tried, but it is no longer a problem.
 const replacedExtraSQL = `(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.generation!=p.generation AND EXISTS(SELECT 1 FROM companion_declarations s INDEXED BY companion_declaration_episode WHERE s.podcast_id=a.podcast_id AND s.episode_id IS a.episode_id AND s.kind=a.kind AND s.mime=a.mime AND s.language=a.language AND s.parent_id IS a.parent_id AND s.source_generation=p.source_generation AND s.generation=p.generation%s))`
 
+// settledExtrasSQL lists the failing addresses of a podcast whose replacement is
+// archived. Nothing is missing there.
+func settledExtrasSQL(podcast string) string {
+	return `(SELECT a.declaration_id FROM companion_assets ca INDEXED BY notification_companion_failure JOIN companion_declarations a ON a.declaration_id=ca.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE ca.podcast_id=` + podcast + ` AND ca.failures>0 AND ca.state='pending' AND ca.kind!='note-image' AND ` + fmt.Sprintf(replacedExtraSQL, ` AND s.current_id IS NOT NULL`) + `)`
+}
+
 func failingCompanions(ctx context.Context, q catalogueQuery, id string, now time.Time) ([]failingCompanion, error) {
 	const columns = `a.declaration_id,a.kind,%s.failure_state,coalesce(a.episode_id,''),coalesce(e.phase,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.source_generation=p.source_generation AND a.migration_deferred=0 AND `
 	replaced, archived := fmt.Sprintf(replacedExtraSQL, ""), fmt.Sprintf(replacedExtraSQL, ` AND s.current_id IS NOT NULL`)
 	const joins = ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id `
-	query := `SELECT ` + fmt.Sprintf(columns, "ca") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NULL AND NOT ` + replaced + ` AND (ca.failure_state='blocked' OR (ca.failure_state='retry' AND ca.failures>=2 AND ca.failed_at<=?2)),0),` + archived + ` FROM companion_assets ca INDEXED BY notification_companion_failure JOIN companion_declarations a ON a.declaration_id=ca.asset_id ` + joins + ` WHERE ca.podcast_id=?1 AND ca.failures>0 AND ca.state='pending' AND ca.kind!='note-image' UNION ALL SELECT ` + fmt.Sprintf(columns, "a") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NOT NULL AND ` + companionRefreshAuthoritySQL() + ` AND (a.failure_state='blocked' OR (a.failure_state='retry' AND a.failures>=2 AND a.failed_at<=?2)),0),coalesce(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.generation!=p.generation,0) FROM companion_declarations a INDEXED BY notification_companion_refresh ` + joins + ` WHERE a.podcast_id=?1 AND a.failures>0 AND a.kind!='note-image'`
+	query := `SELECT ` + fmt.Sprintf(columns, "ca") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NULL AND NOT ` + replaced + ` AND (ca.failure_state='blocked' OR (ca.failure_state='retry' AND ca.failures>=2 AND ca.failed_at<=?2)),0),` + archived + `,` + goneAnswerSQL("?1", problemExtra, "ca.asset_id", "ca.failure_state") + ` FROM companion_assets ca INDEXED BY notification_companion_failure JOIN companion_declarations a ON a.declaration_id=ca.asset_id ` + joins + ` WHERE ca.podcast_id=?1 AND ca.failures>0 AND ca.state='pending' AND ca.kind!='note-image' UNION ALL SELECT ` + fmt.Sprintf(columns, "a") + companionEpisodeEligibilitySQL() + ` AND a.current_id IS NOT NULL AND ` + companionRefreshAuthoritySQL() + ` AND (a.failure_state='blocked' OR (a.failure_state='retry' AND a.failures>=2 AND a.failed_at<=?2)),0),coalesce(p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.generation!=p.generation,0),` + goneAnswerSQL("?1", problemExtra, "a.declaration_id", "a.failure_state") + ` FROM companion_declarations a INDEXED BY notification_companion_refresh ` + joins + ` WHERE a.podcast_id=?1 AND a.failures>0 AND a.kind!='note-image'`
 	filters, err := loadCatalogueFilters(ctx, q, id)
 	if err != nil {
 		return nil, err
@@ -289,7 +296,7 @@ func failingCompanions(ctx context.Context, q catalogueQuery, id string, now tim
 		var v failingCompanion
 		var phase, title, description string
 		var pub publicationDate
-		if err = rows.Scan(&v.id, &v.kind, &v.state, &v.episode, &phase, &title, &description, &pub.ms, &pub.subms, &v.active, &v.settled); err != nil {
+		if err = rows.Scan(&v.id, &v.kind, &v.state, &v.episode, &phase, &title, &description, &pub.ms, &pub.subms, &v.active, &v.settled, &v.gone); err != nil {
 			return nil, err
 		}
 		v.skipped = v.episode != "" && (phase == "skipped" || excludedByAcquisitionFilters(patterns, filters.DownloadAfter, title, description, pub.Time()))

@@ -636,6 +636,10 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "One of the values can’t be used, so nothing was saved.", 400, "/problems")
 		return
 	}
+	if app.scheduler.queueFull() { // before the old podcast is paused for nothing
+		app.managementRefusal(w, r, "PodCairn is busy, so nothing was changed. Try again shortly.", 503, "/podcasts/"+publicID(slug))
+		return
+	}
 	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
 		if !matchesSettings(m, expected) {
 			return false, errStaleSettings

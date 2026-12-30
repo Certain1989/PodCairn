@@ -98,6 +98,7 @@ func problemRetries(t *testing.T, acknowledged bool) {
 		for _, v := range [][2]string{{"podcasts", "feed_failed_at"}, {"podcasts", "cover_failed_at"}, {"episodes", "acquisition_failed_at"}, {"companion_assets", "failed_at"}} {
 			write(`UPDATE ` + v[0] + ` SET ` + v[1] + `=` + v[1] + `-7200000 WHERE ` + v[1] + ` IS NOT NULL`)
 		}
+		write(`UPDATE server_answers SET first_at=first_at-7200000,last_at=last_at-7200000`)
 		observe()
 		for _, i := range podcastItems(t, r.catalogue, id, time.Now()) {
 			if i.Acknowledged.IsZero() && i.rule != "" {
@@ -113,7 +114,9 @@ func problemRetries(t *testing.T, acknowledged bool) {
 		t.Helper()
 		restart()
 		for _, kind := range []string{problemCover, problemEpisode, problemExtra} {
-			acknowledge(t, r.catalogue, id, kind, "", time.Now())
+			if len(openProblems(podcastItems(t, r.catalogue, id, time.Now()), kind, "")) > 0 {
+				acknowledge(t, r.catalogue, id, kind, "", time.Now())
+			}
 		}
 	}
 	for range 3 {
@@ -122,7 +125,11 @@ func problemRetries(t *testing.T, acknowledged bool) {
 	raised := func(answer int) {
 		t.Helper()
 		status = answer
-		if open, _, banner := check(); len(open) < 2 || banner != 1 {
+		want := 2
+		if answer == http.StatusNotFound {
+			want = 1 // the episode; a cover or an extra that is gone needs nobody
+		}
+		if open, _, banner := check(); len(open) < want || banner != 1 {
 			t.Fatalf("answer %d not raised: banner %d, open %+v", answer, banner, open)
 		}
 	}
@@ -162,6 +169,91 @@ func problemRetries(t *testing.T, acknowledged bool) {
 	solved()
 }
 
+// One recording that the publisher no longer has doesn't hold up the others,
+// and is asked for again at a growing distance instead of at every pass.
+func TestMissingRecordingHoldsNobodyUp(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	defer r.Close()
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	var items strings.Builder
+	for i := 1; i <= 9; i++ {
+		fmt.Fprintf(&items, `<item><guid>%[1]d</guid><title>Episode %[1]d</title><enclosure url="https://media.invalid/%[1]d.mp3" type="audio/mpeg"/></item>`, i)
+	}
+	asked, answer := map[string]int{}, http.StatusNotFound
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		name := strings.TrimPrefix(req.URL.Path, "/")
+		if name == "feed" {
+			return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title>`+items.String()+`</channel></rss>`), "application/rss+xml"), nil
+		}
+		asked[name]++
+		if strings.Contains("1.mp3 2.mp3 4.mp3 5.mp3 7.mp3", name) && answer != http.StatusOK {
+			w := syntheticResponse(req, nil, "")
+			w.StatusCode = answer
+			return w, nil
+		}
+		return syntheticResponse(req, audio, "audio/mpeg"), nil
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
+	app.scheduler = newScheduler(ctx, app)
+	archived := func() (n int) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE podcast_id=? AND phase='archived'`, id).Scan(&n)
+		}))
+		return
+	}
+	pass := func() {
+		app.scheduler.mediaReady[id] = true
+		app.scheduler.acquireReady(newPassBudget())
+	}
+	shift := func(minutes int) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=first_at-?1,last_at=last_at-?1`, minutes*60000)
+			return e
+		}))
+	}
+	pass()
+	if n := archived(); n != 4 || asked["1.mp3"] != 1 || asked["7.mp3"] != 1 {
+		t.Fatal("missing recordings held up the others", n, asked)
+	}
+	if app.scheduler.retryBlocked(id, "media", time.Now()) {
+		t.Fatal("the podcast waits")
+	}
+	pass()
+	if asked["1.mp3"] != 1 {
+		t.Fatal("asked again at once", asked)
+	}
+	shift(2)
+	pass()
+	pass()
+	if asked["1.mp3"] != 2 || asked["7.mp3"] != 2 {
+		t.Fatal("not asked again after a while", asked)
+	}
+	shift(1) // it has been gone for two minutes at the last answer
+	pass()
+	if asked["1.mp3"] != 2 {
+		t.Fatal("the distance doesn't grow", asked)
+	}
+	shift(600)
+	pass()
+	shift(59)
+	pass()
+	if asked["1.mp3"] != 3 {
+		t.Fatal("asked again within the hour", asked)
+	}
+	shift(2)
+	answer = http.StatusOK
+	pass()
+	if n := archived(); n != 9 {
+		t.Fatal("not archived when it is back", n, asked)
+	}
+}
+
 func TestAcknowledgementCoversCause(t *testing.T) {
 	for _, v := range []struct {
 		kind, acknowledged, now string
@@ -180,4 +272,123 @@ func TestAcknowledgementCoversCause(t *testing.T) {
 			t.Errorf("%+v: %v", v, got)
 		}
 	}
+}
+
+// What the publisher no longer has is noted, apart from the problems, and
+// nobody is asked to act on it.
+func TestNotOfferedStandsApart(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	defer r.Close()
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	transcript, answer := "first", map[string]int{}
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		name := strings.TrimPrefix(req.URL.Path, "/")
+		status := answer[name]
+		if status == 0 {
+			status = http.StatusNotFound
+		}
+		switch {
+		case name == "feed":
+			return syntheticResponse(req, []byte(`<rss xmlns:podcast="`+podcastNamespace+`" xmlns:itunes="`+itunesNS+`"><channel><title>Synthetic</title><itunes:image href="https://media.invalid/cover.jpg"/>
+<item><guid>one</guid><title>One</title><enclosure url="https://media.invalid/one.mp3" type="audio/mpeg"/><podcast:transcript url="https://media.invalid/`+transcript+`.txt" type="text/plain"/><podcast:transcript url="https://media.invalid/words.srt" type="application/x-subrip"/></item></channel></rss>`), "application/rss+xml"), nil
+		case name == "one.mp3":
+			return syntheticResponse(req, audio, "audio/mpeg"), nil
+		case status == http.StatusOK:
+			return syntheticResponse(req, []byte("Synthetic words"), "text/plain"), nil
+		}
+		w := syntheticResponse(req, nil, "")
+		w.StatusCode = status
+		return w, nil
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	app.scheduler = newScheduler(ctx, app)
+	clock := time.Now()
+	app.scheduler.retryClock = func() time.Time { return clock }
+	g := testGate(t, app)
+	h, s := g.middleware(app.routes()), sessionFor(t, g)
+	page := func(path string, wants ...string) {
+		t.Helper()
+		w := testDocument(t, h, s, path)
+		_, body, _ := strings.Cut(w.Body.String(), "<main")
+		if path == "/problems" {
+			_, body, _ = strings.Cut(body, `data-view-region="problems"`)
+			body, _, _ = strings.Cut(body, `id="limits"`)
+			if strings.Count(body, ` id="`+publicID(id)+`"`) != 1 {
+				t.Errorf("the podcast has no single place on the page: %s", body)
+			}
+		}
+		for _, want := range wants {
+			want, not := strings.CutPrefix(want, "!")
+			if w.Code != http.StatusOK || strings.Contains(body, want) == not {
+				t.Errorf("%s: %q, not wanted: %v\n%s", path, want, not, body)
+			}
+		}
+	}
+	// The picture of the podcast is its cover and an extra.
+	// hours lets time pass, with a look at the feed in each hour.
+	hours := func(n int) (banner int) {
+		t.Helper()
+		for range n {
+			clock = clock.Add(time.Hour)
+			if !app.scheduler.refreshArchive(id, newPassBudget(), nil) {
+				t.Fatal("feed not read")
+			}
+			for range 4 {
+				app.scheduler.mediaReady[id] = true
+				app.scheduler.acquireReady(newPassBudget())
+			}
+			for _, query := range []string{
+				`UPDATE podcasts SET cover_failed_at=cover_failed_at-3600000 WHERE cover_failed_at IS NOT NULL`,
+				`UPDATE companion_assets SET failed_at=failed_at-3600000,retry_at=1 WHERE state='pending' AND failures>0`,
+				`UPDATE companion_declarations SET retry_at=0 WHERE retry_at>0 AND current_id IS NULL`,
+				`UPDATE server_answers SET first_at=first_at-3600000,last_at=last_at-3600000`,
+			} {
+				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, query); return e }))
+			}
+			observeProblems(t, r.catalogue, id, time.Now())
+		}
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) (e error) { banner, e = readNeedsOwner(ctx, q); return e }))
+		return
+	}
+
+	if banner := hours(4); banner != 0 {
+		t.Fatal("the owner is asked to act", banner)
+	}
+	_, e = verifyPodcast(ctx, r, id, "")
+	catMust(t, e)
+	page("/problems", "Not available from the publisher", "3 extras are not available.", "The cover is not available.", "HTTP 404", "Show extras", "!Needs you", "!Sorting itself out", "!Acknowledge<", "!could not be archived yet", "!needs a look", "!A download from another server failed", "!Everything’s fine")
+	page("/problems?issue=unavailable", "3 extras are not available.")
+	page("/", "Archived, some extras are missing", "!does not solve itself")
+	page(problemDetailLink(publicID(id), "incomplete", 0), "The publisher’s server does not deliver it", "3 extras")
+
+	// A fault of the server changes nothing about that.
+	answer["cover.jpg"], answer["words.srt"], answer["first.txt"] = 503, 500, 502
+	if banner := hours(3); banner != 0 {
+		t.Fatal("a fault of the server is news", banner)
+	}
+	page("/problems", "3 extras are not available.", "The cover is not available.", "!Needs you")
+
+	// Refused access is a problem, and only of the thing that is refused.
+	answer = map[string]int{"words.srt": 403}
+	if banner := hours(3); banner != 1 {
+		t.Fatal("refused access is not reported", banner)
+	}
+	page("/problems", "Needs you", "1 extra can’t be downloaded.", "HTTP 403", "2 extras are not available.", "!could not be archived yet")
+	acknowledge(t, r.catalogue, id, problemExtra, "", time.Now())
+	page("/problems", "!Needs you", ">Acknowledged<", "1 extra can’t be downloaded.", "2 extras are not available.", "!Sorting itself out")
+
+	// The feed names another address, and the extra is archived from there.
+	transcript, answer = "second", map[string]int{"second.txt": 200, "words.srt": 404}
+	if banner := hours(3); banner != 0 {
+		t.Fatal("banner", banner)
+	}
+	page("/problems", "2 extras are not available.", "!Needs you", "!can’t be downloaded")
+	page(problemDetailLink(publicID(id), "incomplete", 0), "2 extras")
+	answer = map[string]int{"second.txt": 200, "words.srt": 200}
+	hours(3)
+	page("/problems", "1 extra is not available.", "The cover is not available.")
 }

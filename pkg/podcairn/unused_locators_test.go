@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,27 @@ func TestForgetUnusedLocators(t *testing.T) {
 	}
 	if private, _ := known(address(1, 6)); !private {
 		t.Error("an address that came back was forgotten")
+	}
+	// An extra that is missing may contain anything, so the addresses stay, and
+	// the podcast is not looked through again at every check.
+	accept(7, 1, 2, 3, 4, 5)
+	var asset string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT f.asset_id FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.kind='transcript' LIMIT 1`).Scan(&asset)
+	}))
+	path := testCompanionPath(t, r, asset)
+	catMust(t, os.Rename(path, path+".away"))
+	for _, step := range []struct {
+		after     time.Duration
+		away, was bool
+	}{{55 * time.Hour, true, true}, {56 * time.Hour, false, true}, {62 * time.Hour, false, false}} {
+		if !step.away {
+			_ = os.Rename(path+".away", path)
+		}
+		forget(step.after)
+		if private, _ := known(address(5, 6)); private != step.was {
+			t.Error("after", step.after, private)
+		}
 	}
 }
 

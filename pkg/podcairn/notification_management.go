@@ -26,7 +26,7 @@ type notificationPage struct {
 }
 
 func readNotificationViews(ctx context.Context, q catalogueQuery, scope string, all bool) ([]notificationIncidentView, bool, error) {
-	query := `SELECT ` + notificationIncidentColumns + ` FROM notification_incidents WHERE state!='resolved'`
+	query := `SELECT ` + notificationIncidentColumns + ` FROM notification_incidents WHERE ` + openIncidentSQL
 	var args []any
 	if !all {
 		query += ` AND scope=? AND rule NOT IN ('decision','quiet','summary')` // not archive problems

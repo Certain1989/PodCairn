@@ -195,7 +195,7 @@ func (e EpisodeView) Status() statusLine {
 // evidence that waits for the owner. It reads two small partial indexes and
 // can lag behind a page that derives the same state for every podcast.
 func readNeedsOwner(ctx context.Context, q *sql.Conn) (n int, e error) {
-	e = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT scope FROM notification_incidents WHERE state!='resolved' AND rule NOT IN ('quiet','summary') UNION SELECT podcast_id FROM (`+waitingDecisionsSQL+`))`).Scan(&n)
+	e = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT scope FROM notification_incidents WHERE `+openIncidentSQL+` AND rule NOT IN ('quiet','summary') UNION SELECT podcast_id FROM (`+waitingDecisionsSQL+`))`).Scan(&n)
 	return n, e
 }
 

@@ -181,7 +181,12 @@ func (p *problemArchive) describe() {
 	if a.Unchecked+a.Stale == 0 {
 		add(a.CompanionUnchecked+a.CompanionStale, problemSentence{Detail: "The next verification takes care of it.", Link: link("companion-unchecked"), Verify: true}, "extra is waiting to be verified.", "extras are waiting to be verified.")
 	}
-	add(a.CompanionIncomplete-a.CompanionDamaged, problemSentence{Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately, and PodCairn asks for them again later.", Link: link("incomplete"), Next: "Show extras"}, "extra could not be archived yet.", "extras could not be archived yet.")
+	// Those that fail for long have a sentence of their own already.
+	failing := 0
+	if p.incident("companion") != nil {
+		failing = len(openProblems(p.items, problemExtra, ""))
+	}
+	add(a.CompanionIncomplete-a.CompanionDamaged-a.CompanionGone-failing, problemSentence{Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately, and PodCairn asks for them again later.", Link: link("incomplete"), Next: "Show extras"}, "extra could not be archived yet.", "extras could not be archived yet.")
 	add(a.RepairPending+a.CleanupPending, problemSentence{Detail: "PodCairn finishes it by itself.", Link: link("recovery"), Next: "Show details"}, "repair is being finished.", "repairs are being finished.")
 	add(a.Protected, problemSentence{Detail: "The original files are kept, but left out of your private RSS because they did not pass every check and have no repaired copy.", Link: link("protected"), Next: "Show details"}, "episode is kept but not published.", "episodes are kept but not published.")
 	if p.OtherRetry {
@@ -191,7 +196,8 @@ func (p *problemArchive) describe() {
 		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems."}) // read without names
 	}
 	out = append(out, p.describeKnown()...)
-	if len(out) == 0 {
+	p.describeNotOffered(a.CompanionGone, link("incomplete"))
+	if len(out) == 0 && len(p.NotOffered) == 0 {
 		out = append(out, problemSentence{Owner: true, Text: "The recorded state of this podcast needs a look.", Detail: "Some of its stored details could not be confirmed.", Link: page, Next: "Open podcast", Verify: true})
 	}
 	rank := func(s problemSentence) int {
@@ -208,7 +214,36 @@ func (p *problemArchive) describe() {
 			out[i].Seen = problemsSeen(openProblems(p.items, s.Kind, s.Cause))
 		}
 	}
-	p.Sentences, p.NeedsOwner = out, out[0].Owner
+	p.Sentences, p.NeedsOwner = out, len(out) > 0 && out[0].Owner
+}
+
+// describeNotOffered lists what the publisher doesn't have. It is kept apart
+// from the problems, because nothing is wrong here and nobody has to act.
+func (p *problemArchive) describeNotOffered(extras int, link string) {
+	p.NotOffered = nil
+	answer := func(kind, it, otherwise string) string {
+		var items []problemItem
+		for _, i := range p.items {
+			if i.Kind == kind && i.notOffered() {
+				items = append(items, i)
+			}
+		}
+		if text := commonAnswer(items, it); text != "" {
+			return text
+		}
+		return otherwise
+	}
+	if p.CoverGone > 0 {
+		p.NotOffered = append(p.NotOffered, problemSentence{Text: "The cover is not available.", Detail: answer(problemCover, "it", "The publisher’s server says that it doesn’t exist.")})
+	}
+	if extras > 0 {
+		it, otherwise := "them", "The publisher’s server says that they don’t exist."
+		if extras == 1 {
+			it, otherwise = "it", "The publisher’s server says that it doesn’t exist."
+		}
+		s := problemSentence{Text: counted(extras, "extra is not available.", "extras are not available."), Detail: answer(problemExtra, it, otherwise), Link: link, Next: "Show extras"}
+		p.NotOffered = append(p.NotOffered, s)
+	}
 }
 
 // nextOf names a link to a list. A list can hold more than its sentence counts,
@@ -320,13 +355,31 @@ func (v problemOverview) Quiet() bool {
 		!v.RestoreReview.Pending && !v.RestoreReview.Uncertain && v.UnknownStaging == 0 && !v.RootIncomplete && !v.StagingIncomplete
 }
 
-// ByItself and Acknowledged split the podcasts that don't need the owner:
-// those where only acknowledged problems are left stand on their own.
+// ByItself, Acknowledged and NotOffered split the podcasts that don't need the
+// owner. A podcast with more than one sort is listed under each of them.
 func (v problemOverview) ByItself() []problemArchive     { return v.waitingWhere(false) }
 func (v problemOverview) Acknowledged() []problemArchive { return v.waitingWhere(true) }
 func (v problemOverview) waitingWhere(known bool) (out []problemArchive) {
 	for _, p := range v.Waiting {
-		if p.Sentences[0].Known == known {
+		i := slices.IndexFunc(p.Sentences, func(s problemSentence) bool { return s.Known })
+		if i < 0 {
+			i = len(p.Sentences)
+		}
+		if p.Repeated = known && i > 0; known {
+			p.Sentences = p.Sentences[i:]
+		} else {
+			p.Sentences = p.Sentences[:i]
+		}
+		if len(p.Sentences) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+func (v problemOverview) NotOffered() (out []problemArchive) {
+	for _, p := range slices.Concat(v.Owner, v.Waiting) {
+		if len(p.NotOffered) > 0 {
+			p.Repeated = len(p.Sentences) > 0
 			out = append(out, p)
 		}
 	}

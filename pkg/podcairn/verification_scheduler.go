@@ -374,8 +374,6 @@ func nextScheduledVerificationObject(ctx context.Context, c *catalogue, st sched
 	}
 	var podcast, id, claim string
 	var file, wrapped bool
-	cursor := verificationScheduleCursor{}
-	var err error
 	query := ""
 	args := []any{}
 	switch class {
@@ -413,15 +411,14 @@ func nextScheduledVerificationObject(ctx context.Context, c *catalogue, st sched
 			return q.QueryRowContext(ctx, sqlText, qargs...).Scan(&podcast, &id, &file)
 		})
 	}
-	err = read(query, args...)
+	err := read(query, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return verificationScheduleCursor{}, false, false, "", "", "", false, nil
 	}
 	if err != nil {
 		return verificationScheduleCursor{}, false, false, "", "", "", false, err
 	}
-	cursor = verificationScheduleCursor{class: class, podcast: podcast, id: id, claim: claim, wrapped: wrapped}
-	return cursor, true, wrapped, podcast, id, claim, file, nil
+	return verificationScheduleCursor{class: class, podcast: podcast, id: id, claim: claim, wrapped: wrapped}, true, wrapped, podcast, id, claim, file, nil
 }
 
 // advanceScheduledVerificationCursor is called in the same catalogue transaction

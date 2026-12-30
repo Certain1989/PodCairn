@@ -123,6 +123,9 @@ func forgetUnusedLocators(ctx context.Context, r *archiveRoots, podcast string, 
 	if found, e := due(); e != nil || !found {
 		return e
 	}
+	if last, ok := r.locatorsSearched.Load(podcast); ok && now.Sub(last.(time.Time)).Abs() < unusedLocatorBatch {
+		return nil // a file couldn't be read then
+	}
 	// Nothing may be stored for the podcast while it is being looked through.
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
@@ -180,8 +183,12 @@ func forgetUnusedLocators(ctx context.Context, r *archiveRoots, podcast string, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return nil // a file that cannot be read may contain anything
+		// A file that is missing or can't be read may contain anything, so the
+		// addresses stay. Don't look through the podcast again at every check.
+		r.locatorsSearched.Store(podcast, now)
+		return nil
 	}
+	r.locatorsSearched.Delete(podcast)
 	gone := make([]string, 0, len(v.due))
 	for u := range v.due {
 		gone = append(gone, u)

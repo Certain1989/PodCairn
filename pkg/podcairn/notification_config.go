@@ -104,15 +104,40 @@ func saveNotificationSettings(ctx context.Context, c *catalogue, change notifica
 		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required,notices,notices_minute,notices_zone) VALUES(1,?,?,?,?,?,?,?,0,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,notices=excluded.notices,notices_minute=excluded.notices_minute,notices_zone=excluded.notices_zone,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle, notices.Mode, notices.Minute, notices.Zone); e != nil {
 			return e
 		}
+		if old.Enabled && change.Enabled && !old.ReviewRequired && old.Destination.Provider == d.Provider && old.Destination.Endpoint == d.Endpoint {
+			return keepNotificationDelivery(ctx, tx, old, revision, change.Recovery, old.Notices == notices)
+		}
 		return resetNotificationDelivery(ctx, tx)
 	})
+}
+
+// keepNotificationDelivery carries over what the same receiver was told, and
+// what still waits for it, for example after a wrong token was corrected.
+func keepNotificationDelivery(ctx context.Context, tx *sql.Tx, old notificationSettings, revision string, recovery, notices bool) error {
+	const notice = `rule IN ('decision','quiet','summary')`
+	if !notices {
+		if e := resetNotifications(ctx, tx, notice); e != nil {
+			return e
+		}
+	}
+	if !recovery {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE state='resolved' AND NOT `+notice); e != nil {
+			return e
+		}
+	}
+	_, e := tx.ExecContext(ctx, `UPDATE notification_incidents SET delivery_revision=?,attempts=0,due_at=CASE WHEN pending!='' THEN event_at END WHERE delivery_revision=?`, revision, old.Revision)
+	return e
 }
 
 // Reconfiguration preserves unresolved occurrence identities but removes all
 // historical delivery authority. Active issues are re-admitted by a current
 // evidence observation before they can be sent to a different destination.
 func resetNotificationDelivery(ctx context.Context, tx *sql.Tx) error {
-	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE state='resolved'; UPDATE notification_incidents SET delivery_revision='',delivered_severity=0,pending='',due_at=NULL,event_at=NULL,attempts=0 WHERE delivery_revision!=''`)
+	return resetNotifications(ctx, tx, "1")
+}
+
+func resetNotifications(ctx context.Context, tx *sql.Tx, which string) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE state='resolved' AND `+which+`; UPDATE notification_incidents SET delivery_revision='',delivered_severity=0,pending='',due_at=NULL,event_at=NULL,attempts=0 WHERE delivery_revision!='' AND `+which)
 	return e
 }
 

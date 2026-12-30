@@ -324,6 +324,10 @@ func TestEndOutlastsSilentReceiver(t *testing.T) {
 		{"unknown", "unknown", nil},
 		{"unknown,paused,over", "over", nil},
 		{"active,settings,over", "over", nil}, // the new receiver knows nothing of it
+		{"active,token,over", "over", []string{"recovery"}},
+		{"unknown,token,over", "over", []string{"recovery"}},
+		{"over,token", "over", []string{"recovery"}},
+		{"over,silence", "over", nil},
 	} {
 		var got []string
 		status := "accepted"
@@ -333,19 +337,25 @@ func TestEndOutlastsSilentReceiver(t *testing.T) {
 			}
 			return notificationResult{Status: status}
 		}
-		change := func() {
+		change := func(token string, recovery bool) {
 			t.Helper()
-			settings++
+			if settings++; token != "" {
+				settings-- // the same receiver
+			}
 			before, e := loadNotificationSchedule(ctx, c, time.Now())
 			catMust(t, e)
-			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(settings), CredentialAction: "clear", Enabled: true, Recovery: true}))
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(settings), CredentialAction: map[bool]string{true: "replace", false: "clear"}[token != ""], Token: token, Enabled: true, Recovery: recovery}))
 		}
 		state := func(name string) {
 			t.Helper()
 			exec(`UPDATE podcasts SET paused=? WHERE podcast_id=?`, name == "paused", id)
 			switch name {
 			case "settings":
-				change()
+				change("", true)
+			case "token":
+				change("corrected-token", true)
+			case "silence": // no end messages any more
+				change("another-token", false)
 			case "active":
 				exec(`UPDATE podcasts SET feed_failed_at=1,feed_failures=1,feed_failure_state='blocked' WHERE podcast_id=?`, id)
 			case "unknown": // one failed look, not yet a problem
@@ -362,7 +372,7 @@ func TestEndOutlastsSilentReceiver(t *testing.T) {
 			}
 		}
 		exec(`DELETE FROM notification_incidents`)
-		change()
+		change("", true)
 		state("active")
 		status = "receiver-failed"
 		state("over")
@@ -371,9 +381,62 @@ func TestEndOutlastsSilentReceiver(t *testing.T) {
 		}
 		status = "accepted"
 		state(k.then)
+		var problems int
+		catMust(t, c.read(ctx, func(q *sql.Conn) (e error) { problems, e = readNeedsOwner(ctx, q); return e }))
+		if want := map[bool]int{true: 1}[k.then == "active"]; problems != want {
+			t.Error(k.silent, k.then, "problems in the menu", problems)
+		}
 		if len(got) == 0 || got[0] != "opening" || !slices.Equal(got[1:], k.next) {
 			t.Error(k.silent, k.then, got)
 		}
+		if k.then != "unknown" || k.silent != "unknown" {
+			continue
+		}
+		// The same receiver isn't told again of what goes on, another one is.
+		state("active")
+		got = nil
+		if state("token"); len(got) != 0 {
+			t.Error("told again after a corrected token", got)
+		}
+		if state("settings"); !slices.Equal(got, []string{"opening"}) {
+			t.Error("another receiver", got)
+		}
+	}
+}
+
+// Changed settings for the same receiver ask again at once and keep what it was
+// told, except of notices whose choice changed.
+func TestSettingsKeepSameReceiver(t *testing.T) {
+	ctx := t.Context()
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	change := func(notices noticeSchedule) string {
+		t.Helper()
+		s, e := loadNotificationSchedule(ctx, c, time.Now())
+		catMust(t, e)
+		catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: s.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "replace", Token: strings.Repeat("t", len(s.Destination.Token)+1), Enabled: true, Recovery: true, Notices: &notices}))
+		s, e = loadNotificationSchedule(ctx, c, time.Now())
+		catMust(t, e)
+		return s.Revision
+	}
+	revision := change(noticeSchedule{Mode: noticesEach, Zone: "UTC"})
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO notification_incidents(scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts) VALUES('','storage',?1,0,'active',2,1,?3,1,'escalation',99,7,5),('','summary',?2,0,'active',1,1,?3,1,'',NULL,NULL,0)`, strings.Repeat("a", 32), strings.Repeat("b", 32), revision)
+		return e
+	}))
+	rows := func() (problem, notice string) {
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT max(CASE WHEN rule='storage' THEN v END),max(CASE WHEN rule='summary' THEN v END) FROM (SELECT rule,delivery_revision||' '||delivered_severity||' '||pending||' '||coalesce(due_at,'')||' '||attempts AS v FROM notification_incidents)`).Scan(&problem, &notice)
+		}))
+		return
+	}
+	revision = change(noticeSchedule{Mode: noticesEach, Zone: "UTC"})
+	if problem, notice := rows(); problem != revision+" 1 escalation 7 0" || notice != revision+" 1   0" {
+		t.Errorf("same notices: %q %q", problem, notice)
+	}
+	revision = change(noticeSchedule{Mode: noticesOff, Zone: "UTC"})
+	if problem, notice := rows(); problem != revision+" 1 escalation 7 0" || notice != " 0   0" {
+		t.Errorf("other notices: %q %q", problem, notice)
 	}
 }
 

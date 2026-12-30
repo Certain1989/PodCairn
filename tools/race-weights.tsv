@@ -339,7 +339,7 @@ TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
 TestEncodedTranscriptRejectsMalformed	2
-TestEndOutlastsSilentReceiver	5
+TestEndOutlastsSilentReceiver	150
 TestEndedCheckIsNotBegunAgainNative	6
 TestEnvironmentPasswordBackupRestore	12
 TestEnvironmentPasswordCredentialSources	4
@@ -462,7 +462,7 @@ TestForeignPodcastDirectoryInventoryBudgetScope	100
 TestForeignRootDirectoryInventoryBudgetScope	121
 TestForeignScratchInventoryRestartAndRecovery	5
 TestForeignStagingDirectoryInventoryBudgetScope	121
-TestForgetUnusedLocators	17
+TestForgetUnusedLocators	26
 TestForgottenPodcastsAreDeletedInSteps	14
 TestFormatTimeLabelsZoneOnlyForRecordedTimes	2
 TestFreshInitializationRefusesExistingRoots	2
@@ -608,6 +608,7 @@ TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
 TestMissingFileEndsPreparationNative	5
 TestMissingFolderIsNamed	8
+TestMissingRecordingHoldsNobodyUp	55
 TestMissingRepairCopiedIntentHeld	22
 TestMissingRepairPlanPreviewAndConfirmation	7
 TestMissingRepairPreviewInterruptions	39
@@ -642,6 +643,7 @@ TestNativeUnsolicited304Heartbeat	3
 TestNativeVerificationObservations	21
 TestNearCapNativePressureAndAdmission	14
 TestNobodyWaitsForSavingNative	16
+TestNotOfferedStandsApart	105
 TestNoteImageRetryGrows	4
 TestNoteImageSelection	2
 TestNoteImagesInPrivateFeed	12
@@ -974,6 +976,7 @@ TestRepeatedItemExtensionEvidence	2
 TestReplacedAudioIsNotedKeptAndRemoved	28
 TestReplacedPictureIsNotVerifiedNative	4
 TestReplacedResultsKeepToTheLimitNative	10
+TestReplacementNeedsRoomInQueue	4
 TestReportNamesWhatStays	3
 TestRequalificationManagementSelection	4
 TestRequalifyRefusalExplained	6
@@ -1050,6 +1053,7 @@ TestSettingErrorsNameTheProblem	2
 TestSettingTitlesComplete	2
 TestSettingsExplicitRecoveryPreservesEvidence	4
 TestSettingsFutureVersionRecoveryRefusal	4
+TestSettingsKeepSameReceiver	4
 TestSettingsMissingRecovery	3
 TestSettingsOutlastEndedRequest	8
 TestSettingsPerformanceTwoInputs	7

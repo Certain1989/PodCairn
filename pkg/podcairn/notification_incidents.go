@@ -67,6 +67,10 @@ func (v *notificationIncident) awaitNext(now time.Time) error {
 // endUnreported marks this in the column that only notices use otherwise.
 const endUnreported = 1
 
+// openIncidentSQL holds for a problem that is there, or was when it could last
+// be told. One whose end was already seen doesn't count until it is seen again.
+const openIncidentSQL = `(state!='resolved' AND NOT (state='uncertain' AND evidence_at=1))`
+
 func deleteNotificationIncident(ctx context.Context, tx *sql.Tx, scope, rule string) error {
 	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule)
 	return e
@@ -269,6 +273,11 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		if !s.Enabled || s.Revision != attempt.revision {
 			return nil
 		}
+		if result.Status == "accepted" { // whatever became of the problem meanwhile
+			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_success=?,last_failure=NULL,failure=NULL,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision); e != nil {
+				return e
+			}
+		}
 		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
 		if errors.Is(e, sql.ErrNoRows) {
 			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || len(evidence) == 0 {
@@ -311,10 +320,6 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 				}
 				e = writeNotificationIncident(ctx, tx, v)
 			}
-			if e != nil {
-				return e
-			}
-			_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_success=?,last_failure=NULL,failure=NULL,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision)
 			return e
 		}
 		v.attempts = min(v.attempts+1, 7)

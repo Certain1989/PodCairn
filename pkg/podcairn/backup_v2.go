@@ -52,7 +52,7 @@ func privateOutput(dir *os.File, name string, write func(io.Writer) error) error
 		return e
 	}
 	e = write(f)
-	return errors.Join(e, f.Sync(), f.Close(), dir.Sync())
+	return errors.Join(e, f.Sync(), f.Close(), syncFolder(dir))
 }
 
 // commandOutput is privateOutput for a file that a command leaves to its user.

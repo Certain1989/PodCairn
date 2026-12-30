@@ -172,6 +172,13 @@ func verificationHintQuantumLimits(budget verificationPassBudget) (int, int64, t
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
 // refreshes and adds. Completed job IDs are bounded, process-local status only.
+// queueFull reports that enqueue would refuse another job right now.
+func (s *archiveScheduler) queueFull() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctx.Err() != nil || len(s.queue) >= s.app.budgets.effective().QueueJobs
+}
+
 func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 	if len(jobs) == 0 || len(jobs) > s.app.budgets.effective().QueueJobs || s.ctx.Err() != nil {
 		return nil, errQueueBusy

@@ -38,6 +38,7 @@ type archiveRoots struct {
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
 	conflictsRead                                       sync.Map // podcast ID, if its feed was read again because of an ID conflict
+	locatorsSearched                                    sync.Map // podcast ID to the last search for unused addresses that an unread file ended
 	olderPagesRead                                      sync.Map // podcast ID to the last complete read of a paged feed
 	covers                                              coverCache
 	results                                             resultStore

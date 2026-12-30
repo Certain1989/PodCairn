@@ -1229,6 +1229,11 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		v.progress = true
 		return
 	}
+	// One missing recording says nothing about the others.
+	if goneForNow(ctx, r.catalogue, id, j.id, e) {
+		v.progress = true
+		return
+	}
 	s.recordRetryContext(ctx, id, "media", e)
 	if v.companionDone {
 		v.disposition = mediaDeferPodcast

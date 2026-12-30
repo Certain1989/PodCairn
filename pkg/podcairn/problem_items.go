@@ -67,6 +67,19 @@ func answerCause(status int) string {
 	return "http-" + strconv.Itoa(status)
 }
 
+// goneAnswerSQL holds for a thing that the publisher's server said it doesn't
+// have. state is the column with the state of its failures.
+func goneAnswerSQL(podcast, kind, subject, state string) string {
+	return `(` + state + `!='blocked' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=` + podcast + ` AND ga.kind='` + kind + `' AND ga.subject=` + subject + ` AND ga.status IN (404,410)))`
+}
+
+// notOffered holds for the cover or an extra that the publisher no longer has.
+// PodCairn asks again by itself and nobody can do more, so it is noted, but is
+// no lasting problem and needs no acknowledgement. Audio is another matter.
+func (i problemItem) notOffered() bool {
+	return i.Cause == causeGone && (i.Kind == problemExtra || i.Kind == problemCover)
+}
+
 func fetchCause(state string, status int) string {
 	switch {
 	case status != 0 && (state != "blocked" || answerCause(status) == causeRefused):
@@ -137,6 +150,9 @@ func recordServerAnswer(ctx context.Context, tx *sql.Tx, podcast, kind, subject 
 	if e != nil {
 		return e
 	}
+	if gone := (problemItem{Kind: kind, Cause: answerCause(status)}); gone.notOffered() && !fresh && answerCause(failure.status) == causeServer {
+		return nil // a fault of the server says nothing new about what it doesn't have
+	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO server_answers(podcast_id,kind,subject,status,first_at,last_at) VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET status=excluded.status,first_at=excluded.first_at,last_at=excluded.last_at`, podcast, kind, subject, failure.status, first, now.UnixMilli())
 	return e
 }
@@ -159,6 +175,9 @@ func readProblemItems(ctx context.Context, q catalogueQuery, id string, now time
 			v.Cause = fetchCause(v.Cause, v.status)
 		} else {
 			v.Cause = causeToken(v.Cause)
+		}
+		if v.notOffered() {
+			v.rule = ""
 		}
 		items = append(items, v)
 	}
@@ -307,8 +326,11 @@ func matchAcknowledgements(v *knownProblems, acknowledged []problemItem) {
 	extras := map[[2]string][]problemItem{}
 	for _, a := range acknowledged {
 		i, ok := index[[2]string{a.Kind, a.Subject}]
-		if ok && a.covers(v.items[i].Cause) {
-			v.items[i].Acknowledged = a.Acknowledged
+		if ok && (v.items[i].notOffered() || a.covers(v.items[i].Cause)) {
+			// What isn't offered needs none now, but may again after another answer.
+			if !v.items[i].notOffered() {
+				v.items[i].Acknowledged = a.Acknowledged
+			}
 			if a.Kind == problemExtra {
 				key := [2]string{v.items[i].Episode, v.items[i].extra}
 				extras[key] = append(extras[key], a)
@@ -323,7 +345,7 @@ func matchAcknowledgements(v *knownProblems, acknowledged []problemItem) {
 	// Some feeds give an extra a new address at every check, and each address
 	// is an item of its own. The same extra of the same episode stays known.
 	for i, item := range v.items {
-		if item.Kind != problemExtra || !item.Acknowledged.IsZero() {
+		if item.Kind != problemExtra || item.notOffered() || !item.Acknowledged.IsZero() {
 			continue
 		}
 		for _, a := range extras[[2]string{item.Episode, item.extra}] {
@@ -418,6 +440,14 @@ const (
 // current time in milliseconds.
 func endedAccessSQL(podcast, limit, now string) string {
 	return `EXISTS(SELECT 1 FROM server_answers fa JOIN podcasts fp ON fp.podcast_id=fa.podcast_id WHERE fa.podcast_id=` + podcast + ` AND fa.kind='feed' AND fa.subject='' AND fa.status IN (401,403) AND fp.feed_failures>0 AND fa.first_at<=` + limit + ` AND fa.last_at<=` + now + `)`
+}
+
+// goneEpisodeSQL holds for an episode (e) of podcast ?1 whose recording the
+// server didn't have a moment ago. It is asked for again after as long as it has
+// been gone, between a minute and an hour, while the others go on. now is the
+// current time in milliseconds.
+func goneEpisodeSQL(now string) string {
+	return `(e.acquisition_failure_state='retry' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=?1 AND ga.kind='` + problemEpisode + `' AND ga.subject=e.episode_id AND ga.status IN (404,410) AND ga.last_at<=` + now + ` AND ga.last_at+min(max(ga.last_at-ga.first_at,60000),3600000)>` + now + `))`
 }
 
 // refusedTodaySQL holds for a thing that the server refused within the last
