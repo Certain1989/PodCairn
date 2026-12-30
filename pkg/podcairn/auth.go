@@ -122,17 +122,42 @@ func SetPasswordFile(path string, r io.Reader) error {
 		return errManagementConfig
 	}
 	defer dir.Close()
-	f, err := openRegularAt(dir, filepath.Base(path), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	name := filepath.Base(path)
+	f, err := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if errors.Is(err, unix.EEXIST) {
+		return errors.Join(errManagementConfig, errOccupied)
+	}
+	if errors.Is(err, errUnsafePath) && safeComponent(name) && pathExistsAt(dir, name) { // it was made, but can't be used
+		return errors.Join(errManagementConfig, keptOutput{name, outputIncomplete})
+	}
 	if err != nil {
 		return errManagementConfig
 	}
 	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(h.salt[:])+":"+hex.EncodeToString(h.digest[:])+"\n")
 	syncErr := f.Sync()
 	closeErr := f.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || dir.Sync() != nil {
-		return errManagementConfig
+	if writeErr != nil {
+		return errors.Join(errManagementConfig, keptOutput{name, outputIncomplete})
+	}
+	if syncErr != nil || closeErr != nil || syncFolder(dir) != nil {
+		return errors.Join(errManagementConfig, keptOutput{name, outputUncertain})
 	}
 	return nil
+}
+
+// PasswordFileDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func PasswordFileDiagnostic(e error) string {
+	var kept keptOutput
+	errors.As(e, &kept)
+	switch {
+	case errors.Is(e, errOccupied):
+		return "a file with this name exists already and was not replaced; choose another name"
+	case kept.state == outputIncomplete:
+		return "the password file is there, but incomplete; delete it before the next try"
+	case kept.state == outputUncertain:
+		return "the password file is written completely, but may not outlast a power failure; check the disk"
+	}
+	return "the password file was not written"
 }
 
 type tokenBucket struct {

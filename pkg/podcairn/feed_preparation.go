@@ -183,7 +183,7 @@ func (d *rssDelivery) prepareAll() {
 	}
 	p.mu.Unlock()
 	for _, id := range ids {
-		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready() || v.left.all != v.files) && !p.rests(id, v) {
+		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) && !p.rests(id, v) {
 			d.prepare(id)
 		}
 	}
@@ -194,7 +194,7 @@ func (d *rssDelivery) prepareAll() {
 type feedReadiness struct {
 	Episodes, Checked     int
 	Extras, CheckedExtras int
-	looked                bool // all files were looked at since the start
+	looked                bool // all files, also those that are there now, were looked at since the start
 	missed                bool // the last pass is unfinished
 	working               bool // they are being looked at, or are next in line
 	open, left            unchecked
@@ -209,7 +209,7 @@ func (v feedReadiness) Ready() bool {
 		return false
 	}
 	for file := range v.open.files {
-		if !v.looked || !v.left.files[file] {
+		if !v.left.files[file] {
 			return false
 		}
 	}
@@ -221,7 +221,8 @@ func (v feedReadiness) Ready() bool {
 func (v feedReadiness) Missed() bool { return v.missed && len(v.open.files) == 0 }
 
 // Rechecking reports that the results come from before the start or an earlier
-// pass, and the files are still to be looked at again. A result that no longer
+// pass, and the files are still to be looked at again, or others have come that
+// the numbers leave out. A result that no longer
 // fits then makes the feed read its file.
 func (v feedReadiness) Rechecking() bool { return v.Ready() && !v.looked }
 
@@ -254,7 +255,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if left, ok := p.finished[podcast]; ok && left.deleted == deletions {
-		v.left, v.looked = left, true
+		v.left, v.looked = left, left.all == v.files
 	}
 	_, v.missed = p.unfinished[podcast]
 	v.open.deleted, v.open.all = deletions, v.files
@@ -402,7 +403,7 @@ func (p *feedPreparation) rest(podcast string, v feedReadiness, pause bool) {
 		p.unfinished = map[string]unchecked{}
 	}
 	delete(p.finished, podcast)
-	p.unfinished[podcast] = v.open
+	p.unfinished[podcast] = unchecked{state: v.open.state, deleted: v.open.deleted} // not the files
 	if pause {
 		p.pauses.add(verificationKey{id: podcast}, time.Now())
 	} else {

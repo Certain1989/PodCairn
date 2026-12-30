@@ -1812,6 +1812,9 @@ func TestPreparationComparesFilesNotNumbersNative(t *testing.T) {
 		t.Fatal("something new although nothing changed")
 	}
 	d.preparation.rest(v.id, before, true)
+	if len(before.open.files) == 0 || d.preparation.unfinished[v.id].files != nil {
+		t.Error("the files are kept although only their state is compared")
+	}
 	if s := look(); s.Ready() || !d.preparation.rests(v.id, s) {
 		t.Fatalf("no pause: %+v", s)
 	}
@@ -1854,8 +1857,11 @@ func TestPreparationComparesFilesNotNumbersNative(t *testing.T) {
 		t.Error("prepared again although nothing changed")
 	}
 	v.write(`UPDATE companion_assets SET sha256='` + strings.Repeat("cd", 32) + `' WHERE asset_id='` + asset + `'`)
-	if s := look(); s.Extras != after.Extras || !queued() {
-		t.Errorf("a file that isn't counted is not prepared: %+v", s)
+	if s := look(); s.Extras != after.Extras || s.looked || !s.Rechecking() {
+		t.Errorf("the page doesn't say that a new file is still to be looked at: %+v", s)
+	}
+	if !queued() {
+		t.Error("a file that isn't counted is not prepared")
 	}
 }
 

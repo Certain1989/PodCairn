@@ -43,10 +43,11 @@ func main() {
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "set-password" {
-		if podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
+		e := podcairn.SetPasswordFile(os.Args[2], os.Stdin)
+		if e == nil {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "the password file was not written completely, or its name is taken; a file that is there is never replaced")
+		fmt.Fprintln(os.Stderr, podcairn.PasswordFileDiagnostic(e))
 		os.Exit(1)
 	}
 	var cfg podcairn.Config

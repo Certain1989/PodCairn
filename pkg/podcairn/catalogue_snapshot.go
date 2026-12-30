@@ -496,7 +496,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	pending := "pending-" + id
-	first, stage, found, e := s.firstStage(ctx)
+	first, stage, found, e := s.firstStage()
 	if e != nil {
 		if first != "" {
 			snapshotStageStays(first) // it was made, but can't be used
@@ -614,30 +614,18 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 
 const firstStageName = "pending-check"
 
-// firstStage makes the folder of a copy, or takes an empty one that an earlier
-// attempt left. So on a drive where nothing can be removed safely, there is never
-// more than one of them, also if something else has the fixed name.
-func (s *snapshotStore) firstStage(ctx context.Context) (name string, stage *os.File, found bool, e error) {
+// firstStage makes the folder of a copy, or takes the empty one that an earlier
+// attempt left under the name that is reserved for this.
+func (s *snapshotStore) firstStage() (name string, stage *os.File, found bool, e error) {
 	name = firstStageName
 	if pathExistsAt(s.dir, name) {
-		if stage = s.emptyStage(name); stage != nil {
-			return name, stage, true, nil
-		}
-		// It is something else.
-		if e = s.scan(ctx, func(other string) error {
-			if id, ok := strings.CutPrefix(other, "pending-"); ok && validRootBinding(id) {
-				if stage = s.emptyStage(other); stage != nil {
-					name = other
-					return errStageFound
-				}
+		if d, e := openChildDir(s.dir, name); e == nil {
+			if ownedPrivateDir(d) && emptyDirectory(d) {
+				return name, d, true, nil
 			}
-			return nil
-		}); stage != nil {
-			return name, stage, true, nil
-		} else if e != nil {
-			return "", nil, false, e
+			d.Close()
 		}
-		if name, e = randomName("pending-"); e != nil {
+		if name, e = randomName("pending-"); e != nil { // it is something else
 			return "", nil, false, e
 		}
 	}
@@ -646,21 +634,6 @@ func (s *snapshotStore) firstStage(ctx context.Context) (name string, stage *os.
 		name = ""
 	}
 	return name, stage, false, e
-}
-
-var errStageFound = errors.New("an empty folder was found")
-
-// emptyStage opens a folder that is empty and belongs to PodCairn.
-func (s *snapshotStore) emptyStage(name string) *os.File {
-	d, e := openChildDir(s.dir, name)
-	if e != nil {
-		return nil
-	}
-	if !ownedPrivateDir(d) || !emptyDirectory(d) {
-		d.Close()
-		return nil
-	}
-	return d
 }
 
 // discard removes the unpublished stage of this attempt. The directory is still

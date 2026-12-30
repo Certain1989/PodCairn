@@ -340,4 +340,14 @@ func TestInventoryReportWithoutUnnamedFiles(t *testing.T) {
 		}
 		assertUpgradeBytes(t, report, []byte("foreign"))
 	}
+	// Both reasons are named if both are there.
+	catMust(t, os.Remove(report))
+	openUnnamed = func(int, string, int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+	renameExclusively = func(int, string, int, string, uint) error {
+		catMust(t, os.WriteFile(report, []byte("foreign"), 0o600))
+		return unix.EINVAL
+	}
+	if text := InventoryReportDiagnostic(publish()); !strings.HasPrefix(text, "report exists already") || !strings.Contains(text, "NFS") || !strings.Contains(text, "report.check stays") {
+		t.Error(text)
+	}
 }

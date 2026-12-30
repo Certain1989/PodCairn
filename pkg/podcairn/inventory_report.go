@@ -216,11 +216,17 @@ func InventoryReportDiagnostic(e error) string {
 	}
 	text := "the comparison did not finish; there is no complete report"
 	var exists reportExists
-	if errors.As(e, &exists) {
+	found, unsupported := errors.As(e, &exists), errors.Is(e, errDriveUnsupported)
+	if found {
 		text = exists.Error()
 	}
-	if errors.Is(e, errDriveUnsupported) {
-		text = "the drive can’t rename without the risk of replacing files, as with NFS; write the report to another one"
+	if unsupported {
+		drive := "the drive can’t rename without the risk of replacing files, as with NFS; write the report to another one"
+		if found {
+			text += "; " + drive
+		} else {
+			text = drive
+		}
 	}
 	var other reportInTheWay
 	if errors.As(e, &other) {

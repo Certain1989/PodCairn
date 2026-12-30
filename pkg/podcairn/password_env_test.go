@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 const envPasswordFixture = "synthetic-env-password-01"
@@ -165,5 +168,33 @@ func TestEnvironmentPasswordBackupRestore(t *testing.T) {
 		catalogueCount(t, r.catalogue, "episodes", 1)
 		catMust(t, r.Close())
 		expectEnvironmentBasic(t, saved, envPasswordFixture, 200)
+	}
+}
+
+// What the command says after a failure is true for the file that is there.
+func TestPasswordFileTellsWhatIsThere(t *testing.T) {
+	defer func() { syncFolder = (*os.File).Sync }()
+	syncFolder = func(*os.File) error { return unix.EIO }
+	path := filepath.Join(t.TempDir(), "auth.hash")
+	e := SetPasswordFile(path, strings.NewReader(envPasswordFixture+"\n"))
+	if text := PasswordFileDiagnostic(e); e == nil || !strings.Contains(text, "written completely") {
+		t.Fatal(text)
+	}
+	b, e := os.ReadFile(path)
+	catMust(t, e)
+	if _, e = readPasswordHash(path); e != nil {
+		t.Fatal(e)
+	}
+	e = SetPasswordFile(path, strings.NewReader(envPasswordReplacement+"\n"))
+	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "exists already") {
+		t.Fatal(text)
+	}
+	assertUpgradeBytes(t, path, b)
+	e = SetPasswordFile(filepath.Join(filepath.Dir(path), "missing", "auth.hash"), strings.NewReader(envPasswordFixture+"\n"))
+	if text := PasswordFileDiagnostic(e); text != "the password file was not written" {
+		t.Fatal(text)
+	}
+	if text := PasswordFileDiagnostic(errors.Join(errManagementConfig, keptOutput{"auth.hash", outputIncomplete})); !strings.Contains(text, "incomplete") {
+		t.Fatal(text)
 	}
 }

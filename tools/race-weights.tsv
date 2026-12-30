@@ -736,6 +736,7 @@ TestPartialRepairCancelRestartAndCopiedHold	18
 TestPassthroughReplacementRecovery	88
 TestPassthroughReplacementRecoveryRemaining	98
 TestPassthroughUpstreamExactRepair	25
+TestPasswordFileTellsWhatIsThere	5
 TestPausedAndRetiredNamespaceRecovery	19
 TestPictureDecodingStops	5
 TestPictureResultIsKeptNative	6

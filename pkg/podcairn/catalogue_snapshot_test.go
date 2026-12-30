@@ -716,26 +716,14 @@ func TestFirstStageKeepsWhatIsThere(t *testing.T) {
 	_, e = s.publish(t.Context(), time.Now(), nil)
 	catMust(t, e)
 	assertUpgradeBytes(t, file, []byte("foreign"))
-	// Where nothing can be removed, only one more folder stays.
-	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
-	defer func() { renameExclusively = unix.Renameat2 }()
-	var folders []string
-	for range 3 {
-		if _, e = s.publish(t.Context(), time.Now(), nil); !errors.Is(e, errDriveUnsupported) {
-			t.Fatal(e)
-		}
-		folders, e = filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*"))
-		if e != nil || len(folders) != 2 {
-			t.Fatal(folders, e)
-		}
-	}
-	renameExclusively = unix.Renameat2
-	_, e = s.publish(t.Context(), time.Now(), nil) // it becomes the next copy
+	// So does an empty folder that has another name than the reserved one.
+	other := filepath.Join(anchorDir(s.dir), "pending-"+strings.Repeat("a", 32))
+	catMust(t, os.Mkdir(other, 0o700))
+	_, e = s.publish(t.Context(), time.Now(), nil)
 	catMust(t, e)
-	if folders, e = filepath.Glob(filepath.Join(anchorDir(s.dir), "pending-*")); e != nil || len(folders) != 1 {
-		t.Fatal(folders, e)
+	if entries, e := os.ReadDir(other); e != nil || len(entries) != 0 {
+		t.Fatal(entries, e)
 	}
-	assertUpgradeBytes(t, file, []byte("foreign"))
 }
 
 // The error of a report says which file stays and in which state it is.
