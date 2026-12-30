@@ -150,12 +150,12 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 	}
 	r, e = initializeVerifiedEmptyRoots(ctx, r, permissions)
 	if e != nil {
-		return nil, e
+		return nil, &newArchiveError{e}
 	}
 	record, e := r.settings.read(ctx)
 	if e != nil {
 		_ = r.Close()
-		return nil, e
+		return nil, &newArchiveError{e}
 	}
 	r.configuration = r.permissions.effectiveConfig(cfg.withPreferences(effective, record.revision))
 	return r, nil
@@ -198,6 +198,12 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 	}
 	return openRuntimeArchive(ctx, cfg, requireMount)
 }
+
+// newArchiveError marks a new archive of which files can be there already.
+type newArchiveError struct{ cause error }
+
+func (e *newArchiveError) Error() string { return "the new archive was not set up completely" }
+func (e *newArchiveError) Unwrap() error { return e.cause }
 
 // movedArchiveError marks a refused move, which has its own instructions.
 type movedArchiveError struct{ cause error }

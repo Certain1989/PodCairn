@@ -125,6 +125,13 @@ func randomName(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(b[:]), nil
 }
 
+// seenAt reports an entry that was found. pathExistsAt is for the opposite: only
+// if it is false, the name is certainly free.
+func seenAt(dir *os.File, name string) bool {
+	var st unix.Stat_t
+	return unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
+}
+
 func pathExistsAt(dir *os.File, name string) bool {
 	var st unix.Stat_t
 	return !errors.Is(unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)

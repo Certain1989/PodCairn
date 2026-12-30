@@ -92,7 +92,7 @@ func main() {
 				return
 			}
 			if backupCopyComplete {
-				fmt.Fprintln(os.Stderr, "the backup is complete and verified, but its report is missing, incomplete or not confirmed by the disk; a file that already has the name of the report is not replaced")
+				fmt.Fprintln(os.Stderr, podcairn.BackupReportDiagnostic(offlineErr))
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(offlineErr))

@@ -101,7 +101,10 @@ func startupError(phase string, cause error) error {
 func failureCategory(cause error) string {
 	category := "something unexpected happened"
 	var moved *movedArchiveError
+	var begun *newArchiveError
 	switch {
+	case errors.As(cause, &begun):
+		category = "the new archive was not set up completely: " + failureCategory(begun.cause) + ". Correct this and start again with new, empty folders, because these can hold some of its files already"
 	case errors.Is(cause, errRestoreUnsynced):
 		category = "the backup is restored completely, but the disk did not confirm the last step. Check the disk, then start again"
 	case errors.As(cause, &moved):
@@ -114,6 +117,8 @@ func failureCategory(cause error) string {
 		category = "downloads, repairs or deletions are unfinished. Start the previous version, let them finish, then upgrade"
 	case errors.Is(cause, errUpgradeSchema):
 		category = "the database upgrade failed. Keep the backup made before it and see the recovery guide before you try again"
+	case errors.Is(cause, errBudget):
+		category = "not enough free space, or a limit was exceeded"
 	case errors.Is(cause, errUnsafePath):
 		category = "a folder or file of the archive can’t be used, or has the wrong owner or permissions"
 	case errors.Is(cause, errOccupied):

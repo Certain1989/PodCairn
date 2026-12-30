@@ -372,8 +372,8 @@ func (d *rssDelivery) finishPreparation(podcast string, before, v feedReadiness)
 	defer p.mu.Unlock()
 	delete(p.unfinished, podcast)
 	p.pauses.end(verificationKey{id: podcast})
-	if v.files != before.files {
-		return // the pass may have missed what arrived meanwhile; the next one won't
+	if v.files != before.files || v.open.deleted != before.open.deleted {
+		return // the pass may have missed what arrived or lost its result meanwhile; a later one won't
 	}
 	p.finished[podcast] = v.open
 }

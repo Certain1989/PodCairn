@@ -254,11 +254,7 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 	if !visibleComponent(name) {
 		return errInventoryReport
 	}
-	occupied := func() bool {
-		var st unix.Stat_t
-		return unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
-	}
-	if occupied() {
+	if seenAt(dir, name) {
 		return errors.Join(errInventoryReport, reportExists(name))
 	}
 	write := func(w io.Writer) error {
@@ -281,14 +277,14 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 	}
 	var kept keptOutput
 	errors.As(e, &kept)
-	if kept.state != outputUncertain && occupied() { // it came meanwhile
+	if kept.state != outputUncertain && seenAt(dir, name) { // it came meanwhile
 		result = errors.Join(result, reportExists(name))
 	}
 	if kept.name != "" {
 		return errors.Join(result, kept)
 	}
 	for _, other := range []string{name + ".partial", name + ".check"} {
-		if !done && pathExistsAt(dir, other) {
+		if !done && seenAt(dir, other) {
 			return errors.Join(result, reportInTheWay(other))
 		}
 	}

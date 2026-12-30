@@ -1136,6 +1136,7 @@ TestUndecidedEntriesDoNotHoldFeed	8
 TestUndecidedFileIsReadLessOften	16
 TestUndecidedMessageWaitsAlone	8
 TestUnfinishedCheckEndsOnlyItsStep	1
+TestUnfinishedNewArchiveNamesReason	5
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5

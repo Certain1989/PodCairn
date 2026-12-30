@@ -1084,7 +1084,8 @@ func TestPreparationStartsAgainAfterDeletionNative(t *testing.T) {
 			})
 			s, e := d.feedReadiness(t.Context(), v.id)
 			catMust(t, e)
-			if !s.looked || again == 0 || again > 10 || !always && (!s.Ready() || s.Checked != s.Episodes) {
+			// Without an end to it the podcast stays in line for a later pass.
+			if again == 0 || again > 10 || s.looked == always || s.Ready() == always || !always && s.Checked != s.Episodes {
 				t.Fatalf("%d more steps, %+v", again, s)
 			}
 		})

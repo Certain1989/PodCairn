@@ -23,7 +23,7 @@ func TestStoppedAdministratorRecoveryPreservesArchive(t *testing.T) {
 	catMust(t, SetPasswordFile(cfg.AuthHashFile, strings.NewReader(envPasswordFixture)))
 	if e := SetPasswordFile(cfg.AuthHashFile, strings.NewReader(envPasswordReplacement)); e == nil {
 		t.Fatal("password setup overwrote existing verifier")
-	} else if text := PasswordFileDiagnostic(e); !strings.Contains(text, "exists already") {
+	} else if text := PasswordFileDiagnostic(e); !strings.Contains(text, "taken already") {
 		t.Fatal(text)
 	}
 	r, _, e := openStartupArchive(ctx, cfg, false, true)

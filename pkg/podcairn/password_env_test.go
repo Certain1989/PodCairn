@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -186,15 +187,28 @@ func TestPasswordFileTellsWhatIsThere(t *testing.T) {
 		t.Fatal(e)
 	}
 	e = SetPasswordFile(path, strings.NewReader(envPasswordReplacement+"\n"))
-	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "exists already") {
+	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "taken already") {
 		t.Fatal(text)
 	}
 	assertUpgradeBytes(t, path, b)
 	e = SetPasswordFile(filepath.Join(filepath.Dir(path), "missing", "auth.hash"), strings.NewReader(envPasswordFixture+"\n"))
-	if text := PasswordFileDiagnostic(e); text != "the password file was not written" {
+	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "or not at all") {
 		t.Fatal(text)
 	}
-	if text := PasswordFileDiagnostic(errors.Join(errManagementConfig, keptOutput{"auth.hash", outputIncomplete})); !strings.Contains(text, "incomplete") {
-		t.Fatal(text)
+	// One that ended in between is no complete file, and nobody is told to delete it.
+	dir, e := openAbsoluteDir(filepath.Dir(path))
+	catMust(t, e)
+	defer dir.Close()
+	for _, write := range []func(io.Writer) error{
+		func(w io.Writer) error {
+			return errors.Join(unix.ENOSPC, func() error { _, e := io.WriteString(w, "part"); return e }())
+		},
+		func(w io.Writer) error { return w.(*os.File).Close() }, // the end of the file is not confirmed
+	} {
+		e = commandOutput(dir, "part.hash", write)
+		if text := PasswordFileDiagnostic(e); e == nil || !strings.Contains(text, "not written completely") || strings.Contains(text, "delete") {
+			t.Fatal(text)
+		}
+		catMust(t, os.Remove(filepath.Join(filepath.Dir(path), "part.hash")))
 	}
 }

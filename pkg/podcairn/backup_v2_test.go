@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,6 +142,7 @@ func TestBackupHealthReportBoundToVerifiedCopy(t *testing.T) {
 		r, cfg, bundle, reports := makeArchive(t)
 		catMust(t, r.Close())
 		_ = reports
+		catMust(t, os.Chmod(filepath.Dir(bundle), 0o700)) // the report goes there
 		reportPath := bundle + ".health.json"
 		catMust(t, os.WriteFile(reportPath, []byte("preserve"), 0600))
 		copyComplete, err := backupArchiveWithResult(ctx, cfg, bundle, false)
@@ -149,6 +151,9 @@ func TestBackupHealthReportBoundToVerifiedCopy(t *testing.T) {
 		}
 		if !errors.Is(err, errBackupHealthReport) {
 			t.Fatalf("report refusal error=%v", err)
+		}
+		if text := BackupReportDiagnostic(err); !strings.HasPrefix(text, "the backup is complete") || !strings.Contains(text, "taken already") {
+			t.Fatal(text)
 		}
 		if got, e := os.ReadFile(reportPath); e != nil || string(got) != "preserve" {
 			t.Fatal("existing report was overwritten", e)

@@ -186,7 +186,7 @@ func partialOutput(dir *os.File, name string, write func(io.Writer) error) (resu
 			if !found {
 				e = removeExactly(dir, partial, f)
 			}
-			if e != nil && pathExistsAt(dir, presentName(partial, e)) {
+			if e != nil && seenAt(dir, presentName(partial, e)) {
 				slog.Warn("an incomplete file was not removed", "file", presentName(partial, e))
 				result = errors.Join(result, keptOutput{presentName(partial, e), outputIncomplete})
 			}

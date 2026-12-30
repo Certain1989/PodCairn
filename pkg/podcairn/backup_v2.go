@@ -54,6 +54,40 @@ func privateOutput(dir *os.File, name string, write func(io.Writer) error) error
 	e = write(f)
 	return errors.Join(e, f.Sync(), f.Close(), dir.Sync())
 }
+
+// commandOutput is privateOutput for a file that a command leaves to its user.
+// Two outcomes are certain, and its error names them: another file has the name,
+// or this one is complete. After any other error nothing is known about a file
+// that has the name then.
+func commandOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	if !visibleComponent(name) {
+		return errUnsafePath
+	}
+	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if errors.Is(e, unix.EEXIST) {
+		return errOccupied
+	}
+	if e != nil {
+		return e
+	}
+	if e = errors.Join(write(f), f.Sync(), f.Close()); e != nil {
+		return e
+	}
+	return syncOutput(dir, name)
+}
+
+// commandOutputDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func commandOutputDiagnostic(what string, e error) string {
+	var kept keptOutput
+	switch {
+	case errors.As(e, &kept) && kept.state == outputUncertain:
+		return what + " is written completely, but may not outlast a power failure; check the disk"
+	case errors.Is(e, errOccupied):
+		return what + " was not written, because its name is taken already; what has that name was not changed"
+	}
+	return what + " was not written completely, or not at all; don’t use a file that has its name now"
+}
+
 func privateInput(dir *os.File, name string, max int64) ([]byte, error) {
 	f, e := openRegularAt(dir, name, unix.O_RDONLY, 0)
 	if e != nil {
