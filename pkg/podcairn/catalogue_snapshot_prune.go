@@ -280,5 +280,5 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	if e = removeExactly(s.dir, deleting, d); e != nil {
 		return presentName(deleting, e), e
 	}
-	return "", s.dir.Sync()
+	return m.name(), s.dir.Sync()
 }

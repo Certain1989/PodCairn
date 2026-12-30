@@ -112,7 +112,7 @@ func TestPromotionSweepNative(t *testing.T) {
 	if examineStoredOriginal(ctx, r, v.episode) {
 		t.Fatal("not examined")
 	}
-	idle := promotionSweep{notBefore: now.Add(time.Hour), before: 1}
+	idle := promotionSweep{notBefore: now.Add(time.Hour), before: now.Add(time.Hour).UnixMilli()}
 	idle.soon("x", now)
 	if idle.due(false, now) || !idle.due(false, now.Add(promotionSweepRetry)) || idle.before != idle.notBefore.UnixMilli() {
 		t.Fatal("no sweep soon")
@@ -173,5 +173,22 @@ func TestPromotionSweepNative(t *testing.T) {
 	}
 	for _, f := range files {
 		repairBytes(t, f, raw)
+	}
+}
+
+// An original that is stored after a sweep began is followed soon, also while
+// the first original of the sweep is still busy.
+func TestPromotionSweepFollowsLateOriginal(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	for _, full := range []bool{false, true} {
+		p := promotionSweep{before: now.UnixMilli(), notBefore: now}
+		if full {
+			p.failures, p.fresh = 1, make([]freshOriginal, maxFreshOriginals)
+		} else {
+			p.apply(promotionTarget{episode: "a"}, promotionBusy, now)
+		}
+		if p.soon("new", now.Add(time.Second)); !p.failed {
+			t.Error("not followed, full list:", full)
+		}
 	}
 }

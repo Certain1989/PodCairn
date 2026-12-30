@@ -671,7 +671,7 @@ func TestDriveWithoutExclusiveRename(t *testing.T) {
 	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
 	defer func() { renameExclusively = unix.Renameat2 }()
 	_, e = s.publish(ctx, time.Now().Add(2*time.Minute), func(string) error { t.Fatal("something was written"); return nil })
-	if snapshotFailure(e) != "unsupported-drive" || !slices.Equal(names(), before) {
+	if snapshotFailure(e) != "unsafe-mount" || !slices.Equal(names(), before) {
 		t.Fatal(e, names())
 	}
 	log := captureFaultLog(t)
@@ -999,6 +999,35 @@ func TestFailedBackupNamesItsCopy(t *testing.T) {
 		named := strings.Contains(log.String(), "its copy may be there")
 		if (e == nil) != (point == "") || named != (point == "snapshot-renamed" || point == "snapshot-durable") {
 			t.Fatal(point, e, log.String())
+		}
+	}
+}
+
+// The result of a backup that the drive refuses is stored and shown.
+func TestRefusedDriveIsStored(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
+	defer func() { renameExclusively = unix.Renameat2 }()
+	s := &snapshotScheduler{archive: r, path: privateTestDir(t, filepath.Join(t.TempDir(), "backup")), ctx: t.Context()}
+	if _, e := s.start(t.Context(), time.Now(), true); e != nil {
+		t.Fatal(e)
+	}
+	s.wg.Wait()
+	var result string
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT result FROM catalogue_backup_policy`).Scan(&result)
+	}))
+	if result != "unsafe-mount" || !strings.Contains(snapshotResultText(result), "NFS") {
+		t.Fatal(result)
+	}
+}
+
+// Every reason for a failed backup is one that the catalogue can store.
+func TestBackupFailuresCanBeStored(t *testing.T) {
+	for _, e := range []error{errBudget, errUnsafePath, errDriveUnsupported, context.Canceled, context.DeadlineExceeded, errSnapshotPrune, errors.New("synthetic")} {
+		if v := snapshotFailure(e); !slices.Contains(catalogueBackupResults, v) {
+			t.Error(e, v)
 		}
 	}
 }

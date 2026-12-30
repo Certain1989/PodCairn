@@ -681,9 +681,7 @@ func snapshotFailure(e error) string {
 	switch {
 	case errors.Is(e, errBudget):
 		return "insufficient-space"
-	case errors.Is(e, errDriveUnsupported):
-		return "unsupported-drive"
-	case errors.Is(e, errUnsafePath):
+	case errors.Is(e, errUnsafePath) || errors.Is(e, errDriveUnsupported):
 		return "unsafe-mount"
 	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
 		return "interrupted"
@@ -706,9 +704,7 @@ func snapshotResultText(result string) string {
 	case "insufficient-space":
 		return "Failed: not enough free space on the backup volume"
 	case "unsafe-mount":
-		return "Failed: no private directory owned by the service is mounted at /backup"
-	case "unsupported-drive":
-		return "Failed: the drive at /backup lacks a file operation that a safe backup needs, as NFS does"
+		return "Failed: no private directory owned by the service is mounted at /backup, or its drive can't rename without replacing files, as with NFS"
 	case "interrupted":
 		return "Interrupted before it finished; the last good copy is kept"
 	}

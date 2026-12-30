@@ -660,12 +660,12 @@ func (p *promotionSweep) soon(episode string, now time.Time) {
 		// pause. It takes everything that is stored before it begins.
 		if len(p.fresh) < maxFreshOriginals {
 			p.fresh = append(p.fresh, freshOriginal{episode, now.Add(promotionSweepRetry)})
-		} else if p.cursor != "" {
+		} else if now.UnixMilli() >= p.before {
 			p.failed = true
 		}
 		return
 	}
-	if p.cursor != "" || !now.Before(p.notBefore) {
+	if now.UnixMilli() >= p.before { // it has begun, or will without this one
 		p.failed = true
 		return
 	}

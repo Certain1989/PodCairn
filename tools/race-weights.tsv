@@ -79,6 +79,7 @@ TestBackgroundCheckRunsOncePerRequestNative	12
 TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
 TestBackupEndsDespiteFrequentSaves	23
+TestBackupFailuresCanBeStored	1
 TestBackupHealthReportBoundToVerifiedCopy	11
 TestBackupHealthReportPreservesFaithfulDegradedCopy	9
 TestBackupHealthReportPreservesObservedAudioMismatch	12
@@ -788,6 +789,7 @@ TestProblemSentencesCoverEveryCategory	2
 TestProblemsRendersRestoredReviewChecklistWithoutChangingSeal	2
 TestPromotionOnNewMount	6
 TestPromotionRequiresTransferProofNative	27
+TestPromotionSweepFollowsLateOriginal	1
 TestPromotionSweepNative	9
 TestPromotionSweepRemembersRefusalNative	6
 TestPromotionSweepTurns	2
@@ -924,6 +926,7 @@ TestRecoveryStaleAcquisitionPreAndPost	5
 TestRecoveryUnallocatedIdentityCapacity	6
 TestRedirectAndTransportPolicy	2
 TestRefusedDownloadLeavesFeedNative	26
+TestRefusedDriveIsStored	3
 TestRefusedExtraHasReasonNative	30
 TestRefusedInlineChaptersHaveReasonNative	8
 TestRefusedMessageHoldsBackNoOther	3
