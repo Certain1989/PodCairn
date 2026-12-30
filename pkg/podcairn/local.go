@@ -130,7 +130,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer closeArchive(root, &result)
 	if req.Action == "restore-review" {
 		review, err := readRestoreReview(ctx, root)
 		if err != nil {

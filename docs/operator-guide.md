@@ -525,10 +525,11 @@ directories or incorrect directory ownership/mode are reported, even when
 retained file bytes match. Unsafe or incomplete traversal publishes no
 report. The report gets its name only when it is complete, and a file that already has that
 name is not replaced. On a filesystem without files that have no name yet, the report is called
-`….partial` until it is complete, and an interrupted command can leave that file behind; delete
-it before the next try. A filesystem that can't rename without the risk of replacing a file
-either, such as NFS, is refused before anything is written; an empty file `….check` then stays,
-because it can't be removed safely there. The next try uses it again. If a file stays after a
+`….partial` until it is complete, and an interrupted command can leave that file behind. A
+filesystem that can't rename without the risk of replacing a file either, such as NFS, is
+refused before anything is written; an empty file `….check` then stays, because it can't be
+removed safely there. While a file has one of these two names, the command doesn't use it and
+stops; look whether you still need it, or give the report another name. If a file stays after a
 failure, the command names it and says whether it is complete. A file that has the name of the
 report already is never replaced, and the command says that it is there. Protect the output as archive
 metadata. This comparison is evidence for operator review and does not repair or certify the

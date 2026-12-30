@@ -244,7 +244,18 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
 		if errors.Is(e, sql.ErrNoRows) {
-			return nil
+			if result.Status != "accepted" || attempt.pending != "opening" {
+				return nil
+			}
+			// It ended while the first message was sent. That is recorded as if
+			// it had arrived before, so that the next observation can report the end.
+			if attempt.scope != "" {
+				var there bool
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, attempt.scope).Scan(&there); e != nil || !there {
+					return e
+				}
+			}
+			v, e = attempt, nil
 		}
 		if e != nil {
 			return e

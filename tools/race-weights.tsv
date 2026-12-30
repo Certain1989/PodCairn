@@ -339,6 +339,7 @@ TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
 TestEncodedTranscriptRejectsMalformed	2
+TestEndDuringFirstMessage	3
 TestEndedCheckIsNotBegunAgainNative	6
 TestEnvironmentPasswordBackupRestore	12
 TestEnvironmentPasswordCredentialSources	4
@@ -538,6 +539,7 @@ TestLateEndKeepsNewerResultNative	112
 TestLateNewsOfDeletedPodcastNative	5
 TestLateResultLeavesCurrentRowNative	5
 TestLateResultLeavesNewerWaiting	8
+TestLateUncertainSaveIsReported	4
 TestLeftOutFileKeepsItsMark	29
 TestLeftOutFileMakesPassIncomplete	17
 TestLeftOutPartsHaveReasonNative	12

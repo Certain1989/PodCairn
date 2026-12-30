@@ -98,11 +98,17 @@ func startupError(phase string, cause error) error {
 	return &startupFailure{phase: phase, category: failureCategory(cause), cause: cause}
 }
 
+func uncertainSave(e error) bool {
+	return errors.Is(e, errCatalogueUncertain) || errors.Is(e, errSettingsUncertain)
+}
+
 func failureCategory(cause error) string {
 	category := "something unexpected happened"
 	var moved *movedArchiveError
 	var begun *newArchiveError
 	switch {
+	case errors.As(cause, &begun) && uncertainSave(cause):
+		category = "it is not certain that the new archive is set up completely. Check the disk, then start PodCairn. If it can’t open the archive, start again with new, empty folders, because the present ones can hold some of its files already"
 	case errors.As(cause, &begun):
 		category = "the new archive was not set up completely"
 		if errors.Is(begun.cause, errBudget) {
@@ -112,7 +118,7 @@ func failureCategory(cause error) string {
 	case errors.Is(cause, errRestoreUnsynced):
 		category = "the backup is restored completely, but the disk did not confirm the last step. Check the disk, then start again"
 	case errors.As(cause, &moved):
-		category = "moving the archive here from the backup folder in the config directory was refused: " + restoreRefusal(moved.cause) + ". Correct this and start again; if the config directory now holds more than the backup folder, remove the other files first"
+		category = "moving the archive here from the backup folder in the config directory was refused: " + restoreRefusal(moved.cause) + ". Correct this and start again. If the config directory now holds more than the backup folder, leave it as it is and copy the backup folder into a new, empty config directory for that"
 	case errors.Is(cause, errSnapshotMediaMismatch), errors.Is(cause, errCatalogueSnapshot):
 		category = restoreRefusal(cause)
 	case errors.Is(cause, errUpgradeBackup):
@@ -121,7 +127,7 @@ func failureCategory(cause error) string {
 		category = "downloads, repairs or deletions are unfinished. Start the previous version, let them finish, then upgrade"
 	case errors.Is(cause, errUpgradeSchema):
 		category = "the database upgrade failed. Keep the backup made before it and see the recovery guide before you try again"
-	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
+	case uncertainSave(cause):
 		category = "it is not certain that the last change was saved; see the recovery guide"
 	case errors.Is(cause, errUnfinishedStart):
 		category = "a restore, or a recovery of the settings, was not finished here; see the recovery guide"
@@ -143,6 +149,8 @@ func failureCategory(cause error) string {
 		category = "this database was created by an earlier version whose format is no longer supported; nothing was changed"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
 		category = "there is no archive here, or its database or the backup is missing, damaged or can’t be read or written"
+	case errors.Is(cause, errSettingsVersion):
+		category = "the saved settings are from another PodCairn version that this one can’t read; start that version, nothing was changed"
 	case errors.Is(cause, errLocalSettings):
 		category = "the saved settings can’t be read; see the recovery guide"
 	case errors.Is(cause, errManagementConfig):
@@ -153,6 +161,8 @@ func failureCategory(cause error) string {
 
 func restoreRefusal(cause error) string {
 	switch {
+	case uncertainSave(cause):
+		return "it is not certain that the last change was saved; check the disk"
 	case errors.Is(cause, errPlacedSnapshot):
 		return "the config directory must hold exactly one backup folder (snapshot-…) and nothing else"
 	case errors.Is(cause, errSnapshotMediaMissing):
@@ -202,12 +212,26 @@ func interruptedStart(ctx context.Context, e error) error {
 	switch {
 	case ctx.Err() == nil, !errors.As(e, &failure), failure.phase == servePhase, errors.As(e, &begun):
 		return e
-	case errors.Is(e, errRestoreUnsynced), errors.Is(e, errCatalogueUncertain), errors.Is(e, errSettingsUncertain):
+	case errors.Is(e, errRestoreUnsynced), uncertainSave(e):
 		return e
 	case errors.As(e, &moved):
 		return startupError(failure.phase, &movedArchiveError{context.Canceled})
 	}
 	return startupError(failure.phase, context.Canceled)
+}
+
+// closeArchive also reports a save that work under way at the end left uncertain.
+func closeArchive(root *archiveRoots, result *error) {
+	c := root.catalogue
+	_ = root.Close()
+	if c.recoveryRequired() && !uncertainSave(*result) {
+		phase := servePhase
+		var failure *startupFailure
+		if errors.As(*result, &failure) {
+			phase = failure.phase
+		}
+		*result = startupError(phase, errCatalogueUncertain)
+	}
 }
 
 func run(cfg Config, initIfEmpty bool) (result error) {
@@ -218,7 +242,7 @@ func run(cfg Config, initIfEmpty bool) (result error) {
 	if err != nil {
 		return startupError("opening the archive and its settings", err)
 	}
-	defer root.Close()
+	defer closeArchive(root, &result)
 	budgets := cfg.budgets
 	InitLogger(cfg.LogFormat)
 	gate, err := managementGate(cfg)

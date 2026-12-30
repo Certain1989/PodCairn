@@ -196,6 +196,74 @@ func TestUndecidedMessageWaitsAlone(t *testing.T) {
 	}
 }
 
+// A problem that ends while its first message is sent is reported as ended if
+// the message arrived, and only then.
+func TestEndDuringFirstMessage(t *testing.T) {
+	ctx := t.Context()
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	now := time.Now()
+	s, e := loadNotificationSchedule(ctx, c, now)
+	catMust(t, e)
+	rule := "storage"
+	observe := func(scope string, o notificationObservation) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error { return observeNotification(ctx, tx, s, scope, rule, o, now) }))
+	}
+	read := func(scope string) (v notificationIncident, e error) {
+		e = c.read(ctx, func(q *sql.Conn) error {
+			v, e = scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule))
+			return e
+		})
+		return v, e
+	}
+	suppressed := notificationObservation{state: "suppressed"}
+	for _, scope := range []string{"", id} {
+		if scope != "" {
+			rule = "feed"
+		}
+		for _, k := range []struct {
+			status       string
+			during, then notificationObservation
+			reported     bool
+		}{
+			{"accepted", notificationHealthy, notificationHealthy, true},
+			{"unavailable", notificationHealthy, notificationHealthy, false},
+			{notificationUndecided, notificationHealthy, notificationHealthy, false},
+			{"accepted", suppressed, suppressed, false},
+		} {
+			observe(scope, notificationImpaired(1, 1))
+			attempt, e := read(scope)
+			catMust(t, e)
+			observe(scope, k.during)
+			catMust(t, finishNotification(ctx, c, attempt, notificationResult{Status: k.status}, now))
+			observe(scope, k.then)
+			v, e := read(scope)
+			if k.reported {
+				if e != nil || v.pending != "recovery" || v.occurrence != attempt.occurrence {
+					t.Fatal(scope, k, v, e)
+				}
+				catMust(t, finishNotification(ctx, c, v, notificationResult{Status: "accepted"}, now))
+				_, e = read(scope)
+			}
+			if !errors.Is(e, sql.ErrNoRows) {
+				t.Fatal(scope, k, e)
+			}
+		}
+	}
+	// Nothing is recorded for a podcast that was deleted meanwhile.
+	observe(id, notificationImpaired(1, 1))
+	attempt, e := read(id)
+	catMust(t, e)
+	observe(id, suppressed)
+	attempt.scope = strings.Repeat("0", len(id))
+	catMust(t, finishNotification(ctx, c, attempt, notificationResult{Status: "accepted"}, now))
+	if _, e = read(attempt.scope); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal(e)
+	}
+}
+
 func TestSurplusVersionLeavesOthers(t *testing.T) {
 	f := newVersionFixture(t, versionTranscript)
 	catMust(t, saveCompanionVersionPolicy(t.Context(), f.r.catalogue, 0))

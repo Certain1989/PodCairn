@@ -362,4 +362,12 @@ func TestUnfinishedNewArchiveNamesReason(t *testing.T) {
 			t.Error(text)
 		}
 	}
+	for _, uncertain := range []error{errCatalogueUncertain, errSettingsUncertain} {
+		e = &newArchiveError{errors.Join(errBudget, uncertain)}
+		for _, text := range []string{OfflineDiagnostic(e), StartupDiagnostic(startupError("opening the archive", e))} {
+			if !strings.Contains(text, "not certain that the new archive is set up") || !strings.Contains(text, "Check the disk, then start PodCairn") || !strings.Contains(text, "new, empty folders") {
+				t.Error(text)
+			}
+		}
+	}
 }

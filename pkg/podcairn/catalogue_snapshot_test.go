@@ -758,14 +758,20 @@ func TestReportNamesWhatStays(t *testing.T) {
 		catMust(t, e)
 		renameExclusively, openUnnamed, syncFolder = c.rename, c.open, c.sync
 		e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
-		if i == 0 { // the empty file is used again, and the reason stays the same
-			first := e
-			if e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue); e == nil || e.Error() != first.Error() {
-				t.Error(e)
-			}
-		}
 		if text := InventoryReportDiagnostic(e); e == nil || !strings.Contains(text, c.stays) || strings.Contains(text, "NFS") != (i == 0) || strings.Contains(text, "no complete report") != (i == 3) || !pathExistsAt(dir, strings.Fields(c.stays)[0]) {
 			t.Error(i, e)
+		}
+		if i == 0 { // the next attempt doesn't use what is there, even if it is empty
+			for _, content := range []string{"", "foreign"} {
+				check := filepath.Join(path, "report.check")
+				catMust(t, os.WriteFile(check, []byte(content), 0o600))
+				renameExclusively = unix.Renameat2
+				e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
+				if text := InventoryReportDiagnostic(e); !strings.Contains(text, "report.check is in the way") || pathExistsAt(dir, "report") || pathExistsAt(dir, "report.partial") {
+					t.Error(text)
+				}
+				assertUpgradeBytes(t, check, []byte(content))
+			}
 		}
 		if i == 1 || i == 2 { // the next attempt doesn't deny what is there
 			before, e := os.ReadFile(filepath.Join(path, "report"))
@@ -831,6 +837,16 @@ func TestPartialOutputNamesOnlyWholeFiles(t *testing.T) {
 	if v, e := os.ReadDir(path); e != nil || len(v) != 0 {
 		t.Fatal("left", v, e)
 	}
+	// What somebody else put there meanwhile stays, and is not called a report.
+	foreign := filepath.Join(path, "report.partial")
+	e = partialOutput(dir, "report", func(io.Writer) error {
+		return errors.Join(os.Remove(foreign), os.WriteFile(foreign, []byte("foreign"), 0o600), failing)
+	})
+	if kept := (keptOutput{}); !errors.Is(e, failing) || errors.As(e, &kept) {
+		t.Fatal(e)
+	}
+	assertUpgradeBytes(t, foreign, []byte("foreign"))
+	catMust(t, os.Remove(foreign))
 	catMust(t, partialOutput(dir, "report", write))
 	if b, e := os.ReadFile(filepath.Join(path, "report")); e != nil || string(b) != "whole" || pathExistsAt(dir, "report.partial") {
 		t.Fatal(string(b), e)

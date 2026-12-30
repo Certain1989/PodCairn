@@ -61,7 +61,7 @@ func ConfigureDiagnostic(e error) string {
 	switch {
 	case errors.Is(e, errSavedUnanswered):
 		return errSavedUnanswered.Error()
-	case errors.Is(e, errSettingsUncertain), errors.Is(e, errCatalogueUncertain):
+	case uncertainSave(e):
 		return OfflineDiagnostic(e)
 	case errors.Is(e, errSettingsConflict), errors.Is(e, errStaleSettings):
 		return "the settings were not changed: they have changed since they were read; read them again"
@@ -79,11 +79,11 @@ func ManageDiagnostic(e error) string {
 // knownRefusal gives a reason that is certain and that the user can end.
 func knownRefusal(e error) string {
 	switch {
-	case errors.Is(e, errCatalogueUncertain), errors.Is(e, errSettingsUncertain):
+	case uncertainSave(e):
 		return ": " + failureCategory(e)
 	case errors.Is(e, context.Canceled): // whatever failed after that says nothing else
 		return ": it was interrupted"
-	case errors.Is(e, errWriterBusy), errors.Is(e, errBudget), errors.Is(e, errUnfinishedStart), errors.Is(e, errCatalogueNewer), errors.Is(e, errCatalogueSkipped), errors.Is(e, errCatalogueOlder):
+	case errors.Is(e, errWriterBusy), errors.Is(e, errBudget), errors.Is(e, errUnfinishedStart), errors.Is(e, errCatalogueNewer), errors.Is(e, errCatalogueSkipped), errors.Is(e, errCatalogueOlder), errors.Is(e, errSettingsVersion):
 		return ": " + failureCategory(e)
 	}
 	return ""

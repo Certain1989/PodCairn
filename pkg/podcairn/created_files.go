@@ -159,34 +159,23 @@ func (k keptOutput) Error() string { return k.name + " stays; " + k.state }
 // partialOutput writes under another name first, so that a file with this name
 // is always complete. A drive that can't do that is refused before anything is
 // written to it. The empty file that has shown this then stays, because it can't
-// be removed safely there; it has always the same name.
+// be removed safely there. What has one of the names already is never used.
 func partialOutput(dir *os.File, name string, write func(io.Writer) error) (result error) {
 	first, partial := name+".check", name+".partial"
 	if !visibleComponent(first) || !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
 		return errOccupied
 	}
-	flags, mode, found := unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, uint64(0600), pathExistsAt(dir, first)
-	if found { // an earlier try left it
-		flags, mode = unix.O_WRONLY, 0
-	}
-	f, e := openRegularAt(dir, first, flags, mode)
+	f, e := openRegularAt(dir, first, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
-	if st, e := f.Stat(); e != nil || !privateRegular(f) || st.Size() != 0 {
-		return errOccupied
-	}
 	if e = giveName(dir, first, partial); e != nil {
 		return errors.Join(e, keptOutput{first, outputEmpty})
 	}
 	defer func() {
 		if result != nil {
-			e := errUnsafePath // it is not from this attempt
-			if !found {
-				e = removeExactly(dir, partial, f)
-			}
-			if e != nil && seenAt(dir, presentName(partial, e)) {
+			if e := removeExactly(dir, partial, f); e != nil && isExactly(dir, presentName(partial, e), f, new(int)) {
 				slog.Warn("an incomplete file was not removed", "file", presentName(partial, e))
 				result = errors.Join(result, keptOutput{presentName(partial, e), outputIncomplete})
 			}

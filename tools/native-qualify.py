@@ -205,7 +205,8 @@ def review_diagnostic(arch, reviewed, report, runtime, source, ffmpeg_unresolved
         'unresolved': sorted(f"{row['source']}={row['version']}:{row['id']}" for row in reviewed['issues']
                              if row['status'] == 'unresolved'),
         # The public tracker records to read again for an unresolved review.
-        'unresolved_records': {row['id']: tracker.get(row['source'], {}).get(row['id'])
+        'unresolved_records': {f"{row['source']}={row['version']}:{row['id']}":
+                               tracker.get(row['source'], {}).get(row['id'])
                                for row in reviewed['issues'] if row['status'] == 'unresolved'},
         'ffmpeg_unresolved': ffmpeg_unresolved,
         # Public Debian tracker content bound by the glibc dispute reviews.

@@ -215,4 +215,15 @@ func TestPasswordFileTellsWhatIsThere(t *testing.T) {
 		}
 		catMust(t, os.Remove(filepath.Join(filepath.Dir(path), "part.hash")))
 	}
+	// If the system refuses the file, there is none.
+	gone := filepath.Join(filepath.Dir(path), "gone")
+	catMust(t, os.Mkdir(gone, 0o700))
+	folder, e := openAbsoluteDir(gone)
+	catMust(t, e)
+	defer folder.Close()
+	catMust(t, os.Remove(gone))
+	e = commandOutput(folder, "new.hash", func(io.Writer) error { t.Fatal("something was written"); return nil })
+	if text := PasswordFileDiagnostic(e); !errors.Is(e, unix.ENOENT) || !strings.Contains(text, "was not written; check") {
+		t.Fatal(text, e)
+	}
 }

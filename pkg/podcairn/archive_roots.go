@@ -285,7 +285,7 @@ func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (
 	if err != nil {
 		return fail(err)
 	}
-	if seenAt(r.config, restoreMarker) || seenAt(r.config, settingsRecoveryPending) {
+	if seenAt(r.config, restoreMarker) || seenAt(r.config, ".restore-pending") || seenAt(r.config, settingsRecoveryPending) {
 		return fail(errUnfinishedStart)
 	}
 	if restorePending(r.config) || metadataWritePending(r.config) || pathExistsAt(r.config, "config.json") || pathExistsAt(r.config, settingsRecoveryPending) {

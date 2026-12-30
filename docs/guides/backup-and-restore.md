@@ -289,9 +289,9 @@ A move takes one backup folder and a copy of the media directory.
 If an archived file is missing or different, the move is refused, the log names the
 reason and nothing in the media directory is changed. Correct the copy and
 start again. If the files are really gone or were replaced since the backup, accept that
-as described [below](#explicit-catalogue-only-recovery). If the log says the move had
-already begun, first remove everything except the backup folder from the new config
-directory; the old installation still has the original. Never do this with a config directory that was in use.
+as described [below](#explicit-catalogue-only-recovery). If the new config directory then holds
+more than the backup folder, leave it as it is, and copy the backup folder into another empty
+config directory for the next try.
 
 ### Explicit catalogue-only recovery
 

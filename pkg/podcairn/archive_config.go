@@ -152,12 +152,7 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 	if e != nil {
 		return nil, &newArchiveError{e}
 	}
-	record, e := r.settings.read(ctx)
-	if e != nil {
-		_ = r.Close()
-		return nil, &newArchiveError{e}
-	}
-	r.configuration = r.permissions.effectiveConfig(cfg.withPreferences(effective, record.revision))
+	r.configuration = r.permissions.effectiveConfig(cfg.withPreferences(effective, r.configuration.settingsRevision))
 	return r, nil
 }
 

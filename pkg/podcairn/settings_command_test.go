@@ -197,6 +197,10 @@ func TestSettingsFutureVersionRecoveryRefusal(t *testing.T) {
 	confirmation := `{"archive_id":"` + id + `","confirm":true}`
 	if err := invoke("list", ""); !errors.Is(err, errSettingsVersion) {
 		t.Fatalf("unsupported version list: %v", err)
+	} else if text := ConfigureDiagnostic(err); !strings.Contains(text, "from another PodCairn version") {
+		t.Fatal(text)
+	} else if text = StartupDiagnostic(startupError("opening the archive", err)); !strings.Contains(text, "from another PodCairn version") {
+		t.Fatal(text)
 	}
 	if err := invoke("recover-defaults", confirmation); !errors.Is(err, errSettingsVersion) {
 		t.Fatalf("unsupported version recovery: %v", err)
@@ -335,7 +339,7 @@ func TestRefusedCommandNamesReason(t *testing.T) {
 		expect(ConfigureDiagnostic(errors.Join(errSettingsUncertain, more)), "not certain")
 	}
 
-	for _, name := range []string{restoreMarker, settingsRecoveryPending} {
+	for _, name := range []string{restoreMarker, ".restore-pending", settingsRecoveryPending} {
 		path := filepath.Join(cfg.ConfigDir, name)
 		catMust(t, os.WriteFile(path, nil, 0o600))
 		_, _, e = openStartupArchive(t.Context(), cfg, false, false)
@@ -355,9 +359,13 @@ func TestRefusedCommandNamesReason(t *testing.T) {
 	expect(after(stopped, errCatalogueUncertain), "not certain")
 	expect(after(stopped, errRestoreUnsynced), "restored completely")
 	expect(after(stopped, &newArchiveError{errUnsafePath}), "new, empty folders")
+	expect(after(stopped, &movedArchiveError{errCatalogueUncertain}), "not certain that the last change was saved; check the disk")
 	moved := after(stopped, &movedArchiveError{errUnsafePath})
 	expect(moved, "interrupted")
-	expect(moved, "remove the other files")
+	expect(moved, "leave it as it is and copy the backup folder into a new, empty config directory")
+	if strings.Contains(moved, "remove") || strings.Contains(moved, "delete") {
+		t.Fatal(moved)
+	}
 }
 
 // interruptingInput interrupts the command that reads it.

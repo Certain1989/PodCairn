@@ -57,7 +57,8 @@ func privateOutput(dir *os.File, name string, write func(io.Writer) error) error
 
 // commandOutput is privateOutput for a file that a command leaves to its user.
 // Its error names what is known: another file has the name, this one is complete,
-// or something of it may be there. Any other error is from before that.
+// or something of it may be there. Any other error is from before that, such as
+// one of the system that refuses the file.
 func commandOutput(dir *os.File, name string, write func(io.Writer) error) error {
 	if !safeComponent(name) {
 		return errUnsafePath
@@ -65,6 +66,10 @@ func commandOutput(dir *os.File, name string, write func(io.Writer) error) error
 	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if errors.Is(e, unix.EEXIST) {
 		return errOccupied
+	}
+	var refused unix.Errno
+	if errors.As(e, &refused) {
+		return e
 	}
 	if e == nil {
 		e = errors.Join(write(f), f.Sync(), f.Close())
@@ -78,6 +83,7 @@ func commandOutput(dir *os.File, name string, write func(io.Writer) error) error
 // commandOutputDiagnostic is safe for a CLI diagnostic, even for an unknown error.
 func commandOutputDiagnostic(what string, e error) string {
 	var kept keptOutput
+	var refused unix.Errno
 	switch {
 	case errors.As(e, &kept) && kept.state == outputUncertain:
 		return what + " is written completely, but may not outlast a power failure; check the disk"
@@ -85,6 +91,8 @@ func commandOutputDiagnostic(what string, e error) string {
 		return what + " was not written completely, or not at all; don’t use a file that has its name now"
 	case errors.Is(e, errOccupied):
 		return what + " was not written, because its name is taken already; what has that name was not changed"
+	case errors.As(e, &refused):
+		return what + " was not written; check the owner, the permissions and the free space of its folder"
 	}
 	return what + " was not written"
 }
