@@ -314,16 +314,28 @@ func (g *authGate) noteDenial(reason string) {
 	}
 }
 
+const maxLogCategories = 16384 // several per podcast
+
 // logDue admits one diagnostic of a fixed category per interval.
 func (g *authGate) logDue(category string, every time.Duration) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	if g.lastDenial == nil || len(g.lastDenial) >= 4096 {
+	if g.lastDenial == nil {
 		g.lastDenial = make(map[string]time.Time)
 	}
-	if last, seen := g.lastDenial[category]; seen && now.Sub(last) < every {
+	last, seen := g.lastDenial[category]
+	if seen && now.Sub(last) < every {
 		return false
+	}
+	if !seen && len(g.lastDenial) >= maxLogCategories {
+		oldest := ""
+		for name, at := range g.lastDenial {
+			if oldest == "" || at.Before(g.lastDenial[oldest]) {
+				oldest = name
+			}
+		}
+		delete(g.lastDenial, oldest)
 	}
 	g.lastDenial[category] = now
 	return true

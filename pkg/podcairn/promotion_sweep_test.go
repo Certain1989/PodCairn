@@ -146,6 +146,17 @@ func TestPromotionSweepNative(t *testing.T) {
 	if len(failing.fresh) != 1 || failing.due(false, soon) {
 		t.Fatal("a busy podcast")
 	}
+	// It delays no other one.
+	failing.fresh = append(failing.fresh, freshOriginal{"other", soon})
+	if !failing.due(false, soon) || failing.freshDue(soon) != 1 || !failing.wakeAt().Equal(soon) {
+		t.Fatal("another original waits for the busy one")
+	}
+	// A full list leaves the pause of the sweep alone.
+	full := promotionSweep{notBefore: now.Add(time.Hour), before: 1, failures: 5, fresh: make([]freshOriginal, maxFreshOriginals)}
+	if full.soon("x", now); !full.notBefore.Equal(now.Add(time.Hour)) || full.before != 1 || len(full.fresh) != maxFreshOriginals {
+		t.Fatal("a full list starts a sweep")
+	}
+	failing.fresh = failing.fresh[:1]
 	failing.apply(fresh, promotionExamined, soon)
 	if failing.due(false, soon.Add(time.Minute)) || failing.cursor != "" || failing.failures != 5 || failing.failed {
 		t.Fatal("the sweep was changed")

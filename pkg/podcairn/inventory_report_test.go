@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestInventoryReportHashesExpectedFilesOnly(t *testing.T) {
@@ -280,5 +282,37 @@ func TestInventoryReportDirectoryCustodyAndUnreadableFile(t *testing.T) {
 	if inv, e := inventoryTreeWithExpected(ctx, root, expected); e == nil {
 		inv.close()
 		t.Fatal("unresolved alias custody admitted")
+	}
+}
+
+// On a drive without unnamed files the report has another name until it is
+// complete, and a leftover of an earlier try is named as the reason.
+func TestInventoryReportWithoutUnnamedFiles(t *testing.T) {
+	openUnnamed = func(int, string, int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+	defer func() { openUnnamed = unix.Openat }()
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "report"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	expected, e := newScratchIndex(ctx, expectedMediaIndexDDL)
+	catMust(t, e)
+	defer expected.Close()
+	observed, e := inventoryTreeWithExpected(ctx, dir, expected)
+	catMust(t, e)
+	defer observed.close()
+	publish := func() error {
+		return publishInventoryReport(ctx, dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
+	}
+	partial := filepath.Join(path, "report.partial")
+	catMust(t, os.WriteFile(partial, nil, 0o600))
+	if e = publish(); e == nil || !strings.Contains(e.Error(), "report.partial") || pathExistsAt(dir, "report") {
+		t.Fatal(e)
+	}
+	catMust(t, os.Remove(partial))
+	catMust(t, publish())
+	if b, e := os.ReadFile(filepath.Join(path, "report")); e != nil || !strings.HasSuffix(string(b), "\n") || pathExistsAt(dir, "report.partial") {
+		t.Fatal(string(b), e)
 	}
 }

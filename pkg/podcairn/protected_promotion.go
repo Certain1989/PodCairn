@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -545,12 +546,18 @@ type promotionSweep struct {
 	notBefore time.Time
 	// New originals that wait while sweeps keep failing. They are examined by
 	// themselves, so that they do not repeat all that failed.
-	fresh   []string
-	freshAt time.Time
+	fresh []freshOriginal
+}
+
+type freshOriginal struct {
+	episode string
+	after   time.Time
 }
 
 const (
 	promotionLimit = 2 * mediaCheckMaximum
+
+	maxFreshOriginals = 64
 
 	promotionSweepRetry    = 5 * time.Second
 	promotionSweepInterval = 6 * time.Hour
@@ -559,7 +566,7 @@ const (
 // due reports whether the sweep may take the free media lane. While other work
 // is waiting, it goes first and the sweep gets every second turn.
 func (p *promotionSweep) due(waiting bool, now time.Time) bool {
-	if now.Before(p.notBefore) && !p.freshDue(now) {
+	if now.Before(p.notBefore) && p.freshDue(now) < 0 {
 		return false
 	}
 	if waiting && !p.turn {
@@ -573,8 +580,8 @@ func (p *promotionSweep) due(waiting bool, now time.Time) bool {
 // next selects the following original without using the media lane. After the
 // last one it plans the next sweep.
 func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
-	if p.freshDue(now) {
-		if v, ok := p.nextFresh(ctx, c, now); ok || now.Before(p.notBefore) {
+	if i := p.freshDue(now); i >= 0 {
+		if v, ok := p.nextFresh(ctx, c, i, now); ok || now.Before(p.notBefore) {
 			return v, ok
 		}
 	}
@@ -599,7 +606,7 @@ func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) 
 			wait = min(wait, promotionSweepRetry<<min(p.failures, 16))
 		}
 		at := now.Add(wait)
-		*p = promotionSweep{started: p.started, before: at.UnixMilli(), notBefore: at, failures: failures, fresh: p.fresh, freshAt: p.freshAt}
+		*p = promotionSweep{started: p.started, before: at.UnixMilli(), notBefore: at, failures: failures, fresh: p.fresh}
 	case e != nil:
 		p.notBefore = now.Add(promotionSweepRetry)
 	}
@@ -607,50 +614,55 @@ func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) 
 }
 
 func (p *promotionSweep) wakeAt() time.Time {
-	if len(p.fresh) > 0 {
-		return minTime(p.notBefore, p.freshAt)
+	at := p.notBefore
+	for _, v := range p.fresh {
+		at = minTime(at, v.after)
 	}
-	return p.notBefore
+	return at
 }
 
-func (p *promotionSweep) freshDue(now time.Time) bool {
-	return len(p.fresh) > 0 && !now.Before(p.freshAt)
+// freshDue returns the new original that has waited longest, or -1.
+func (p *promotionSweep) freshDue(now time.Time) int {
+	due := -1
+	for i, v := range p.fresh {
+		if !now.Before(v.after) && (due < 0 || v.after.Before(p.fresh[due].after)) {
+			due = i
+		}
+	}
+	return due
 }
 
-func (p *promotionSweep) nextFresh(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
-	v := promotionTarget{fresh: true}
+func (p *promotionSweep) nextFresh(ctx context.Context, c *catalogue, i int, now time.Time) (promotionTarget, bool) {
+	v, episode := promotionTarget{fresh: true}, p.fresh[i].episode
 	var receiving bool
 	e := c.read(ctx, func(q *sql.Conn) error {
-		if e := q.QueryRowContext(ctx, `SELECT EXISTS(`+receivingSQL+` AND pr.episode_id=?)`, p.fresh[0]).Scan(&receiving); e != nil || receiving {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(`+receivingSQL+` AND pr.episode_id=?)`, episode).Scan(&receiving); e != nil || receiving {
 			return e
 		}
-		return q.QueryRowContext(ctx, promotableSQL+` AND pr.episode_id=?`, p.fresh[0]).Scan(&v.episode, &v.podcast, &v.pending)
+		return q.QueryRowContext(ctx, promotableSQL+` AND pr.episode_id=?`, episode).Scan(&v.episode, &v.podcast, &v.pending)
 	})
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
-		p.fresh = p.fresh[1:]
+		p.fresh = slices.Delete(p.fresh, i, i+1)
 	case e != nil || receiving:
-		p.waitFresh(now)
+		p.fresh[i].after = now.Add(promotionSweepRetry)
 	default:
 		return v, true
 	}
 	return v, false
 }
 
-// waitFresh lets the others of the list go first.
-func (p *promotionSweep) waitFresh(now time.Time) {
-	p.fresh = append(p.fresh[1:], p.fresh[0])
-	p.freshAt = now.Add(promotionSweepRetry)
-}
-
 // soon plans a sweep for an original that could not be examined right after its
 // download. One that is under way does not include it, but is followed soon.
 func (p *promotionSweep) soon(episode string, now time.Time) {
-	if p.failures > 0 && episode != "" && len(p.fresh) < 64 {
-		if len(p.fresh) == 0 {
-			p.freshAt = now.Add(promotionSweepRetry)
+	if p.failures > 0 {
+		// With more than these, the rest waits for the next sweep, which keeps its
+		// pause. It takes everything that is stored before it begins.
+		if len(p.fresh) < maxFreshOriginals {
+			p.fresh = append(p.fresh, freshOriginal{episode, now.Add(promotionSweepRetry)})
+		} else if p.cursor != "" {
+			p.failed = true
 		}
-		p.fresh = append(p.fresh, episode)
 		return
 	}
 	if p.cursor != "" || !now.Before(p.notBefore) {
@@ -664,11 +676,14 @@ func (p *promotionSweep) soon(episode string, now time.Time) {
 
 func (p *promotionSweep) apply(v promotionTarget, outcome promotionOutcome, now time.Time) {
 	if v.fresh {
-		if outcome == promotionBusy {
-			p.waitFresh(now)
+		i := slices.IndexFunc(p.fresh, func(f freshOriginal) bool { return f.episode == v.episode })
+		if i >= 0 && outcome == promotionBusy {
+			p.fresh[i].after = now.Add(promotionSweepRetry)
 			return
 		}
-		p.fresh = p.fresh[1:]
+		if i >= 0 {
+			p.fresh = slices.Delete(p.fresh, i, i+1)
+		}
 		p.failed = p.failed || outcome == promotionFailed
 		return
 	}

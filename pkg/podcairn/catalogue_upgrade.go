@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -65,22 +66,39 @@ func emptyDirectory(dir *os.File) bool {
 // it is complete, so that an interrupted start leaves no part of it behind.
 // Where the filesystem has no files without a name, only an error is cleaned up.
 func wholePrivateOutput(dir *os.File, name string, write func(io.Writer) error) error {
-	if !visibleComponent(name) {
-		return errUnsafePath
+	if done, e := unnamedOutput(dir, name, write); done {
+		return e
 	}
-	fd, e := unix.Openat(int(dir.Fd()), ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+	return namedPrivateOutput(dir, name, write)
+}
+
+var openUnnamed = unix.Openat // tests replace it
+
+// unnamedOutput writes a file without a name and gives it one when it is
+// complete. It is not done if the filesystem can't do that.
+func unnamedOutput(dir *os.File, name string, write func(io.Writer) error) (done bool, result error) {
+	if !visibleComponent(name) {
+		return true, errUnsafePath
+	}
+	fd, e := openUnnamed(int(dir.Fd()), ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if e != nil {
-		return namedPrivateOutput(dir, name, write)
+		return !lacks(e, unix.EOPNOTSUPP, unix.EINVAL, unix.ENOSYS, unix.EISDIR), e
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	if e = errors.Join(write(f), f.Sync()); e != nil {
-		return e
+		return true, e
 	}
 	if e = unix.Linkat(unix.AT_FDCWD, fmt.Sprint("/proc/self/fd/", fd), int(dir.Fd()), name, unix.AT_SYMLINK_FOLLOW); e == nil || e == unix.EEXIST {
-		return errors.Join(e, dir.Sync())
+		return true, errors.Join(e, dir.Sync())
 	}
-	return namedPrivateOutput(dir, name, write)
+	return !lacks(e, unix.EOPNOTSUPP, unix.EINVAL, unix.ENOSYS, unix.EPERM, unix.ENOENT, unix.EXDEV), e
+}
+
+// lacks tells a filesystem or container that can't do something, which these
+// errors say, from one that could not do it now, as with a full disk.
+func lacks(e error, signs ...unix.Errno) bool {
+	return slices.ContainsFunc(signs, func(sign unix.Errno) bool { return errors.Is(e, sign) })
 }
 
 func namedPrivateOutput(dir *os.File, name string, write func(io.Writer) error) error {

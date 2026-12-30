@@ -82,6 +82,7 @@ TestBackupEndsDespiteFrequentSaves	23
 TestBackupHealthReportBoundToVerifiedCopy	11
 TestBackupHealthReportPreservesFaithfulDegradedCopy	9
 TestBackupHealthReportPreservesObservedAudioMismatch	12
+TestBackupHealthWaitsForNothing	3
 TestBackupInternalReferenceRebased	9
 TestBackupMissingExternalReferenceRefused	6
 TestBackupOptionalDirectoryReferences	37
@@ -324,6 +325,7 @@ TestDownloadEpisodeEmptyURL	4
 TestDownloadEpisodeNetworkError	4
 TestDownloadEpisodeSkipsExisting	5
 TestDownloadInProgressIsNoProblem	11
+TestDriveWithoutExclusiveRename	3
 TestDueCompanionDiscoveryAcrossPages	38
 TestDuplicateCompanionDeclarations	3
 TestDurableFileStamp	11
@@ -362,6 +364,7 @@ TestFLACChannelMaskQualification	2
 TestFLACContainerLayoutPublication	2
 TestFLACLogicalStreamLayoutEvidence	2
 TestFLACPictureAdvisoryFieldsZero	2
+TestFailedBackupNamesItsCopy	4
 TestFailedCommitDiscard	2
 TestFailedDocumentDoesNotIssueSession	4
 TestFailedReadAfterDownloadIsNoVerdictNative	3
@@ -501,6 +504,7 @@ TestInventoryReportHashesExpectedFilesOnly	2
 TestInventoryReportRemovesIncompletePartialOutput	2
 TestInventoryReportRequiresReadOnlyMount	2
 TestInventoryReportSeparatesMissingMismatchUnsafeAndUnmatched	2
+TestInventoryReportWithoutUnnamedFiles	2
 TestInventoryScratchDirectory	2
 TestJournalDeletionIOError	2
 TestJournalIdentitiesComplete	2
@@ -543,6 +547,7 @@ TestLockPodcastKeepsExclusionAcrossEntryChurn	2
 TestLockPodcastReleasesItsEntry	2
 TestLockPodcastReleasesOnPanic	2
 TestLockPodcastUnlockIsIdempotent	2
+TestLogCategoriesAtLimit	2
 TestLogicalCatalogueRoundtrip	6
 TestLongRecordingTables	2
 TestLongTurnsLetOthersGoFirst	12
@@ -564,6 +569,7 @@ TestManagementRefusalDocuments	5
 TestManagementThemePreference	4
 TestManualRequalificationSharesRetryState	5
 TestManyRejectionsKeepToTheLimitNative	106
+TestMarkEndsWithoutFiles	3
 TestMatchesSkipPattern	2
 TestMatchesSkipPatternEmpty	2
 TestMatroskaLacingInvalid	2
@@ -719,6 +725,7 @@ TestParseOPMLXML11	2
 TestParsePubDate	2
 TestParseSizeSetting	2
 TestPartialDownloadOnNewMount	13
+TestPartialOutputNamesOnlyWholeFiles	2
 TestPartialRepairCancelRestartAndCopiedHold	18
 TestPassthroughReplacementRecovery	88
 TestPassthroughReplacementRecoveryRemaining	98
@@ -755,6 +762,7 @@ TestPremiumLongBacklog	17
 TestPremiumNormalizedLongFilenameCredential	8
 TestPremiumSubscriptionLifecycle	10
 TestPreparationForgetsPodcastsWithoutRSSNative	5
+TestPreparationPassesOverOneRecordingNative	14
 TestPreparationStartsAgainAfterDeletionNative	10
 TestPrepublicationKillHelper	2
 TestPreviewFilterDecisionMatchesAcquisition	2
@@ -795,6 +803,7 @@ TestProxyHostConfiguration	2
 TestProxyHostInvalidAnswerAndWorker	3
 TestProxyHostPeerAndForwardingTrust	2
 TestProxyHostSavedSettings	2
+TestPruneGoesOnAfterFailure	4
 TestPublicPathGUIDHistory	7
 TestPublicPathNames	2
 TestPublicPathRedactionBoundsAndURLForms	2
@@ -890,6 +899,7 @@ TestReadersAdmittedWhilePictureArrives	6
 TestReadinessBindingFaults	6
 TestReadinessLeavesOutDeletionsNative	5
 TestRealFeedForms	2
+TestRecheckPausesAtLimit	2
 TestReconciliationHistoricalProjectionAndCompanions	53
 TestReconciliationPagingAndQueryScope	4
 TestReconciliationRedirectPrivacy	4
@@ -916,6 +926,7 @@ TestRedirectAndTransportPolicy	2
 TestRefusedDownloadLeavesFeedNative	26
 TestRefusedExtraHasReasonNative	30
 TestRefusedInlineChaptersHaveReasonNative	8
+TestRefusedMessageHoldsBackNoOther	3
 TestRejectionReachesEveryFeedNative	8
 TestRejectionSurvivesBusyCatalogueNative	8
 TestReleasedArchivesStayUsableNative	64
@@ -924,7 +935,8 @@ TestRemainingHeldEpisodesContinueAtOnce	7
 TestRemovalGoesOnBesideDownload	11
 TestRemovalKeepsFilledFolder	2
 TestRemovalKeepsWhatTookTheName	2
-TestRemovalWithoutRename	2
+TestRemovalNeedsPrivateFolder	2
+TestRemovalSaysPresentName	2
 TestRepairArbitraryDamage	2
 TestRepairCancellationRestartEvidence	54
 TestRepairExpiryMillisecondBoundary	2
@@ -1116,6 +1128,7 @@ TestUniqueAudioAlternateEnclosure	5
 TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
+TestUnnamedOutputEndsWithOtherErrors	2
 TestUnprovenTransferKeepsItsReason	5
 TestUnreadCopyIsMadeAgain	8
 TestUnreadEpisodeAfterVerificationNative	9

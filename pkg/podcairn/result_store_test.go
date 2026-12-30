@@ -1666,3 +1666,30 @@ func TestLateResultLeavesNewerWaiting(t *testing.T) {
 		}
 	}
 }
+
+// A recording that can't be looked at doesn't keep the others from being
+// prepared, and the podcast doesn't count as completely looked at.
+func TestPreparationPassesOverOneRecordingNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	d := v.g.delivery
+	d.preparation.mu.Lock()
+	d.preparation.finished = map[string]unchecked{}
+	d.preparation.mu.Unlock()
+	var folder, name string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT p.folder_name,n.exact_name FROM episodes e JOIN podcasts p USING(podcast_id) JOIN path_claims n USING(podcast_id,episode_id) WHERE p.podcast_id=? AND n.reason='owned' ORDER BY e.ordinal LIMIT 1`, v.id).Scan(&folder, &name)
+	}))
+	path := filepath.Join(v.media, folder, name)
+	catMust(t, os.Chmod(path, 0))
+	d.preparePodcast(v.id, nil)
+	s, e := d.feedReadiness(t.Context(), v.id)
+	catMust(t, e)
+	if s.Episodes < 2 || s.Checked != s.Episodes-1 || s.CheckedExtras == 0 || s.looked {
+		t.Fatalf("%+v", s)
+	}
+	catMust(t, os.Chmod(path, 0o640))
+	d.preparePodcast(v.id, nil)
+	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.Ready() || s.Checked != s.Episodes {
+		t.Fatalf("%+v %v", s, e)
+	}
+}

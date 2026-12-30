@@ -254,11 +254,16 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 		case errors.Is(e, errPrivateRSSOff):
 			return
 		case e != nil:
-			if tries++; tries == preparationTries {
+			if tries++; tries == preparationTries && !step.passOver {
+				step.passOver, tries = true, 0
+			} else if tries == preparationTries {
 				slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(e), "action", "none; PodCairn tries again later")
 				return
 			}
 			rest = max(rest, time.Duration(tries)*time.Second)
+		case step.done && step.missed:
+			slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(errRSSProofIncomplete), "action", "none; PodCairn tries again later")
+			return
 		case step.done:
 			// What was deleted meanwhile may belong to a file that this pass
 			// had already looked at.
@@ -300,6 +305,19 @@ type preparationCursor struct {
 	show    bool // the podcast's own notes and pictures are done
 	after   uint32
 	done    bool
+
+	// After several failures, what has no result is passed over, so that it
+	// doesn't keep the rest from being prepared.
+	passOver, missed bool
+}
+
+// pass reports whether to go on after this failure.
+func (c *preparationCursor) pass(ctx context.Context) bool {
+	if !c.passOver || ctx.Err() != nil {
+		return false
+	}
+	c.missed = true
+	return true
 }
 
 // prepareStep does what assembleFeed does for the next few episodes, without a
@@ -357,10 +375,10 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 	ctx, _ = d.withFeedChecks(ctx, podcast, &meta, contextKey, time.Duration(1<<62))
 	base := d.origin + "/archive/" + podcast
 	if !cursor.show {
-		if _, _, _, e = d.showArtwork(ctx, podcast, base, &meta, contextKey); e != nil {
+		if _, _, _, e = d.showArtwork(ctx, podcast, base, &meta, contextKey); e != nil && !cursor.pass(ctx) {
 			return e
 		}
-		if _, e = d.supplements(ctx, podcast, base, []string{""}, &meta, contextKey); e != nil {
+		if _, e = d.supplements(ctx, podcast, base, []string{""}, &meta, contextKey); e != nil && !cursor.pass(ctx) {
 			return e
 		}
 		cursor.show = true
@@ -383,13 +401,23 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 					after = item.ordinal
 					continue
 				}
+				if cursor.pass(ctx) {
+					after = item.ordinal
+					continue
+				}
 				return e
 			}
 			dir, mode = private.dir, privateFileMode
 		}
 		allowed, reason := d.episodeAllowed(ctx, podcast, dir, item, mode)
-		if reason != "" {
+		if reason != "" && !cursor.pass(ctx) {
 			return errRSSProofIncomplete
+		}
+		if allowed && cursor.passOver { // each by itself
+			if e = d.encodeRSSBatch(ctx, xml.NewEncoder(io.Discard), podcast, base, []rssFile{item}, &meta, contextKey); e != nil && !cursor.pass(ctx) {
+				return e
+			}
+			allowed = false
 		}
 		after = item.ordinal
 		if allowed {

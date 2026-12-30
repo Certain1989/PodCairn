@@ -182,11 +182,11 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		code int
 		want string
-	}{{302, "redirect-rejected"}, {401, "authentication-rejected"}, {429, "rate-limited"}, {503, "receiver-failed"}, {201, "response-incomplete"}, {202, "response-incomplete"}, {400, "request-rejected"}} {
+	}{{302, "redirect-rejected"}, {401, "authentication-rejected"}, {429, "rate-limited"}, {503, "receiver-failed"}, {201, "response-incomplete"}, {202, "response-incomplete"}, {400, "request-rejected"}, {404, "request-rejected"}, {413, "request-rejected"}, {422, "request-rejected"}} {
 		status.Store(int32(tc.code))
 		got := send(dest)
 		<-received
-		if got.Status != tc.want || tc.code == 429 && got.RetryAfter != time.Hour {
+		if got.Status != tc.want || got.Message != (tc.code == 400 || tc.code == 413 || tc.code == 422) || tc.code == 429 && got.RetryAfter != time.Hour {
 			t.Fatal(tc, got)
 		}
 	}

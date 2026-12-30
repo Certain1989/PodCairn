@@ -281,3 +281,42 @@ func TestNotificationSQLConstraints(t *testing.T) {
 	}
 	catMust(t, c.fullIntegrity(ctx))
 }
+
+// A message that the receiver refuses waits by itself, while others go on.
+func TestRefusedMessageHoldsBackNoOther(t *testing.T) {
+	for _, alone := range []bool{true, false} {
+		ctx := t.Context()
+		r, _, _ := syntheticArchive(t)
+		c := r.catalogue
+		seedCatalogue(t, c)
+		now := time.Now()
+		catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true}))
+		s, e := loadNotificationSettings(ctx, c)
+		catMust(t, e)
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			return errors.Join(observeNotification(ctx, tx, s, testPodcastID, "feed", notificationImpaired(1, 1), now), observeNotification(ctx, tx, s, testPodcastID, "media", notificationImpaired(1, 1), now.Add(time.Millisecond)))
+		}))
+		next := func(at time.Time) (v notificationIncident) {
+			catMust(t, c.read(ctx, func(q *sql.Conn) error {
+				s, e := readNotificationSettings(ctx, q)
+				if e == nil {
+					v, e = nextNotification(ctx, q, s, at)
+				}
+				if errors.Is(e, sql.ErrNoRows) {
+					return nil
+				}
+				return e
+			}))
+			return v
+		}
+		first := next(now)
+		catMust(t, finishNotification(ctx, c, first, notificationResult{Status: "request-rejected", Message: alone}, now))
+		want := ""
+		if alone {
+			want = "media"
+		}
+		if v := next(now.Add(time.Minute)); first.rule != "feed" || v.rule != want {
+			t.Fatal(alone, first.rule, v.rule)
+		}
+	}
+}

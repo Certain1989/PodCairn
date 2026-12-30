@@ -493,3 +493,54 @@ func TestWaitingFileKeepsNoMarkForGood(t *testing.T) {
 		}
 	}
 }
+
+// At the limit a file only takes the place of the one that is due first.
+func TestRecheckPausesAtLimit(t *testing.T) {
+	var p recheckPauses
+	now := time.Now()
+	key := func(n int) verificationKey { return verificationKey{0, fmt.Sprint(n)} }
+	for n := range maxLeftOutFiles {
+		p.add(key(n), now.Add(time.Duration(n)*time.Millisecond))
+	}
+	p.add(key(7), now)
+	if len(p.files) != maxLeftOutFiles {
+		t.Fatal("an update took a place", len(p.files))
+	}
+	p.add(key(-1), now)
+	if len(p.files) != maxLeftOutFiles || p.waits(key(0), now) || !p.waits(key(1), now) || !p.waits(key(7), now) || !p.waits(key(-1), now) {
+		t.Fatal("others lost their pause", len(p.files))
+	}
+	l := leftOutFiles{sweep: 3}
+	l.begin(false, false)
+	for n := range maxLeftOutFiles {
+		l.pass(key(n))
+	}
+	if l.pass(key(7)); len(l.files) != maxLeftOutFiles {
+		t.Fatal("an update took a place", len(l.files))
+	}
+}
+
+// In an archive without files the mark of an earlier run ends with a new round.
+func TestMarkEndsWithoutFiles(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET verification_failed=1`); return e }))
+	now := time.Now().UTC()
+	for range 3 {
+		now = now.Add(2 * time.Hour)
+		for range 10 {
+			_, done, _, e := scheduledVerificationTurn(ctx, r, time.Hour, now, defaultVerificationPassBudget())
+			if catMust(t, e); done {
+				break
+			}
+		}
+	}
+	var failed bool
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_failed FROM archive`).Scan(&failed)
+	}))
+	if failed {
+		t.Fatal("still marked")
+	}
+}

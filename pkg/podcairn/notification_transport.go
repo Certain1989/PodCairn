@@ -131,6 +131,7 @@ func normalizeNotificationEvent(event notificationEvent) (notificationEvent, boo
 type notificationResult struct {
 	Status     string
 	RetryAfter time.Duration
+	Message    bool // the receiver refused this message, perhaps not others
 }
 
 // admission must check the exact saved destination revision and return the
@@ -343,6 +344,8 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		return result("redirect-rejected")
 	case resp.StatusCode >= 500:
 		return result("receiver-failed")
+	case resp.StatusCode == http.StatusBadRequest, resp.StatusCode == http.StatusRequestEntityTooLarge, resp.StatusCode == http.StatusUnprocessableEntity:
+		return notificationResult{Status: "request-rejected", Message: true}
 	default:
 		return result("request-rejected")
 	}

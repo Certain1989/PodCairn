@@ -208,19 +208,26 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 	if !visibleComponent(name) || pathExistsAt(dir, name) {
 		return errInventoryReport
 	}
-	if e := wholePrivateOutput(dir, name, func(w io.Writer) error {
+	write := func(w io.Writer) error {
 		buf := bufio.NewWriterSize(w, 32<<10)
 		if e := errors.Join(writeInventoryReport(ctx, json.NewEncoder(buf), header, expected, observed, permissions, cat), buf.Flush(), ctx.Err()); e != nil {
 			return e
 		}
 		return cat.checkFile()
-	}); e != nil {
-		if pathExistsAt(dir, name) {
-			return errors.Join(errInventoryReport, fmt.Errorf("%s is no complete report, or not from PodCairn", name))
-		}
-		return errInventoryReport
 	}
-	return nil
+	done, e := unnamedOutput(dir, name, write)
+	if !done {
+		e = partialOutput(dir, name, write)
+	}
+	switch {
+	case e == nil:
+		return nil
+	case errors.Is(e, errDriveUnsupported):
+		return errors.Join(errInventoryReport, errDriveUnsupported)
+	case pathExistsAt(dir, name+".partial"):
+		return errors.Join(errInventoryReport, fmt.Errorf("%s.partial is in the way; it is no complete report, or not from PodCairn", name))
+	}
+	return errInventoryReport
 }
 
 func writeInventoryReport(ctx context.Context, enc *json.Encoder, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {

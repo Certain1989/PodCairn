@@ -496,14 +496,26 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	pending := "pending-" + id
-	stage, e := mkdirOwned(s.dir, pending)
+	first, e := randomName("pending-")
+	if e != nil {
+		return empty, e
+	}
+	stage, e := mkdirOwned(s.dir, first)
 	if e != nil {
 		if !errors.Is(e, errOccupied) {
-			snapshotStageStays(pending) // it was made, but can't be used
+			snapshotStageStays(first) // it was made, but can't be used
 		}
 		return empty, e
 	}
 	defer stage.Close()
+	// The complete copy gets its name with this operation. A drive without it
+	// is refused before anything is copied to it.
+	if e = giveName(s.dir, first, pending); e != nil {
+		if dropEmpty(s.dir, first, stage) != nil {
+			snapshotStageStays(first)
+		}
+		return empty, e
+	}
 	made := createdFiles{}
 	defer made.close()
 	interrupted := false // fault hooks model a killed process
@@ -567,16 +579,21 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if !same || !made.exactly(stage) {
 		return empty, errUnsafePath
 	}
-	if e = unix.Renameat2(int(s.dir.Fd()), pending, int(s.dir.Fd()), m.name(), unix.RENAME_NOREPLACE); e != nil {
+	if e = giveName(s.dir, pending, m.name()); e != nil {
 		return empty, e
 	}
 	// Only what was checked may keep the name of a complete copy.
 	if !isExactly(s.dir, m.name(), stage, new(int)) || !made.exactly(stage) {
-		if e = unix.Renameat2(int(s.dir.Fd()), m.name(), int(s.dir.Fd()), pending, unix.RENAME_NOREPLACE); e != nil {
+		if e = giveName(s.dir, m.name(), pending); e != nil {
 			slog.Warn("a folder that PodCairn did not write has the name of a backup copy", "folder", m.name())
 		}
 		return empty, errUnsafePath
 	}
+	defer func() {
+		if result != nil {
+			slog.Warn("a backup did not complete, but its copy may be there", "folder", m.name())
+		}
+	}()
 	if e = tripAcquisition(fault, "snapshot-renamed"); e != nil {
 		return empty, e
 	}
@@ -624,7 +641,11 @@ func (s *snapshotStore) discard(pending string, stage *os.File, made createdFile
 		e = removeExactly(s.dir, pending, stage)
 	}
 	if e != nil {
-		snapshotStageStays(pending)
+		if pathExistsAt(s.dir, pending) {
+			snapshotStageStays(pending)
+		} else {
+			snapshotStageStays(presentName(pending, e))
+		}
 		return
 	}
 	_ = s.dir.Sync()
@@ -660,6 +681,8 @@ func snapshotFailure(e error) string {
 	switch {
 	case errors.Is(e, errBudget):
 		return "insufficient-space"
+	case errors.Is(e, errDriveUnsupported):
+		return "unsupported-drive"
 	case errors.Is(e, errUnsafePath):
 		return "unsafe-mount"
 	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
@@ -684,6 +707,8 @@ func snapshotResultText(result string) string {
 		return "Failed: not enough free space on the backup volume"
 	case "unsafe-mount":
 		return "Failed: no private directory owned by the service is mounted at /backup"
+	case "unsupported-drive":
+		return "Failed: the drive at /backup lacks a file operation that a safe backup needs, as NFS does"
 	case "interrupted":
 		return "Interrupted before it finished; the last good copy is kept"
 	}

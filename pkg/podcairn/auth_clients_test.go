@@ -132,3 +132,17 @@ func TestOIDCRoomForSignIns(t *testing.T) {
 		t.Fatal("no limit after signing in", code)
 	}
 }
+
+// A full list of log categories forgets the oldest, not all of them.
+func TestLogCategoriesAtLimit(t *testing.T) {
+	g := &authGate{}
+	for i := range maxLogCategories {
+		if !g.logDue(fmt.Sprint(i), time.Hour) {
+			t.Fatal(i)
+		}
+	}
+	last := fmt.Sprint(maxLogCategories - 1)
+	if g.logDue(last, time.Hour) || !g.logDue("another", time.Hour) || g.logDue(last, time.Hour) || g.logDue("another", time.Hour) || len(g.lastDenial) != maxLogCategories {
+		t.Fatal("a category was forgotten", len(g.lastDenial))
+	}
+}

@@ -278,7 +278,9 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 			delay = time.Hour
 		case "invalid-configuration", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
 			delay = time.Hour
-			blocked = now.Add(delay).UnixMilli()
+			if !result.Message {
+				blocked = now.Add(delay).UnixMilli()
+			}
 		}
 		delay = max(delay, min(result.RetryAfter, time.Hour))
 		if result.Status == "rate-limited" {

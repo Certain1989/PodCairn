@@ -29,6 +29,19 @@ func (c verificationScheduleCursor) key() verificationKey {
 	return verificationKey{c.class, c.id}
 }
 
+// settled reports whether a new sweep begins with nothing left out: neither did
+// the last one leave out a file, nor is there one that had no turn in it.
+func (l *leftOutFiles) settled() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, last := range l.files {
+		if last >= l.sweep {
+			return false
+		}
+	}
+	return true
+}
+
 // begin takes over the mark of an earlier run. Which files it was about is not
 // recorded, so it ends with the next sweep, in which every file has its turn. It
 // can't wait for the end of that sweep: with frequent restarts it might never end.
@@ -55,7 +68,7 @@ func (l *leftOutFiles) begin(failed, newSweep bool) {
 func (l *leftOutFiles) pass(key verificationKey) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.files) >= maxLeftOutFiles {
+	if _, ok := l.files[key]; !ok && len(l.files) >= maxLeftOutFiles {
 		key = verificationKey{}
 	}
 	if l.files != nil {
@@ -103,8 +116,19 @@ func (p *recheckPauses) waits(key verificationKey, now time.Time) bool {
 func (p *recheckPauses) add(key verificationKey, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.files == nil || len(p.files) >= maxLeftOutFiles {
+	if p.files == nil {
 		p.files = map[verificationKey]recheckPause{}
+	}
+	if _, ok := p.files[key]; !ok && len(p.files) >= maxLeftOutFiles {
+		// Only the one that is due first loses its pause.
+		var first verificationKey
+		var until time.Time
+		for k, v := range p.files {
+			if until.IsZero() || v.until.Before(until) {
+				first, until = k, v.until
+			}
+		}
+		delete(p.files, first)
 	}
 	last := min(max(2*p.files[key].last, catchUpInterval), unreadRecheck)
 	p.files[key] = recheckPause{last, now.Add(last)}

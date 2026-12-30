@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata" // Explicit IANA schedules also work in minimal images.
 )
@@ -128,7 +129,8 @@ type snapshotScheduler struct {
 	requireMount     bool
 	mu               sync.Mutex
 	active, stopping bool
-	refused, logged  time.Time // since when no backup can begin
+	logged           time.Time                 // see began
+	refused          atomic.Pointer[time.Time] // since when no backup can begin; read without mu
 	wg               sync.WaitGroup
 	cancel           context.CancelFunc
 	wake             chan struct{}
@@ -342,11 +344,12 @@ func (s *snapshotScheduler) began(e error, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e == nil || s.ctx.Err() != nil {
-		s.refused, s.logged = time.Time{}, time.Time{}
+		s.logged = time.Time{}
+		s.refused.Store(nil)
 		return
 	}
-	if s.refused.IsZero() {
-		s.refused = now
+	if s.refused.Load() == nil {
+		s.refused.Store(&now)
 	}
 	if s.logged.IsZero() || now.Sub(s.logged) >= time.Hour {
 		s.logged = now
@@ -354,14 +357,15 @@ func (s *snapshotScheduler) began(e error, now time.Time) {
 	}
 }
 
-// stuck reports that no scheduled backup could begin for an hour.
+// stuck reports that no scheduled backup could begin for an hour. It is asked
+// while the catalogue is in use, and start waits for the catalogue with mu held,
+// so it must not wait for mu.
 func (s *snapshotScheduler) stuck(now time.Time) bool {
 	if s == nil {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.refused.IsZero() && now.Sub(s.refused) >= time.Hour
+	since := s.refused.Load()
+	return since != nil && now.Sub(*since) >= time.Hour
 }
 
 // A failed attempt is not retried repeatedly within a civil occurrence.

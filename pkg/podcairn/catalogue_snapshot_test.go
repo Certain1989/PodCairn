@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -644,27 +645,150 @@ func TestRemovalKeepsWhatTookTheName(t *testing.T) {
 	}
 }
 
-// Filesystems without this kind of rename still get their files removed.
-func TestRemovalWithoutRename(t *testing.T) {
+// A drive without the exclusive rename is refused before anything is copied to
+// it, and nothing is removed there that can't be told apart for sure.
+func TestDriveWithoutExclusiveRename(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	old, e := s.publish(ctx, time.Now(), nil)
+	catMust(t, e)
+	newest, e := s.publish(ctx, time.Now().Add(time.Minute), nil)
+	catMust(t, e)
+	names := func() (names []string) {
+		v, e := os.ReadDir(anchorDir(s.dir))
+		catMust(t, e)
+		for _, v := range v {
+			names = append(names, v.Name())
+		}
+		return names
+	}
+	before := names()
+	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
+	defer func() { renameExclusively = unix.Renameat2 }()
+	_, e = s.publish(ctx, time.Now().Add(2*time.Minute), func(string) error { t.Fatal("something was written"); return nil })
+	if snapshotFailure(e) != "unsupported-drive" || !slices.Equal(names(), before) {
+		t.Fatal(e, names())
+	}
+	log := captureFaultLog(t)
+	if e = s.prune(ctx, newest, 1, nil); !errors.Is(e, errDriveUnsupported) || !slices.Equal(names(), before) || !strings.Contains(log.String(), "folder="+old.name()+" reason=unsupported-drive") {
+		t.Fatal(e, names(), log.String())
+	}
+	if e = partialOutput(s.dir, "report", func(io.Writer) error { t.Fatal("something was written"); return nil }); !errors.Is(e, errDriveUnsupported) || !slices.Equal(names(), before) {
+		t.Fatal(e, names())
+	}
+}
+
+// If an entry can't get its name back, the log and the error say the present one.
+func TestRemovalSaysPresentName(t *testing.T) {
 	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
 	dir, e := openAbsoluteDir(path)
 	catMust(t, e)
 	defer dir.Close()
-	renameAside = func(int, string, int, string, uint) error { return unix.EINVAL }
-	defer func() { renameAside = unix.Renameat2 }()
 	here := filepath.Join(path, "name")
-	catMust(t, os.WriteFile(here, nil, 0o600))
+	catMust(t, os.MkdirAll(filepath.Join(here, "foreign"), 0o700))
 	made, e := os.Open(here)
 	catMust(t, e)
 	defer made.Close()
-	catMust(t, os.Rename(here, here+"-moved"))
-	catMust(t, os.WriteFile(here, []byte("foreign"), 0o600))
-	if e = removeExactly(dir, "name", made); !errors.Is(e, errUnsafePath) {
-		t.Fatal("another file was removed", e)
+	defer func() { renameExclusively = unix.Renameat2 }()
+	renames := 0
+	renameExclusively = func(a int, from string, b int, to string, flags uint) error {
+		if renames++; renames == 2 {
+			return unix.EIO
+		}
+		return unix.Renameat2(a, from, b, to, flags)
 	}
-	catMust(t, removeExactly(dir, "name-moved", made))
-	if v, e := os.ReadDir(path); e != nil || len(v) != 1 {
-		t.Fatal(v, e)
+	log := captureFaultLog(t)
+	e = removeExactly(dir, "name", made)
+	present := presentName("name", e)
+	if e == nil || !strings.HasPrefix(present, "removing-") || !isExactly(dir, present, made, new(int)) || !strings.Contains(log.String(), "present="+present) {
+		t.Fatal(e, present, log.String())
+	}
+}
+
+// A file under its final name is always complete, whatever interrupts it.
+func TestPartialOutputNamesOnlyWholeFiles(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	write := func(w io.Writer) error {
+		if pathExistsAt(dir, "report") || !pathExistsAt(dir, "report.partial") {
+			t.Fatal("named before it is complete")
+		}
+		_, e := w.Write([]byte("whole"))
+		return e
+	}
+	failing := errors.New("synthetic")
+	if e = partialOutput(dir, "report", func(w io.Writer) error { return errors.Join(write(w), failing) }); !errors.Is(e, failing) {
+		t.Fatal(e)
+	}
+	if v, e := os.ReadDir(path); e != nil || len(v) != 0 {
+		t.Fatal("left", v, e)
+	}
+	catMust(t, partialOutput(dir, "report", write))
+	if b, e := os.ReadFile(filepath.Join(path, "report")); e != nil || string(b) != "whole" || pathExistsAt(dir, "report.partial") {
+		t.Fatal(string(b), e)
+	}
+	if e = partialOutput(dir, "report", write); !errors.Is(e, errOccupied) {
+		t.Fatal("replaced", e)
+	}
+}
+
+// One old copy that can't be removed doesn't keep the others from being removed.
+func TestPruneGoesOnAfterFailure(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	var copies []snapshotManifest
+	for i := range 4 {
+		m, e := s.publish(ctx, time.Now().Add(time.Duration(i)*time.Minute), nil)
+		catMust(t, e)
+		copies = append(copies, m)
+	}
+	defer func() { renameExclusively = unix.Renameat2 }()
+	refused := 0
+	renameExclusively = func(a int, from string, b int, to string, flags uint) error {
+		if from == copies[0].name() || from == copies[1].name() {
+			refused++
+			return unix.EACCES
+		}
+		return unix.Renameat2(a, from, b, to, flags)
+	}
+	if e = s.prune(ctx, copies[3], 1, nil); !errors.Is(e, errSnapshotPrune) || refused != 2 {
+		t.Fatal(e, refused)
+	}
+	for i, m := range copies {
+		if pathExistsAt(s.dir, m.name()) == (i == 2) {
+			t.Fatal("copy", i)
+		}
+	}
+}
+
+// The health of the backup is asked while the catalogue is in use, and start
+// holds its lock while it waits for the catalogue.
+func TestBackupHealthWaitsForNothing(t *testing.T) {
+	s := &snapshotScheduler{ctx: t.Context()}
+	now := time.Now()
+	s.began(errors.New("synthetic"), now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	answer := make(chan bool, 1)
+	go func() { answer <- s.stuck(now.Add(time.Hour)) }()
+	select {
+	case stuck := <-answer:
+		if !stuck {
+			t.Fatal("not reported")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waits for the lock")
 	}
 }
 
@@ -814,5 +938,67 @@ func TestBackupThatNeverBegins(t *testing.T) {
 	}
 	if s.began(nil, now); s.stuck(now.Add(2 * time.Hour)) {
 		t.Fatal("still reported")
+	}
+}
+
+// Only a drive or container that can't write files without a name gets another
+// way. Any other error ends the attempt.
+func TestUnnamedOutputEndsWithOtherErrors(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	catMust(t, os.Remove(path))
+	if done, e := unnamedOutput(dir, "report", func(io.Writer) error { return nil }); !done || e == nil {
+		t.Fatal(done, e)
+	}
+	for _, e := range []error{unix.ENOSPC, unix.EMFILE, unix.EIO, unix.EDQUOT, nil} {
+		if lacks(e, unix.EOPNOTSUPP, unix.EINVAL) {
+			t.Error(e)
+		}
+	}
+	if !lacks(&os.PathError{Err: unix.EINVAL}, unix.EOPNOTSUPP, unix.EINVAL) {
+		t.Error("not recognized")
+	}
+}
+
+// Where others can change names, nothing is removed.
+func TestRemovalNeedsPrivateFolder(t *testing.T) {
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	catMust(t, os.WriteFile(filepath.Join(path, "name"), nil, 0o600))
+	made, e := os.Open(filepath.Join(path, "name"))
+	catMust(t, e)
+	defer made.Close()
+	for _, mode := range []os.FileMode{0o770, 0o700} {
+		catMust(t, os.Chmod(path, mode))
+		e = removeExactly(dir, "name", made)
+		if stays := pathExistsAt(dir, "name"); stays != (mode == 0o770) || stays != errors.Is(e, errUnsafePath) {
+			t.Fatal(mode, e)
+		}
+	}
+}
+
+// If a backup fails after its copy got its name, the log says which one it is.
+func TestFailedBackupNamesItsCopy(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	for _, point := range []string{"snapshot-verified", "snapshot-renamed", "snapshot-durable", ""} {
+		log := captureFaultLog(t)
+		_, e = s.publish(t.Context(), time.Now(), func(step string) error {
+			if step == point {
+				return errors.New("synthetic")
+			}
+			return nil
+		})
+		named := strings.Contains(log.String(), "its copy may be there")
+		if (e == nil) != (point == "") || named != (point == "snapshot-renamed" || point == "snapshot-durable") {
+			t.Fatal(point, e, log.String())
+		}
 	}
 }

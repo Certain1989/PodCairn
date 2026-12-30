@@ -68,39 +68,69 @@ func (c createdFiles) remove(dir *os.File, name string) error {
 	return removeExactly(dir, name, c[name])
 }
 
-var renameAside = unix.Renameat2 // tests replace it
+var renameExclusively = unix.Renameat2 // tests replace it
 
-// removeExactly removes this file or empty folder and nothing that has taken its
-// name meanwhile. The system can only remove by name, so the entry first gets one
-// that nobody else knows. What turns out to be something else gets its name back.
+// errDriveUnsupported: some network and FUSE drives can't give a file another
+// name without the risk of replacing one that has that name already.
+var errDriveUnsupported = errors.New("the drive lacks a file operation that is needed")
+
+// giveName renames an entry of this folder unless the new name is taken.
+func giveName(dir *os.File, from, to string) error {
+	fd := int(dir.Fd())
+	e := renameExclusively(fd, from, fd, to, unix.RENAME_NOREPLACE)
+	if errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS) || errors.Is(e, unix.EOPNOTSUPP) {
+		return errors.Join(errDriveUnsupported, e)
+	}
+	return e
+}
+
+// keptEntry says that an entry was not removed and has another name now.
+type keptEntry struct {
+	name  string
+	cause error
+}
+
+func (k *keptEntry) Error() string { return "an entry was not removed and has another name now" }
+func (k *keptEntry) Unwrap() error { return k.cause }
+
+// presentName is the name of an entry after its removal failed.
+func presentName(name string, e error) string {
+	var k *keptEntry
+	if errors.As(e, &k) {
+		return k.name
+	}
+	return name
+}
+
+// removeExactly removes this file or empty folder. Anything else that has its
+// name stays untouched. The system can only remove by name, so the entry first
+// gets one that nobody else knows, and is compared again there. Where that is
+// not possible, it stays. Only this user and root can change names in a folder
+// where this is allowed.
 func removeExactly(dir *os.File, name string, made *os.File) error {
+	flags := 0
+	if !ownedPrivateDir(dir) || !isExactly(dir, name, made, &flags) {
+		return errUnsafePath
+	}
 	aside, e := randomName("removing-")
 	if e != nil {
 		return e
 	}
-	fd, flags := int(dir.Fd()), 0
-	e = renameAside(fd, name, fd, aside, unix.RENAME_NOREPLACE)
-	if errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS) || errors.Is(e, unix.EOPNOTSUPP) {
-		// This filesystem can't rename like that, so there is only the look before.
-		if !isExactly(dir, name, made, &flags) {
-			return errUnsafePath
-		}
-		return unix.Unlinkat(fd, name, flags)
-	}
-	if e != nil {
+	if e = giveName(dir, name, aside); e != nil {
 		return e
 	}
-	if isExactly(dir, aside, made, &flags) {
-		if e = unix.Unlinkat(fd, aside, flags); e == nil {
+	ours := isExactly(dir, aside, made, &flags)
+	if e = errUnsafePath; ours {
+		if e = unix.Unlinkat(int(dir.Fd()), aside, flags); e == nil {
 			return nil
 		}
-		// It is still there, such as a folder that is not empty.
-		return errors.Join(e, unix.Renameat2(fd, aside, fd, name, unix.RENAME_NOREPLACE))
 	}
-	if e = unix.Renameat2(fd, aside, fd, name, unix.RENAME_NOREPLACE); e != nil {
-		slog.Warn("a file that PodCairn did not write has another name now", "file", aside)
+	// It is still there, such as a folder that is not empty.
+	if back := giveName(dir, aside, name); back != nil {
+		slog.Warn("a file or folder has another name now", "name", name, "present", aside, "from PodCairn", ours)
+		return &keptEntry{aside, errors.Join(e, back)}
 	}
-	return errUnsafePath
+	return e
 }
 
 // isExactly also says how the entry is removed.
@@ -113,6 +143,62 @@ func isExactly(dir *os.File, name string, made *os.File, remove *int) bool {
 		*remove = unix.AT_REMOVEDIR
 	}
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
+}
+
+// partialOutput writes under another name first, so that a file with this name
+// is always complete. A drive that can't do that is refused before anything is
+// written to it.
+func partialOutput(dir *os.File, name string, write func(io.Writer) error) (result error) {
+	first, e := randomName("pending-")
+	if e != nil {
+		return e
+	}
+	partial := name + ".partial"
+	if !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
+		return errOccupied
+	}
+	f, e := openRegularAt(dir, first, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if e = giveName(dir, first, partial); e != nil {
+		return errors.Join(e, dropEmpty(dir, first, f))
+	}
+	defer func() {
+		if result != nil {
+			if e := removeExactly(dir, partial, f); e != nil && pathExistsAt(dir, presentName(partial, e)) {
+				slog.Warn("an incomplete file was not removed", "file", presentName(partial, e))
+			}
+			result = errors.Join(result, dir.Sync())
+		}
+	}()
+	if e = errors.Join(write(f), f.Sync()); e != nil {
+		return e
+	}
+	if !isExactly(dir, partial, f, new(int)) {
+		return errUnsafePath
+	}
+	if e = giveName(dir, partial, name); e != nil {
+		return e
+	}
+	if !isExactly(dir, name, f, new(int)) {
+		if e = giveName(dir, name, partial); e != nil {
+			slog.Warn("a file that PodCairn did not write has the name of its output", "file", name)
+		}
+		return errUnsafePath
+	}
+	return dir.Sync()
+}
+
+// dropEmpty removes an empty file or folder that was made a moment ago to try
+// what the drive can do.
+func dropEmpty(dir *os.File, name string, made *os.File) error {
+	flags := 0
+	if !isExactly(dir, name, made, &flags) {
+		return errUnsafePath
+	}
+	return unix.Unlinkat(int(dir.Fd()), name, flags)
 }
 
 // output is privateOutput for a file that this attempt may have to remove.
