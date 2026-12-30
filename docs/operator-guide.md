@@ -239,15 +239,19 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `a podcast folder could not be listed completely` | Something was changing in the folder, for example because files were copied into it, or it could not be opened. The podcast stays as it is, and PodCairn lists the folder again |
 | `a folder of the archive is missing or has another owner or other permissions`, `a folder that belongs to every archive is missing` | PodCairn does not start, or the restore stops. `path` names the folder and `action` says what to do |
 | `private values could not be compared` | A read from temporary storage failed while a file or text was checked. That check has no result and is repeated |
-| `backup not completed` | No new backup was written; `meaning` says why |
+| `backup not completed` | No new backup was recorded; `meaning` says why |
+| `a backup did not complete, but its copy may be there` | The last step failed after the copy had got its name, `folder`. The backup counts as failed. The next complete backup verifies this copy like every older one |
+| `older backup copy not removed` | `folder` is the present name of the copy and `reason` says why. The other older copies are removed all the same |
 | `backup written and verified, but older copies are left over` | The new backup is complete. The lines before this one say which older copies stay |
 | `a scheduled backup can't begin yet` | The database could not be read or saved to at that moment. PodCairn tries again every 15 seconds and repeats the line once an hour. After an hour this also counts as a failed backup for notifications |
 | `the unfinished backup copy was not removed` | A failed or stopped backup left the named `folder`, for example because it holds files that the backup did not write; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 | `a transfer was too slow and was stopped` | A publisher's server sent less than the [lowest average speed](guides/ingestion.md#acquisition-and-interface-limits); the download is tried again |
-| `a file that PodCairn did not write has another name now` | While PodCairn removed a file of its own from a backup or report folder, something else took its name and could not get it back. `file` is its present name |
+| `a file or folder has another name now` | PodCairn renames what it removes from a backup or report folder first. This entry could not be removed and could not get its name back. `present` is its name now, and `from PodCairn` says whether PodCairn made it |
+| `an incomplete file was not removed` | A report that failed is left as `file`. It is not complete, and you can delete it |
+| `a file that PodCairn did not write has the name of its output`, `a folder that PodCairn did not write has the name of a backup copy` | Something else took the place of a finished file or copy in that moment. PodCairn leaves it alone |
 | `results of file checks not stored` | The database could not save them; PodCairn tries again by itself |
 | `a program fault was caught` | A fault in PodCairn. `during` and `place` say where. While a file or feed was checked, only that is held back; otherwise PodCairn may stop so that the next start can finish the work. Please report it with this line |
-| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified. `folders` names the unfinished ones; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified. `folders` names up to 16 unfinished ones; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
 withheld items once a day per podcast.
@@ -519,8 +523,10 @@ Byte matches and namespace ownership are separate: missing required
 directories or incorrect directory ownership/mode are reported, even when
 retained file bytes match. Unsafe or incomplete traversal publishes no
 report. The report gets its name only when it is complete, and a file that already has that
-name is not replaced. Where the filesystem doesn't support that, an interrupted command can
-leave an incomplete file with this name; the command then says so. Protect the output as archive metadata. This comparison is evidence for
+name is not replaced. On a filesystem without files that have no name yet, the report is called
+`….partial` until it is complete, and an interrupted command can leave that file behind; delete
+it before the next try. A filesystem that can't rename without the risk of replacing a file
+either, such as NFS, is refused before anything is written. Protect the output as archive metadata. This comparison is evidence for
 operator review and does not repair or certify the mounted filesystem.
 
 ## Filtering episodes
@@ -758,7 +764,8 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. After a backward clock correction, outstanding operational
+other incidents. If the receiver refuses the content of a message (HTTP 400, 413
+or 422), only that message waits. After a backward clock correction, outstanding operational
 retry deadlines are durably bounded to one hour, and the explicit test
 throttle to 30 seconds; prior observations and event identities are preserved.
 An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when

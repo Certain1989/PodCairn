@@ -217,7 +217,13 @@ the copy can't be removed, the log names its folder. Then, or if PodCairn is kil
 `pending-…` stays under `/backup/catalogue`. If it is killed while it removes an older copy, the
 rest stays as `pruning-…` or, rarely, `removing-…`. Later backups then say that some older copies
 could not be checked or removed, and the log names these folders. If there is nothing of yours in
-one, you can delete it while PodCairn is stopped.
+one, you can delete it while PodCairn is stopped. If one older copy can't be removed, the
+others are removed all the same.
+
+PodCairn only removes something from a folder that belongs to its own user with mode 0700,
+so that nobody else but root can exchange files there in that moment. The drive must be
+able to rename without replacing anything. NFS and some FUSE drives can't: a backup to one
+fails before anything is copied, and the *Backup* page says so.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.
