@@ -289,6 +289,9 @@ func TestCommandsTellWhatHolds(t *testing.T) {
 		t.Fatal(text)
 	}
 
+	if text := StartupDiagnostic(startupError("opening the archive", &movedArchiveError{errors.Join(errRestoreUnsynced, unix.EIO)})); !strings.Contains(text, "restored completely") || strings.Contains(text, "remove") {
+		t.Fatal(text)
+	}
 	path := privateTestDir(t, filepath.Join(t.TempDir(), "config"))
 	dir, e := openAbsoluteDir(path)
 	catMust(t, e)

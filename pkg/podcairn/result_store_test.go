@@ -1808,9 +1808,11 @@ func TestPreparationNotesEveryUnreadExtraNative(t *testing.T) {
 			d.preparation.mu.Lock()
 			d.preparation.finished = map[string]unchecked{}
 			d.preparation.mu.Unlock()
-			d.preparePodcast(v.id, nil)
-			if s, e := d.feedReadiness(t.Context(), v.id); e != nil || s.looked == lost || s.Ready() == lost {
-				t.Errorf("%s lost %v: %+v %v", kind, lost, s, e)
+			for pass := range 2 { // the first one stores what it can
+				d.preparePodcast(v.id, nil)
+				if s, e := d.feedReadiness(t.Context(), v.id); e != nil || s.looked == lost || s.Ready() == lost {
+					t.Errorf("%s lost %v pass %d: %+v %v", kind, lost, pass, s, e)
+				}
 			}
 		}
 	}

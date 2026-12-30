@@ -342,6 +342,9 @@ type preparationCursor struct {
 	after   uint32
 	done    bool
 
+	picture  string // the last picture of a chapter that was looked at
+	pictures bool   // all of them are done
+
 	// After several failures, what has no result is passed over, so that it
 	// doesn't keep the rest from being prepared.
 	passOver, missed bool
@@ -437,7 +440,10 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 		return e
 	}
 	if len(files) == 0 {
-		cursor.done = true
+		if e = d.remainingChapterPictures(ctx, cursor); e != nil && !cursor.pass(ctx) {
+			return e
+		}
+		cursor.done = e != nil || cursor.pictures
 		return nil
 	}
 	after := cursor.after
@@ -477,5 +483,43 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 		return e
 	}
 	cursor.after = after
+	return nil
+}
+
+// remainingChapterPictures looks at the pictures of chapters. The check of a
+// chapter file reaches them only as long as that file has no result itself.
+func (d *rssDelivery) remainingChapterPictures(ctx context.Context, cursor *preparationCursor) error {
+	type picture struct{ id, parent, key string }
+	var list []picture
+	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,d.parent_id,d.recognition_key FROM companion_assets a JOIN companion_declarations d ON d.current_id=a.asset_id WHERE a.podcast_id=? AND a.kind='`+chapterArtKind+`' AND a.state='retained' AND a.storage_kind='file' AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`)) AND a.asset_id>? ORDER BY a.asset_id LIMIT 256`, cursor.podcast, cursor.picture)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v picture
+			if e = rows.Scan(&v.id, &v.parent, &v.key); e != nil {
+				return e
+			}
+			list = append(list, v)
+		}
+		return rows.Err()
+	}); e != nil {
+		return e
+	}
+	start := time.Now()
+	for i, v := range list {
+		if i > 0 && time.Since(start) >= preparationStep {
+			return nil
+		}
+		if _, e := d.qualifiedChapterArtwork(ctx, cursor.podcast, v.parent, v.key); unseen(e) {
+			leftOutNow(ctx)
+		} else if e != nil && !refused(e) {
+			return e
+		}
+		cursor.picture = v.id
+	}
+	cursor.pictures = len(list) == 0
 	return nil
 }

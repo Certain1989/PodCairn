@@ -768,9 +768,8 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. A refusal that is not
-about the rate, the address or the sign-in (HTTP 429, 401, 403, 404, 405, 407, 410)
-delays only the message concerned. After a backward clock correction, outstanding operational
+other incidents. Of the HTTP answers, only redirects, 401, 403, 404, 405, 407, 410
+and 429 do that; any other one delays only the message concerned. After a backward clock correction, outstanding operational
 retry deadlines are durably bounded to one hour, and the explicit test
 throttle to 30 seconds; prior observations and event identities are preserved.
 An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when

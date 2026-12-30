@@ -102,6 +102,8 @@ func failureCategory(cause error) string {
 	category := "something unexpected happened"
 	var moved *movedArchiveError
 	switch {
+	case errors.Is(cause, errRestoreUnsynced):
+		category = "the backup is restored completely, but the disk did not confirm the last step. Check the disk, then start again"
 	case errors.As(cause, &moved):
 		category = "moving the archive here from the backup folder in the config directory was refused: " + restoreRefusal(moved.cause) + ". Correct this and start again; if the config directory now holds more than the backup folder, remove the other files first"
 	case errors.Is(cause, errSnapshotMediaMismatch), errors.Is(cause, errCatalogueSnapshot):

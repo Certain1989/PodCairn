@@ -218,6 +218,9 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	// Marker contains the identity of the recovery evidence directory. On any
 	// failure it and all bytes remain for explicit operator reconciliation.
 	if err = privateOutput(r.config, settingsRecoveryPending, func(w io.Writer) error { _, e := io.WriteString(w, name+"\n"); return e }); err != nil {
+		if pathExistsAt(r.config, settingsRecoveryPending) {
+			err = errors.Join(errSettingsUncertain, err)
+		}
 		return err
 	}
 	if exists {
@@ -316,6 +319,9 @@ func stoppedBackupPolicy(ctx context.Context, cfg Config, action string, input i
 		}
 	}
 	state, err := loadSnapshotSchedule(ctx, r.catalogue)
+	if err != nil && action == "backup-policy-set" {
+		return errors.Join(errSavedUnanswered, err)
+	}
 	if err != nil {
 		return err
 	}
