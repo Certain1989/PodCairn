@@ -356,10 +356,11 @@ LINKED_MATERIAL = {
 
 
 def advisory_fingerprint(item):
-    # Repository version lists change independently of the affected code. The
-    # vendor-version assessment still runs separately against the exact pins.
+    # Repository version lists, and whether a fix is planned for the next point
+    # release, change independently of the affected code. The vendor-version
+    # assessment still runs separately against the exact pins.
     relevant = {key: value for key, value in item['releases'][SUITE].items()
-                if key != 'repositories'}
+                if key not in ('repositories', 'next_point_update')}
     return sha(json.dumps({'description': item.get('description'), 'scope': item.get('scope'),
                            'release': relevant}, sort_keys=True, separators=(',', ':'),
                           ensure_ascii=True).encode())

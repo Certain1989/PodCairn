@@ -82,7 +82,8 @@ Debian security tracker. Every open, undetermined, missing-suite or older-than-f
 record blocks admission unless an individual review in
 `tools/debian-linked-review.json` or `tools/debian-glibc-review.json` matches the
 exact decoder, linker map, source material, runtime layout and launch contract,
-and the advisory record is unchanged. Debian's `fixed_version: "0"` counts only
+and the advisory record is unchanged, apart from Debian's lists of repository versions and
+its plan for the next point release. Debian's `fixed_version: "0"` counts only
 when the pinned version is still in the vendor repository listing; no-DSA and
 severity are never exclusions. Refresh the individual review when any of those
 inputs or the advisory record changes.
