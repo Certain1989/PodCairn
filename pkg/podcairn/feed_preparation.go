@@ -33,12 +33,15 @@ const (
 	preparationTries    = 5
 )
 
+var preparationRetry = time.Second // tests replace it
+
 var errPrivateRSSOff = errors.New("private RSS is off")
 
 // unchecked is what had no result at the end of a pass.
 type unchecked struct {
 	files   map[uint64]bool // see fileKey
 	state   uint64          // of all files of the podcast and their results
+	all     uint64          // of all files, see feedReadiness.files
 	deleted uint64          // see resultStore.deletions; with another number this no longer holds
 }
 
@@ -180,7 +183,7 @@ func (d *rssDelivery) prepareAll() {
 	}
 	p.mu.Unlock()
 	for _, id := range ids {
-		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) && !p.rests(id, v) {
+		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready() || v.left.all != v.files) && !p.rests(id, v) {
 			d.prepare(id)
 		}
 	}
@@ -254,7 +257,7 @@ func (d *rssDelivery) feedReadiness(ctx context.Context, podcast string) (v feed
 		v.left, v.looked = left, true
 	}
 	_, v.missed = p.unfinished[podcast]
-	v.open.deleted = deletions
+	v.open.deleted, v.open.all = deletions, v.files
 	v.working = p.all || p.looking || p.current == podcast || slices.Contains(p.queue, podcast)
 	return v, e
 }
@@ -304,6 +307,7 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 	if e != nil {
 		return
 	}
+	failed := false // this step, for another reason than a busy podcast
 	for tries, passes := 0, 1; ; {
 		// An app that is loading a feed does the same work itself.
 		for len(d.feeds) > 0 {
@@ -324,15 +328,16 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 		case errors.Is(e, errPrivateRSSOff):
 			return
 		case e != nil:
+			failed = failed || !errors.Is(e, errWriterBusy)
 			if tries++; tries == preparationTries && !step.passOver {
 				step.passOver, tries = true, 0
 			} else if tries == preparationTries {
-				d.unprepared(podcast, e)
+				d.unprepared(podcast, e, step.missed || failed)
 				return
 			}
-			rest = max(rest, time.Duration(tries)*time.Second)
+			rest = max(rest, time.Duration(tries)*preparationRetry)
 		case step.done && step.missed:
-			d.unprepared(podcast, nil)
+			d.unprepared(podcast, nil, true)
 			return
 		case step.done:
 			// What was deleted meanwhile may belong to a file that this pass
@@ -346,9 +351,9 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 				return
 			}
 			passes++
-			step, before, tries = preparationCursor{podcast: podcast}, after, 0
+			step, before, tries, failed = preparationCursor{podcast: podcast}, after, 0, false
 		default:
-			tries = 0
+			tries, failed = 0, false
 		}
 		if len(d.streams) > 0 || busy != nil && busy() {
 			rest *= 4
@@ -361,20 +366,20 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 
 // finishPreparation notes the end of a pass.
 func (d *rssDelivery) finishPreparation(podcast string, before, v feedReadiness) {
-	if v.files != before.files {
-		return // the pass may have missed what arrived meanwhile; the next one won't
-	}
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished[podcast] = v.open
 	delete(p.unfinished, podcast)
 	p.pauses.end(verificationKey{id: podcast})
+	if v.files != before.files {
+		return // the pass may have missed what arrived meanwhile; the next one won't
+	}
+	p.finished[podcast] = v.open
 }
 
-// unprepared notes an unfinished pass. Without an error, the check of a file
-// gave no result, and only then the next attempts come less often.
-func (d *rssDelivery) unprepared(podcast string, cause error) {
+// unprepared notes an unfinished pass. missed says that the check of a file gave
+// no result, or a step failed. Without another error at the end, the next attempts then come less often.
+func (d *rssDelivery) unprepared(podcast string, cause error, missed bool) {
 	reason := failureReason(cause)
 	if cause == nil {
 		reason = failureReason(errRSSProofIncomplete)
@@ -382,12 +387,11 @@ func (d *rssDelivery) unprepared(podcast string, cause error) {
 	if d.limiter.logDue(podcast+"/preparation/"+reason, 24*time.Hour) {
 		slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", reason, "action", "none; PodCairn tries again later")
 	}
-	if errors.Is(cause, errWriterBusy) {
+	if errors.Is(cause, errWriterBusy) && !missed {
 		return // this says nothing about the files
 	}
-	if v, e := d.feedReadiness(d.ctx, podcast); e == nil {
-		d.preparation.rest(podcast, v, cause == nil)
-	}
+	v, e := d.feedReadiness(d.ctx, podcast)
+	d.preparation.rest(podcast, v, cause == nil && e == nil)
 }
 
 // rest notes an unfinished pass, with or without a pause.

@@ -108,6 +108,7 @@ TestBulkManagementSelectionAndOutcomes	10
 TestBulkPrivateFeedsAndApproval	18
 TestBulkSessionBoundsAndConcurrentConfirmation	2
 TestBusyCommitDiscard	8
+TestBusyEndKeepsWhatWasMissedNative	9
 TestBusyFolderHoldsNothing	8
 TestCancelledBodyEOFIsNotCompletion	2
 TestCancelledWriteIsUndone	4
@@ -766,6 +767,7 @@ TestPortableLogicalTableInventory	3
 TestPremiumLongBacklog	17
 TestPremiumNormalizedLongFilenameCredential	8
 TestPremiumSubscriptionLifecycle	10
+TestPreparationComparesFilesNotNumbersNative	5
 TestPreparationForgetsPodcastsWithoutRSSNative	5
 TestPreparationIsUnfinishedAfterFaultNative	9
 TestPreparationNotesEveryUnreadExtraNative	14
@@ -1140,6 +1142,7 @@ TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
 TestUnnamedOutputEndsWithOtherErrors	2
+TestUnpreparedPodcastNative	5
 TestUnprovenTransferKeepsItsReason	5
 TestUnreadCopyIsMadeAgain	8
 TestUnreadEpisodeAfterVerificationNative	9

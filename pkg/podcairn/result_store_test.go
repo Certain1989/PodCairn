@@ -1833,8 +1833,73 @@ func TestPreparationComparesFilesNotNumbersNative(t *testing.T) {
 		t.Error("the new file waits for the pause of the old one")
 	}
 	d.finishPreparation(v.id, before, look())
-	if s := look(); s.looked {
-		t.Error("a pass counts as complete that began before the new file came")
+	if s := look(); s.looked || s.missed {
+		t.Errorf("not a pass without a gap that began before the new file came: %+v", s)
+	}
+	// Files that are not counted are new, too.
+	d.preparation.mu.Lock()
+	d.preparation.started, d.preparation.wake = true, make(chan struct{}, 1)
+	d.preparation.mu.Unlock()
+	queued := func() bool {
+		_, _ = d.preparation.next()
+		d.prepareAll()
+		podcast, _ := d.preparation.next()
+		_, _ = d.preparation.next()
+		return podcast == v.id
+	}
+	v.write(`INSERT INTO companion_file_observations(asset_id,status,checked_at) VALUES('` + asset + `','missing',1)`)
+	after = look()
+	d.finishPreparation(v.id, after, after)
+	if queued() {
+		t.Error("prepared again although nothing changed")
+	}
+	v.write(`UPDATE companion_assets SET sha256='` + strings.Repeat("cd", 32) + `' WHERE asset_id='` + asset + `'`)
+	if s := look(); s.Extras != after.Extras || !queued() {
+		t.Errorf("a file that isn't counted is not prepared: %+v", s)
+	}
+}
+
+// A podcast that is in use at the end of a pass doesn't hide what it met before.
+func TestBusyEndKeepsWhatWasMissedNative(t *testing.T) {
+	preparationRetry = 10 * time.Millisecond
+	defer func() { preparationRetry = time.Second }()
+	for _, what := range []string{"extra", "step"} {
+		v := newCheckedArchive(t)
+		first := v.list()
+		v.stored()
+		path := ""
+		file := newKindFile(v, transcriptKind)
+		for _, id := range feedAssets(t, v, transcriptKind) {
+			if strings.Contains(first, id) {
+				path = filepath.Join(file.folder, companionFilename(id))
+			}
+		}
+		v.restart(time.Hour)
+		d := v.g.delivery
+		d.preparation.mu.Lock()
+		d.preparation.finished = map[string]unchecked{}
+		d.preparation.mu.Unlock()
+		if what == "extra" {
+			catMust(t, os.Chmod(path, 0))
+		}
+		steps := 0
+		probe := func(at string) {
+			if at != "feed preparation" {
+				return
+			}
+			if steps++; steps == 2 {
+				v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
+			} else if steps == 1 && what == "step" {
+				panic("synthetic")
+			}
+		}
+		faultProbe.Store(&probe)
+		d.preparePodcast(v.id, nil)
+		faultProbe.Store(nil)
+		v.write(`UPDATE podcasts SET held_reason=NULL`)
+		if s, e := d.feedReadiness(t.Context(), v.id); e != nil || steps < 2 || s.Ready() || !s.missed {
+			t.Errorf("%q after %d steps: %+v %v", what, steps, s, e)
+		}
 	}
 }
 
@@ -1853,7 +1918,7 @@ func TestUnpreparedPodcastNative(t *testing.T) {
 		cause         error
 		ready, pauses bool
 	}{{errWriterBusy, true, false}, {errUnsafePath, false, false}, {nil, false, true}} {
-		d.unprepared(v.id, c.cause)
+		d.unprepared(v.id, c.cause, c.cause == nil)
 		s, e := d.feedReadiness(t.Context(), v.id)
 		if e != nil || s.Ready() != c.ready || s.Missed() == c.ready || d.preparation.rests(v.id, s) != c.pauses {
 			t.Errorf("%v: %+v %v", c.cause, s, e)

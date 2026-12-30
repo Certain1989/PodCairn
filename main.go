@@ -46,7 +46,7 @@ func main() {
 		if podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "the password file was not written")
+		fmt.Fprintln(os.Stderr, "the password file was not written completely, or its name is taken; a file that is there is never replaced")
 		os.Exit(1)
 	}
 	var cfg podcairn.Config
