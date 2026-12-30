@@ -45,7 +45,7 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 	}
 	// Recording actual evidence is independent of request cancellation, but
 	ctx = recording(ctx)
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	return r.catalogue.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		var configNeed, mediaNeed int64
 		e := tx.QueryRowContext(ctx, `SELECT storage_config_need,storage_media_need FROM notification_incidents WHERE scope='' AND rule='storage'`).Scan(&configNeed, &mediaNeed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -69,10 +69,6 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 		}
 		if media {
 			o.storageMedia = max(o.storageMedia, mediaNeed)
-		}
-		s, e := readNotificationSettings(ctx, tx)
-		if e != nil {
-			return e
 		}
 		return observeNotification(ctx, tx, s, "", "storage", o, denied.deferral.Observed)
 	})

@@ -22,6 +22,7 @@ type problemSentence struct {
 
 	// What the operator can acknowledge here, or has acknowledged at At.
 	Kind, Cause, Seen string
+	Missing           string // the recordings among them that can be asked for again
 	Known             bool
 	At                template.HTML
 }
@@ -192,7 +193,7 @@ func (p *problemArchive) describe() {
 	if p.OtherRetry {
 		out = append(out, problemSentence{Text: "A download from another server failed.", Detail: "PodCairn tries again by itself."})
 	}
-	if p.Integrity.Known.Total > 0 && p.items == nil {
+	if p.Integrity.Known.Total > p.Integrity.Known.Gone && p.items == nil {
 		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems."}) // read without names
 	}
 	out = append(out, p.describeKnown()...)
@@ -200,21 +201,32 @@ func (p *problemArchive) describe() {
 	if len(out) == 0 && len(p.NotOffered) == 0 {
 		out = append(out, problemSentence{Owner: true, Text: "The recorded state of this podcast needs a look.", Detail: "Some of its stored details could not be confirmed.", Link: page, Next: "Open podcast", Verify: true})
 	}
-	rank := func(s problemSentence) int {
-		if s.Owner {
-			return 0
-		} else if s.Known {
-			return 2
-		}
-		return 1
-	}
-	slices.SortStableFunc(out, func(x, y problemSentence) int { return rank(x) - rank(y) })
+	slices.SortStableFunc(out, func(x, y problemSentence) int { return x.rank() - y.rank() })
 	for i, s := range out {
 		if s.Owner && s.Kind != "" {
 			out[i].Seen = problemsSeen(openProblems(p.items, s.Kind, s.Cause))
+			if s.Kind == problemEpisode {
+				out[i].Missing = problemsSeen(openProblems(p.items, s.Kind, causeGone))
+			}
 		}
 	}
 	p.Sentences, p.NeedsOwner = out, len(out) > 0 && out[0].Owner
+}
+
+const (
+	rankOwner = iota
+	rankByItself
+	rankKnown
+)
+
+func (s problemSentence) rank() int {
+	switch {
+	case s.Owner:
+		return rankOwner
+	case s.Known:
+		return rankKnown
+	}
+	return rankByItself
 }
 
 // describeNotOffered lists what the publisher doesn't have. It is kept apart
@@ -232,6 +244,23 @@ func (p *problemArchive) describeNotOffered(extras int, link string) {
 			return text
 		}
 		return otherwise
+	}
+	if n := p.Integrity.Known.Gone; n > 0 {
+		s := problemSentence{Text: counted(n, "recording is not available.", "recordings are not available."), Next: "Show episodes", Kind: problemEpisode}
+		s.Link = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link()
+		s.Detail = answer(problemEpisode, "them", "The publisher’s server says that they don’t exist.")
+		if n == 1 {
+			s.Detail = answer(problemEpisode, "it", "The publisher’s server says that it doesn’t exist.")
+			for _, i := range p.items {
+				if i.Kind == problemEpisode && i.notOffered() {
+					s.Link, s.Next = "/podcasts/"+p.Meta.Slug+"/episode/"+i.Episode, "Open episode"
+					if title := p.titles[i.Episode]; title != "" {
+						s.Text = "“" + title + "” is not available."
+					}
+				}
+			}
+		}
+		p.NotOffered = append(p.NotOffered, s)
 	}
 	if p.CoverGone > 0 {
 		p.NotOffered = append(p.NotOffered, problemSentence{Text: "The cover is not available.", Detail: answer(problemCover, "it", "The publisher’s server says that it doesn’t exist.")})
@@ -355,22 +384,23 @@ func (v problemOverview) Quiet() bool {
 		!v.RestoreReview.Pending && !v.RestoreReview.Uncertain && v.UnknownStaging == 0 && !v.RootIncomplete && !v.StagingIncomplete
 }
 
-// ByItself, Acknowledged and NotOffered split the podcasts that don't need the
-// owner. A podcast with more than one sort is listed under each of them.
-func (v problemOverview) ByItself() []problemArchive     { return v.waitingWhere(false) }
-func (v problemOverview) Acknowledged() []problemArchive { return v.waitingWhere(true) }
-func (v problemOverview) waitingWhere(known bool) (out []problemArchive) {
-	for _, p := range v.Waiting {
-		i := slices.IndexFunc(p.Sentences, func(s problemSentence) bool { return s.Known })
-		if i < 0 {
-			i = len(p.Sentences)
-		}
-		if p.Repeated = known && i > 0; known {
-			p.Sentences = p.Sentences[i:]
-		} else {
-			p.Sentences = p.Sentences[:i]
+// NeedsYou, ByItself, Acknowledged and NotOffered are the sections of the page.
+// A podcast with problems of more than one sort is listed in each of them, and
+// only the first time with its anchor.
+func (v problemOverview) NeedsYou() []problemArchive     { return v.section(rankOwner) }
+func (v problemOverview) ByItself() []problemArchive     { return v.section(rankByItself) }
+func (v problemOverview) Acknowledged() []problemArchive { return v.section(rankKnown) }
+func (v problemOverview) section(rank int) (out []problemArchive) {
+	for _, p := range slices.Concat(v.Owner, v.Waiting) {
+		sentences := p.Sentences // sorted by rank
+		p.Sentences = nil
+		for _, s := range sentences {
+			if s.rank() == rank {
+				p.Sentences = append(p.Sentences, s)
+			}
 		}
 		if len(p.Sentences) > 0 {
+			p.Repeated = sentences[0].rank() < rank
 			out = append(out, p)
 		}
 	}

@@ -817,7 +817,7 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 // forgetPodcast lets go of what is only in memory about a deleted podcast.
 func (r *archiveRoots) forgetPodcast(id string) {
 	r.results.retire(id)
-	for _, m := range []*sync.Map{&r.conflictsRead, &r.olderPagesRead, &r.heldRetried, &r.catalogue.recordedFeeds, &r.catalogue.fullReads, &r.catalogue.factsRead} {
+	for _, m := range []*sync.Map{&r.conflictsRead, &r.olderPagesRead, &r.heldRetried, &r.locatorsSearched, &r.catalogue.recordedFeeds, &r.catalogue.fullReads, &r.catalogue.factsRead} {
 		m.Delete(id)
 	}
 }

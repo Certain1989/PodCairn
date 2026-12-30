@@ -122,6 +122,8 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 		if e != nil {
 			return e
 		}
+		seen := c.sending.observed
+		s.observed = &seen
 		if scope != "" {
 			if changed, e = pruneProblemRecords(ctx, q, nil, scope, now); e != nil {
 				return e
@@ -135,13 +137,9 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 	}); e != nil || !changed {
 		return e
 	}
-	return c.write(ctx, func(tx *sql.Tx) error {
-		s, e := readNotificationSettings(ctx, tx)
-		if e != nil {
-			return e
-		}
+	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		if scope != "" {
-			if _, e = pruneProblemRecords(ctx, tx, tx, scope, now); e != nil {
+			if _, e := pruneProblemRecords(ctx, tx, tx, scope, now); e != nil {
 				return e
 			}
 		}
@@ -365,14 +363,13 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 		return nil
 	}
 	w.nextAttempt = now.Add(time.Second)
+	c.sending.begin(v)
+	defer c.sending.end()
 	result := w.attempt(s, event, false, guard)
-	v.receiver = s.Destination.receiver()
 	if superseded.Load() {
 		return nil
 	}
-	return finishNotification(ctx, c, v, result, time.Now(), func(ctx context.Context, q catalogueQuery) (string, error) {
-		return w.evidence(ctx, q, v)
-	})
+	return finishNotification(ctx, c, v, result, time.Now())
 }
 
 // evidence is what is known about the problem of a message at this moment.

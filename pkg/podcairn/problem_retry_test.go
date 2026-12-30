@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -267,22 +268,37 @@ func TestMissingRecordingAtTwoAddresses(t *testing.T) {
 	catMust(t, c.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT source_generation,generation FROM podcasts WHERE podcast_id=?`, id).Scan(&j.source, &j.generation)
 	}))
-	asked, start := 0, time.Now()
-	for minute := range 24 * 60 {
-		now := start.Add(time.Duration(minute) * time.Minute)
-		var waits bool
-		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT `+goneEpisodeSQL("?3")+` FROM episodes e WHERE e.podcast_id=?1 AND e.episode_id=?2`, id, j.id, now.UnixMilli()).Scan(&waits)
-		}))
-		if waits {
-			continue
+	start := time.Now()
+	day := func(n int, step time.Duration) (asked int) {
+		t.Helper()
+		for at := time.Duration(0); at < 24*time.Hour; at += step {
+			now := start.Add(time.Duration(n)*24*time.Hour + at)
+			var waits bool
+			catMust(t, c.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT `+goneEpisodeSQL("?3")+` FROM episodes e WHERE e.podcast_id=?1 AND e.episode_id=?2`, id, j.id, now.UnixMilli()).Scan(&waits)
+			}))
+			if waits {
+				continue
+			}
+			asked++
+			catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusInternalServerError}, now))
+			catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusNotFound}, now))
 		}
-		asked++
-		catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusInternalServerError}, now))
-		catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusNotFound}, now))
+		return asked
 	}
-	if asked > 30 {
-		t.Error("asked in a day", asked)
+	if asked := day(0, time.Minute); asked < 5 || asked > 30 {
+		t.Error("asked on the first day", asked)
+	}
+	for n := 1; n < 7; n++ {
+		if asked := day(n, 10*time.Minute); asked < 3 || asked > 4 {
+			t.Error("asked in the first week", n, asked)
+		}
+	}
+	day(7, 10*time.Minute)
+	for n := 8; n < 12; n++ {
+		if asked := day(n, 10*time.Minute); asked != 1 {
+			t.Error("asked after a week", n, asked)
+		}
 	}
 }
 
@@ -306,6 +322,114 @@ func TestMissingRepairSourceHoldsNobodyUp(t *testing.T) {
 	}
 	if e = nativeRetryGate(t.Context(), r.catalogue, testPodcastID, "media", time.Now()); e != nil {
 		t.Error("the podcast waits:", e)
+	}
+}
+
+// A missing recording asks for the owner once. After an acknowledgement or a new
+// attempt it is only noted, and the attempts go on.
+func TestMissingRecordingGoesQuiet(t *testing.T) {
+	for _, action := range []string{"retry", "acknowledge"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			r, _, _ := syntheticArchive(t)
+			defer r.Close()
+			audio, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			asked, answer := 0, http.StatusNotFound
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/feed" {
+					return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title><item><guid>one</guid><title>One</title><enclosure url="https://media.invalid/one.mp3" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
+				}
+				if asked++; answer == http.StatusOK {
+					return syntheticResponse(req, audio, "audio/mpeg"), nil
+				}
+				w := syntheticResponse(req, nil, "")
+				w.StatusCode = answer
+				return w, nil
+			})
+			id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+			catMust(t, e)
+			app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+			app.scheduler = newScheduler(ctx, app)
+			g := testGate(t, app)
+			h, s := g.middleware(app.routes()), sessionFor(t, g)
+			pass := func() {
+				t.Helper()
+				app.scheduler.mediaReady[id] = true
+				app.scheduler.acquireReady(newPassBudget())
+				observeProblems(t, r.catalogue, id, time.Now())
+			}
+			later := func(hours int) {
+				t.Helper()
+				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=first_at-?1,last_at=last_at-?1; UPDATE episodes SET acquisition_failed_at=acquisition_failed_at-?1`, hours*3600000)
+					return e
+				}))
+			}
+			page := func(wants ...string) string {
+				t.Helper()
+				body := testDocument(t, h, s, "/problems").Body.String()
+				_, body, _ = strings.Cut(body, `data-view-region="problems"`)
+				body, _, _ = strings.Cut(body, `id="limits"`)
+				for _, want := range wants {
+					want, not := strings.CutPrefix(want, "!")
+					if strings.Contains(body, want) == not {
+						t.Fatalf("%q, not wanted: %v\n%s", want, not, body)
+					}
+				}
+				return body
+			}
+			pass()
+			later(8)
+			pass()
+			later(8)
+			pass()
+			body := page("Needs you", "“Episode” can’t be downloaded.", "HTTP 404", ">Try again<", ">Acknowledge<", "!is not available")
+			_, form, _ := strings.Cut(body, `name="action" value="`+action+`"`)
+			_, form, _ = strings.Cut(form, `name="seen" value="`)
+			seen, _, _ := strings.Cut(form, `"`)
+			before := asked
+			later(1)               // too early for the next attempt by itself
+			if action == "retry" { // another recording makes the podcast wait
+				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) VALUES(?,'media',1,?) ON CONFLICT DO UPDATE SET retry_at=excluded.retry_at`, id, time.Now().Add(time.Hour).UnixMilli())
+					return e
+				}))
+			}
+			w := request(h, postRequest("/podcasts/"+publicID(id)+"/problems", s, url.Values{"action": {action}, "kind": {problemEpisode}, "seen": {seen}}))
+			if want := map[string]int{"retry": http.StatusAccepted, "acknowledge": http.StatusSeeOther}[action]; w.Code != want {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			if action == "retry" {
+				job := app.scheduler.queue[0]
+				app.scheduler.queue = nil
+				app.scheduler.runJob(job)
+			}
+			pass()
+			if want := map[string]int{"retry": 1}[action]; asked != before+want {
+				t.Fatal("asked", asked-before)
+			}
+			quiet := []string{"!Needs you", "“Episode” is not available.", "HTTP 404", "!>Acknowledged", "!Sorting itself out", "!>Try again<"}
+			page(quiet...)
+			if body := testDocument(t, h, s, "/podcasts/"+publicID(id)).Body.String(); !strings.Contains(body, "Archived, but 1 recording is not available") {
+				t.Fatal(body)
+			}
+			before = asked
+			later(8)
+			pass()
+			if asked != before+1 {
+				t.Fatal("not asked again by itself", asked-before)
+			}
+			page(quiet...)
+			later(8)
+			answer = http.StatusForbidden
+			pass()
+			page("Needs you", "HTTP 403", "!>Try again<", ">Acknowledge<")
+			answer = http.StatusOK
+			app.scheduler.retryClock = func() time.Time { return time.Now().Add(2 * time.Hour) }
+			pass()
+			page("!Needs you", "!is not available", `!id="acknowledged"`)
+		})
 	}
 }
 
@@ -439,7 +563,7 @@ func TestNotOfferedStandsApart(t *testing.T) {
 	}
 	page("/problems", "Needs you", "1 extra can’t be downloaded.", "HTTP 403", "2 extras are not available.", "!could not be archived yet")
 	// A server that answers both in turn has one problem, not a new one each time.
-	for _, status := range []int{404, 403, 404} {
+	for _, status := range []int{404, 403, 503, 404, 500, 403, 404} {
 		answer["words.srt"] = status
 		if banner := hours(1); banner != 1 {
 			t.Fatal("another problem at each answer", status, banner)

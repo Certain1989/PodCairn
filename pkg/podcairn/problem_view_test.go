@@ -131,3 +131,24 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		t.Fatalf("lasting feed failure: %+v", p.Sentences)
 	}
 }
+
+// Each sentence stands in its own section, also of a podcast that needs the
+// owner for something else.
+func TestProblemSectionsSplitPodcasts(t *testing.T) {
+	texts := func(rows []problemArchive) (out string) {
+		for _, p := range rows {
+			for _, s := range p.Sentences {
+				out += s.Text
+			}
+			out += map[bool]string{true: "+ ", false: " "}[p.Repeated]
+		}
+		return
+	}
+	owner := []problemSentence{{Owner: true, Text: "a"}, {Text: "b"}, {Known: true, Text: "c"}}
+	v := problemOverview{Owner: []problemArchive{{Sentences: owner}, {Sentences: owner[:1]}}, Waiting: []problemArchive{{Sentences: owner[1:]}, {Sentences: owner[2:]}}}
+	for i, want := range []string{"a a ", "b+ b ", "c+ c+ c "} {
+		if got := texts([]func() []problemArchive{v.NeedsYou, v.ByItself, v.Acknowledged}[i]()); got != want {
+			t.Errorf("section %d: %q", i, got)
+		}
+	}
+}

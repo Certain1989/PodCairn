@@ -18,6 +18,7 @@ type notificationSettings struct {
 	LastSuccess, LastFailure, BlockedUntil, TestAttempt, TestNotBefore sql.NullInt64
 	Failure, TestResult                                                string
 	Notices                                                            noticeSchedule
+	observed                                                           *func(scope, rule, state string) // told by every look at the problems
 }
 
 const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,test_not_before,coalesce(test_result,''),notices,notices_minute,notices_zone FROM notification_settings WHERE singleton=1`
@@ -104,11 +105,19 @@ func saveNotificationSettings(ctx context.Context, c *catalogue, change notifica
 		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required,notices,notices_minute,notices_zone) VALUES(1,?,?,?,?,?,?,?,0,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,notices=excluded.notices,notices_minute=excluded.notices_minute,notices_zone=excluded.notices_zone,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle, notices.Mode, notices.Minute, notices.Zone); e != nil {
 			return e
 		}
-		if old.Enabled && change.Enabled && !old.ReviewRequired && old.Destination.Provider == d.Provider && old.Destination.Endpoint == d.Endpoint {
+		if old.Enabled && change.Enabled && !old.ReviewRequired && sameReceiver(old.Destination, d) {
+			c.sending.carried(old.Revision, revision)
 			return keepNotificationDelivery(ctx, tx, old, revision, change.Recovery, old.Notices == notices)
 		}
 		return resetNotificationDelivery(ctx, tx)
 	})
+}
+
+// sameReceiver reports whether messages go to the same place as before. For ntfy
+// the address alone says so. A token of Gotify stands for an application, and one
+// of a webhook can stand for anything.
+func sameReceiver(a, b notificationDestination) bool {
+	return a.Provider == b.Provider && a.Endpoint == b.Endpoint && (a.Token == b.Token || a.Provider == "ntfy")
 }
 
 // keepNotificationDelivery carries over what the same receiver was told, and

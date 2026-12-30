@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -300,7 +301,7 @@ func TestAcknowledgeOnTheProblemsPage(t *testing.T) {
 		t.Fatal("not acknowledged", w.Code, w.Body.String())
 	}
 	body = page("/problems")
-	if strings.Contains(body, `id="needs-you"`) || !strings.Contains(body, `id="acknowledged"`) || !strings.Contains(body, "2 episodes can’t be downloaded.") {
+	if strings.Contains(body, `id="needs-you"`) || strings.Contains(body, `id="acknowledged"`) || !strings.Contains(body, `id="not-available"`) || !strings.Contains(body, "2 recordings are not available.") {
 		t.Fatal("still needs the operator", body)
 	}
 	if strings.Contains(page("/"), "does not solve itself") {
@@ -372,4 +373,34 @@ func TestEndedAccessIsAskedOnceADay(t *testing.T) {
 	waits(problemFeed, now, false)
 	catMust(t, rotateCatalogueSource(ctx, c, id, "https://example.invalid/new"))
 	catalogueCount(t, c, "server_answers", 0)
+}
+
+// A new login or address changes nothing about what was acknowledged, and an
+// earlier refusal is not taken for an address that PodCairn may not use.
+func TestNewAccessKeepsAcknowledgement(t *testing.T) {
+	for name, change := range map[string]func(context.Context, *catalogue, string) error{
+		"login": func(ctx context.Context, c *catalogue, id string) error {
+			return c.write(ctx, func(tx *sql.Tx) error { return storeFeedLogin(ctx, tx, id, nil) })
+		},
+		"address": func(ctx context.Context, c *catalogue, id string) error {
+			return rotateCatalogueSource(ctx, c, id, "https://example.invalid/new")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, now := t.Context(), time.Now()
+			app, id, episodes := knownProblemArchive(t)
+			c := app.Roots.catalogue
+			failEpisode(t, c, id, episodes[0], 403, now)
+			acknowledge(t, c, id, problemEpisode, causeRefused, now)
+			failEpisode(t, c, id, episodes[1], 401, now)
+			catMust(t, change(ctx, c, id))
+			observeProblems(t, c, id, now)
+			for _, i := range podcastItems(t, c, id, now) {
+				if i.Cause != causeUnknown || i.Acknowledged.IsZero() != (i.Subject == episodes[1]) {
+					t.Fatalf("%+v", i)
+				}
+			}
+			catalogueCount(t, c, "acknowledged_problems", 1)
+		})
+	}
 }

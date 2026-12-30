@@ -1155,6 +1155,9 @@ func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p 
 	if e = retainLocatorRole(ctx, tx, podcast, map[string]bool{p.locator: true, locator: true}, locatorRoleFeed); e != nil {
 		return e
 	}
+	if e = forgetRefusals(ctx, tx, podcast); e != nil {
+		return e
+	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM server_answers WHERE podcast_id=?`, podcast); e != nil {
 		return e
 	}

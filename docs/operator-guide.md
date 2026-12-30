@@ -380,21 +380,29 @@ Neither **Problems** nor **Episodes** scans or hashes the filesystem.
 ### What the publisher no longer has
 
 If the publisher's server says that a cover or an extra doesn't exist (HTTP 404 or 410),
-nothing is wrong with your archive and there is nothing for you to do. **Problems** lists
+there is nothing for you to do. **Problems** lists
 these in a section of their own, **Not available from the publisher**, without counting
 them beside **Problems**, and no notification is sent. PodCairn keeps asking for them, and
 the podcast still says that some extras are missing. If the server refuses access instead,
-that is an ordinary problem, until the server has given no other answer than 404 or 410
-for a day.
+that is an ordinary problem. It stays one until a day has passed without a refusal, whatever
+else the server answers meanwhile.
 
-An episode whose recording doesn't exist is one, too, because that is what the archive is
-for. PodCairn asks for it again after as long as it has been missing, between a minute and
-six hours, and goes on with the other episodes meanwhile. A server that asks for fewer
-requests or reports that it is overloaded still makes the whole podcast wait.
+An episode whose recording doesn't exist first stands under **Needs you**, because the audio
+is what the archive is for. **Try again** asks for it with a look at the feed, as soon as the
+feed can be read and the server allows it. With that, or if you press **Acknowledge**, it
+moves to **Not available from the publisher** as well, until PodCairn has the recording.
+**Undo** there brings it back. If the server refuses access to it later, that is raised
+again. While a feed can't be read, PodCairn doesn't ask for its recordings.
+
+PodCairn keeps asking for a missing recording by itself, wherever it is listed, and goes on
+with the other episodes meanwhile. It asks again after as long as the recording has been
+missing, between a minute and six hours, and once a day when that has been a week. A server
+that asks for fewer requests or reports that it is overloaded still makes the whole podcast
+wait.
 
 ### Acknowledge a problem
 
-Some problems stay, for example an episode whose file the publisher no longer has.
+Some problems stay, for example an extra that the publisher's server refuses.
 **Acknowledge** keeps such a problem on the page, under **Acknowledged**, but it no
 longer counts beside **Problems**, on the podcast list or for notifications, so that a
 new and more serious one stands out. It covers exactly what the page showed: these
@@ -744,9 +752,11 @@ bounded counts of recorded evidence, not necessarily distinct episodes. Ordinary
 acquisition do not generate alerts. Repeated evidence is grouped by affected
 archive and rule, with an opening, at most one severity escalation, and optional
 recovery. Uncertain evidence stops dispatch rather than claiming recovery.
-Saving other settings for the same receiver, for example a corrected token, keeps what it
-has been told and what still waits for it. A receiver at another address is told of every
-problem that is still there.
+Saving other settings for the same receiver keeps what it has been told and what still
+waits for it. A receiver at another address, or one that was switched off in between, is
+told of every problem that is still there. So is one with another token, because a token of
+Gotify stands for an application there, and one of a webhook can do so too. For ntfy, the
+topic in the address alone decides.
 Inspect **Problems** for current detail and act there, not in the notification.
 
 **Decisions and quiet podcasts** is a separate setting, off by default. It

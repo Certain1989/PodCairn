@@ -608,7 +608,8 @@ TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
 TestMissingFileEndsPreparationNative	5
 TestMissingFolderIsNamed	8
-TestMissingRecordingAtTwoAddresses	14
+TestMissingRecordingAtTwoAddresses	30
+TestMissingRecordingGoesQuiet	60
 TestMissingRecordingHoldsNobodyUp	66
 TestMissingRepairCopiedIntentHeld	22
 TestMissingRepairPlanPreviewAndConfirmation	7
@@ -645,7 +646,7 @@ TestNativeUnsolicited304Heartbeat	3
 TestNativeVerificationObservations	21
 TestNearCapNativePressureAndAdmission	14
 TestNobodyWaitsForSavingNative	16
-TestNotOfferedStandsApart	145
+TestNotOfferedStandsApart	180
 TestNoteImageRetryGrows	4
 TestNoteImageSelection	2
 TestNoteImagesInPrivateFeed	12
@@ -806,6 +807,7 @@ TestProblemNextActionUsesConservativePriority	2
 TestProblemOverviewClearsRecordedFaults	9
 TestProblemOverviewWhileCatalogueChanges	50
 TestProblemPagerOrdersAndPagesBothGroups	2
+TestProblemSectionsSplitPodcasts	2
 TestProblemSentencesCoverEveryCategory	2
 TestProblemsRendersRestoredReviewChecklistWithoutChangingSeal	2
 TestPromotionOnNewMount	6
@@ -1061,7 +1063,7 @@ TestSettingsOutlastEndedRequest	8
 TestSettingsPerformanceTwoInputs	7
 TestSettingsPresetVectors	2
 TestSettingsRecoveryAdmission	31
-TestSettingsSavedDuringMessage	38
+TestSettingsSavedDuringMessage	70
 TestSettingsStoppedBackupPolicy	5
 TestSettingsStoppedBootstrapIndependence	2
 TestSettingsStoreAtomicRefusals	2

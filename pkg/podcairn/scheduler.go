@@ -25,6 +25,7 @@ type schedulerJob struct {
 	strictMetadata, plainHTTP             bool
 	audioFormat, folder                   string
 	login                                 *feedLogin
+	placed                                bool // has a reserved place in the queue
 	full                                  bool // read the whole feed, even if it has not changed
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
@@ -114,6 +115,7 @@ type archiveScheduler struct {
 	coverRetries                            map[string]retryState
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
 	mediaReady                                       map[string]bool
+	reserved                                         int // places in the queue
 	mediaAfter                                       map[string]uint32
 	mediaRest                                        map[string]time.Time // see restAfter
 	nativePollAfter, nativeMediaAfter                string
@@ -172,11 +174,16 @@ func verificationHintQuantumLimits(budget verificationPassBudget) (int, int64, t
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
 // refreshes and adds. Completed job IDs are bounded, process-local status only.
-// queueFull reports that enqueue would refuse another job right now.
-func (s *archiveScheduler) queueFull() bool {
+// reserve keeps a place in the queue for one job of a request that has to change
+// something first. That job is marked as placed, and release follows once it is queued or not.
+func (s *archiveScheduler) reserve() (release func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ctx.Err() != nil || len(s.queue) >= s.app.budgets.effective().QueueJobs
+	if s.ctx.Err() != nil || len(s.queue)+s.reserved >= s.app.budgets.effective().QueueJobs {
+		return nil, false
+	}
+	s.reserved++
+	return func() { s.mu.Lock(); defer s.mu.Unlock(); s.reserved-- }, true
 }
 
 func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
@@ -210,7 +217,7 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 			}
 			repairCount++
 		}
-		if len(s.queue)+len(fresh) >= s.app.budgets.effective().QueueJobs {
+		if !job.placed && len(s.queue)+s.reserved+len(fresh) >= s.app.budgets.effective().QueueJobs {
 			return nil, errQueueBusy
 		}
 		id, err := randomName("")

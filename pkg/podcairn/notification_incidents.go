@@ -30,7 +30,6 @@ type notificationIncident struct {
 	first, count, storageConfig, storageMedia, evidence int64
 	severity, delivered, attempts                       int
 	due, eventAt                                        sql.NullInt64
-	receiver                                            string // of an attempt, not stored
 }
 
 const notificationIncidentColumns = `scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need,evidence_at`
@@ -97,6 +96,9 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 		return false, e
 	}
 	old := v
+	if s.observed != nil {
+		(*s.observed)(scope, rule, o.state)
+	}
 	remove := func() (bool, error) {
 		if tx == nil {
 			return true, nil
@@ -169,6 +171,12 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 			if v.revision != s.Revision && v.evidence == endUnreported {
 				v.evidence = 0 // another receiver knows nothing of it
 			}
+			if v.revision != s.Revision {
+				// Another receiver, or one that is told everything anew.
+				if v.occurrence, e = randomName(""); e != nil {
+					return false, e
+				}
+			}
 			v.revision = s.Revision
 			v.delivered = 0
 			v.queue("opening", now)
@@ -203,7 +211,7 @@ func (v notificationIncident) event() notificationEvent {
 		severity = "info"
 		count = 0
 	}
-	return notificationEvent{ID: catalogueDigest([]byte(v.occurrence + "\x00" + v.revision + "\x00" + v.pending))[:32], Category: category, Transition: v.pending, Severity: severity, Count: count, OccurredAt: catalogueTime(v.eventAt)}
+	return notificationEvent{ID: catalogueDigest([]byte(v.occurrence + "\x00" + v.pending))[:32], Category: category, Transition: v.pending, Severity: severity, Count: count, OccurredAt: catalogueTime(v.eventAt)}
 }
 
 // Correct implausibly future scheduling deadlines without altering event
@@ -264,18 +272,21 @@ func nextNotification(ctx context.Context, q catalogueQuery, s notificationSetti
 
 // A single sender owns attempts; commit only if its exact pending transition
 // still exists. Never mark an older destination or superseded event delivered.
-func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time, evidence ...func(context.Context, catalogueQuery) (string, error)) error {
+func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
 	ctx = recording(ctx)
+	c.sending.looking.Lock()
+	defer c.sending.looking.Unlock()
 	return c.write(ctx, func(tx *sql.Tx) error {
 		s, e := readNotificationSettings(ctx, tx)
 		if e != nil {
 			return e
 		}
-		moved := s.Revision != attempt.revision
-		if !s.Enabled || moved && (result.Status != "accepted" || attempt.receiver == "" || attempt.receiver != s.Destination.receiver()) {
+		same, ended := c.sending.outcome(attempt.revision, s.Revision)
+		moved := s.Revision != attempt.revision // other settings of the same receiver
+		if !s.Enabled || !same || moved && result.Status != "accepted" {
 			return nil
 		}
-		attempt.revision = s.Revision    // other settings of the same receiver were saved meanwhile
+		attempt.revision = s.Revision
 		if result.Status == "accepted" { // whatever became of the problem meanwhile
 			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_success=?,last_failure=NULL,failure=NULL,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision); e != nil {
 				return e
@@ -283,14 +294,16 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
 		if errors.Is(e, sql.ErrNoRows) {
-			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || len(evidence) == 0 {
+			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || !ended {
 				return nil
 			}
-			// It ended, or was set aside, while the first message was sent. What
-			// was set aside, or whose podcast is gone, stays silent. The next look
-			// decides about anything else.
-			if state, e := evidence[0](ctx, tx); e != nil || state == "" || state == "suppressed" {
-				return e
+			// It ended while its first message was sent. What was set aside, or
+			// whose podcast is gone, stays silent.
+			if attempt.scope != "" {
+				var there bool
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, attempt.scope).Scan(&there); e != nil || !there {
+					return e
+				}
 			}
 			if e = attempt.awaitNext(now); e != nil {
 				return e

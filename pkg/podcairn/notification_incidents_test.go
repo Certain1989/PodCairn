@@ -91,7 +91,7 @@ func TestNotificationLifecycleAndRevision(t *testing.T) {
 	catMust(t, finishNotification(ctx, c, old, notificationResult{Status: "accepted"}, now))
 	observe(notificationImpaired(2, 1))
 	v = next("opening")
-	if v.event().ID == old.event().ID || v.occurrence != old.occurrence {
+	if v.event().ID == old.event().ID {
 		t.Fatal("revision did not isolate delivery")
 	}
 	observe(notificationSuppressed)

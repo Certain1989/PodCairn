@@ -27,8 +27,6 @@ var errNotificationConfig = errors.New("invalid notification destination")
 
 type notificationDestination struct{ Provider, Endpoint, Token string }
 
-func (d notificationDestination) receiver() string { return d.Provider + "\x00" + d.Endpoint }
-
 // Require an explicit, canonical destination path, never a secret-bearing URL.
 // Restrict path syntax to avoid ambiguous decoding or proxy normalization.
 func normalizeNotificationDestination(d notificationDestination) (notificationDestination, error) {

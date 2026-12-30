@@ -95,7 +95,7 @@ func (p problemArchive) count(key string) int {
 	case "actionable":
 		return len(p.NotificationIncidents)
 	case "acknowledged":
-		return a.Known.Total
+		return a.Known.Total - a.Known.Gone
 	case "degraded":
 		if a.Health == "Degraded" {
 			return 1
@@ -129,7 +129,7 @@ func (p problemArchive) count(key string) int {
 	case "incomplete":
 		return a.CompanionIncomplete
 	case "unavailable":
-		return a.CompanionGone + p.CoverGone
+		return a.CompanionGone + p.CoverGone + a.Known.Gone
 	case "companion-damaged":
 		return a.CompanionDamaged
 	case "companion-stale":

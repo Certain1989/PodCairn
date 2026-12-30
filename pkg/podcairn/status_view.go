@@ -106,8 +106,10 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 		return statusLine{Kind: "busy", Text: "Finishing a repair"}
 	case a.CompanionPending > 0:
 		return statusLine{Kind: "busy", Text: "Fetching extras"}
-	case a.Known.Total > 0:
-		return statusLine{Kind: "wait", Text: "Archived, with " + counted(a.Known.Total, "acknowledged problem", "acknowledged problems")}
+	case a.Known.Total > a.Known.Gone:
+		return statusLine{Kind: "wait", Text: "Archived, with " + counted(a.Known.Total-a.Known.Gone, "acknowledged problem", "acknowledged problems")}
+	case a.Known.Gone > 0:
+		return statusLine{Kind: "wait", Text: "Archived, but " + counted(a.Known.Gone, "recording is not available", "recordings are not available")}
 	case a.CompanionIncomplete > 0:
 		return statusLine{Kind: "wait", Text: "Archived, some extras are missing"}
 	case a.Health == "Healthy":

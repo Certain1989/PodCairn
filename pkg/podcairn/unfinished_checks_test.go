@@ -344,7 +344,7 @@ func TestEndOutlastsSilentReceiver(t *testing.T) {
 			}
 			before, e := loadNotificationSchedule(ctx, c, time.Now())
 			catMust(t, e)
-			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(settings), CredentialAction: map[bool]string{true: "replace", false: "clear"}[token != ""], Token: token, Enabled: true, Recovery: recovery}))
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "ntfy", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(settings), CredentialAction: map[bool]string{true: "replace", false: "clear"}[token != ""], Token: token, Enabled: true, Recovery: recovery}))
 		}
 		state := func(name string) {
 			t.Helper()
@@ -414,7 +414,7 @@ func TestSettingsKeepSameReceiver(t *testing.T) {
 		t.Helper()
 		s, e := loadNotificationSchedule(ctx, c, time.Now())
 		catMust(t, e)
-		catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: s.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "replace", Token: strings.Repeat("t", len(s.Destination.Token)+1), Enabled: true, Recovery: true, Notices: &notices}))
+		catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: s.Revision, Provider: "ntfy", Endpoint: "https://notify.example.invalid/events", CredentialAction: "replace", Token: strings.Repeat("t", len(s.Destination.Token)+1), Enabled: true, Recovery: true, Notices: &notices}))
 		s, e = loadNotificationSchedule(ctx, c, time.Now())
 		catMust(t, e)
 		return s.Revision
@@ -430,7 +430,19 @@ func TestSettingsKeepSameReceiver(t *testing.T) {
 		}))
 		return
 	}
+	message := func() (id string) {
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			v, e := scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE rule='storage'`))
+			id = v.event().ID
+			return e
+		}))
+		return
+	}
+	waiting := message()
 	revision = change(noticeSchedule{Mode: noticesEach, Zone: "UTC"})
+	if message() != waiting {
+		t.Error("the waiting message got another ID")
+	}
 	if problem, notice := rows(); problem != revision+" 1 escalation 7 0" || notice != revision+" 1   0" {
 		t.Errorf("same notices: %q %q", problem, notice)
 	}
@@ -452,6 +464,11 @@ func TestSettingsSavedDuringMessage(t *testing.T) {
 		{"elsewhere", []string{"opening", "opening", "recovery"}},
 		{"off,on", []string{"opening", "opening", "recovery"}},
 		{"notices", []string{"opening", "recovery"}},
+		{"over,look,off,on", []string{"opening"}},
+		{"known,over", []string{"opening"}},
+		{"known,over,look", []string{"opening"}},
+		{"application", []string{"opening", "opening", "recovery"}},
+		{"over,look,application", []string{"opening"}},
 	} {
 		t.Run(k.during, func(t *testing.T) {
 			ctx := t.Context()
@@ -463,12 +480,15 @@ func TestSettingsSavedDuringMessage(t *testing.T) {
 					return e
 				}))
 			}
-			host, token := "a", 0
+			host, provider, token := "a", "ntfy", 0
 			save := func(enabled bool, notices *noticeSchedule) {
 				token++
 				old, e := loadNotificationSettings(ctx, c)
 				catMust(t, e)
-				catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: old.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + host, CredentialAction: "replace", Token: "synthetic-token-" + strings.Repeat("x", token), Enabled: enabled, Recovery: true, Notices: notices}))
+				catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: old.Revision, Provider: provider, Endpoint: "https://notify.example.invalid/" + host, CredentialAction: "replace", Token: "synthetic-token-" + strings.Repeat("x", token), Enabled: enabled, Recovery: true, Notices: notices}))
+			}
+			if strings.Contains(k.during, "application") { // each token of Gotify stands for one
+				host, provider = "message", "gotify"
 			}
 			save(true, nil)
 			w := newNotificationWorker(ctx, app)
@@ -481,7 +501,9 @@ func TestSettingsSavedDuringMessage(t *testing.T) {
 				if len(got) == 1 {
 					for _, op := range strings.Split(k.during, ",") {
 						switch op {
-						case "save", "on":
+						case "known":
+							acknowledge(t, c, id, problemFeed, "", time.Now())
+						case "save", "on", "application":
 							save(true, nil)
 						case "off":
 							save(false, nil)
@@ -618,5 +640,111 @@ func TestUnusableMessageBlocksNoOther(t *testing.T) {
 	}))
 	if failure.String != "invalid-event" || blocked.Valid || due < now.Add(time.Hour).UnixMilli() {
 		t.Fatal(failure, blocked, due-now.UnixMilli())
+	}
+}
+
+// What a look saw counts for the message being sent only once it is saved.
+func TestFailedSaveDuringMessage(t *testing.T) {
+	for _, k := range []struct {
+		during string
+		want   []string
+	}{
+		{"ack,look,undo fails,over,look", []string{"opening"}},
+		{"ack fails,over,look", []string{"opening", "recovery"}},
+	} {
+		t.Run(k.during, func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			feed := func(state string, at any, n int) {
+				catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=?,feed_failures=?,feed_failure_state=? WHERE podcast_id=?`, at, n, state, id)
+					return e
+				}))
+			}
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "ntfy", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}))
+			w := newNotificationWorker(ctx, app)
+			failing := func(sql1 string, args ...any) {
+				e := c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
+					if _, e := tx.ExecContext(ctx, sql1, args...); e != nil {
+						return e
+					}
+					catMust(t, observePodcastNotifications(ctx, tx, s, id, time.Now()))
+					return errors.New("synthetic: the save fails")
+				})
+				if e == nil || c.recoveryRequired() {
+					t.Fatal("fixture", e)
+				}
+			}
+			var got []string
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				if ev.Category != "feed" {
+					return notificationResult{Status: "accepted"}
+				}
+				got = append(got, ev.Transition)
+				if len(got) == 1 {
+					for _, op := range strings.Split(k.during, ",") {
+						switch op {
+						case "ack":
+							acknowledge(t, c, id, problemFeed, "", time.Now())
+						case "ack fails":
+							failing(`INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,'feed','','blocked',1)`, id)
+						case "undo fails":
+							failing(`DELETE FROM acknowledged_problems WHERE podcast_id=?`, id)
+						case "over":
+							feed("none", nil, 0)
+						case "look":
+							catMust(t, setAcknowledged(ctx, c, id, problemCover, "", "", true, time.Now()))
+						}
+					}
+				}
+				return notificationResult{Status: "accepted"}
+			}
+			feed("blocked", 1, 1)
+			for range 5 {
+				catMust(t, w.reconcile(time.Now(), id))
+				s, e := loadNotificationSchedule(ctx, c, time.Now())
+				catMust(t, e)
+				catMust(t, w.deliverIncident(s, time.Now()))
+			}
+			if !slices.Equal(got, k.want) {
+				t.Error("sent", got, "expected", k.want)
+			}
+		})
+	}
+}
+
+// The end of a problem that was acknowledged while it was uncertain is not told.
+func TestAcknowledgedWhileUncertain(t *testing.T) {
+	ctx := t.Context()
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "ntfy", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	w := newNotificationWorker(ctx, app)
+	var got []string
+	w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+		if ev.Category == "feed" {
+			got = append(got, ev.Transition)
+		}
+		return notificationResult{Status: "accepted"}
+	}
+	step := func(state string, at any, n int) {
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=?,feed_failures=?,feed_failure_state=? WHERE podcast_id=?`, at, n, state, id)
+			return e
+		}))
+		for range 3 {
+			catMust(t, w.reconcile(time.Now(), id))
+			s, e := loadNotificationSchedule(ctx, c, time.Now())
+			catMust(t, e)
+			catMust(t, w.deliverIncident(s, time.Now()))
+		}
+	}
+	step("blocked", time.Now().UnixMilli(), 1)
+	step("retry", time.Now().UnixMilli(), 2)
+	acknowledge(t, c, id, problemFeed, "", time.Now())
+	step("none", nil, 0)
+	if len(got) != 1 {
+		t.Error("told although it was acknowledged", got)
 	}
 }

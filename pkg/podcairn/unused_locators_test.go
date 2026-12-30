@@ -146,6 +146,11 @@ func TestForgetUnusedLocators(t *testing.T) {
 			t.Error("after", step.after, private)
 		}
 	}
+	r.locatorsSearched.Store(testPodcastID, time.Now())
+	r.forgetPodcast(testPodcastID)
+	if _, kept := r.locatorsSearched.Load(testPodcastID); kept {
+		t.Error("the time of the search outlives the podcast")
+	}
 }
 
 // The search for stored values must know every table: one that belongs to a

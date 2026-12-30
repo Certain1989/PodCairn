@@ -14,6 +14,7 @@ import (
 // knownCounts says how much of a podcast's recorded state was acknowledged.
 type knownCounts struct {
 	Total                                                                            int
+	Gone                                                                             int // of the episodes, those that the publisher doesn't have
 	Missing, Damaged, Unreadable, Ambiguous, Held, Episodes, Cover, CoverFetch, Feed int
 	Extras, ExtraFiles, Identity, Publisher, Unknown, Repairs, openRepairs           int
 }
@@ -37,6 +38,9 @@ func (v *knownProblems) counts() (k knownCounts) {
 			k.CoverFetch++
 		case problemEpisode:
 			k.Episodes++
+			if i.notOffered() {
+				k.Gone++
+			}
 		case problemHeld:
 			k.Held++
 		case problemFile:
@@ -98,7 +102,7 @@ func (i problemItem) matchesProblem(kind, cause string) bool {
 	if i.Kind != kind || i.Cause == causeUnknown {
 		return false
 	}
-	if (kind == problemEpisode || kind == problemExtra || i.notOffered()) && i.rule == "" {
+	if (kind == problemEpisode || kind == problemExtra || i.neverOffered()) && i.rule == "" {
 		return false // only the latest of a few attempts failed so far
 	}
 	return cause == "" || i.Cause == cause || cause == "ambiguous" && i.Cause == "unstable"
@@ -132,10 +136,30 @@ var errProblemsChanged = errors.New("problems changed since they were shown")
 // brings the lasting problems in line within the same transaction, so that the
 // banner, the menu and the next notification agree at once.
 func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time) error {
+	return acknowledgeWith(ctx, c, id, kind, cause, seen, undo, now, func(*sql.Tx) error { return nil })
+}
+
+// askAgain lets the missing recordings that the operator saw be asked for at once.
+// They are acknowledged with that: if they are still missing, there is nothing
+// more to do, and refused access is raised again.
+func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time) error {
+	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx) error {
+		// As if the server had been asked long ago, see goneEpisodeSQL.
+		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,first_at-?3),last_at=max(0,last_at-?3) WHERE podcast_id=?1 AND kind=?4 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?4 AND acknowledged_at=?2)`, id, now.UnixMilli(), missingLongRest.Milliseconds(), problemEpisode)
+		if e == nil {
+			// Another recording may have made the podcast wait. What the server
+			// itself asked for is kept apart and still holds.
+			_, e = tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation='media'`, id)
+		}
+		return e
+	})
+}
+
+func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time, also func(*sql.Tx) error) error {
 	if !slices.Contains(problemKinds, kind) {
 		return errSettings
 	}
-	return c.write(ctx, func(tx *sql.Tx) error {
+	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		if undo {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=?`, id, kind); e != nil {
 				return e
@@ -160,15 +184,14 @@ func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen st
 				}
 			}
 		}
-		s, e := readNotificationSettings(ctx, tx)
-		if e != nil {
+		if e := also(tx); e != nil {
 			return e
 		}
 		return observePodcastNotifications(ctx, tx, s, id, now)
 	})
 }
 
-// handleKnownProblem serves the buttons Acknowledge and Undo.
+// handleKnownProblem serves the buttons Acknowledge, Undo and Try again.
 func (app *App) handleKnownProblem(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundManagement(w) {
 		return
@@ -178,21 +201,52 @@ func (app *App) handleKnownProblem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back, action := "/problems#"+publicID(id), field(r, "action")
+	if action == "retry" {
+		app.handleAskAgain(w, r, id, back)
+		return
+	}
 	if action != "acknowledge" && action != "undo" {
 		app.managementRefusal(w, r, badRequestText, http.StatusBadRequest, back)
 		return
 	}
-	switch e := setAcknowledged(r.Context(), app.Roots.catalogue, id, field(r, "kind"), field(r, "cause"), field(r, "seen"), action == "undo", time.Now()); {
+	if e := setAcknowledged(r.Context(), app.Roots.catalogue, id, field(r, "kind"), field(r, "cause"), field(r, "seen"), action == "undo", time.Now()); e != nil {
+		app.refuseKnownProblem(w, r, e, back)
+		return
+	}
+	actionSaved(w, r, back)
+}
+
+// handleAskAgain asks for missing recordings with a look at the feed, which may
+// have a new address for them.
+func (app *App) handleAskAgain(w http.ResponseWriter, r *http.Request, id, back string) {
+	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
+	if e != nil || m.Paused {
+		app.managementRefusal(w, r, "This podcast is paused or needs a look first, so nothing was changed.", http.StatusConflict, back)
+		return
+	}
+	release, ok := app.scheduler.reserve()
+	if !ok {
+		app.managementRefusal(w, r, "PodCairn is busy, so nothing was changed. Try again shortly.", http.StatusServiceUnavailable, back)
+		return
+	}
+	defer release()
+	if e = askAgain(r.Context(), app.Roots.catalogue, id, field(r, "seen"), time.Now()); e != nil {
+		app.refuseKnownProblem(w, r, e, back)
+		return
+	}
+	app.enqueue(w, r, []schedulerJob{{kind: "refresh", podcastID: id, generation: m.Generation, sourceGeneration: m.SourceGeneration, placed: true}})
+}
+
+func (app *App) refuseKnownProblem(w http.ResponseWriter, r *http.Request, e error, back string) {
+	switch {
 	case errors.Is(e, errSettings):
 		app.managementRefusal(w, r, badRequestText, http.StatusBadRequest, back)
 	case errors.Is(e, errProblemsChanged):
-		app.managementRefusal(w, r, "This problem has changed since the page was shown, so nothing was acknowledged. Look at it again.", http.StatusConflict, back)
+		app.managementRefusal(w, r, "This problem has changed since the page was shown, so nothing was changed. Look at it again.", http.StatusConflict, back)
 	case errors.Is(e, errWriterBusy):
 		app.managementRefusal(w, r, "PodCairn is busy with this podcast right now, so nothing was changed. Try again in a moment.", http.StatusConflict, back)
-	case e != nil:
-		app.managementRefusal(w, r, "It is not certain that this was saved. Reload the page and look before you try again.", http.StatusInternalServerError, back)
 	default:
-		actionSaved(w, r, back)
+		app.managementRefusal(w, r, "It is not certain that this was saved. Reload the page and look before you try again.", http.StatusInternalServerError, back)
 	}
 }
 
@@ -243,7 +297,7 @@ func (p *problemArchive) describeKnown() (out []problemSentence) {
 		var items []problemItem
 		var last time.Time
 		for _, i := range p.items {
-			if i.Kind == kind && !i.Acknowledged.IsZero() {
+			if i.Kind == kind && !i.Acknowledged.IsZero() && !i.notOffered() {
 				items = append(items, i)
 				if i.Acknowledged.After(last) {
 					last = i.Acknowledged
