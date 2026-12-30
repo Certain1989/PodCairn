@@ -831,10 +831,21 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	if e = verifyRestoreDestination(ctx, r, cfg, options.requireMount); e != nil {
 		return e
 	}
-	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
+	return endRestore(r.config)
+}
+
+// errRestoreUnsynced: everything is restored and can be started, but after a
+// power failure the mark of an unfinished restore could be back.
+var errRestoreUnsynced = errors.New("the end of the restore may not be stored")
+
+func endRestore(config *os.File) error {
+	if e := unix.Unlinkat(int(config.Fd()), restoreMarker, 0); e != nil {
 		return e
 	}
-	return r.config.Sync()
+	if e := syncFolder(config); e != nil {
+		return errors.Join(errRestoreUnsynced, e)
+	}
+	return nil
 }
 
 // Final admission is shared by full and catalogue-only restores. The paths

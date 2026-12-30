@@ -132,6 +132,7 @@ func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id
 func (d *rssDelivery) otherRecordingWithheld(ctx context.Context, podcast string, item rssFile) (withheld, _ error) {
 	withheld, e := startingAgain(func() (error, error) { return d.lookAtRecording(ctx, podcast, item) })
 	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
+		leftOutNow(ctx)
 		return e, nil // left out this time
 	}
 	return withheld, e

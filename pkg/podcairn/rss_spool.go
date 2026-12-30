@@ -174,7 +174,13 @@ func openUnlinkedSpool(dir *os.File) (*os.File, error) {
 		f.Close()
 		return nil, errUnsafePath
 	}
-	if e = unix.Unlinkat(dfd, name, 0); e != nil {
+	e = removeExactly(dir, name, f)
+	if errors.Is(e, errDriveUnsupported) {
+		// Without this, large feeds could not be sent from such a drive. The file
+		// was made a moment ago under a random name, and is compared above.
+		e = unix.Unlinkat(dfd, name, 0)
+	}
+	if e != nil {
 		f.Close()
 		return nil, e
 	}

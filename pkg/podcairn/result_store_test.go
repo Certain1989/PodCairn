@@ -1693,3 +1693,125 @@ func TestPreparationPassesOverOneRecordingNative(t *testing.T) {
 		t.Fatalf("%+v %v", s, e)
 	}
 }
+
+// A check that ends without a result is no reason to call a feed ready, neither
+// for a recording nor for an extra. The next attempt looks at it again.
+func TestPreparationIsUnfinishedAfterFaultNative(t *testing.T) {
+	defer faultProbe.Store(nil)
+	for _, what := range []string{"recording", "extra"} {
+		t.Run(what, func(t *testing.T) {
+			v := newCheckedArchive(t)
+			d := v.g.delivery
+			d.preparation.mu.Lock()
+			d.preparation.finished = map[string]unchecked{}
+			d.preparation.mu.Unlock()
+			var hit atomic.Bool
+			probe := func(at string) {
+				if at == what && !hit.Swap(true) {
+					panic("synthetic")
+				}
+			}
+			faultProbe.Store(&probe)
+			d.preparePodcast(v.id, nil)
+			faultProbe.Store(nil)
+			s, e := d.feedReadiness(t.Context(), v.id)
+			if e != nil || !hit.Load() || s.looked || what == "recording" && (s.Ready() || s.Checked != s.Episodes-1) {
+				t.Fatalf("hit %v, %+v %v", hit.Load(), s, e)
+			}
+			d.preparePodcast(v.id, nil)
+			if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() {
+				t.Fatalf("%+v %v", s, e)
+			}
+		})
+	}
+}
+
+// So does an extra that can't be read. As long as nothing else is new, it is
+// tried again less and less often.
+func TestPreparationRestsAfterUnreadExtraNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	first := v.list()
+	d := v.g.delivery
+	d.preparation.mu.Lock()
+	d.preparation.finished, d.preparation.unfinished, d.preparation.wake = map[string]unchecked{}, map[string]unchecked{}, make(chan struct{}, 1)
+	d.preparation.started = true
+	d.preparation.mu.Unlock()
+	file := newKindFile(v, transcriptKind)
+	for _, id := range feedAssets(t, v, transcriptKind) {
+		if strings.Contains(first, id) {
+			file.path = filepath.Join(file.folder, companionFilename(id))
+		}
+	}
+	catMust(t, os.Chmod(file.path, 0))
+	queued := func() bool {
+		d.prepareAll()
+		podcast, _ := d.preparation.next()
+		return podcast == v.id
+	}
+	if !queued() {
+		t.Fatal("not prepared at all")
+	}
+	d.preparePodcast(v.id, nil)
+	s, e := d.feedReadiness(t.Context(), v.id)
+	if e != nil || s.looked || s.Checked != s.Episodes {
+		t.Fatalf("%+v %v", s, e)
+	}
+	if queued() {
+		t.Fatal("no pause")
+	}
+	d.preparation.mu.Lock()
+	d.preparation.unfinished[v.id] = unchecked{episodes: 9} // something is new
+	d.preparation.mu.Unlock()
+	if !queued() {
+		t.Fatal("something new waits")
+	}
+	catMust(t, os.Chmod(file.path, 0o600))
+	d.preparePodcast(v.id, nil)
+	if s, e = d.feedReadiness(t.Context(), v.id); e != nil || !s.looked || !s.Ready() || len(d.preparation.unfinished) != 0 {
+		t.Fatalf("%+v %v", s, e)
+	}
+}
+
+// This holds for every kind of extra, wherever a feed uses it.
+func TestPreparationNotesEveryUnreadExtraNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	files := map[string]string{}
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `SELECT DISTINCT a.kind,a.asset_id FROM companion_assets a JOIN companion_declarations d ON d.current_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND a.storage_kind='file'`, v.id)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, id string
+			if e = rows.Scan(&kind, &id); e != nil {
+				return e
+			}
+			files[kind] = filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
+		}
+		return rows.Err()
+	}))
+	for _, kind := range []string{artworkKind, chaptersKind, chapterArtKind, transcriptKind} {
+		path, e := filepath.EvalSymlinks(files[kind])
+		if e != nil {
+			t.Fatal(kind, e)
+		}
+		v.restart(time.Hour)
+		v.write(`DELETE FROM delivery_checks`)
+		d := v.g.delivery
+		for _, lost := range []bool{true, false} {
+			mode := os.FileMode(0o600)
+			if lost {
+				mode = 0
+			}
+			catMust(t, os.Chmod(path, mode))
+			d.preparation.mu.Lock()
+			d.preparation.finished = map[string]unchecked{}
+			d.preparation.mu.Unlock()
+			d.preparePodcast(v.id, nil)
+			if s, e := d.feedReadiness(t.Context(), v.id); e != nil || s.looked == lost || s.Ready() == lost {
+				t.Errorf("%s lost %v: %+v %v", kind, lost, s, e)
+			}
+		}
+	}
+}

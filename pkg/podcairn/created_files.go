@@ -145,30 +145,50 @@ func isExactly(dir *os.File, name string, made *os.File, remove *int) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
 
+// keptOutput says which file stays although its output failed.
+type keptOutput struct{ name, state string }
+
+const (
+	outputEmpty      = "it is empty"
+	outputIncomplete = "it is incomplete"
+	outputUncertain  = "it is complete, but may not outlast a power failure"
+)
+
+func (k keptOutput) Error() string { return k.name + " stays; " + k.state }
+
 // partialOutput writes under another name first, so that a file with this name
 // is always complete. A drive that can't do that is refused before anything is
-// written to it.
+// written to it. The empty file that has shown this then stays, because it can't
+// be removed safely there; it has always the same name.
 func partialOutput(dir *os.File, name string, write func(io.Writer) error) (result error) {
-	first, e := randomName("pending-")
-	if e != nil {
-		return e
-	}
-	partial := name + ".partial"
-	if !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
+	first, partial := name+".check", name+".partial"
+	if !visibleComponent(first) || !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
 		return errOccupied
 	}
-	f, e := openRegularAt(dir, first, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	flags, mode, found := unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, uint64(0600), pathExistsAt(dir, first)
+	if found { // an earlier try left it
+		flags, mode = unix.O_WRONLY, 0
+	}
+	f, e := openRegularAt(dir, first, flags, mode)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
+	if st, e := f.Stat(); e != nil || !privateRegular(f) || st.Size() != 0 {
+		return errOccupied
+	}
 	if e = giveName(dir, first, partial); e != nil {
-		return errors.Join(e, dropEmpty(dir, first, f))
+		return errors.Join(e, keptOutput{first, outputEmpty})
 	}
 	defer func() {
 		if result != nil {
-			if e := removeExactly(dir, partial, f); e != nil && pathExistsAt(dir, presentName(partial, e)) {
+			e := errUnsafePath // it is not from this attempt
+			if !found {
+				e = removeExactly(dir, partial, f)
+			}
+			if e != nil && pathExistsAt(dir, presentName(partial, e)) {
 				slog.Warn("an incomplete file was not removed", "file", presentName(partial, e))
+				result = errors.Join(result, keptOutput{presentName(partial, e), outputIncomplete})
 			}
 			result = errors.Join(result, dir.Sync())
 		}
@@ -188,18 +208,17 @@ func partialOutput(dir *os.File, name string, write func(io.Writer) error) (resu
 		}
 		return errUnsafePath
 	}
-	return dir.Sync()
+	return syncOutput(dir, name)
 }
 
-// dropEmpty removes an empty file or folder that was made a moment ago to try
-// what the drive can do.
-func dropEmpty(dir *os.File, name string, made *os.File) error {
-	flags := 0
-	if !isExactly(dir, name, made, &flags) {
-		return errUnsafePath
+func syncOutput(dir *os.File, name string) error {
+	if e := syncFolder(dir); e != nil {
+		return errors.Join(e, keptOutput{name, outputUncertain})
 	}
-	return unix.Unlinkat(int(dir.Fd()), name, flags)
+	return nil
 }
+
+var syncFolder = (*os.File).Sync // tests replace it
 
 // output is privateOutput for a file that this attempt may have to remove.
 func (c createdFiles) output(dir *os.File, name string, write func(io.Writer) error) error {

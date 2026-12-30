@@ -28,8 +28,12 @@ const usage = `Without a command, PodCairn starts the server.
 
 func main() {
 	if len(os.Args) == 5 && os.Args[1] == "inventory-report" {
-		if setInventoryScratch(os.Args[4]) != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
-			fmt.Fprintln(os.Stderr, "the comparison did not finish; there is no complete report")
+		e := setInventoryScratch(os.Args[4])
+		if e == nil {
+			e = podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4])
+		}
+		if e != nil {
+			fmt.Fprintln(os.Stderr, podcairn.InventoryReportDiagnostic(e))
 			os.Exit(1)
 		}
 		return
@@ -105,10 +109,11 @@ func main() {
 		}
 
 		if len(os.Args) == 3 && os.Args[1] == "configure" {
-			if podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout) == nil {
+			e := podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout)
+			if e == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the settings were not changed")
+			fmt.Fprintln(os.Stderr, podcairn.ConfigureDiagnostic(e))
 			os.Exit(1)
 		}
 		if os.Args[1] == "manage" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "import") {

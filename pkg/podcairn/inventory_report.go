@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -204,6 +203,32 @@ func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaP
 	}, expected, observed, permissions, cat)
 }
 
+// InventoryReportDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func InventoryReportDiagnostic(e error) string {
+	var kept keptOutput
+	errors.As(e, &kept)
+	if kept.state == outputUncertain {
+		return "the report is written; " + kept.Error()
+	}
+	text := "the comparison did not finish; there is no complete report"
+	if errors.Is(e, errDriveUnsupported) {
+		text = "the drive can’t rename without the risk of replacing files, as with NFS; write the report to another one"
+	}
+	var other reportInTheWay
+	if errors.As(e, &other) {
+		text += "; " + other.Error()
+	} else if kept.name != "" {
+		text += "; " + kept.Error()
+	}
+	return text
+}
+
+type reportInTheWay string
+
+func (n reportInTheWay) Error() string {
+	return string(n) + " is in the way; it is no complete report, or not from PodCairn"
+}
+
 func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
 	if !visibleComponent(name) || pathExistsAt(dir, name) {
 		return errInventoryReport
@@ -219,15 +244,23 @@ func publishInventoryReport(ctx context.Context, dir *os.File, name string, head
 	if !done {
 		e = partialOutput(dir, name, write)
 	}
-	switch {
-	case e == nil:
+	if e == nil {
 		return nil
-	case errors.Is(e, errDriveUnsupported):
-		return errors.Join(errInventoryReport, errDriveUnsupported)
-	case pathExistsAt(dir, name+".partial"):
-		return errors.Join(errInventoryReport, fmt.Errorf("%s.partial is in the way; it is no complete report, or not from PodCairn", name))
 	}
-	return errInventoryReport
+	result := errInventoryReport
+	if errors.Is(e, errDriveUnsupported) {
+		result = errors.Join(result, errDriveUnsupported)
+	}
+	var kept keptOutput
+	if errors.As(e, &kept) {
+		return errors.Join(result, kept)
+	}
+	for _, other := range []string{name + ".partial", name + ".check"} {
+		if !done && pathExistsAt(dir, other) {
+			return errors.Join(result, reportInTheWay(other))
+		}
+	}
+	return result
 }
 
 func writeInventoryReport(ctx context.Context, enc *json.Encoder, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {

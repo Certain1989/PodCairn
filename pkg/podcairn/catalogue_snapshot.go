@@ -496,24 +496,19 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	pending := "pending-" + id
-	first, e := randomName("pending-")
+	first, stage, found, e := s.firstStage()
 	if e != nil {
-		return empty, e
-	}
-	stage, e := mkdirOwned(s.dir, first)
-	if e != nil {
-		if !errors.Is(e, errOccupied) {
+		if first != "" {
 			snapshotStageStays(first) // it was made, but can't be used
 		}
 		return empty, e
 	}
 	defer stage.Close()
 	// The complete copy gets its name with this operation. A drive without it
-	// is refused before anything is copied to it.
+	// is refused before anything is copied to it. Nothing can be removed safely
+	// there either, so the empty folder stays for the next attempt.
 	if e = giveName(s.dir, first, pending); e != nil {
-		if dropEmpty(s.dir, first, stage) != nil {
-			snapshotStageStays(first)
-		}
+		snapshotStageStays(first)
 		return empty, e
 	}
 	made := createdFiles{}
@@ -528,7 +523,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	}
 	defer func() {
 		if result != nil && !interrupted {
-			s.discard(pending, stage, made)
+			s.discard(pending, stage, made, found)
 		}
 	}()
 	if e = tripAcquisition(fault, "snapshot-stage"); e != nil {
@@ -617,10 +612,35 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	return m, nil
 }
 
+const firstStageName = "pending-check"
+
+// firstStage makes the folder of a copy, or takes the empty one that an earlier
+// attempt left, so that there is never more than one of them.
+func (s *snapshotStore) firstStage() (name string, stage *os.File, found bool, e error) {
+	name = firstStageName
+	if pathExistsAt(s.dir, name) {
+		if d, e := openChildDir(s.dir, name); e == nil {
+			if ownedPrivateDir(d) && emptyDirectory(d) {
+				return name, d, true, nil
+			}
+			d.Close()
+		}
+		if name, e = randomName("pending-"); e != nil { // it is something else
+			return "", nil, false, e
+		}
+	}
+	stage, e = mkdirOwned(s.dir, name)
+	if errors.Is(e, errOccupied) {
+		name = ""
+	}
+	return name, stage, false, e
+}
+
 // discard removes the unpublished stage of this attempt. The directory is still
 // open and must be the one under its name; a published or replaced one stays.
-// One with a file that this attempt didn't make stays as it is.
-func (s *snapshotStore) discard(pending string, stage *os.File, made createdFiles) {
+// One with a file that this attempt didn't make stays as it is, and so does the
+// folder itself if this attempt found it.
+func (s *snapshotStore) discard(pending string, stage *os.File, made createdFiles, found bool) {
 	var v unix.Stat_t
 	if unix.Fstatat(int(s.dir.Fd()), pending, &v, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
 		return // published, or gone already
@@ -637,7 +657,9 @@ func (s *snapshotStore) discard(pending string, stage *os.File, made createdFile
 			break
 		}
 	}
-	if e == nil { // refuses a folder that isn't empty
+	if e == nil && found {
+		e = errUnsafePath
+	} else if e == nil { // refuses a folder that isn't empty
 		e = removeExactly(s.dir, pending, stage)
 	}
 	if e != nil {

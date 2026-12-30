@@ -2410,8 +2410,9 @@ func TestUnreadRecordingHasNoReasonNative(t *testing.T) {
 		}, func(e error) bool { return errors.Is(e, errRSSDigestMismatch) }},
 	} {
 		catMust(t, c.wrong())
-		withheld, e := d.otherRecordingWithheld(base, v.id, item)
-		if e != nil || !c.fits(withheld) {
+		var noted atomic.Bool
+		withheld, e := d.otherRecordingWithheld(context.WithValue(base, leftOutNowKey{}, &noted), v.id, item)
+		if e != nil || !c.fits(withheld) || noted.Load() != (c.name == "unreadable") {
 			t.Error(c.name, withheld, e)
 		}
 	}

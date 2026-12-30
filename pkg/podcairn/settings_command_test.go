@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSettingsStoppedBootstrapIndependence(t *testing.T) {
@@ -242,4 +245,61 @@ func TestSettingsMissingRecovery(t *testing.T) {
 		t.Fatal("missing-store recovery changed binding or defaults")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// What the commands say after a failure is true, also if only the end failed.
+func TestCommandsTellWhatHolds(t *testing.T) {
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	catMust(t, r.Close())
+	var status settingsStatus
+	list := func() {
+		var output bytes.Buffer
+		catMust(t, runConfigure(t.Context(), cfg, "list", strings.NewReader(""), &output, false))
+		catMust(t, json.Unmarshal(output.Bytes(), &status))
+	}
+	list()
+	before := status.Revision
+	values := map[string]*string{}
+	for name, value := range status.Defaults {
+		if _, locked := status.Locked[name]; !locked {
+			values[name] = &value
+		}
+	}
+	change, e := json.Marshal(settingsCommand{ArchiveID: id, Revision: before, Values: values})
+	catMust(t, e)
+	e = runConfigure(t.Context(), cfg, "patch", bytes.NewReader(change), closedOutput{}, false)
+	if text := ConfigureDiagnostic(e); !strings.Contains(text, "settings are saved") {
+		t.Fatal(e, text)
+	}
+	if list(); status.Revision == before {
+		t.Fatal("not saved")
+	}
+	e = runConfigure(t.Context(), cfg, "list", strings.NewReader(""), closedOutput{}, false)
+	if text := ConfigureDiagnostic(e); text != "the settings were not changed" {
+		t.Fatal(text)
+	}
+	if text := ConfigureDiagnostic(errors.Join(errSettingsUncertain, errCatalogue)); !strings.Contains(text, "not certain") {
+		t.Fatal(text)
+	}
+
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "config"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	defer func() { syncFolder = (*os.File).Sync }()
+	syncFolder = func(*os.File) error { return unix.EIO }
+	catMust(t, os.WriteFile(filepath.Join(path, restoreMarker), nil, 0o600))
+	if text := OfflineDiagnostic(endRestore(dir)); !strings.Contains(text, "The restore is complete") {
+		t.Fatal(text)
+	}
+	if text := OfflineDiagnostic(endRestore(dir)); strings.Contains(text, "is complete") { // no mark there
+		t.Fatal(text)
+	}
 }

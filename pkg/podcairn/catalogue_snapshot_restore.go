@@ -658,10 +658,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e = verifyRestoreDestination(ctx, r, cfg, requireMount); e != nil {
 		return e
 	}
-	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
-		return e
-	}
-	return r.config.Sync()
+	return endRestore(r.config)
 }
 
 func snapshotMediaUnchanged(ctx context.Context, r *archiveRoots, inv treeInventory) error {

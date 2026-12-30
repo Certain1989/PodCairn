@@ -618,6 +618,9 @@ func (d *rssDelivery) projectChapter(ctx context.Context, p *passthroughMetadata
 			if e != nil && !refused(e) && !unseen(e) {
 				return e
 			}
+			if unseen(e) {
+				leftOutNow(ctx)
+			}
 			if e == nil {
 				ch.Image = base + "/asset/" + asset
 			}

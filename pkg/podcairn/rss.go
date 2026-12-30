@@ -1245,6 +1245,7 @@ func (d *rssDelivery) episodeAllowedOnce(ctx context.Context, podcast string, di
 		return false, "", e
 	}
 	if errors.Is(e, errCheckFault) {
+		leftOutNow(ctx)
 		return false, "", nil // a fault holds back only this recording
 	}
 	if e != nil {

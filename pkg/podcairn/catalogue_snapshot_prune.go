@@ -82,7 +82,7 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 		if strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "pruning-") ||
 			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") || strings.HasPrefix(name, "removing-") {
 			unfinished++
-			if len(left) < 16 && validRootBinding(name[strings.IndexByte(name, '-')+1:]) {
+			if len(left) < 16 && (name == firstStageName || validRootBinding(name[strings.IndexByte(name, '-')+1:])) {
 				left = append(left, name)
 			}
 			return nil

@@ -670,16 +670,97 @@ func TestDriveWithoutExclusiveRename(t *testing.T) {
 	before := names()
 	renameExclusively = func(int, string, int, string, uint) error { return unix.EINVAL }
 	defer func() { renameExclusively = unix.Renameat2 }()
-	_, e = s.publish(ctx, time.Now().Add(2*time.Minute), func(string) error { t.Fatal("something was written"); return nil })
-	if snapshotFailure(e) != "unsafe-mount" || !slices.Equal(names(), before) {
-		t.Fatal(e, names())
-	}
+	// One empty folder stays, however often this is tried.
+	before = append([]string{firstStageName}, before...)
 	log := captureFaultLog(t)
+	for range 2 {
+		_, e = s.publish(ctx, time.Now().Add(2*time.Minute), func(string) error { t.Fatal("something was written"); return nil })
+		if snapshotFailure(e) != "unsafe-mount" || !slices.Equal(names(), before) || !strings.Contains(log.String(), "folder="+firstStageName) {
+			t.Fatal(e, names())
+		}
+	}
 	if e = s.prune(ctx, newest, 1, nil); !errors.Is(e, errDriveUnsupported) || !slices.Equal(names(), before) || !strings.Contains(log.String(), "folder="+old.name()+" reason=unsupported-drive") {
 		t.Fatal(e, names(), log.String())
 	}
-	if e = partialOutput(s.dir, "report", func(io.Writer) error { t.Fatal("something was written"); return nil }); !errors.Is(e, errDriveUnsupported) || !slices.Equal(names(), before) {
+	if e = partialOutput(s.dir, "report", func(io.Writer) error { t.Fatal("something was written"); return nil }); !errors.Is(e, errDriveUnsupported) || !strings.Contains(e.Error(), "report.check stays") || !pathExistsAt(s.dir, "report.check") {
 		t.Fatal(e, names())
+	}
+	catMust(t, os.Remove(filepath.Join(anchorDir(s.dir), "report.check")))
+	// With a drive that can do it, the folder becomes the next copy. A failed
+	// attempt doesn't remove it, because it did not make it.
+	renameExclusively = unix.Renameat2
+	full, cancel := context.WithCancel(ctx)
+	_, e = s.publish(full, time.Now().Add(3*time.Minute), func(step string) error {
+		if step == "snapshot-copied" {
+			cancel()
+		}
+		return nil
+	})
+	if left := names(); e == nil || len(left) != len(before) || !strings.HasPrefix(left[0], "pending-") || left[0] == firstStageName {
+		t.Fatal(e, left)
+	}
+	_, e = s.publish(ctx, time.Now().Add(4*time.Minute), nil)
+	catMust(t, e)
+}
+
+// What was put into the place of the empty folder is neither used nor removed.
+func TestFirstStageKeepsWhatIsThere(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s, e := openSnapshotStore(r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	catMust(t, e)
+	defer s.close()
+	file := filepath.Join(anchorDir(s.dir), firstStageName, "foreign")
+	catMust(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	catMust(t, os.WriteFile(file, []byte("foreign"), 0o600))
+	_, e = s.publish(t.Context(), time.Now(), nil)
+	catMust(t, e)
+	assertUpgradeBytes(t, file, []byte("foreign"))
+}
+
+// The error of a report says which file stays and in which state it is.
+func TestReportNamesWhatStays(t *testing.T) {
+	defer func() { renameExclusively, openUnnamed, syncFolder = unix.Renameat2, unix.Openat, (*os.File).Sync }()
+	r, _, _ := syntheticArchive(t)
+	expected, e := newScratchIndex(t.Context(), expectedMediaIndexDDL)
+	catMust(t, e)
+	defer expected.Close()
+	none := func(int, string, int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+	unsynced := func(*os.File) error { return unix.EIO }
+	for i, c := range []struct {
+		open   func(int, string, int, uint32) (int, error)
+		rename func(int, string, int, string, uint) error
+		sync   func(*os.File) error
+		stays  string
+	}{
+		{none, func(int, string, int, string, uint) error { return unix.EINVAL }, (*os.File).Sync, "report.check stays; " + outputEmpty},
+		{none, unix.Renameat2, unsynced, "report stays; " + outputUncertain},
+		{unix.Openat, unix.Renameat2, unsynced, "report stays; " + outputUncertain},
+		{none, func(a int, from string, b int, to string, flags uint) error {
+			if from != "report.check" { // neither published nor removed
+				return unix.EIO
+			}
+			return unix.Renameat2(a, from, b, to, flags)
+		}, (*os.File).Sync, "report.partial stays; " + outputIncomplete},
+	} {
+		path := privateTestDir(t, filepath.Join(t.TempDir(), "report"))
+		dir, e := openAbsoluteDir(path)
+		catMust(t, e)
+		observed, e := inventoryTreeWithExpected(t.Context(), dir, expected)
+		catMust(t, e)
+		renameExclusively, openUnnamed, syncFolder = c.rename, c.open, c.sync
+		e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
+		if i == 0 { // the empty file is used again, and the reason stays the same
+			first := e
+			if e = publishInventoryReport(t.Context(), dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue); e == nil || e.Error() != first.Error() {
+				t.Error(e)
+			}
+		}
+		if text := InventoryReportDiagnostic(e); e == nil || !strings.Contains(text, c.stays) || strings.Contains(text, "NFS") != (i == 0) || strings.Contains(text, "no complete report") != (i == 3) || !pathExistsAt(dir, strings.Fields(c.stays)[0]) {
+			t.Error(i, e)
+		}
+		observed.close()
+		dir.Close()
 	}
 }
 

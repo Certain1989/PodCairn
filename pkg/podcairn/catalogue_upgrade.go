@@ -89,8 +89,8 @@ func unnamedOutput(dir *os.File, name string, write func(io.Writer) error) (done
 	if e = errors.Join(write(f), f.Sync()); e != nil {
 		return true, e
 	}
-	if e = unix.Linkat(unix.AT_FDCWD, fmt.Sprint("/proc/self/fd/", fd), int(dir.Fd()), name, unix.AT_SYMLINK_FOLLOW); e == nil || e == unix.EEXIST {
-		return true, errors.Join(e, dir.Sync())
+	if e = unix.Linkat(unix.AT_FDCWD, fmt.Sprint("/proc/self/fd/", fd), int(dir.Fd()), name, unix.AT_SYMLINK_FOLLOW); e == nil {
+		return true, syncOutput(dir, name)
 	}
 	return !lacks(e, unix.EOPNOTSUPP, unix.EINVAL, unix.ENOSYS, unix.EPERM, unix.ENOENT, unix.EXDEV), e
 }

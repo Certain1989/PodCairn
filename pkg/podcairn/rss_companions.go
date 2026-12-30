@@ -512,7 +512,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return d.companionProofOnce(ctx, podcast, base, a, meta, contextKey, input)
 	})
 	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
-		return companionProof{unread: true}, nil
+		p, e = companionProof{unread: true}, nil
+	}
+	if e == nil && p.unread {
+		leftOutNow(ctx)
 	}
 	return p, e
 }

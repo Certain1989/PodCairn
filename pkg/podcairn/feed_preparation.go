@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,6 +51,10 @@ type feedPreparation struct {
 	// they hold something private.
 	finished map[string]unchecked
 	current  string
+	// Podcasts with files whose check gave no result. They are tried again less
+	// and less often, unless something else is new.
+	unfinished map[string]unchecked
+	pauses     recheckPauses
 }
 
 // startPreparing begins the background work, which ends with the service.
@@ -62,7 +67,7 @@ func (d *rssDelivery) startPreparing(busy func() bool) {
 		return
 	}
 	p.mu.Lock()
-	p.started, p.wake, p.finished = true, make(chan struct{}, 1), map[string]unchecked{}
+	p.started, p.wake, p.finished, p.unfinished = true, make(chan struct{}, 1), map[string]unchecked{}, map[string]unchecked{}
 	p.mu.Unlock()
 	d.proofDone.Go(func() {
 		defer d.roots.catalogue.stopOnFault("feed preparation")
@@ -162,10 +167,12 @@ func (d *rssDelivery) prepareAll() {
 	// Podcasts without private RSS, or deleted ones, need no note any more.
 	p := &d.preparation
 	p.mu.Lock()
-	maps.DeleteFunc(p.finished, func(id string, _ unchecked) bool { _, found := slices.BinarySearch(ids, id); return !found })
+	for _, noted := range []map[string]unchecked{p.finished, p.unfinished} {
+		maps.DeleteFunc(noted, func(id string, _ unchecked) bool { _, found := slices.BinarySearch(ids, id); return !found })
+	}
 	p.mu.Unlock()
 	for _, id := range ids {
-		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) {
+		if v, e := d.feedReadiness(d.ctx, id); e == nil && (!v.looked || !v.Ready()) && !p.rests(id, v) {
 			d.prepare(id)
 		}
 	}
@@ -262,7 +269,12 @@ func (d *rssDelivery) preparePodcast(podcast string, busy func() bool) {
 			}
 			rest = max(rest, time.Duration(tries)*time.Second)
 		case step.done && step.missed:
-			slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(errRSSProofIncomplete), "action", "none; PodCairn tries again later")
+			if d.limiter.logDue(podcast+"/preparation", 24*time.Hour) {
+				slog.Info("private feed not prepared", "podcast", publicID(podcast), "reason", failureReason(errRSSProofIncomplete), "action", "none; PodCairn tries again later")
+			}
+			if v, e := d.feedReadiness(d.ctx, podcast); e == nil {
+				d.preparation.rest(podcast, v)
+			}
 			return
 		case step.done:
 			// What was deleted meanwhile may belong to a file that this pass
@@ -297,7 +309,31 @@ func (d *rssDelivery) finishPreparation(podcast string, before, v feedReadiness)
 	p := &d.preparation
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.finished[podcast] = unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras, v.left.deleted}
+	p.finished[podcast] = v.missing()
+	delete(p.unfinished, podcast)
+	p.pauses.end(verificationKey{id: podcast})
+}
+
+func (v feedReadiness) missing() unchecked {
+	return unchecked{v.Episodes - v.Checked, v.Extras - v.CheckedExtras, v.left.deleted}
+}
+
+// rest notes a pass in which a check gave no result.
+func (p *feedPreparation) rest(podcast string, v feedReadiness) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unfinished != nil {
+		p.unfinished[podcast] = v.missing()
+		p.pauses.add(verificationKey{id: podcast}, time.Now())
+	}
+}
+
+// rests reports whether to wait after such a pass, as nothing is new since.
+func (p *feedPreparation) rests(podcast string, v feedReadiness) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	last, ok := p.unfinished[podcast]
+	return ok && last == v.missing() && p.pauses.waits(verificationKey{id: podcast}, time.Now())
 }
 
 type preparationCursor struct {
@@ -320,6 +356,16 @@ func (c *preparationCursor) pass(ctx context.Context) bool {
 	return true
 }
 
+type leftOutNowKey struct{}
+
+// leftOutNow notes that a feed lacks something only because its check ended
+// without a result. The podcast is then not completely looked at.
+func leftOutNow(ctx context.Context) {
+	if v, ok := ctx.Value(leftOutNowKey{}).(*atomic.Bool); ok {
+		v.Store(true)
+	}
+}
+
 // prepareStep does what assembleFeed does for the next few episodes, without a
 // feed. What it finds out is kept like the results of a request.
 func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
@@ -340,6 +386,9 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 	}()
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
+	var unfinished atomic.Bool
+	ctx = context.WithValue(ctx, leftOutNowKey{}, &unfinished)
+	defer func() { cursor.missed = cursor.missed || unfinished.Load() }()
 	var folder string
 	var meta PodcastMeta
 	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {

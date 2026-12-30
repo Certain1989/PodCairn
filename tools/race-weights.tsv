@@ -188,6 +188,7 @@ TestClientTableHasRoom	2
 TestClientsAreCountedByThemselves	2
 TestCollisionScansBeyondHistoricalDirectoryLimit	2
 TestCombinedNativePressure	50
+TestCommandsTellWhatHolds	3
 TestCompactCombinedPartialWitnessScope	10
 TestCompactIdentityBeyondHistoricalLimit	74
 TestCompactPartialWitnessRecovery	14
@@ -331,6 +332,7 @@ TestDueCompanionDiscoveryAcrossPages	38
 TestDuplicateCompanionDeclarations	3
 TestDurableFileStamp	11
 TestEarlierActivationKeepsOffNative	8
+TestEarlierMarkEndsBesideHold	6
 TestEarlierPictureResultsAreNotUsed	4
 TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
@@ -450,6 +452,7 @@ TestFindingCountsAfterRequestEndedNative	28
 TestFindingDoesNotWaitForCatalogueNative	9
 TestFindingEndsResultsOnceNative	45
 TestFindingWithoutTokenNative	6
+TestFirstStageKeepsWhatIsThere	3
 TestForeignMediaBlocksWholeFolderDeletion	10
 TestForeignMediaInventoryProgressAndStemProtection	10
 TestForeignPartialOnNewMount	6
@@ -569,6 +572,7 @@ TestManagementReadWaitsForBusyCatalogue	4
 TestManagementRefusalDocuments	5
 TestManagementThemePreference	4
 TestManualRequalificationSharesRetryState	5
+TestManyLeftOutFilesAreRemembered	2
 TestManyRejectionsKeepToTheLimitNative	106
 TestMarkEndsWithoutFiles	3
 TestMatchesSkipPattern	2
@@ -763,7 +767,10 @@ TestPremiumLongBacklog	17
 TestPremiumNormalizedLongFilenameCredential	8
 TestPremiumSubscriptionLifecycle	10
 TestPreparationForgetsPodcastsWithoutRSSNative	5
+TestPreparationIsUnfinishedAfterFaultNative	9
+TestPreparationNotesEveryUnreadExtraNative	14
 TestPreparationPassesOverOneRecordingNative	14
+TestPreparationRestsAfterUnreadExtraNative	5
 TestPreparationStartsAgainAfterDeletionNative	10
 TestPrepublicationKillHelper	2
 TestPreviewFilterDecisionMatchesAcquisition	2
@@ -956,6 +963,7 @@ TestRepeatedItemExtensionEvidence	2
 TestReplacedAudioIsNotedKeptAndRemoved	28
 TestReplacedPictureIsNotVerifiedNative	4
 TestReplacedResultsKeepToTheLimitNative	10
+TestReportNamesWhatStays	3
 TestRequalificationManagementSelection	4
 TestRequalifyRefusalExplained	6
 TestRequestTellsRefusedFromUnreadNative	8

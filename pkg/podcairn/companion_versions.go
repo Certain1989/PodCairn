@@ -306,6 +306,9 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 			if !refused(ce) && (previous == "" || !unseen(ce)) {
 				return "", ce // an older one takes its place only if it is unfit
 			}
+			if unseen(ce) {
+				leftOutNow(ctx)
+			}
 			if refused(ce) && !errors.Is(ce, sql.ErrNoRows) {
 				unfit(ce)
 			}
@@ -320,7 +323,9 @@ func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, pare
 				return id, nil
 			} else if unseen(e) && previous == "" || !unseen(e) && !errors.Is(e, errCover) {
 				return "", e
-			} else if !unseen(e) {
+			} else if unseen(e) {
+				leftOutNow(ctx)
+			} else {
 				unfit(e)
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -499,24 +500,16 @@ func TestRecheckPausesAtLimit(t *testing.T) {
 	var p recheckPauses
 	now := time.Now()
 	key := func(n int) verificationKey { return verificationKey{0, fmt.Sprint(n)} }
-	for n := range maxLeftOutFiles {
+	for n := range maxRecheckPauses {
 		p.add(key(n), now.Add(time.Duration(n)*time.Millisecond))
 	}
 	p.add(key(7), now)
-	if len(p.files) != maxLeftOutFiles {
+	if len(p.files) != maxRecheckPauses {
 		t.Fatal("an update took a place", len(p.files))
 	}
 	p.add(key(-1), now)
-	if len(p.files) != maxLeftOutFiles || p.waits(key(0), now) || !p.waits(key(1), now) || !p.waits(key(7), now) || !p.waits(key(-1), now) {
+	if len(p.files) != maxRecheckPauses || p.waits(key(0), now) || !p.waits(key(1), now) || !p.waits(key(7), now) || !p.waits(key(-1), now) {
 		t.Fatal("others lost their pause", len(p.files))
-	}
-	l := leftOutFiles{sweep: 3}
-	l.begin(false, false)
-	for n := range maxLeftOutFiles {
-		l.pass(key(n))
-	}
-	if l.pass(key(7)); len(l.files) != maxLeftOutFiles {
-		t.Fatal("an update took a place", len(l.files))
 	}
 }
 
@@ -543,4 +536,67 @@ func TestMarkEndsWithoutFiles(t *testing.T) {
 	if failed {
 		t.Fatal("still marked")
 	}
+}
+
+// Every file that was left out is remembered, however many there are. So one that
+// waits afterwards keeps the mark, and it ends when that one was looked at.
+func TestManyLeftOutFilesAreRemembered(t *testing.T) {
+	var l leftOutFiles
+	l.begin(false, true)
+	const many = 5000
+	key := func(i int) verificationKey { return verificationKey{verificationClassAudio, strconv.Itoa(i)} }
+	for i := range many {
+		l.pass(key(i))
+	}
+	waiting := key(many - 1)
+	for range 5 {
+		if l.settled() {
+			t.Fatal("the mark ended")
+		}
+		l.begin(true, true)
+		for i := range many - 1 {
+			l.checked(key(i))
+		}
+		if others, this := l.others(waiting); others || !this {
+			t.Fatal("the mark ended")
+		}
+		l.pass(waiting) // as the verification does with one that has to wait
+	}
+	if l.checked(waiting); !l.settled() {
+		t.Fatal("the mark never ends")
+	}
+}
+
+// The mark of an earlier run ends although a podcast stays on hold.
+func TestEarlierMarkEndsBesideHold(t *testing.T) {
+	r, _, _, id, _ := deletionFixture(t)
+	v := archivedState{t, r, id}
+	now := time.Now().UTC()
+	budget := defaultVerificationPassBudget()
+	budget.objects = 1
+	v.write(`UPDATE podcasts SET held_reason='ancillary-fetch'`)
+	turns := func() {
+		for range 10 {
+			_, done, _, e := scheduledVerificationTurn(t.Context(), r, time.Hour, now, budget)
+			if catMust(t, e); done {
+				break
+			}
+		}
+	}
+	turns()
+	// The restart is in the middle of a round.
+	v.write(`UPDATE archive SET verification_failed=1,verification_wrapped=0,verification_class=0,verification_cursor='',verification_cover_podcast_cursor='',verification_cover_claim_cursor='',verification_companion_cursor=''`)
+	r.leftOut = leftOutFiles{}
+	for range 15 {
+		now = now.Add(2 * time.Hour)
+		turns()
+		var failed bool
+		catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT verification_failed FROM archive`).Scan(&failed)
+		}))
+		if !failed {
+			return
+		}
+	}
+	t.Fatal("never ends", r.leftOut.files)
 }

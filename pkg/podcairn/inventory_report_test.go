@@ -307,7 +307,7 @@ func TestInventoryReportWithoutUnnamedFiles(t *testing.T) {
 	}
 	partial := filepath.Join(path, "report.partial")
 	catMust(t, os.WriteFile(partial, nil, 0o600))
-	if e = publish(); e == nil || !strings.Contains(e.Error(), "report.partial") || pathExistsAt(dir, "report") {
+	if e = publish(); e == nil || !strings.Contains(InventoryReportDiagnostic(e), "report.partial is in the way") || pathExistsAt(dir, "report") {
 		t.Fatal(e)
 	}
 	catMust(t, os.Remove(partial))

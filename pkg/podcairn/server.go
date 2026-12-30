@@ -160,6 +160,9 @@ func restoreRefusal(cause error) string {
 
 // OfflineDiagnostic names a fixed category for a failed stopped command.
 func OfflineDiagnostic(err error) string {
+	if errors.Is(err, errRestoreUnsynced) {
+		return "The restore is complete, but the disk did not confirm its last step. Check the disk. If PodCairn does not start because of an unfinished restore, repeat it into empty folders."
+	}
 	return "The command did not finish: " + failureCategory(err) + ". Leave the files as they are."
 }
 

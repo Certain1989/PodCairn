@@ -51,6 +51,29 @@ func RunConfigure(cfg Config, action string, input io.Reader, output io.Writer) 
 	return runConfigure(context.Background(), cfg, action, input, output, true)
 }
 
+// errSavedUnanswered: the change is saved, only the answer is missing.
+var errSavedUnanswered = errors.New("the settings are saved, but the answer could not be written")
+
+// ConfigureDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func ConfigureDiagnostic(e error) string {
+	switch {
+	case errors.Is(e, errSavedUnanswered):
+		return errSavedUnanswered.Error()
+	case errors.Is(e, errSettingsUncertain), errors.Is(e, errCatalogueUncertain):
+		return OfflineDiagnostic(e)
+	}
+	return "the settings were not changed"
+}
+
+// answer writes what a command has read, or what holds after its change.
+func answer(output io.Writer, v any, saved bool) error {
+	e := json.NewEncoder(output).Encode(v)
+	if e != nil && saved {
+		return errors.Join(errSavedUnanswered, e)
+	}
+	return e
+}
+
 func runConfigure(ctx context.Context, cfg Config, action string, input io.Reader, output io.Writer, requireMount bool) error {
 	cfg = stoppedSettingsConfig(cfg)
 	if action == "backup-policy-list" || action == "backup-policy-set" {
@@ -121,7 +144,7 @@ func runConfigure(ctx context.Context, cfg Config, action string, input io.Reade
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(output).Encode(status)
+	return answer(output, status, action != "list")
 }
 
 // Recovery is an explicit no-clobber operation. First prove an intact, bound,
@@ -200,7 +223,7 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	if exists {
 		d, e := mkdirOwned(r.config, name)
 		if e != nil {
-			return e
+			return errors.Join(errSettingsUncertain, e)
 		}
 		defer d.Close()
 		if unix.Renameat2(int(r.config.Fd()), settingsName, int(d.Fd()), settingsName, unix.RENAME_NOREPLACE) != nil || d.Sync() != nil || r.config.Sync() != nil {
@@ -209,7 +232,7 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	}
 	s, err := initSettingsStore(ctx, r.config, id)
 	if err != nil {
-		return err
+		return errors.Join(errSettingsUncertain, err)
 	}
 	if s.Close() != nil {
 		return errSettingsUncertain
@@ -296,5 +319,5 @@ func stoppedBackupPolicy(ctx context.Context, cfg Config, action string, input i
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(output).Encode(stoppedBackupPolicyStatus{r.id, state.snapshotPolicy.token(), state.Enabled, state.Weekdays, state.Minute, state.Keep, state.Zone})
+	return answer(output, stoppedBackupPolicyStatus{r.id, state.snapshotPolicy.token(), state.Enabled, state.Weekdays, state.Minute, state.Keep, state.Zone}, action == "backup-policy-set")
 }

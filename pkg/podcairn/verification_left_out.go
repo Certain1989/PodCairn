@@ -12,7 +12,10 @@ type leftOutFiles struct {
 	mu    sync.Mutex
 	known bool
 	sweep int
-	files map[verificationKey]int // the sweep that passed over it last
+	// The sweep that passed over it last. All of them are files of the archive,
+	// so there is no other limit. The one without a name is the mark of an
+	// earlier run.
+	files map[verificationKey]int
 }
 
 type verificationKey struct {
@@ -20,7 +23,7 @@ type verificationKey struct {
 	id    string
 }
 
-const maxLeftOutFiles = 4096
+const maxRecheckPauses = 4096
 
 func (c verificationScheduleCursor) key() verificationKey {
 	if c.class == verificationClassCover {
@@ -68,9 +71,6 @@ func (l *leftOutFiles) begin(failed, newSweep bool) {
 func (l *leftOutFiles) pass(key verificationKey) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, ok := l.files[key]; !ok && len(l.files) >= maxLeftOutFiles {
-		key = verificationKey{}
-	}
 	if l.files != nil {
 		l.files[key] = l.sweep
 	}
@@ -119,7 +119,7 @@ func (p *recheckPauses) add(key verificationKey, now time.Time) {
 	if p.files == nil {
 		p.files = map[verificationKey]recheckPause{}
 	}
-	if _, ok := p.files[key]; !ok && len(p.files) >= maxLeftOutFiles {
+	if _, ok := p.files[key]; !ok && len(p.files) >= maxRecheckPauses {
 		// Only the one that is due first loses its pause.
 		var first verificationKey
 		var until time.Time

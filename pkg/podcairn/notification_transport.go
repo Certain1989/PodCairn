@@ -342,11 +342,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		return notificationResult{Status: "rate-limited", RetryAfter: delay}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return result("redirect-rejected")
-	case resp.StatusCode >= 500:
+	case resp.StatusCode >= 500, resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooEarly:
 		return result("receiver-failed")
-	case resp.StatusCode == http.StatusBadRequest, resp.StatusCode == http.StatusRequestEntityTooLarge, resp.StatusCode == http.StatusUnprocessableEntity:
-		return notificationResult{Status: "request-rejected", Message: true}
+	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusMethodNotAllowed, resp.StatusCode == http.StatusProxyAuthRequired, resp.StatusCode == http.StatusGone:
+		return result("request-rejected") // about the address
 	default:
-		return result("request-rejected")
+		return notificationResult{Status: "request-rejected", Message: true}
 	}
 }
