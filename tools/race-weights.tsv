@@ -339,7 +339,7 @@ TestEffectiveRedirectCredentialClassification	5
 TestEmbeddedJPEGIncompletePictureRefusal	2
 TestEncodedCompanionTranscriptsNative	23
 TestEncodedTranscriptRejectsMalformed	2
-TestEndDuringFirstMessage	3
+TestEndOutlastsSilentReceiver	5
 TestEndedCheckIsNotBegunAgainNative	6
 TestEnvironmentPasswordBackupRestore	12
 TestEnvironmentPasswordCredentialSources	4
@@ -795,6 +795,7 @@ TestPrivateProtectedPromotionRecovery	75
 TestPrivateRSSNative	8
 TestPrivateRowsAreDeletedNative	9
 TestPrivateWebPOriginal	5
+TestProblemChangesDuringFirstMessage	5
 TestProblemDetailExactCompanionAndRecoveryObservations	7
 TestProblemDetailsMatchTheirNumber	43
 TestProblemNextActionUsesConservativePriority	2

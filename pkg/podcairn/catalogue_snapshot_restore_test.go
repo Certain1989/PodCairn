@@ -162,7 +162,7 @@ func TestCatalogueSnapshotOfflineRecoveryFaults(t *testing.T) {
 				acquired.Close()
 				t.Fatal("interrupted restore admitted")
 			}
-			if e = restoreCatalogueSnapshot(ctx, cfg, path, false, nil); !errors.Is(e, errOccupied) {
+			if e = restoreCatalogueSnapshot(ctx, cfg, path, false, nil); !errors.Is(e, errUnfinishedStart) {
 				t.Fatal("interrupted target overwritten", e)
 			}
 		})

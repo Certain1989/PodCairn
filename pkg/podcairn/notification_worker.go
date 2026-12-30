@@ -350,25 +350,15 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 			superseded.Store(true)
 			return errOutboundPolicy
 		}
-		eligible := false
-		apply := func(_, rule string, o notificationObservation) error {
-			if rule == v.rule {
-				eligible = v.pending == "recovery" && o.state == "healthy" || v.pending != "recovery" && o.state == "active"
-			}
-			return nil
-		}
-		if v.rule == summaryRule {
-			e = readNoticeSummary(ctx, q, time.Now(), apply)
-		} else if v.scope == "" {
-			storage, scheduler := w.globalObservations(time.Now())
-			e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
-		} else {
-			e = readPodcastNotificationEvidence(ctx, q, v.scope, time.Now(), apply)
-		}
+		state, e := w.evidence(ctx, q, v)
 		if e != nil {
 			return e
 		}
-		if !eligible {
+		wanted := "active"
+		if v.pending == "recovery" {
+			wanted = "healthy"
+		}
+		if state != wanted {
 			superseded.Store(true)
 			return errOutboundPolicy
 		}
@@ -379,7 +369,29 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 	if superseded.Load() {
 		return nil
 	}
-	return finishNotification(ctx, c, v, result, time.Now())
+	return finishNotification(ctx, c, v, result, time.Now(), func(ctx context.Context, q catalogueQuery) (string, error) {
+		return w.evidence(ctx, q, v)
+	})
+}
+
+// evidence is what is known about the problem of a message at this moment.
+func (w *notificationWorker) evidence(ctx context.Context, q catalogueQuery, v notificationIncident) (state string, e error) {
+	now := time.Now()
+	apply := func(_, rule string, o notificationObservation) error {
+		if rule == v.rule {
+			state = o.state
+		}
+		return nil
+	}
+	if v.rule == summaryRule {
+		e = readNoticeSummary(ctx, q, now, apply)
+	} else if v.scope == "" {
+		storage, scheduler := w.globalObservations(now)
+		e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
+	} else {
+		e = readPodcastNotificationEvidence(ctx, q, v.scope, now, apply)
+	}
+	return state, e
 }
 func (w *notificationWorker) attempt(s notificationSettings, event notificationEvent, test bool, guards ...notificationGuard) notificationResult {
 	ctx, cancel := context.WithCancel(w.ctx)

@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -107,7 +108,7 @@ func TestMoveArchiveRefusals(t *testing.T) {
 	path := snapshotRecoveryCopy(t, r)
 	name := filepath.Base(path)
 	catMust(t, r.Close())
-	for _, scenario := range []string{"empty-media", "renamed", "two-folders", "incomplete", "foreign-file"} {
+	for _, scenario := range []string{"empty-media", "renamed", "two-folders", "incomplete", "foreign-file", "earlier-move", "newer-settings", "newer-catalogue", "older-catalogue", "locked"} {
 		t.Run(scenario, func(t *testing.T) {
 			base := t.TempDir()
 			next := cfg
@@ -126,6 +127,23 @@ func TestMoveArchiveRefusals(t *testing.T) {
 				moveTree(t, path, filepath.Join(next.ConfigDir, "snapshot-"+strings.Repeat("1", 32)))
 			case "incomplete":
 				catMust(t, os.Remove(filepath.Join(folder, settingsName)))
+			case "earlier-move":
+				catMust(t, os.WriteFile(filepath.Join(next.ConfigDir, restoreMarker), nil, 0600))
+			case "newer-settings", "newer-catalogue", "older-catalogue":
+				file := filepath.Join(folder, settingsName)
+				if scenario != "newer-settings" {
+					file = filepath.Join(folder, catalogueName)
+				}
+				b, e := os.ReadFile(file)
+				catMust(t, e)
+				version := uint32(99)
+				if scenario == "older-catalogue" {
+					version = 37
+				}
+				binary.BigEndian.PutUint32(b[60:], version) // PRAGMA user_version
+				catMust(t, os.WriteFile(file, b, 0600))
+			case "locked":
+				catMust(t, os.Remove(filepath.Join(next.MediaDir, archivePrivate, archiveLock)))
 			case "foreign-file":
 				catMust(t, os.WriteFile(filepath.Join(next.ConfigDir, "notes"), nil, 0600))
 			}
@@ -139,6 +157,10 @@ func TestMoveArchiveRefusals(t *testing.T) {
 			var moved *movedArchiveError
 			if !errors.As(e, &moved) || (scenario == "two-folders" || scenario == "foreign-file") != errors.Is(e, errPlacedSnapshot) {
 				t.Fatalf("refusal is not explained: %v", e)
+			}
+			text := StartupDiagnostic(startupError("opening the archive", e))
+			if want := map[string]string{"earlier-move": "was not finished here", "newer-settings": "settings in the backup are from another PodCairn version", "newer-catalogue": "newer PodCairn version", "older-catalogue": "with 2.0.0-beta.6 first", "locked": "a lock file there is missing"}[scenario]; !strings.Contains(text, want) || !strings.Contains(text, "leave it as it is and copy the backup folder") {
+				t.Error(text)
 			}
 			after, e := os.ReadDir(next.ConfigDir)
 			catMust(t, e)

@@ -50,6 +50,23 @@ func (v *notificationIncident) clearPending() {
 	v.eventAt = sql.NullInt64{}
 	v.due = sql.NullInt64{}
 }
+
+// awaitNext prepares a problem whose end or return the receiver has not been
+// told: it has the first message of the occurrence before. An end is reported
+// in any case, and a problem that is active is one of its own.
+func (v *notificationIncident) awaitNext(now time.Time) error {
+	occurrence, e := randomName("")
+	if e != nil {
+		return e
+	}
+	v.occurrence, v.first, v.state, v.severity, v.delivered, v.evidence = occurrence, now.UnixMilli(), "uncertain", 1, 0, endUnreported
+	v.clearPending()
+	return nil
+}
+
+// endUnreported marks this in the column that only notices use otherwise.
+const endUnreported = 1
+
 func deleteNotificationIncident(ctx context.Context, tx *sql.Tx, scope, rule string) error {
 	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule)
 	return e
@@ -92,7 +109,9 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 			return false, nil
 		}
 		if v.state == "resolved" {
-			return remove()
+			if e = v.awaitNext(now); e != nil {
+				return false, e
+			}
 		}
 		v.state = "uncertain"
 	case "healthy":
@@ -105,13 +124,18 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 			}
 			return false, nil
 		}
-		if !s.Enabled || !s.Recovery || v.revision != s.Revision || v.delivered == 0 {
+		if !s.Enabled || !s.Recovery || v.revision != s.Revision || v.delivered == 0 && v.evidence != endUnreported {
 			return remove()
 		}
+		v.delivered = max(v.delivered, 1)
 		v.state = "resolved"
 		v.queue("recovery", now)
 	case "active":
-		if !exists || v.state == "resolved" {
+		if exists && v.state == "resolved" {
+			if e = v.awaitNext(now); e != nil {
+				return false, e
+			}
+		} else if !exists {
 			if tx == nil {
 				return true, nil
 			}
@@ -137,6 +161,9 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 		v.severity = max(v.severity, o.severity)
 		v.count = min(max(o.count, 1), 1000000000)
 		if s.Enabled && (v.revision != s.Revision || v.delivered == 0 && v.pending == "") {
+			if v.revision != s.Revision && v.evidence == endUnreported {
+				v.evidence = 0 // another receiver knows nothing of it
+			}
 			v.revision = s.Revision
 			v.delivered = 0
 			v.queue("opening", now)
@@ -232,7 +259,7 @@ func nextNotification(ctx context.Context, q catalogueQuery, s notificationSetti
 
 // A single sender owns attempts; commit only if its exact pending transition
 // still exists. Never mark an older destination or superseded event delivered.
-func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
+func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time, evidence ...func(context.Context, catalogueQuery) (string, error)) error {
 	ctx = recording(ctx)
 	return c.write(ctx, func(tx *sql.Tx) error {
 		s, e := readNotificationSettings(ctx, tx)
@@ -244,23 +271,31 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
 		if errors.Is(e, sql.ErrNoRows) {
-			if result.Status != "accepted" || attempt.pending != "opening" {
+			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || len(evidence) == 0 {
 				return nil
 			}
-			// It ended while the first message was sent. That is recorded as if
-			// it had arrived before, so that the next observation can report the end.
-			if attempt.scope != "" {
-				var there bool
-				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, attempt.scope).Scan(&there); e != nil || !there {
-					return e
-				}
+			// It ended, or was set aside, while the first message was sent. What
+			// was set aside, or whose podcast is gone, stays silent. The next look
+			// decides about anything else.
+			if state, e := evidence[0](ctx, tx); e != nil || state == "" || state == "suppressed" {
+				return e
 			}
-			v, e = attempt, nil
+			if e = attempt.awaitNext(now); e != nil {
+				return e
+			}
+			return writeNotificationIncident(ctx, tx, attempt)
 		}
 		if e != nil {
 			return e
 		}
 		if v.occurrence != attempt.occurrence || v.revision != attempt.revision || v.pending != attempt.pending || v.eventAt != attempt.eventAt || v.attempts != attempt.attempts {
+			if result.Status == "accepted" && attempt.pending != "escalation" && !noticeRule(v.rule) && v.revision == attempt.revision && v.occurrence != attempt.occurrence && v.delivered == 0 {
+				v.evidence = 0
+				if attempt.pending == "opening" {
+					v.evidence = endUnreported
+				}
+				return writeNotificationIncident(ctx, tx, v)
+			}
 			return nil
 		}
 		if result.Status == "accepted" {

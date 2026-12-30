@@ -402,16 +402,19 @@ func createRestoredFolders(ctx context.Context, r *archiveRoots) error {
 	return r.media.Sync()
 }
 
-func snapshotRestoreVacant(d *os.File) bool {
+func snapshotRestoreVacant(d *os.File) error {
+	if unfinishedStart(d) {
+		return errUnfinishedStart
+	}
 	if restorePending(d) || metadataWritePending(d) || pathExistsAt(d, "config.json") || pathExistsAt(d, settingsRecoveryPending) {
-		return false
+		return errOccupied
 	}
 	for _, name := range []string{catalogueName, catalogueName + "-journal", catalogueName + "-wal", catalogueName + "-shm"} {
 		if pathExistsAt(d, name) {
-			return false
+			return errOccupied
 		}
 	}
-	return true
+	return nil
 }
 
 // RestoreCatalogueSnapshot restores to stopped archive roots: either to the
@@ -457,6 +460,9 @@ func placedSnapshot(config *os.File) (string, error) {
 		}
 	}
 	if name != "" && others != 0 && !pathExistsAt(config, catalogueName) && !pathExistsAt(config, settingsName) {
+		if unfinishedStart(config) {
+			return "", errUnfinishedStart
+		}
 		return "", errPlacedSnapshot
 	}
 	if name == "" || others != 0 {
@@ -493,8 +499,8 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 			return e
 		}
 	}
-	if !snapshotRestoreVacant(r.config) {
-		return errOccupied
+	if e = snapshotRestoreVacant(r.config); e != nil {
+		return e
 	}
 	if e = r.openPrivateDirs(ctx); e != nil {
 		return e
@@ -573,8 +579,8 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return e
 	}
 	defer release()
-	if !snapshotRestoreVacant(r.config) {
-		return errOccupied
+	if e = snapshotRestoreVacant(r.config); e != nil {
+		return e
 	}
 	if fresh {
 		if r.configLock, e = takeStableArchiveLock(r.config, true); e != nil {

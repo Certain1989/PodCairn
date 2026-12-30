@@ -163,6 +163,8 @@ func restoreRefusal(cause error) string {
 	switch {
 	case uncertainSave(cause):
 		return "it is not certain that the last change was saved; check the disk"
+	case errors.Is(cause, errUnfinishedStart):
+		return "a restore, or a recovery of the settings, was not finished here"
 	case errors.Is(cause, errPlacedSnapshot):
 		return "the config directory must hold exactly one backup folder (snapshot-…) and nothing else"
 	case errors.Is(cause, errSnapshotMediaMissing):
@@ -172,7 +174,17 @@ func restoreRefusal(cause error) string {
 	case errors.Is(cause, errUnsafePath):
 		return "a directory or file has the wrong owner or permissions, or config and media are not separate mounts"
 	case errors.Is(cause, errWriterBusy):
-		return "the lock in the media directory is missing or held by a running instance"
+		return "another PodCairn is using the config or media directory, or a lock file there is missing or can’t be created"
+	case errors.Is(cause, errSettingsVersion):
+		return "the settings in the backup are from another PodCairn version that this one can’t read"
+	case errors.Is(cause, errCatalogueNewer):
+		return "the backup was made by a newer PodCairn version; use that version or a later one"
+	case errors.Is(cause, errCatalogueSkipped):
+		return "the backup was made by an earlier PodCairn version; move it with 2.0.0-beta.6 first, then start this version"
+	case errors.Is(cause, errCatalogueOlder):
+		return "the backup was made by an earlier PodCairn version whose format this one can’t restore"
+	case errors.Is(cause, errUpgradeHeld), errors.Is(cause, errUpgradeSchema), errors.Is(cause, errUpgradeBackup):
+		return "the database of the backup could not be upgraded to this version"
 	case errors.Is(cause, errManagementConfig):
 		return "the settings for sign-in, permissions or the address do not fit"
 	case errors.Is(cause, errBudget):

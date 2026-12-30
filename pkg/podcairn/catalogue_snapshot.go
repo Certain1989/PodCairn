@@ -397,6 +397,9 @@ func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, 
 	if e == nil {
 		actual.Settings, e = snapshotSettingsEvidence(ctx, dir, archiveID)
 	}
+	if errors.Is(e, errSettingsVersion) {
+		return m, errors.Join(errCatalogueSnapshot, e)
+	}
 	if e != nil || actual.Settings != m.Settings || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
 		return m, errCatalogueSnapshot
 	}

@@ -213,7 +213,7 @@ func movedSnapshot(cfg Config, requireMount bool) (string, error) {
 	}
 	defer r.Close()
 	name, e := placedSnapshot(r.config)
-	if errors.Is(e, errPlacedSnapshot) {
+	if errors.Is(e, errPlacedSnapshot) || errors.Is(e, errUnfinishedStart) {
 		e = &movedArchiveError{e}
 	}
 	return name, e

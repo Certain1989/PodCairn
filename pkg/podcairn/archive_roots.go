@@ -189,6 +189,10 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 
 var errUnfinishedStart = fmt.Errorf("a restore or recovery is unfinished: %w", errCatalogue)
 
+func unfinishedStart(config *os.File) bool {
+	return seenAt(config, restoreMarker) || seenAt(config, ".restore-pending") || seenAt(config, settingsRecoveryPending)
+}
+
 func takeStableArchiveLock(dir *os.File, create bool) (*os.File, error) {
 	flags := unix.O_RDWR
 	var mode uint64
@@ -285,7 +289,7 @@ func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (
 	if err != nil {
 		return fail(err)
 	}
-	if seenAt(r.config, restoreMarker) || seenAt(r.config, ".restore-pending") || seenAt(r.config, settingsRecoveryPending) {
+	if unfinishedStart(r.config) {
 		return fail(errUnfinishedStart)
 	}
 	if restorePending(r.config) || metadataWritePending(r.config) || pathExistsAt(r.config, "config.json") || pathExistsAt(r.config, settingsRecoveryPending) {

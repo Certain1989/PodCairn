@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,71 +197,183 @@ func TestUndecidedMessageWaitsAlone(t *testing.T) {
 	}
 }
 
-// A problem that ends while its first message is sent is reported as ended if
-// the message arrived, and only then.
-func TestEndDuringFirstMessage(t *testing.T) {
+// What happens to a problem while its first message is sent decides about the
+// next message: an end is reported, a new problem is one of its own, and what
+// was set aside stays silent.
+func TestProblemChangesDuringFirstMessage(t *testing.T) {
 	ctx := t.Context()
 	app, id := nativeManagementApp(t, nativeManagementFeed)
 	c := app.Roots.catalogue
-	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
-	now := time.Now()
-	s, e := loadNotificationSchedule(ctx, c, now)
-	catMust(t, e)
-	rule := "storage"
-	observe := func(scope string, o notificationObservation) {
+	feed := func(blocked bool) {
 		t.Helper()
-		catMust(t, c.write(ctx, func(tx *sql.Tx) error { return observeNotification(ctx, tx, s, scope, rule, o, now) }))
-	}
-	read := func(scope string) (v notificationIncident, e error) {
-		e = c.read(ctx, func(q *sql.Conn) error {
-			v, e = scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule))
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=?1,feed_failures=?2,feed_failure_state=?3 WHERE podcast_id=?4`, map[bool]any{true: 1, false: nil}[blocked], map[bool]int{true: 1}[blocked], map[bool]string{true: "blocked", false: "none"}[blocked], id)
 			return e
-		})
-		return v, e
+		}))
 	}
-	suppressed := notificationObservation{state: "suppressed"}
-	for _, scope := range []string{"", id} {
-		if scope != "" {
-			rule = "feed"
-		}
-		for _, k := range []struct {
-			status       string
-			during, then notificationObservation
-			reported     bool
-		}{
-			{"accepted", notificationHealthy, notificationHealthy, true},
-			{"unavailable", notificationHealthy, notificationHealthy, false},
-			{notificationUndecided, notificationHealthy, notificationHealthy, false},
-			{"accepted", suppressed, suppressed, false},
-		} {
-			observe(scope, notificationImpaired(1, 1))
-			attempt, e := read(scope)
+	paused := func(v bool) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE podcasts SET paused=? WHERE podcast_id=?`, v, id)
+			return e
+		}))
+	}
+	w := newNotificationWorker(ctx, app)
+	look := func() { t.Helper(); catMust(t, w.reconcile(time.Now(), id)) }
+	again := func() {}
+	for i, k := range []struct {
+		name, status  string
+		recovery      bool
+		during, after func()
+		next          []string
+	}{
+		{"ended", "accepted", true, func() { feed(false); look() }, func() {}, []string{"recovery"}},
+		{"ended and back before the next look", "accepted", true, func() { feed(false); look() }, func() { feed(true) }, []string{"opening"}},
+		{"ended and back during the message", "accepted", true, func() { feed(false); look(); feed(true) }, func() {}, []string{"opening"}},
+		{"ended, back and seen during the message", "accepted", true, func() { feed(false); look(); feed(true); look() }, func() {}, []string{"opening"}},
+		{"ended, back and ended again", "accepted", true, func() { feed(false); look(); feed(true); look() }, func() { feed(false) }, []string{"recovery"}},
+		{"ended, not accepted", "receiver-failed", true, func() { feed(false); look() }, func() {}, nil},
+		{"ended, unknown", notificationUndecided, true, func() { feed(false); look() }, func() {}, nil},
+		{"ended, no such messages", "accepted", false, func() { feed(false); look() }, func() {}, nil},
+		{"paused", "accepted", true, func() { paused(true); look() }, func() {}, nil},
+		{"paused, then ended", "accepted", true, func() { paused(true); look() }, func() { feed(false); look() }, nil},
+		{"paused, ended and resumed", "accepted", true, func() { paused(true); look() }, func() { feed(false); paused(false) }, nil},
+		{"acknowledged, then ended", "accepted", true, func() { acknowledge(t, c, id, problemFeed, "", time.Now()) }, func() { feed(false) }, nil},
+		{"goes on", "accepted", true, look, look, nil},
+		{"back for a moment while its end is sent", "accepted", true, func() { again = func() { feed(true); look(); feed(false) } }, func() { feed(false) }, []string{"recovery"}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents; DELETE FROM acknowledged_problems`)
+				return e
+			}))
+			again = func() {}
+			paused(false)
+			feed(true)
+			before, e := loadNotificationSchedule(ctx, c, time.Now())
 			catMust(t, e)
-			observe(scope, k.during)
-			catMust(t, finishNotification(ctx, c, attempt, notificationResult{Status: k.status}, now))
-			observe(scope, k.then)
-			v, e := read(scope)
-			if k.reported {
-				if e != nil || v.pending != "recovery" || v.occurrence != attempt.occurrence {
-					t.Fatal(scope, k, v, e)
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(i), CredentialAction: "clear", Enabled: true, Recovery: k.recovery}))
+			look()
+			var sent []notificationEvent
+			w.send = func(_ context.Context, _ notificationDestination, event notificationEvent, _ notificationAdmission) notificationResult {
+				if event.Category != "feed" {
+					return notificationResult{Status: "accepted"}
 				}
-				catMust(t, finishNotification(ctx, c, v, notificationResult{Status: "accepted"}, now))
-				_, e = read(scope)
+				if sent = append(sent, event); len(sent) > 1 {
+					again()
+					again = func() {}
+					return notificationResult{Status: "accepted"}
+				}
+				k.during()
+				return notificationResult{Status: k.status}
 			}
-			if !errors.Is(e, sql.ErrNoRows) {
-				t.Fatal(scope, k, e)
+			turn := func() {
+				t.Helper()
+				s, e := loadNotificationSchedule(ctx, c, time.Now())
+				catMust(t, e)
+				catMust(t, w.deliverIncident(s, time.Now()))
+			}
+			for range 5 {
+				if turn(); len(sent) > 0 {
+					break
+				}
+			}
+			if len(sent) != 1 || sent[0].Transition != "opening" {
+				t.Fatal("first message", sent)
+			}
+			k.after()
+			for range 5 {
+				look()
+				turn()
+			}
+			var next []string
+			for _, v := range sent[1:] {
+				if next = append(next, v.Transition); v.ID == sent[0].ID {
+					t.Error("the same message again", v)
+				}
+			}
+			if !slices.Equal(next, k.next) {
+				t.Fatal(next)
+			}
+		})
+	}
+}
+
+// An end that the receiver has not been told is told later, whatever the problem
+// does while the receiver doesn't answer.
+func TestEndOutlastsSilentReceiver(t *testing.T) {
+	ctx := t.Context()
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	w := newNotificationWorker(ctx, app)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, query, args...); return e }))
+	}
+	settings := 0
+	for _, k := range []struct {
+		silent string // what happens while the receiver doesn't answer
+		then   string // the state when it answers again
+		next   []string
+	}{
+		{"unknown", "over", []string{"recovery"}},
+		{"active,over", "over", []string{"recovery"}},
+		{"active,unknown,over,unknown,active,over", "over", []string{"recovery"}},
+		{"unknown", "active", []string{"opening"}},
+		{"active", "active", []string{"opening"}},
+		{"unknown", "unknown", nil},
+		{"unknown,paused,over", "over", nil},
+		{"active,settings,over", "over", nil}, // the new receiver knows nothing of it
+	} {
+		var got []string
+		status := "accepted"
+		w.send = func(_ context.Context, _ notificationDestination, event notificationEvent, _ notificationAdmission) notificationResult {
+			if event.Category == "feed" && status == "accepted" {
+				got = append(got, event.Transition)
+			}
+			return notificationResult{Status: status}
+		}
+		change := func() {
+			t.Helper()
+			settings++
+			before, e := loadNotificationSchedule(ctx, c, time.Now())
+			catMust(t, e)
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: before.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + strconv.Itoa(settings), CredentialAction: "clear", Enabled: true, Recovery: true}))
+		}
+		state := func(name string) {
+			t.Helper()
+			exec(`UPDATE podcasts SET paused=? WHERE podcast_id=?`, name == "paused", id)
+			switch name {
+			case "settings":
+				change()
+			case "active":
+				exec(`UPDATE podcasts SET feed_failed_at=1,feed_failures=1,feed_failure_state='blocked' WHERE podcast_id=?`, id)
+			case "unknown": // one failed look, not yet a problem
+				exec(`UPDATE podcasts SET feed_failed_at=?,feed_failures=1,feed_failure_state='retry' WHERE podcast_id=?`, time.Now().UnixMilli(), id)
+			case "over":
+				exec(`UPDATE podcasts SET feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=?`, id)
+			}
+			catMust(t, w.reconcile(time.Now(), id))
+			for range 4 {
+				exec(`UPDATE notification_incidents SET due_at=1 WHERE due_at IS NOT NULL`)
+				s, e := loadNotificationSchedule(ctx, c, time.Now())
+				catMust(t, e)
+				catMust(t, w.deliverIncident(s, time.Now()))
 			}
 		}
-	}
-	// Nothing is recorded for a podcast that was deleted meanwhile.
-	observe(id, notificationImpaired(1, 1))
-	attempt, e := read(id)
-	catMust(t, e)
-	observe(id, suppressed)
-	attempt.scope = strings.Repeat("0", len(id))
-	catMust(t, finishNotification(ctx, c, attempt, notificationResult{Status: "accepted"}, now))
-	if _, e = read(attempt.scope); !errors.Is(e, sql.ErrNoRows) {
-		t.Fatal(e)
+		exec(`DELETE FROM notification_incidents`)
+		change()
+		state("active")
+		status = "receiver-failed"
+		state("over")
+		for _, name := range strings.Split(k.silent, ",") {
+			state(name)
+		}
+		status = "accepted"
+		state(k.then)
+		if len(got) == 0 || got[0] != "opening" || !slices.Equal(got[1:], k.next) {
+			t.Error(k.silent, k.then, got)
+		}
 	}
 }
 
