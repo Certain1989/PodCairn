@@ -487,12 +487,13 @@ func (d *rssDelivery) prepareStep(cursor *preparationCursor) (result error) {
 }
 
 // remainingChapterPictures looks at the pictures of chapters. The check of a
-// chapter file reaches them only as long as that file has no result itself.
+// chapter file reaches them only as long as that file has no result itself. One
+// that is damaged counts too, because an older version may take its place.
 func (d *rssDelivery) remainingChapterPictures(ctx context.Context, cursor *preparationCursor) error {
 	type picture struct{ id, parent, key string }
 	var list []picture
 	if e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,d.parent_id,d.recognition_key FROM companion_assets a JOIN companion_declarations d ON d.current_id=a.asset_id WHERE a.podcast_id=? AND a.kind='`+chapterArtKind+`' AND a.state='retained' AND a.storage_kind='file' AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`)) AND a.asset_id>? ORDER BY a.asset_id LIMIT 256`, cursor.podcast, cursor.picture)
+		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,d.parent_id,d.recognition_key FROM companion_assets a JOIN companion_declarations d ON d.current_id=a.asset_id WHERE a.podcast_id=? AND a.kind='`+chapterArtKind+`' AND a.state='retained' AND a.storage_kind='file' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND `+rssEpisodeSQL+`)) AND a.asset_id>? ORDER BY a.asset_id LIMIT 256`, cursor.podcast, cursor.picture)
 		if e != nil {
 			return e
 		}

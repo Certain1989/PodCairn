@@ -2592,6 +2592,17 @@ func TestFallbackPassesUnreadVersionNative(t *testing.T) {
 		for _, id := range order[1:] {
 			catMust(t, os.Rename(testCompanionPath(t, f.r, id)+"-away", testCompanionPath(t, f.r, id)))
 		}
+		// Passing over a version that can't be read leaves the podcast unfinished.
+		prepared := func() bool {
+			d := g.delivery
+			d.preparation.mu.Lock()
+			d.preparation.finished = map[string]unchecked{}
+			d.preparation.mu.Unlock()
+			d.preparePodcast(testPodcastID, nil)
+			s, e := d.feedReadiness(t.Context(), testPodcastID)
+			catMust(t, e)
+			return s.looked
+		}
 		for _, stored := range []bool{false, true} {
 			catMust(t, os.Chmod(testCompanionPath(t, f.r, order[1]), 0))
 			if stored {
@@ -2604,9 +2615,15 @@ func TestFallbackPassesUnreadVersionNative(t *testing.T) {
 			if id := listed(); id != order[2] {
 				t.Errorf("%s: %q instead of %q of %v, verified %v", c.kind, id, order[2], order, stored)
 			}
+			if prepared() {
+				t.Errorf("%s counts as looked at, verified %v", c.kind, stored)
+			}
 			catMust(t, os.Chmod(testCompanionPath(t, f.r, order[1]), 0600))
 			if id := listed(); id != order[1] {
 				t.Errorf("%s: %q instead of %q of %v, verified %v", c.kind, id, order[1], order, stored)
+			}
+			if !prepared() {
+				t.Errorf("%s is never finished, verified %v", c.kind, stored)
 			}
 		}
 	}

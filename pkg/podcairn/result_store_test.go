@@ -1744,6 +1744,7 @@ func TestPreparationRestsAfterUnreadExtraNative(t *testing.T) {
 	}
 	catMust(t, os.Chmod(file.path, 0))
 	queued := func() bool {
+		_, _ = d.preparation.next() // the one before has ended
 		d.prepareAll()
 		podcast, _ := d.preparation.next()
 		return podcast == v.id
