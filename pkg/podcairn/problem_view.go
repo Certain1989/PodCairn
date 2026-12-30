@@ -246,7 +246,7 @@ func (p *problemArchive) describeNotOffered(extras int, link string) {
 		return otherwise
 	}
 	if n := p.Integrity.Known.Gone; n > 0 {
-		s := problemSentence{Text: counted(n, "recording is not available.", "recordings are not available."), Next: "Show episodes", Kind: problemEpisode}
+		s := problemSentence{Text: counted(n, "recording is not available.", "recordings are not available."), Next: "Show episodes", Kind: problemEpisode, Cause: causeGone}
 		s.Link = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link()
 		s.Detail = answer(problemEpisode, "them", "The publisher’s server says that they don’t exist.")
 		if n == 1 {

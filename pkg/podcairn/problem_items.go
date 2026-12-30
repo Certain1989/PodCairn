@@ -468,7 +468,8 @@ func endedAccessSQL(podcast, limit, now string) string {
 }
 
 // A missing recording is asked for again after as long as it has been failing,
-// between a minute and six hours, and once a day when that has been a week.
+// between a minute and six hours. Once the server has said for a week that it
+// doesn't have it, and nothing else, it is asked for once a day.
 const (
 	missingFirstRest = time.Minute
 	missingRest      = 6 * time.Hour
@@ -481,7 +482,7 @@ const (
 // on. now is the current time in milliseconds.
 func goneEpisodeSQL(now string) string {
 	failing := `(ga.last_at-coalesce(e.acquisition_failed_at,ga.first_at))`
-	rest := fmt.Sprintf(`CASE WHEN %[1]s>=%[2]d THEN %[3]d ELSE min(max(%[1]s,%[4]d),%[5]d) END`, failing, missingLong.Milliseconds(), missingLongRest.Milliseconds(), missingFirstRest.Milliseconds(), missingRest.Milliseconds())
+	rest := fmt.Sprintf(`CASE WHEN ga.last_at-ga.first_at>=%[2]d THEN %[3]d ELSE min(max(%[1]s,%[4]d),%[5]d) END`, failing, missingLong.Milliseconds(), missingLongRest.Milliseconds(), missingFirstRest.Milliseconds(), missingRest.Milliseconds())
 	return `(e.acquisition_failure_state='retry' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=?1 AND ga.kind='` + problemEpisode + `' AND ga.subject=e.episode_id AND ga.status IN (404,410) AND ga.last_at<=` + now + ` AND ga.last_at+` + rest + `>` + now + `))`
 }
 

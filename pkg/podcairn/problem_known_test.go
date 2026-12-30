@@ -201,6 +201,8 @@ func TestAcknowledgeCoversExactlyWhatWasShown(t *testing.T) {
 	catalogueCount(t, c, "server_answers", 1)
 
 	// Undo raises it at once.
+	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, "", true, now))
+	catalogueCount(t, c, "acknowledged_problems", 1) // Undo at the missing recordings
 	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, "", "", true, now))
 	check("undone", notificationImpaired(1, 1))
 	catMust(t, c.fullIntegrity(t.Context()))
@@ -393,14 +395,73 @@ func TestNewAccessKeepsAcknowledgement(t *testing.T) {
 			failEpisode(t, c, id, episodes[0], 403, now)
 			acknowledge(t, c, id, problemEpisode, causeRefused, now)
 			failEpisode(t, c, id, episodes[1], 401, now)
+			// What was changed itself is reported if it is still refused.
+			m, e := loadCatalogueMeta(ctx, c, id)
+			catMust(t, e)
+			catMust(t, recordSubscriptionFailure(ctx, c, id, "feed", int64(m.SourceGeneration), int64(m.Generation), &mediaHTTPFailure{status: 403}, now))
+			acknowledge(t, c, id, problemFeed, "", now)
+			catalogueCount(t, c, "acknowledged_problems", 2)
 			catMust(t, change(ctx, c, id))
 			observeProblems(t, c, id, now)
 			for _, i := range podcastItems(t, c, id, now) {
-				if i.Cause != causeUnknown || i.Acknowledged.IsZero() != (i.Subject == episodes[1]) {
+				if i.Cause != causeUnknown || i.Acknowledged.IsZero() != (i.Subject != episodes[0]) {
 					t.Fatalf("%+v", i)
 				}
 			}
 			catalogueCount(t, c, "acknowledged_problems", 1)
 		})
+	}
+}
+
+// The feed is refused and acknowledged, the server has a fault when the login
+// is changed, and the new login is refused.
+func TestRefusedNewLoginAfterFault(t *testing.T) {
+	for _, fault := range []bool{false, true} {
+		ctx := t.Context()
+		app, id := nativeManagementApp(t, nativeManagementFeed)
+		c := app.Roots.catalogue
+		var source, generation int64
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT source_generation,generation FROM podcasts WHERE podcast_id=?`, id).Scan(&source, &generation)
+		}))
+		now := time.Now().Add(-5 * time.Hour)
+		refuse := func(status int) {
+			now = now.Add(61 * time.Minute)
+			catMust(t, recordSubscriptionFailure(ctx, c, id, "feed", source, generation, &mediaHTTPFailure{status: status}, now))
+			pruneRecords(t, c, id, now)
+		}
+		refuse(http.StatusUnauthorized)
+		acknowledge(t, c, id, problemFeed, "", now)
+		if fault {
+			refuse(http.StatusServiceUnavailable)
+		}
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			return storeFeedLogin(ctx, tx, id, &feedLogin{username: "someone", password: "new-synthetic-word"})
+		}))
+		pruneRecords(t, c, id, now)
+		refuse(http.StatusUnauthorized)
+		if len(openProblems(podcastItems(t, c, id, now), problemFeed, "")) != 1 {
+			t.Error("the refusal of the new login is silent; a fault of the server came before the change:", fault)
+		}
+	}
+}
+
+// Asking again doesn't make the week shorter after which it is asked once a day.
+func TestTryAgainKeepsTheWeek(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	now := time.Now()
+	start := now.Add(-6*24*time.Hour - time.Hour)
+	for at := start; at.Before(now); at = at.Add(6 * time.Hour) {
+		failEpisode(t, c, id, episodes[0], 404, at)
+	}
+	catMust(t, askAgain(t.Context(), c, id, problemsSeen(openProblems(podcastItems(t, c, id, now), problemEpisode, causeGone)), now))
+	failEpisode(t, c, id, episodes[0], 404, now)
+	var waits bool
+	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT `+goneEpisodeSQL("?2")+` FROM episodes e WHERE e.episode_id=?3`, id, now.Add(7*time.Hour).UnixMilli(), episodes[0]).Scan(&waits)
+	}))
+	if waits {
+		t.Error("asked only once a day after six days")
 	}
 }

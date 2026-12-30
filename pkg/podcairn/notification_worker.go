@@ -30,6 +30,7 @@ type notificationWorker struct {
 	testAt       sql.NullInt64
 	testResult   string
 	testNext     time.Time
+	unsettled    *sentMessage // sent, but the outcome isn't saved yet
 	send         func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult
 }
 
@@ -289,6 +290,9 @@ func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) 
 func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Time) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
+	if w.unsettled != nil {
+		return w.settle() // it may ask for a pause, which s doesn't know
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -364,12 +368,35 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 	}
 	w.nextAttempt = now.Add(time.Second)
 	c.sending.begin(v)
-	defer c.sending.end()
 	result := w.attempt(s, event, false, guard)
 	if superseded.Load() {
+		c.sending.end()
 		return nil
 	}
-	return finishNotification(ctx, c, v, result, time.Now())
+	w.unsettled = &sentMessage{v, result, time.Now()}
+	return w.settle()
+}
+
+// sentMessage is an attempt whose outcome isn't saved yet.
+type sentMessage struct {
+	attempt notificationIncident
+	result  notificationResult
+	at      time.Time
+}
+
+// settle saves the outcome of the last attempt. Until that has worked, what is
+// seen of its problem is still noted, and no other problem is told.
+func (w *notificationWorker) settle() error {
+	if w.unsettled == nil {
+		return nil
+	}
+	c, v := w.app.Roots.catalogue, w.unsettled
+	if e := finishNotification(w.ctx, c, v.attempt, v.result, v.at); e != nil {
+		return e
+	}
+	w.unsettled = nil
+	c.sending.end()
+	return nil
 }
 
 // evidence is what is known about the problem of a message at this moment.

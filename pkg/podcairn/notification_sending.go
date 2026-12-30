@@ -12,13 +12,13 @@ import (
 // What a problem was meanwhile can't be told from its state afterwards. After a
 // restart, whether the message arrived is unknown anyway.
 type sendingMessage struct {
-	looking   sync.Mutex // held from the save of a look until it is noted here; taken before the catalogue
+	looking   catalogueAdmission // held from the save of a look until it is noted here; taken before the catalogue
 	mu        sync.Mutex
 	scope     string
 	rule      string
 	revisions []string // of the settings; empty while nothing is sent
 	ended     bool
-	aside     bool // paused or acknowledged, and not a problem again since
+	aside     bool // paused or acknowledged since; what comes after that is a problem of its own
 }
 
 func (m *sendingMessage) begin(v notificationIncident) {
@@ -41,12 +41,10 @@ func (m *sendingMessage) observed(scope, rule, state string) {
 		return
 	}
 	switch state {
-	case "active":
-		m.aside = false
 	case "suppressed":
 		m.aside = true
 	case "healthy":
-		m.ended = m.ended || !m.aside
+		m.ended = true
 	}
 }
 
@@ -61,18 +59,20 @@ func (m *sendingMessage) carried(from, to string) {
 }
 
 // outcome reports whether an attempt under one revision counts for another, and
-// whether its problem ended without having been set aside.
-func (m *sendingMessage) outcome(attempt, now string) (same, ended bool) {
+// whether its problem ended or was set aside meanwhile.
+func (m *sendingMessage) outcome(attempt, now string) (same, ended, aside bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	same = attempt == now || slices.Contains(m.revisions, attempt) && slices.Contains(m.revisions, now)
-	return same, m.ended && !m.aside
+	return same, m.ended, m.aside
 }
 
 // writeLook saves a look at the problems. What it saw counts for the message that
 // is being sent once it is saved, and before the message is finished.
 func (c *catalogue) writeLook(ctx context.Context, look func(*sql.Tx, notificationSettings) error) error {
-	c.sending.looking.Lock()
+	if !c.lockFor(ctx, &c.sending.looking) {
+		return errWriterBusy
+	}
 	defer c.sending.looking.Unlock()
 	var seen [][3]string
 	e := c.write(ctx, func(tx *sql.Tx) error {

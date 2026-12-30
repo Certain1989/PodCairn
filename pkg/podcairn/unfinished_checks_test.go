@@ -643,7 +643,8 @@ func TestUnusableMessageBlocksNoOther(t *testing.T) {
 	}
 }
 
-// What a look saw counts for the message being sent only once it is saved.
+// What a look saw counts for the message being sent only once it is saved, and
+// the outcome of the message is saved later if the database is busy (|).
 func TestFailedSaveDuringMessage(t *testing.T) {
 	for _, k := range []struct {
 		during string
@@ -651,6 +652,16 @@ func TestFailedSaveDuringMessage(t *testing.T) {
 	}{
 		{"ack,look,undo fails,over,look", []string{"opening"}},
 		{"ack fails,over,look", []string{"opening", "recovery"}},
+		{"over,look", []string{"opening", "recovery"}},
+		{"ack,look,over,look", []string{"opening"}},
+		// What comes after an acknowledgement is a problem of its own.
+		{"ack,look,undo,over,look", []string{"opening"}},
+		{"ack,look,undo", []string{"opening", "opening"}},
+		{"over,look,back,look,over,look", []string{"opening", "recovery"}},
+		{"over,look|", []string{"opening", "recovery"}},
+		{"|over,look", []string{"opening", "recovery"}},
+		{"ack,look|over,look", []string{"opening"}},
+		{"|ack,look,undo,look,over,look", []string{"opening"}},
 	} {
 		t.Run(k.during, func(t *testing.T) {
 			ctx := t.Context()
@@ -676,26 +687,36 @@ func TestFailedSaveDuringMessage(t *testing.T) {
 					t.Fatal("fixture", e)
 				}
 			}
+			do := func(steps string) {
+				for _, op := range strings.Split(steps, ",") {
+					switch op {
+					case "ack":
+						acknowledge(t, c, id, problemFeed, "", time.Now())
+					case "ack fails":
+						failing(`INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,'feed','','blocked',1)`, id)
+					case "undo":
+						catMust(t, setAcknowledged(ctx, c, id, problemFeed, "", "", true, time.Now()))
+					case "undo fails":
+						failing(`DELETE FROM acknowledged_problems WHERE podcast_id=?`, id)
+					case "over":
+						feed("none", nil, 0)
+					case "back":
+						feed("blocked", 1, 1)
+					case "look":
+						catMust(t, setAcknowledged(ctx, c, id, problemCover, "", "", true, time.Now()))
+					}
+				}
+			}
+			during, after, busy := strings.Cut(k.during, "|")
 			var got []string
 			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
 				if ev.Category != "feed" {
 					return notificationResult{Status: "accepted"}
 				}
-				got = append(got, ev.Transition)
-				if len(got) == 1 {
-					for _, op := range strings.Split(k.during, ",") {
-						switch op {
-						case "ack":
-							acknowledge(t, c, id, problemFeed, "", time.Now())
-						case "ack fails":
-							failing(`INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,'feed','','blocked',1)`, id)
-						case "undo fails":
-							failing(`DELETE FROM acknowledged_problems WHERE podcast_id=?`, id)
-						case "over":
-							feed("none", nil, 0)
-						case "look":
-							catMust(t, setAcknowledged(ctx, c, id, problemCover, "", "", true, time.Now()))
-						}
+				if got = append(got, ev.Transition); len(got) == 1 {
+					if do(during); busy {
+						c.recordWait = 10 * time.Millisecond
+						c.saving.Lock()
 					}
 				}
 				return notificationResult{Status: "accepted"}
@@ -705,7 +726,16 @@ func TestFailedSaveDuringMessage(t *testing.T) {
 				catMust(t, w.reconcile(time.Now(), id))
 				s, e := loadNotificationSchedule(ctx, c, time.Now())
 				catMust(t, e)
-				catMust(t, w.deliverIncident(s, time.Now()))
+				if e = w.deliverIncident(s, time.Now()); errors.Is(e, errWriterBusy) && busy {
+					busy = false
+					c.saving.Unlock()
+					do(after)
+					e = nil
+				}
+				catMust(t, e)
+			}
+			if busy {
+				t.Fatal("the database was never busy")
 			}
 			if !slices.Equal(got, k.want) {
 				t.Error("sent", got, "expected", k.want)
@@ -746,5 +776,232 @@ func TestAcknowledgedWhileUncertain(t *testing.T) {
 	step("none", nil, 0)
 	if len(got) != 1 {
 		t.Error("told although it was acknowledged", got)
+	}
+}
+
+// An end keeps its ID while it isn't certain, so that a receiver that has it
+// already recognises it. A problem that is back has another one.
+func TestUncertainEndKeepsItsID(t *testing.T) {
+	for _, during := range []bool{false, true} { // or it is uncertain while the end is sent
+		t.Run(strconv.FormatBool(during), func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "ntfy", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}))
+			w := newNotificationWorker(ctx, app)
+			now := time.Now()
+			look := func(state string, at any, n int) {
+				t.Helper()
+				catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=?,feed_failures=?,feed_failure_state=? WHERE podcast_id=?`, at, n, state, id)
+					return e
+				}))
+				catMust(t, w.reconcile(now, id))
+			}
+			var got, ids []string
+			status := "accepted"
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				if ev.Category != "feed" {
+					return notificationResult{Status: "accepted"}
+				}
+				got, ids = append(got, ev.Transition), append(ids, ev.ID)
+				if during && len(got) == 2 {
+					look("retry", now.UnixMilli(), 1)
+				}
+				return notificationResult{Status: status}
+			}
+			send := func() {
+				t.Helper()
+				for range 3 {
+					now = now.Add(2 * time.Minute)
+					s, e := loadNotificationSchedule(ctx, c, now)
+					catMust(t, e)
+					catMust(t, w.deliverIncident(s, now))
+				}
+			}
+			look("blocked", 1, 1)
+			send()
+			if !during {
+				status = notificationUndecided
+			}
+			look("none", nil, 0)
+			s, e := loadNotificationSchedule(ctx, c, now)
+			catMust(t, e)
+			catMust(t, w.deliverIncident(s, now))
+			look("retry", now.UnixMilli(), 1)
+			status = "accepted"
+			look("none", nil, 0)
+			send()
+			look("blocked", 1, 1)
+			send()
+			want := []string{"opening", "recovery", "recovery", "opening"}
+			if during {
+				want = []string{"opening", "recovery", "opening"}
+			}
+			if !slices.Equal(got, want) || ids[1] != ids[len(ids)-2] || ids[0] == ids[len(ids)-1] {
+				t.Error(got, ids)
+			}
+			// Back before its end was told: it is a problem of its own as well.
+			look("none", nil, 0)
+			look("retry", now.UnixMilli(), 1)
+			look("blocked", 1, 1)
+			send()
+			if n := len(ids); got[n-1] != "opening" || slices.Contains(ids[:n-1], ids[n-1]) {
+				t.Error(got, ids)
+			}
+		})
+	}
+}
+
+// The receiver asks for a pause, and the database is busy when that is saved.
+func TestReceiverPauseSavedLate(t *testing.T) {
+	for _, status := range []string{"rate-limited", "authentication-rejected"} {
+		for _, busy := range []bool{false, true} {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			c.recordWait = time.Millisecond
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "ntfy", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}))
+			w := newNotificationWorker(ctx, app)
+			catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=1,feed_failures=1,feed_failure_state='blocked',cover_failed_at=1,cover_failures=1,cover_failure_state='blocked',image_url='https://a.example.invalid/c.jpg' WHERE podcast_id=?`, id)
+				return e
+			}))
+			catMust(t, w.reconcile(time.Now(), id))
+			var got []string
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				got = append(got, ev.Category)
+				if len(got) == 1 && busy {
+					c.saving.Lock()
+				}
+				return notificationResult{Status: status, RetryAfter: time.Hour}
+			}
+			for range 4 {
+				w.nextAttempt = time.Time{}
+				e := w.deliver(time.Now())
+				if errors.Is(e, errWriterBusy) && busy {
+					c.saving.Unlock()
+					e = nil
+				}
+				catMust(t, e)
+			}
+			if len(got) != 1 {
+				t.Error("the pause was not kept", status, busy, got)
+			}
+		}
+	}
+}
+
+// What is seen between a sent message and the late save of its outcome.
+func TestLooksBeforeLateSave(t *testing.T) {
+	for _, k := range []struct {
+		first   string // before the message whose save is late
+		between string
+		soon    string // right after the save
+		after   string
+		want    []string
+	}{
+		{"fail,turn,ok", "fail,ok", "", "", []string{"opening", "recovery"}},
+		{"fail,turn,ok", "fail,unknown", "", "ok", []string{"opening", "recovery"}},
+		{"fail,turn,ok", "unknown,ok", "", "", []string{"opening", "recovery"}},
+		{"fail,turn,ok", "fail", "", "", []string{"opening", "recovery", "opening"}},
+		{"fail,turn,ok", "fail", "", "ok", []string{"opening", "recovery", "opening", "recovery"}},
+		{"fail", "ok,fail,ok", "", "", []string{"opening", "recovery"}},
+		{"fail", "ok,fail,unknown", "", "ok", []string{"opening", "recovery"}},
+		{"fail", "ack,undo,ok", "", "", []string{"opening"}},
+		{"fail", "ack,ok,fail", "", "", []string{"opening", "opening"}},
+		{"fail", "pause,resume,ok", "", "", []string{"opening"}},
+		{"fail", "ok,delete", "", "", []string{"opening"}},
+		{first: "fail", between: "ack,undo", soon: "ok", want: []string{"opening"}},
+		{first: "fail", between: "ok,fail", soon: "ok", want: []string{"opening", "recovery"}},
+	} {
+		t.Run(k.first+"|"+k.between+"|"+k.soon+"|"+k.after, func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			c.recordWait = time.Millisecond
+			catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "ntfy", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}))
+			w := newNotificationWorker(ctx, app)
+			exec := func(q string, args ...any) {
+				catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, q, args...); return e }))
+			}
+			var got []string
+			late, locked := false, false
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				if ev.Category != "feed" {
+					return notificationResult{Status: "accepted"}
+				}
+				got = append(got, ev.Transition)
+				if late {
+					late, locked = false, true
+					c.saving.Lock()
+				}
+				return notificationResult{Status: "accepted"}
+			}
+			turn := func() {
+				s, e := loadNotificationSchedule(ctx, c, time.Now())
+				catMust(t, e)
+				e = w.deliverIncident(s, time.Now())
+				if locked {
+					locked = false
+					c.saving.Unlock()
+					if !errors.Is(e, errWriterBusy) {
+						t.Fatal("not busy", e)
+					}
+					return
+				}
+				catMust(t, e)
+			}
+			do := func(steps string) {
+				if steps == "" {
+					return
+				}
+				for _, op := range strings.Split(steps, ",") {
+					set := func(at any, n int, state string) {
+						exec(`UPDATE podcasts SET feed_failed_at=?,feed_failures=?,feed_failure_state=? WHERE podcast_id=?`, at, n, state, id)
+					}
+					switch op {
+					case "fail":
+						set(1, 1, "blocked")
+					case "ok":
+						set(nil, 0, "none")
+					case "unknown":
+						set(time.Now().UnixMilli(), 1, "retry")
+					case "ack":
+						acknowledge(t, c, id, problemFeed, "", time.Now())
+					case "undo":
+						catMust(t, setAcknowledged(ctx, c, id, problemFeed, "", "", true, time.Now()))
+					case "pause":
+						exec(`UPDATE podcasts SET paused=1 WHERE podcast_id=?`, id)
+					case "resume":
+						exec(`UPDATE podcasts SET paused=0 WHERE podcast_id=?`, id)
+					case "delete":
+						exec(`DELETE FROM notification_incidents WHERE podcast_id=?`, id)
+						exec(`UPDATE podcasts SET paused=1 WHERE podcast_id=?`, id)
+					case "turn":
+						turn()
+						continue
+					}
+					catMust(t, w.reconcile(time.Now(), id))
+				}
+			}
+			do(k.first)
+			late = true
+			turn()
+			do(k.between)
+			turn()
+			do(k.soon)
+			for range 3 {
+				do("turn")
+			}
+			do(k.after)
+			for range 4 {
+				catMust(t, w.reconcile(time.Now(), id))
+				do("turn")
+			}
+			if !slices.Equal(got, k.want) {
+				t.Error("sent", got, "expected", k.want)
+			}
+		})
 	}
 }

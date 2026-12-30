@@ -387,18 +387,20 @@ the podcast still says that some extras are missing. If the server refuses acces
 that is an ordinary problem. It stays one until a day has passed without a refusal, whatever
 else the server answers meanwhile.
 
-An episode whose recording doesn't exist first stands under **Needs you**, because the audio
-is what the archive is for. **Try again** asks for it with a look at the feed, as soon as the
-feed can be read and the server allows it. With that, or if you press **Acknowledge**, it
-moves to **Not available from the publisher** as well, until PodCairn has the recording.
-**Undo** there brings it back. If the server refuses access to it later, that is raised
-again. While a feed can't be read, PodCairn doesn't ask for its recordings.
+An episode whose recording still doesn't exist after an hour of attempts stands under
+**Needs you**, because the audio is what the archive is for. Until then it only counts as
+waiting, since publishers often announce an episode a little too early. **Try again** asks
+for it with a look at the feed, as soon as the feed can be read and the server allows it.
+With that, or if you press **Acknowledge**, it moves to **Not available from the publisher**
+as well, until PodCairn has the recording. **Undo** there brings it back. If the server
+refuses access to it later, that is raised again. While a feed can't be read, PodCairn
+doesn't ask for its recordings.
 
 PodCairn keeps asking for a missing recording by itself, wherever it is listed, and goes on
-with the other episodes meanwhile. It asks again after as long as the recording has been
-missing, between a minute and six hours, and once a day when that has been a week. A server
-that asks for fewer requests or reports that it is overloaded still makes the whole podcast
-wait.
+with the other episodes meanwhile. It asks again after as long as the download has been
+failing, between a minute and six hours, and once a day when the server has given no other
+answer for a week. A server that asks for fewer requests or reports that it is overloaded
+still makes the whole podcast wait.
 
 ### Acknowledge a problem
 
@@ -412,8 +414,11 @@ answers each attempt differently; only refused access, or an address that PodCai
 not use, is raised again. For extras, it covers the same kind of extra of the same episode,
 because some feeds change the addresses at every check. If something changed since the
 page was shown, nothing is acknowledged
-and you see the current state first. **Undo** takes it back. When a problem is
-solved, its acknowledgement ends, so it is raised again if it returns.
+and you see the current state first. **Undo** takes it back, for everything that its line names. When a problem is
+solved, its acknowledgement ends, so it is raised again if it returns. A new address or
+login of the podcast changes nothing about episodes and extras that you acknowledged. If the
+feed itself is refused after that, you hear about it again, because you have just changed it,
+and at a new address the cover counts as new, too.
 
 Acknowledging changes nothing else: PodCairn keeps trying, verifies as before, and
 the podcast does not count as completely archived. Decisions that wait for you, held

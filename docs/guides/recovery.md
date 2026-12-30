@@ -328,8 +328,8 @@ No past observation alone authorizes a duplicate or replacement archive file.
 Feed, media and cover failures use per-subscription exponential backoff from
 one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
 A recording that the publisher's server doesn't have (HTTP 404 or 410) waits alone, for as
-long as it has been missing, between a minute and six hours, and for a day once it has been
-missing for a week; the other episodes go on.
+long as its download has been failing, between a minute and six hours, and for a day once the
+server has given no other answer for a week; the other episodes go on.
 HTTP 429 and 503 also defer other upstream operations for the affected subscription,
 including manual refresh, explicit requalification and upstream repair previews.
 At most four current retry records per subscription survive restart; successful

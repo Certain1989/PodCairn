@@ -51,17 +51,17 @@ func (v *notificationIncident) clearPending() {
 	v.due = sql.NullInt64{}
 }
 
-// awaitNext prepares a problem whose end or return the receiver has not been
-// told: it has the first message of the occurrence before. An end is reported
-// in any case, and a problem that is active is one of its own.
-func (v *notificationIncident) awaitNext(now time.Time) error {
-	occurrence, e := randomName("")
-	if e != nil {
-		return e
-	}
-	v.occurrence, v.first, v.state, v.severity, v.delivered, v.evidence = occurrence, now.UnixMilli(), "uncertain", 1, 0, endUnreported
+// awaitNext prepares a problem whose end the receiver has not been told, while
+// it isn't known whether it is there. If it isn't, its end is reported as that of
+// the same occurrence. If it is, it is a problem of its own.
+func (v *notificationIncident) awaitNext(now time.Time) {
+	v.first, v.state, v.severity, v.delivered, v.evidence = now.UnixMilli(), "uncertain", 1, 0, endUnreported
 	v.clearPending()
-	return nil
+}
+
+// awaits holds after awaitNext.
+func (v *notificationIncident) awaits() bool {
+	return v.state == "uncertain" && v.delivered == 0 && v.pending == "" && v.evidence == endUnreported
 }
 
 // endUnreported marks this in the column that only notices use otherwise.
@@ -116,9 +116,7 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 			return false, nil
 		}
 		if v.state == "resolved" {
-			if e = v.awaitNext(now); e != nil {
-				return false, e
-			}
+			v.awaitNext(now)
 		}
 		v.state = "uncertain"
 	case "healthy":
@@ -138,8 +136,9 @@ func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s no
 		v.state = "resolved"
 		v.queue("recovery", now)
 	case "active":
-		if exists && v.state == "resolved" {
-			if e = v.awaitNext(now); e != nil {
+		if exists && (v.state == "resolved" || v.awaits()) {
+			v.awaitNext(now)
+			if v.occurrence, e = randomName(""); e != nil {
 				return false, e
 			}
 		} else if !exists {
@@ -274,14 +273,16 @@ func nextNotification(ctx context.Context, q catalogueQuery, s notificationSetti
 // still exists. Never mark an older destination or superseded event delivered.
 func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
 	ctx = recording(ctx)
-	c.sending.looking.Lock()
+	if !c.lockFor(ctx, &c.sending.looking) {
+		return errWriterBusy
+	}
 	defer c.sending.looking.Unlock()
 	return c.write(ctx, func(tx *sql.Tx) error {
 		s, e := readNotificationSettings(ctx, tx)
 		if e != nil {
 			return e
 		}
-		same, ended := c.sending.outcome(attempt.revision, s.Revision)
+		same, ended, aside := c.sending.outcome(attempt.revision, s.Revision)
 		moved := s.Revision != attempt.revision // other settings of the same receiver
 		if !s.Enabled || !same || moved && result.Status != "accepted" {
 			return nil
@@ -294,7 +295,7 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
 		if errors.Is(e, sql.ErrNoRows) {
-			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || !ended {
+			if result.Status != "accepted" || attempt.pending != "opening" || noticeRule(attempt.rule) || !ended || aside {
 				return nil
 			}
 			// It ended while its first message was sent. What was set aside, or
@@ -305,9 +306,7 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 					return e
 				}
 			}
-			if e = attempt.awaitNext(now); e != nil {
-				return e
-			}
+			attempt.awaitNext(now)
 			return writeNotificationIncident(ctx, tx, attempt)
 		}
 		if e != nil {
@@ -317,9 +316,14 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 			attempt.attempts = v.attempts // counted anew
 		}
 		if v.occurrence != attempt.occurrence || v.revision != attempt.revision || v.pending != attempt.pending || v.eventAt != attempt.eventAt || v.attempts != attempt.attempts {
+			if result.Status == "accepted" && attempt.pending == "recovery" && (v.occurrence == attempt.occurrence || v.state == "resolved") {
+				// The end was told. It was seen again or uncertain meanwhile, or
+				// the problem was back for a moment, which wasn't told.
+				return deleteNotificationIncident(ctx, tx, v.scope, v.rule)
+			}
 			if result.Status == "accepted" && attempt.pending != "escalation" && !noticeRule(v.rule) && v.revision == attempt.revision && v.occurrence != attempt.occurrence && v.delivered == 0 {
 				v.evidence = 0
-				if attempt.pending == "opening" {
+				if attempt.pending == "opening" && !aside {
 					v.evidence = endUnreported
 				}
 				return writeNotificationIncident(ctx, tx, v)

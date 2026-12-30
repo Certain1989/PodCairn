@@ -145,7 +145,7 @@ func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen st
 func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time) error {
 	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx) error {
 		// As if the server had been asked long ago, see goneEpisodeSQL.
-		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,first_at-?3),last_at=max(0,last_at-?3) WHERE podcast_id=?1 AND kind=?4 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?4 AND acknowledged_at=?2)`, id, now.UnixMilli(), missingLongRest.Milliseconds(), problemEpisode)
+		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,min(first_at,last_at-?3)),last_at=max(0,last_at-?3) WHERE podcast_id=?1 AND kind=?4 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?4 AND acknowledged_at=?2)`, id, now.UnixMilli(), missingLongRest.Milliseconds(), problemEpisode)
 		if e == nil {
 			// Another recording may have made the podcast wait. What the server
 			// itself asked for is kept apart and still holds.
@@ -155,13 +155,46 @@ func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time)
 	})
 }
 
+// undoAcknowledged withdraws the acknowledgements of the section in which the
+// button stands. Missing recordings stand apart from the others, with their cause.
+func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause string, now time.Time) error {
+	v, e := readKnownProblems(ctx, tx, id, now)
+	if e != nil {
+		return e
+	}
+	missing, listed := map[string]bool{}, map[[2]string]bool{}
+	if v != nil {
+		for _, i := range v.items {
+			listed[[2]string{i.Episode, i.extra}] = listed[[2]string{i.Episode, i.extra}] || i.Kind == problemExtra && !i.neverOffered()
+		}
+		for _, i := range v.items {
+			// An extra may be listed because of another address of it.
+			if i.Kind == kind && i.notOffered() && !(kind == problemExtra && listed[[2]string{i.Episode, i.extra}]) {
+				missing[i.Subject] = true
+			}
+		}
+	}
+	acknowledged, e := readAcknowledgements(ctx, tx, id)
+	if e != nil {
+		return e
+	}
+	for _, i := range acknowledged {
+		if i.Kind == kind && missing[i.Subject] == (cause == causeGone) {
+			if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, kind, i.Subject); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
 func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time, also func(*sql.Tx) error) error {
 	if !slices.Contains(problemKinds, kind) {
 		return errSettings
 	}
 	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		if undo {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=?`, id, kind); e != nil {
+			if e := undoAcknowledged(ctx, tx, id, kind, cause, now); e != nil {
 				return e
 			}
 		} else {

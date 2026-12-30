@@ -268,7 +268,7 @@ func TestMissingRecordingAtTwoAddresses(t *testing.T) {
 	catMust(t, c.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT source_generation,generation FROM podcasts WHERE podcast_id=?`, id).Scan(&j.source, &j.generation)
 	}))
-	start := time.Now()
+	start, answers := time.Now(), []int{http.StatusInternalServerError, http.StatusNotFound}
 	day := func(n int, step time.Duration) (asked int) {
 		t.Helper()
 		for at := time.Duration(0); at < 24*time.Hour; at += step {
@@ -281,8 +281,9 @@ func TestMissingRecordingAtTwoAddresses(t *testing.T) {
 				continue
 			}
 			asked++
-			catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusInternalServerError}, now))
-			catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusNotFound}, now))
+			for _, status := range answers {
+				catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: status}, now))
+			}
 		}
 		return asked
 	}
@@ -294,10 +295,21 @@ func TestMissingRecordingAtTwoAddresses(t *testing.T) {
 			t.Error("asked in the first week", n, asked)
 		}
 	}
-	day(7, 10*time.Minute)
-	for n := 8; n < 12; n++ {
+	// The server that fails as well may have it again soon.
+	if asked := day(7, 10*time.Minute); asked < 3 || asked > 4 {
+		t.Error("asked after a week", asked)
+	}
+	answers = answers[1:]
+	for n := 8; n < 14; n++ { // the week begins when nothing else was answered
+		if asked := day(n, 10*time.Minute); asked < 3 || asked > 4 {
+			t.Error("asked in the first week without a recording", n, asked)
+		}
+	}
+	day(14, 10*time.Minute)
+	day(15, 10*time.Minute)
+	for n := 16; n < 19; n++ {
 		if asked := day(n, 10*time.Minute); asked != 1 {
-			t.Error("asked after a week", n, asked)
+			t.Error("asked after a week without a recording", n, asked)
 		}
 	}
 }
