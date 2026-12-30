@@ -489,7 +489,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		}
 		// A fault hook models process interruption; do not make further
 		// durable writes after the simulated crash boundary.
-		if !interrupted && !r.catalogue.recoveryRequired() {
+		// One missing recording says nothing about the others.
+		var missing *mediaHTTPFailure
+		if !interrupted && !r.catalogue.recoveryRequired() && !(errors.As(e, &missing) && answerCause(missing.status) == causeGone) {
 			e = nativeUpstreamOutcome(ctx, r.catalogue, podcast, "media", e, time.Now())
 		}
 		if e != nil {

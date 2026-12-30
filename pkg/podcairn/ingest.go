@@ -201,6 +201,15 @@ func goneForNow(ctx context.Context, c *catalogue, podcast, episode string, caus
 	return e == nil && gone
 }
 
+// recordingMissing reports whether an episode of the podcast is left out for now
+// because the publisher's server doesn't have its recording.
+func recordingMissing(ctx context.Context, c *catalogue, podcast string) (missing bool, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=?1 AND e.phase='pending' AND `+goneEpisodeSQL("?2")+`)`, podcast, time.Now().UnixMilli()).Scan(&missing)
+	})
+	return missing, e
+}
+
 func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after uint32, qualify bool) (catalogueJob, error) {
 	var j catalogueJob
 	j.allowProtected = true

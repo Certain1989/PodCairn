@@ -440,6 +440,84 @@ func TestSettingsKeepSameReceiver(t *testing.T) {
 	}
 }
 
+// Settings of the same receiver are saved while a message is sent to it.
+func TestSettingsSavedDuringMessage(t *testing.T) {
+	for _, k := range []struct {
+		during string // what else happens before the message is noted
+		want   []string
+	}{
+		{"save", []string{"opening", "recovery"}},
+		{"save,over", []string{"opening", "recovery"}},
+		{"over,look,save", []string{"opening", "recovery"}},
+		{"elsewhere", []string{"opening", "opening", "recovery"}},
+		{"off,on", []string{"opening", "opening", "recovery"}},
+		{"notices", []string{"opening", "recovery"}},
+	} {
+		t.Run(k.during, func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			feed := func(state string, at any, n int) {
+				catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=?,feed_failures=?,feed_failure_state=? WHERE podcast_id=?`, at, n, state, id)
+					return e
+				}))
+			}
+			host, token := "a", 0
+			save := func(enabled bool, notices *noticeSchedule) {
+				token++
+				old, e := loadNotificationSettings(ctx, c)
+				catMust(t, e)
+				catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: old.Revision, Provider: "webhook", Endpoint: "https://notify.example.invalid/" + host, CredentialAction: "replace", Token: "synthetic-token-" + strings.Repeat("x", token), Enabled: enabled, Recovery: true, Notices: notices}))
+			}
+			save(true, nil)
+			w := newNotificationWorker(ctx, app)
+			var got []string
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				if ev.Category != "feed" {
+					return notificationResult{Status: "accepted"}
+				}
+				got = append(got, ev.Transition)
+				if len(got) == 1 {
+					for _, op := range strings.Split(k.during, ",") {
+						switch op {
+						case "save", "on":
+							save(true, nil)
+						case "off":
+							save(false, nil)
+						case "elsewhere":
+							host = "b"
+							save(true, nil)
+						case "notices":
+							save(true, &noticeSchedule{Mode: "daily", Minute: 5, Zone: "UTC"})
+						case "over":
+							feed("none", nil, 0)
+						case "look":
+							catMust(t, w.reconcile(time.Now(), id))
+						}
+					}
+				}
+				return notificationResult{Status: "accepted"}
+			}
+			turn := func() {
+				for range 4 {
+					catMust(t, w.reconcile(time.Now(), id))
+					s, e := loadNotificationSchedule(ctx, c, time.Now())
+					catMust(t, e)
+					catMust(t, w.deliverIncident(s, time.Now()))
+				}
+			}
+			feed("blocked", 1, 1)
+			turn()
+			feed("none", nil, 0)
+			turn()
+			if !slices.Equal(got, k.want) {
+				t.Error("sent", got, "expected", k.want)
+			}
+		})
+	}
+}
+
 func TestSurplusVersionLeavesOthers(t *testing.T) {
 	f := newVersionFixture(t, versionTranscript)
 	catMust(t, saveCompanionVersionPolicy(t.Context(), f.r.catalogue, 0))

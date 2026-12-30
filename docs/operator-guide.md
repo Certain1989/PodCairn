@@ -384,13 +384,13 @@ nothing is wrong with your archive and there is nothing for you to do. **Problem
 these in a section of their own, **Not available from the publisher**, without counting
 them beside **Problems**, and no notification is sent. PodCairn keeps asking for them, and
 the podcast still says that some extras are missing. If the server refuses access instead,
-that is an ordinary problem.
+that is an ordinary problem, until the server has given no other answer than 404 or 410
+for a day.
 
 An episode whose recording doesn't exist is one, too, because that is what the archive is
 for. PodCairn asks for it again after as long as it has been missing, between a minute and
-an hour, with the next look at the feed, and goes on with the other episodes meanwhile. A
-server that asks for fewer requests or reports that it is overloaded still makes the whole
-podcast wait.
+six hours, and goes on with the other episodes meanwhile. A server that asks for fewer
+requests or reports that it is overloaded still makes the whole podcast wait.
 
 ### Acknowledge a problem
 

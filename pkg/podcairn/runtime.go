@@ -1048,7 +1048,12 @@ func (s *archiveScheduler) noEligibleAudio(ctx context.Context, v *mediaWorkResu
 	if v.companionDone {
 		v.disposition = mediaDeferPodcast
 		if v.coverDone {
-			v.clearReadiness = true
+			// A recording that is missing for now is asked for again before the
+			// next look at the feed, which may be days away.
+			c := s.app.Roots.catalogue
+			waits, e := recordingMissing(ctx, c, v.podcastID)
+			// Its time may also have come since the look that found nothing.
+			v.clearReadiness = e == nil && !waits && errors.Is(catalogueJobAvailable(ctx, c, v.podcastID), sql.ErrNoRows)
 		}
 	}
 }

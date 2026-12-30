@@ -142,8 +142,9 @@ func recordServerAnswer(ctx context.Context, tx *sql.Tx, podcast, kind, subject 
 		return e
 	}
 	var status int
+	var last int64
 	first := now.UnixMilli()
-	e := tx.QueryRowContext(ctx, `SELECT status,min(first_at,?) FROM server_answers WHERE podcast_id=? AND kind=? AND subject=?`, first, podcast, kind, subject).Scan(&status, &first)
+	e := tx.QueryRowContext(ctx, `SELECT status,min(first_at,?),last_at FROM server_answers WHERE podcast_id=? AND kind=? AND subject=?`, first, podcast, kind, subject).Scan(&status, &first, &last)
 	if errors.Is(e, sql.ErrNoRows) || e == nil && (fresh || answerCause(status) != answerCause(failure.status)) {
 		first, e = now.UnixMilli(), nil
 	}
@@ -152,6 +153,9 @@ func recordServerAnswer(ctx context.Context, tx *sql.Tx, podcast, kind, subject 
 	}
 	if gone := (problemItem{Kind: kind, Cause: answerCause(status)}); gone.notOffered() && !fresh && answerCause(failure.status) == causeServer {
 		return nil // a fault of the server says nothing new about what it doesn't have
+	}
+	if gone := (problemItem{Kind: kind, Cause: answerCause(failure.status)}); gone.notOffered() && !fresh && answerCause(status) == causeRefused && now.Sub(time.UnixMilli(last)).Abs() < accessCheckInterval {
+		return nil // some servers answer both in turn, and that is one problem
 	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO server_answers(podcast_id,kind,subject,status,first_at,last_at) VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET status=excluded.status,first_at=excluded.first_at,last_at=excluded.last_at`, podcast, kind, subject, failure.status, first, now.UnixMilli())
 	return e
@@ -444,10 +448,10 @@ func endedAccessSQL(podcast, limit, now string) string {
 
 // goneEpisodeSQL holds for an episode (e) of podcast ?1 whose recording the
 // server didn't have a moment ago. It is asked for again after as long as it has
-// been gone, between a minute and an hour, while the others go on. now is the
+// been failing, between a minute and six hours, while the others go on. now is the
 // current time in milliseconds.
 func goneEpisodeSQL(now string) string {
-	return `(e.acquisition_failure_state='retry' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=?1 AND ga.kind='` + problemEpisode + `' AND ga.subject=e.episode_id AND ga.status IN (404,410) AND ga.last_at<=` + now + ` AND ga.last_at+min(max(ga.last_at-ga.first_at,60000),3600000)>` + now + `))`
+	return `(e.acquisition_failure_state='retry' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=?1 AND ga.kind='` + problemEpisode + `' AND ga.subject=e.episode_id AND ga.status IN (404,410) AND ga.last_at<=` + now + ` AND ga.last_at+min(max(ga.last_at-coalesce(e.acquisition_failed_at,ga.first_at),60000),21600000)>` + now + `))`
 }
 
 // refusedTodaySQL holds for a thing that the server refused within the last

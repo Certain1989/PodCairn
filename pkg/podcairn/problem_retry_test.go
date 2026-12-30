@@ -213,7 +213,7 @@ func TestMissingRecordingHoldsNobodyUp(t *testing.T) {
 	shift := func(minutes int) {
 		t.Helper()
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=first_at-?1,last_at=last_at-?1`, minutes*60000)
+			_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=first_at-?1,last_at=last_at-?1; UPDATE episodes SET acquisition_failed_at=acquisition_failed_at-?1`, minutes*60000)
 			return e
 		}))
 	}
@@ -239,18 +239,73 @@ func TestMissingRecordingHoldsNobodyUp(t *testing.T) {
 	if asked["1.mp3"] != 2 {
 		t.Fatal("the distance doesn't grow", asked)
 	}
+	if !app.scheduler.mediaReady[id] {
+		t.Fatal("not asked again before the next look at the feed")
+	}
 	shift(600)
 	pass()
-	shift(59)
+	shift(359)
 	pass()
 	if asked["1.mp3"] != 3 {
-		t.Fatal("asked again within the hour", asked)
+		t.Fatal("asked again within six hours", asked)
 	}
 	shift(2)
 	answer = http.StatusOK
 	pass()
 	if n := archived(); n != 9 {
 		t.Fatal("not archived when it is back", n, asked)
+	}
+}
+
+// The recording has two addresses, and their answers differ all day.
+func TestMissingRecordingAtTwoAddresses(t *testing.T) {
+	ctx := t.Context()
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	j, e := selectCatalogueJob(ctx, c, id, 0, false)
+	catMust(t, e)
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT source_generation,generation FROM podcasts WHERE podcast_id=?`, id).Scan(&j.source, &j.generation)
+	}))
+	asked, start := 0, time.Now()
+	for minute := range 24 * 60 {
+		now := start.Add(time.Duration(minute) * time.Minute)
+		var waits bool
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT `+goneEpisodeSQL("?3")+` FROM episodes e WHERE e.podcast_id=?1 AND e.episode_id=?2`, id, j.id, now.UnixMilli()).Scan(&waits)
+		}))
+		if waits {
+			continue
+		}
+		asked++
+		catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusInternalServerError}, now))
+		catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: http.StatusNotFound}, now))
+	}
+	if asked > 30 {
+		t.Error("asked in a day", asked)
+	}
+}
+
+// A repair whose recording the publisher doesn't have stops no download.
+func TestMissingRepairSourceHoldsNobodyUp(t *testing.T) {
+	r, _, episode, _, raw, _, item := upstreamRepairFixture(t)
+	fixture := repairFixtureClient(t, item.Enclosure.URL, raw)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == item.Enclosure.URL {
+			w := syntheticResponse(req, nil, "")
+			w.StatusCode = 404
+			return w, nil
+		}
+		return fixture.Do(req)
+	})
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client}
+	job := schedulerJob{kind: "repair-preview", podcastID: testPodcastID, episode: episode, repair: repairJobSpec{authority: browserRepairAuthority("synthetic"), mode: "missing-exact", source: "upstream"}}
+	report, e := executeRepairJob(t.Context(), app, job)
+	if e == nil && report.Status == "awaiting-confirmation" {
+		t.Fatal("repaired from a missing recording")
+	}
+	if e = nativeRetryGate(t.Context(), r.catalogue, testPodcastID, "media", time.Now()); e != nil {
+		t.Error("the podcast waits:", e)
 	}
 }
 
@@ -365,6 +420,11 @@ func TestNotOfferedStandsApart(t *testing.T) {
 	page("/", "Archived, some extras are missing", "!does not solve itself")
 	page(problemDetailLink(publicID(id), "incomplete", 0), "The publisher’s server does not deliver it", "3 extras")
 
+	// Neither does another login for the feed ask the owner to act.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return storeFeedLogin(ctx, tx, id, nil) }))
+	observeProblems(t, r.catalogue, id, time.Now())
+	page("/problems", "3 extras are not available.", "The cover is not available.", "!Needs you")
+
 	// A fault of the server changes nothing about that.
 	answer["cover.jpg"], answer["words.srt"], answer["first.txt"] = 503, 500, 502
 	if banner := hours(3); banner != 0 {
@@ -378,11 +438,24 @@ func TestNotOfferedStandsApart(t *testing.T) {
 		t.Fatal("refused access is not reported", banner)
 	}
 	page("/problems", "Needs you", "1 extra can’t be downloaded.", "HTTP 403", "2 extras are not available.", "!could not be archived yet")
+	// A server that answers both in turn has one problem, not a new one each time.
+	for _, status := range []int{404, 403, 404} {
+		answer["words.srt"] = status
+		if banner := hours(1); banner != 1 {
+			t.Fatal("another problem at each answer", status, banner)
+		}
+	}
+	answer["words.srt"] = 403
+	hours(1)
 	acknowledge(t, r.catalogue, id, problemExtra, "", time.Now())
 	page("/problems", "!Needs you", ">Acknowledged<", "1 extra can’t be downloaded.", "2 extras are not available.", "!Sorting itself out")
 
 	// The feed names another address, and the extra is archived from there.
 	transcript, answer = "second", map[string]int{"second.txt": 200, "words.srt": 404}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { // a day since the refusal
+		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=first_at-86400000,last_at=last_at-86400000`)
+		return e
+	}))
 	if banner := hours(3); banner != 0 {
 		t.Fatal("banner", banner)
 	}

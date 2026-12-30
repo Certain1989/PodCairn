@@ -366,6 +366,7 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 	}
 	w.nextAttempt = now.Add(time.Second)
 	result := w.attempt(s, event, false, guard)
+	v.receiver = s.Destination.receiver()
 	if superseded.Load() {
 		return nil
 	}

@@ -111,6 +111,7 @@ TestMediaRSSArchiveLifecycle
 TestMediaRSSArtworkRolesRestore
 TestMediaReceipt
 TestMissingFolderIsNamed
+TestMissingRepairSourceHoldsNobodyUp
 TestMoveArchiveRefusals
 TestMoveArchiveWithBackupFolder
 TestNativeAddRefreshAcquiresBacklogAndCover

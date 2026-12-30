@@ -30,6 +30,7 @@ type notificationIncident struct {
 	first, count, storageConfig, storageMedia, evidence int64
 	severity, delivered, attempts                       int
 	due, eventAt                                        sql.NullInt64
+	receiver                                            string // of an attempt, not stored
 }
 
 const notificationIncidentColumns = `scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need,evidence_at`
@@ -270,9 +271,11 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		if e != nil {
 			return e
 		}
-		if !s.Enabled || s.Revision != attempt.revision {
+		moved := s.Revision != attempt.revision
+		if !s.Enabled || moved && (result.Status != "accepted" || attempt.receiver == "" || attempt.receiver != s.Destination.receiver()) {
 			return nil
 		}
+		attempt.revision = s.Revision    // other settings of the same receiver were saved meanwhile
 		if result.Status == "accepted" { // whatever became of the problem meanwhile
 			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_success=?,last_failure=NULL,failure=NULL,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision); e != nil {
 				return e
@@ -296,6 +299,9 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		if e != nil {
 			return e
+		}
+		if moved {
+			attempt.attempts = v.attempts // counted anew
 		}
 		if v.occurrence != attempt.occurrence || v.revision != attempt.revision || v.pending != attempt.pending || v.eventAt != attempt.eventAt || v.attempts != attempt.attempts {
 			if result.Status == "accepted" && attempt.pending != "escalation" && !noticeRule(v.rule) && v.revision == attempt.revision && v.occurrence != attempt.occurrence && v.delivered == 0 {
