@@ -254,7 +254,8 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified. `folders` names up to 16 unfinished ones; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
-withheld items once a day per podcast.
+withheld items once a day per podcast. That a private feed was not prepared completely
+because the check of a file ended without a result is also logged once a day.
 
 ## Headless management
 
@@ -526,8 +527,11 @@ report. The report gets its name only when it is complete, and a file that alrea
 name is not replaced. On a filesystem without files that have no name yet, the report is called
 `….partial` until it is complete, and an interrupted command can leave that file behind; delete
 it before the next try. A filesystem that can't rename without the risk of replacing a file
-either, such as NFS, is refused before anything is written. Protect the output as archive metadata. This comparison is evidence for
-operator review and does not repair or certify the mounted filesystem.
+either, such as NFS, is refused before anything is written; an empty file `….check` then stays,
+because it can't be removed safely there. The next try uses it again. If a file stays after a
+failure, the command names it and says whether it is complete. Protect the output as archive
+metadata. This comparison is evidence for operator review and does not repair or certify the
+mounted filesystem.
 
 ## Filtering episodes
 
@@ -764,8 +768,9 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. If the receiver refuses the content of a message (HTTP 400, 413
-or 422), only that message waits. After a backward clock correction, outstanding operational
+other incidents. A refusal that is not
+about the rate, the address or the sign-in (HTTP 429, 401, 403, 404, 405, 407, 410)
+delays only the message concerned. After a backward clock correction, outstanding operational
 retry deadlines are durably bounded to one hour, and the explicit test
 throttle to 30 seconds; prior observations and event identities are preserved.
 An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
