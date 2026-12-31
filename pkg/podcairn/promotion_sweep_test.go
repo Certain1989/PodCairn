@@ -112,14 +112,54 @@ func TestPromotionSweepNative(t *testing.T) {
 	if examineStoredOriginal(ctx, r, v.episode) {
 		t.Fatal("not examined")
 	}
-	idle := promotionSweep{notBefore: now.Add(time.Hour), before: 1}
-	idle.soon(now)
+	idle := promotionSweep{notBefore: now.Add(time.Hour), before: now.Add(time.Hour).UnixMilli()}
+	idle.soon("x", now)
 	if idle.due(false, now) || !idle.due(false, now.Add(promotionSweepRetry)) || idle.before != idle.notBefore.UnixMilli() {
 		t.Fatal("no sweep soon")
 	}
 	started := promotionSweep{cursor: "x"}
-	if started.soon(now); !started.failed {
+	if started.soon("x", now); !started.failed {
 		t.Fatal("no sweep soon after the current one")
+	}
+	// While sweeps keep failing, a new original is examined by itself.
+	failing := promotionSweep{notBefore: now.Add(time.Hour), before: 1, failures: 5}
+	failing.soon("gone", now)
+	failing.soon(v.episode, now)
+	soon := now.Add(promotionSweepRetry)
+	if failing.due(false, now) || !failing.due(false, soon) || !failing.wakeAt().Equal(soon) || failing.before != 1 {
+		t.Fatal("the new original starts a sweep")
+	}
+	if _, ok := failing.next(ctx, r.catalogue, soon); ok || len(failing.fresh) != 1 {
+		t.Fatal("an original that is gone", failing.fresh)
+	}
+	receiving("ancillary-fetch")
+	if _, ok := failing.next(ctx, r.catalogue, soon); ok || len(failing.fresh) != 1 || failing.due(false, soon) {
+		t.Fatal("not kept while something else is received")
+	}
+	receiving(nil)
+	soon = soon.Add(promotionSweepRetry)
+	fresh, ok := failing.next(ctx, r.catalogue, soon)
+	if !ok || fresh.episode != v.episode {
+		t.Fatal("the new original is not selected")
+	}
+	failing.apply(fresh, promotionBusy, soon)
+	if len(failing.fresh) != 1 || failing.due(false, soon) {
+		t.Fatal("a busy podcast")
+	}
+	// It delays no other one.
+	failing.fresh = append(failing.fresh, freshOriginal{"other", soon})
+	if !failing.due(false, soon) || failing.freshDue(soon) != 1 || !failing.wakeAt().Equal(soon) {
+		t.Fatal("another original waits for the busy one")
+	}
+	// A full list leaves the pause of the sweep alone.
+	full := promotionSweep{notBefore: now.Add(time.Hour), before: 1, failures: 5, fresh: make([]freshOriginal, maxFreshOriginals)}
+	if full.soon("x", now); !full.notBefore.Equal(now.Add(time.Hour)) || full.before != 1 || len(full.fresh) != maxFreshOriginals {
+		t.Fatal("a full list starts a sweep")
+	}
+	failing.fresh = failing.fresh[:1]
+	failing.apply(fresh, promotionExamined, soon)
+	if failing.due(false, soon.Add(time.Minute)) || failing.cursor != "" || failing.failures != 5 || failing.failed {
+		t.Fatal("the sweep was changed")
 	}
 	decoderExecutable = decoder
 	if n := sweep(); n != 3 {
@@ -133,5 +173,22 @@ func TestPromotionSweepNative(t *testing.T) {
 	}
 	for _, f := range files {
 		repairBytes(t, f, raw)
+	}
+}
+
+// An original that is stored after a sweep began is followed soon, also while
+// the first original of the sweep is still busy.
+func TestPromotionSweepFollowsLateOriginal(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	for _, full := range []bool{false, true} {
+		p := promotionSweep{before: now.UnixMilli(), notBefore: now}
+		if full {
+			p.failures, p.fresh = 1, make([]freshOriginal, maxFreshOriginals)
+		} else {
+			p.apply(promotionTarget{episode: "a"}, promotionBusy, now)
+		}
+		if p.soon("new", now.Add(time.Second)); !p.failed {
+			t.Error("not followed, full list:", full)
+		}
 	}
 }

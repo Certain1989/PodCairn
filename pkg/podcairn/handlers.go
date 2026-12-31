@@ -84,7 +84,7 @@ type PodcastDetailView struct {
 	CompanionDeferred                                  int
 	ChangedAudio                                       []changedAudioView
 	ChangedAudioTotal                                  int
-	ChangedAudioUntil                                  int64 // newest confirmation shown
+	ChangedAudioAll                                    string // names all of them in the form
 	Quiet                                              *quietView
 	Labels                                             []adminLabel
 	CSRF                                               string
@@ -636,6 +636,12 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "One of the values can’t be used, so nothing was saved.", 400, "/problems")
 		return
 	}
+	release, ok := app.scheduler.reserve() // before the old podcast is paused for nothing
+	if !ok {
+		app.managementRefusal(w, r, "PodCairn is busy, so nothing was changed. Try again shortly.", 503, "/podcasts/"+publicID(slug))
+		return
+	}
+	defer release()
 	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
 		if !matchesSettings(m, expected) {
 			return false, errStaleSettings
@@ -654,7 +660,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.scheduler.cancelPodcast(slug)
-	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: locator}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: locator, placed: true}})
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {

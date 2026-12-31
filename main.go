@@ -20,14 +20,20 @@ const usage = `Without a command, PodCairn starts the server.
   podcairn backup FOLDER                write a full backup
   podcairn restore FOLDER               restore a full backup
   podcairn restore-logical FOLDER       restore a full backup and write its database anew
-  podcairn restore-catalogue FOLDER     restore a database backup beside the media folder
+  podcairn restore-catalogue [--accept-missing] FOLDER
+                                        restore a database backup beside the media folder;
+                                        with the option also if archived files are missing or changed
   podcairn inventory-report DATABASE MEDIA REPORT
                                         compare a database backup with a media folder`
 
 func main() {
 	if len(os.Args) == 5 && os.Args[1] == "inventory-report" {
-		if setInventoryScratch(os.Args[4]) != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
-			fmt.Fprintln(os.Stderr, "the comparison did not finish; there is no complete report")
+		e := setInventoryScratch(os.Args[4])
+		if e == nil {
+			e = podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4])
+		}
+		if e != nil {
+			fmt.Fprintln(os.Stderr, podcairn.InventoryReportDiagnostic(e))
 			os.Exit(1)
 		}
 		return
@@ -37,10 +43,11 @@ func main() {
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "set-password" {
-		if podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
+		e := podcairn.SetPasswordFile(os.Args[2], os.Stdin)
+		if e == nil {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "the password file was not written")
+		fmt.Fprintln(os.Stderr, podcairn.PasswordFileDiagnostic(e))
 		os.Exit(1)
 	}
 	var cfg podcairn.Config
@@ -68,7 +75,9 @@ func main() {
 		case len(os.Args) == 3 && os.Args[1] == "restore":
 			offlineErr = podcairn.RestoreArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-catalogue":
-			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[2])
+			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[2], false)
+		case len(os.Args) == 4 && os.Args[1] == "restore-catalogue" && os.Args[2] == "--accept-missing":
+			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[3], true)
 		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
 			offlineErr = podcairn.RestoreLogicalArchive(cfg, os.Args[2])
 		case len(os.Args) == 4 && (os.Args[1] == "restore" || os.Args[1] == "restore-logical") && os.Args[2] == "--reuse-local-settings":
@@ -83,7 +92,7 @@ func main() {
 				return
 			}
 			if backupCopyComplete {
-				fmt.Fprintln(os.Stderr, "the backup is complete and verified, but its report could not be written")
+				fmt.Fprintln(os.Stderr, podcairn.BackupReportDiagnostic(offlineErr))
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(offlineErr))
@@ -96,22 +105,24 @@ func main() {
 				fmt.Println(id)
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the new archive was not set up completely; leave the files as they are")
+			fmt.Fprintln(os.Stderr, podcairn.OfflineDiagnostic(err))
 			os.Exit(1)
 		}
 
 		if len(os.Args) == 3 && os.Args[1] == "configure" {
-			if podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout) == nil {
+			e := podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout)
+			if e == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the settings were not changed")
+			fmt.Fprintln(os.Stderr, podcairn.ConfigureDiagnostic(e))
 			os.Exit(1)
 		}
 		if os.Args[1] == "manage" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "import") {
-			if podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout) == nil {
+			e := podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout)
+			if e == nil {
 				return
 			}
-			fmt.Fprintln(os.Stderr, "the action did not finish; look at the podcast before you repeat it")
+			fmt.Fprintln(os.Stderr, podcairn.ManageDiagnostic(e))
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "unknown command\n\n"+usage)

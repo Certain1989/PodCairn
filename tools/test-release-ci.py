@@ -399,7 +399,7 @@ class Admission(unittest.TestCase):
         self.assertIn("--ffmpeg-source", security)
         self.assertIn('ffmpeg_source="$evidence/ffmpeg-inputs"', security)
         self.assertIn('native-source-evidence/runtime', security)
-        self.assertIn("github.event_name == 'pull_request' && 10 || 38", security)
+        self.assertIn("github.event_name == 'pull_request' && 2 || 38", security)
         native = workflow.split("  native-amd64:\n", 1)[1].split("\n  qualification:", 1)[0]
         self.assertLess(native.index("actions/download-artifact@"), native.index("normal-build-workspace.py"))
         self.assertLess(native.index("ci-retention"), native.index("Upload admitted native outputs"))

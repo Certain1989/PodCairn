@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,45 @@ func TestSupplementsAreArchivedAndDelivered(t *testing.T) {
 	}
 	if code, h, body := fetch(ch.Trailers[0].URL, http.Header{"Range": {"bytes=10-19"}}); code != 206 || h.Get("Content-Type") != "audio/mpeg" || string(body) != string(trailer[10:20]) {
 		t.Fatal("trailer range", code)
+	}
+
+	// If a verification can't read the trailer, it is read again before a feed
+	// lists it, although its file is as it was when it was archived.
+	asset := ch.Trailers[0].URL[strings.LastIndex(ch.Trailers[0].URL, "/")+1:]
+	file, e := filepath.EvalSymlinks(filepath.Join(anchorDir(r.private), protectedFolder(id), companionFilename(asset)))
+	catMust(t, e)
+	listed := func(lost bool) bool {
+		t.Helper()
+		meta, e := loadCatalogueMeta(ctx, r.catalogue, id)
+		catMust(t, e)
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error { return r.catalogue.classify(ctx, q, id, &meta) }))
+		n := 0
+		work, _ := g.delivery.withFeedChecks(ctx, id, &meta, archiveProofContext(&meta), 0)
+		if lost {
+			work = losesFile{work, file, &n}
+		}
+		_, withheld, e := g.delivery.companionRecordingAllowed(work, id, asset, &meta, archiveProofContext(&meta))
+		catMust(t, e)
+		if lost && n == 0 || withheld != nil && !unseen(withheld) {
+			t.Fatal("trailer", n, withheld)
+		}
+		return withheld == nil
+	}
+	if !listed(false) {
+		t.Fatal("trailer not listed")
+	}
+	n := 0
+	if status, _, e := verifyCompanion(losesFile{ctx, file, &n}, r, id, asset, maxRetainedCompanionBytes); e != nil || status != "unreadable" {
+		t.Fatal(status, e)
+	}
+	if item, e := g.delivery.companionRecording(ctx, id, asset, nil, ""); e != nil || item.stamp != "" {
+		t.Fatal("the state when it was archived still counts", e)
+	}
+	if listed(true) || !listed(false) {
+		t.Fatal("trailer listed without a read, or not after one")
+	}
+	if status, _, e := verifyCompanion(ctx, r, id, asset, maxRetainedCompanionBytes); e != nil || status != "verified" {
+		t.Fatal(status, e)
 	}
 
 	// Other versions are a choice; making it needs no new feed.

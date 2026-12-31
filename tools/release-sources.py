@@ -105,10 +105,12 @@ class SourceArtifactPending(SourceVerificationError):
 
 
 BINARY_RETENTION = dt.timedelta(days=7)
+PULL_REQUEST_RETENTION = dt.timedelta(days=1)
 SOURCE_MARGIN = dt.timedelta(hours=1)
 
 
-def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id=None, recipient=None):
+def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id=None, recipient=None,
+                       retention=BINARY_RETENTION):
     native.handoff.context(revision, run, attempt)
     require(arches and len(arches) == len(set(arches)) and set(arches) <= set(native.handoff.ARCHES),
             'invalid native source architecture')
@@ -151,24 +153,25 @@ def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id
         require(expires.tzinfo is not None and expires > now, 'CI artifact expired or invalid expiry')
         expiries[name] = expires
     # Reject known unsafe source lifetimes even during inventory convergence.
-    deadline = (now + BINARY_RETENTION if recipient_name is None else expiries.get(recipient_name, now)) + SOURCE_MARGIN
+    deadline = (now + retention if recipient_name is None else expiries.get(recipient_name, now)) + SOURCE_MARGIN
     require(all(expiry >= deadline for name, expiry in expiries.items() if name != recipient_name),
             'CI source expires before binary retention plus margin')
     if total != len(records):
         raise SourceArtifactPending('incomplete CI artifact inventory')
     if expiries.keys() != names.keys():
         raise SourceArtifactPending('missing CI corresponding source or recipient')
-    print('Exact CI corresponding source outlives ' + ('actual binary recipient' if recipient_name else 'planned seven-day binary retention'))
+    print('Exact CI corresponding source outlives ' + ('actual binary recipient' if recipient_name else 'planned binary retention'))
 
 
-def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep, *, recipient=None):
+def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep, *, recipient=None,
+                       retention=BINARY_RETENTION):
     # Immediately after a successful upload, the artifact inventory may lag.
     # Retry only absence or a bounded inconsistent inventory, never an
     # identity, expiry, digest or API failure.
     for i in range(6):
         try:
             check_ci_retention(fetch(), revision, run, attempt, arches,
-                               dt.datetime.now(dt.timezone.utc), artifact_id, recipient)
+                               dt.datetime.now(dt.timezone.utc), artifact_id, recipient, retention)
             return
         except SourceArtifactPending:
             if i == 5:
@@ -188,7 +191,8 @@ def ci_retention(arch, artifact_id=None, *, recipient=None):
         return read_api([f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30)
 
     await_ci_retention(fetch, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,),
-                       artifact_id, recipient=recipient)
+                       artifact_id, recipient=recipient,
+                       retention=PULL_REQUEST_RETENTION if os.environ['GITHUB_EVENT_NAME'] == 'pull_request' else BINARY_RETENTION)
 
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):

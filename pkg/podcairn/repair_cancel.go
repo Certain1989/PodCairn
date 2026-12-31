@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,40 +19,13 @@ type repairScratchProof struct {
 	stamp string
 }
 
-// Only retry the catalogue's pre-operation TryLock rejection. Never retry
-// an uncertain commit or a filesystem operation. This runs in bounded worker
-// cleanup, not request admission, and holds no catalogue lock while waiting.
-func retryRepairCatalogue(ctx context.Context, operation func(context.Context) error) error {
-	retryCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-	defer stop()
-	for {
-		if retryCtx.Err() != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errWriterBusy
-		}
-		// Use the caller's operation deadline; the retry deadline only bounds
-		// lock admission and must not cancel an in-flight SQLite commit.
-		e := operation(ctx)
-		if !errors.Is(e, errWriterBusy) {
-			return e
-		}
-		timer := time.NewTimer(10 * time.Millisecond)
-		select {
-		case <-retryCtx.Done():
-			timer.Stop()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errWriterBusy
-		case <-timer.C:
-		}
-	}
+// The steps of a cancellation record what was already done with private files.
+func recordRepair(ctx context.Context, operation func(context.Context) error) error {
+	return operation(recording(ctx))
 }
 
 func loadRepairForCleanup(ctx context.Context, c *catalogue, id string) (v repairIntent, result error) {
-	result = retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	result = recordRepair(ctx, func(ctx context.Context) error {
 		var e error
 		v, e = loadRepair(ctx, c, id)
 		return e
@@ -62,7 +34,7 @@ func loadRepairForCleanup(ctx context.Context, c *catalogue, id string) (v repai
 }
 
 func holdRepairScratch(ctx context.Context, r *archiveRoots, id, reason string) error {
-	return retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	return recordRepair(ctx, func(ctx context.Context) error {
 		return holdRepair(ctx, r, id, reason)
 	})
 }
@@ -123,7 +95,7 @@ func inspectRepairScratch(ctx context.Context, r *archiveRoots, name string, id 
 }
 
 func repairScratchHeld(ctx context.Context, r *archiveRoots, v repairIntent) error {
-	return retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	return recordRepair(ctx, func(ctx context.Context) error {
 		return r.catalogue.read(ctx, func(conn *sql.Conn) error {
 			var held bool
 			if e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM staging_holds WHERE basename IN (?,?))`, v.stage, v.id+".raw").Scan(&held); e != nil {
@@ -195,7 +167,7 @@ func beginRepairCancellation(ctx context.Context, r *archiveRoots, v repairInten
 }
 
 func commitRepairCancellation(ctx context.Context, r *archiveRoots, v repairIntent, fault acquisitionFault, decision func(*sql.Tx) error) (result error) {
-	e := retryRepairCatalogue(ctx, func(ctx context.Context) error { return r.catalogue.write(ctx, decision) })
+	e := recordRepair(ctx, func(ctx context.Context) error { return r.catalogue.write(ctx, decision) })
 	if e != nil {
 		return e
 	}
@@ -204,9 +176,7 @@ func commitRepairCancellation(ctx context.Context, r *archiveRoots, v repairInte
 			if fault == nil && markOperationalJournal(ctx, r, v.id) {
 				return
 			}
-			checkCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
-			current, check := loadRepairForCleanup(checkCtx, r.catalogue, v.id)
+			current, check := loadRepairForCleanup(ctx, r.catalogue, v.id)
 			if !errors.Is(check, sql.ErrNoRows) && (check != nil || current.hold == "") {
 				r.catalogue.requireRecovery()
 			}
@@ -233,7 +203,7 @@ func finishRepairCancellation(ctx context.Context, r *archiveRoots, v repairInte
 		return e
 	}
 	var stage, raw repairScratchProof
-	e := retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	e := recordRepair(ctx, func(ctx context.Context) error {
 		return r.catalogue.read(ctx, func(conn *sql.Conn) error {
 			return conn.QueryRowContext(ctx, `SELECT coalesce(cancel_stage_sha256,''),coalesce(cancel_stage_size,0),coalesce(cancel_stage_mode,0),coalesce(cancel_stage_stamp,''),coalesce(cancel_raw_sha256,''),coalesce(cancel_raw_size,0),coalesce(cancel_raw_stamp,'') FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_cancel_cleanup' AND held_reason IS NULL AND approved_sha256 IS NULL AND confirmation_fingerprint IS NULL`, v.id).Scan(&stage.hash, &stage.size, &stage.mode, &stage.stamp, &raw.hash, &raw.size, &raw.stamp)
 		})
@@ -286,7 +256,7 @@ func finishRepairCancellation(ctx context.Context, r *archiveRoots, v repairInte
 			return holdRepairScratch(ctx, r, v.id, "repair-cancel-evidence-changed")
 		}
 	}
-	return retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	return recordRepair(ctx, func(ctx context.Context) error {
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			if e := forgetOtherReceipts(ctx, tx, v.episode); e != nil {
 				return e
@@ -367,7 +337,7 @@ func removeRepairRaw(ctx context.Context, r *archiveRoots, id, rawHash string, r
 	if e = r.staging.Sync(); e != nil {
 		return e
 	}
-	e = retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	e = recordRepair(ctx, func(ctx context.Context) error {
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET cancel_stage_sha256=?,cancel_stage_size=?,cancel_stage_mode=?,cancel_stage_stamp=?,cancel_raw_sha256=?,cancel_raw_size=?,cancel_raw_stamp=? WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream' AND held_reason IS NULL AND prepared_sha256 IS NULL AND preview_token_sha256 IS NULL AND preview_expires_at IS NULL AND approved_sha256 IS NULL AND confirmation_fingerprint IS NULL AND cancel_stage_sha256 IS NULL AND cancel_raw_sha256 IS NULL AND raw_mount=? AND raw_device=? AND raw_inode=? AND stage_mount=? AND stage_device=? AND stage_inode=?`, stage.hash, stage.size, stage.mode, stage.stamp, raw.hash, raw.size, raw.stamp, id, v.rawID.mount, v.rawID.device, v.rawID.inode, v.stageID.mount, v.stageID.device, v.stageID.inode))
 		})

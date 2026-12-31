@@ -151,6 +151,6 @@ func TestHistoricalEpisodePublisherConflictAndLocalDamage(t *testing.T) {
 		return insertFeedObservation(ctx, tx, job.podcast, job.id, int64(job.source), "conflict", "identity-conflict", other)
 	}))
 	check(false)
-	verify("ambiguous", 0)
+	verify("held", 0)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

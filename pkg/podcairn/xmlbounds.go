@@ -48,6 +48,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 	var names [maxXMLDepth]xml.Name
 	var texts [maxXMLDepth]strings.Builder
 	depth, roots, count, channels := 0, 0, 0, 0
+	inItem := false
 	for n := 0; ; n++ {
 		var tok xml.Token
 		var err error
@@ -131,6 +132,13 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			}
 			if refs != nil {
+				inItem = inItem || inChannel && isItem
+				if inChannel && isItem {
+					refs.markup.entry = 0
+				}
+				if err := refs.markup.element(v, inItem); err != nil {
+					return err
+				}
 				parent := refs.documentBase
 				if depth > 1 {
 					parent = scopes[depth-2]
@@ -150,6 +158,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				return errXMLBounds
 			}
 			if refs != nil {
+				inItem = inItem && depth > 2
 				refs.text(names[depth], texts[depth].String(), scopes[depth])
 				texts[depth].Reset()
 			}
@@ -160,6 +169,9 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			} else {
 				if refs != nil {
+					if err := refs.markup.text(v, inItem); err != nil {
+						return err
+					}
 					// Preserve links in individual mixed-content parts as well as
 					// complete scalar values assembled at the closing element.
 					refs.links(string(v))

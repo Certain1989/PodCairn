@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +54,11 @@ type snapshotManifest struct {
 func (m snapshotManifest) name() string { return "snapshot-" + m.SnapshotID }
 
 func writeSnapshotJSON(dir *os.File, name string, value any) error {
-	return privateOutput(dir, name, func(w io.Writer) error { return json.NewEncoder(w).Encode(value) })
+	return privateOutput(dir, name, snapshotJSON(value))
+}
+
+func snapshotJSON(value any) func(io.Writer) error {
+	return func(w io.Writer) error { return json.NewEncoder(w).Encode(value) }
 }
 
 func readSnapshotJSON(dir *os.File, name string, value any) error {
@@ -188,12 +193,18 @@ func (s *snapshotStore) check() error {
 	return nil
 }
 
+// An unfinished copy is never used again: it needs no journal on the disk, and
+// it is written out as a whole afterwards.
+func snapshotStageURI(stage *os.File) string {
+	return strings.NewReplacer("DELETE", "MEMORY", "EXTRA", "OFF").Replace(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"))
+}
+
 // SQLite's online backup API releases its source lock after each successful
 // step. This independent read-only connection does not monopolize the live
 // catalogue's mutex or its single checked writer connection. SQLite restarts
 // the copying pass when a concurrent writer changes the source; bounded time
 // and growth protect the destination, not a fixed total archive size.
-func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limit int64, fault acquisitionFault) error {
+func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, made createdFiles, limit int64, fault acquisitionFault) error {
 	if c.recoveryRequired() || c.checkFile() != nil || limit <= 0 {
 		return errCatalogueSnapshot
 	}
@@ -202,6 +213,13 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		return e
 	}
 	defer f.Close()
+	if e = made.add(catalogueName, f); e != nil {
+		return e
+	}
+	// SQLite would take a journal under its name for one of its own.
+	if !made.exactly(stage) {
+		return errUnsafePath
+	}
 	db, e := cataloguePoolMode(filepath.Join(anchorDir(c.dir), catalogueName), "ro")
 	if e != nil {
 		return e
@@ -223,12 +241,34 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		if !ok {
 			return errCatalogueSnapshot
 		}
-		backup, e := b.NewBackup(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"))
+		backup, e := b.NewBackup(snapshotStageURI(stage))
 		if e != nil {
 			return e
 		}
+		// Every save starts the copy again from the beginning. After a few times,
+		// saves wait until it is complete, though for less time than a step that
+		// is only recorded can wait. Everybody can read meanwhile.
+		held, restarts, before, patience := false, 0, 0, 20*time.Second
+		var until time.Time
+		letGo := func() {
+			if held {
+				c.saving.Unlock()
+				held = false
+			}
+		}
+		defer letGo()
 		defer func() { result = errors.Join(result, backup.Finish()) }()
 		for {
+			if held && time.Now().After(until) {
+				letGo()
+				restarts, patience = 0, min(2*patience, 80*time.Second)
+			}
+			if !held && restarts >= 5 {
+				if !c.saving.lock(ctx) {
+					return ctx.Err()
+				}
+				held, until = true, time.Now().Add(patience)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -248,6 +288,11 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 					continue
 				}
 			}
+			left := backup.Remaining()
+			if before != 0 && left >= before {
+				restarts++
+			}
+			before = left
 			if int64(backup.PageCount()) > limit/pageSize {
 				return errBudget
 			}
@@ -352,6 +397,9 @@ func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, 
 	if e == nil {
 		actual.Settings, e = snapshotSettingsEvidence(ctx, dir, archiveID)
 	}
+	if errors.Is(e, errSettingsVersion) {
+		return m, errors.Join(errCatalogueSnapshot, e)
+	}
 	if e != nil || actual.Settings != m.Settings || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
 		return m, errCatalogueSnapshot
 	}
@@ -419,9 +467,10 @@ func readSnapshotManifest(dir *os.File, archiveID string) (snapshotManifest, err
 	return m, nil
 }
 
-// One verified, durable publication. A failed stage stays private and held;
-// it cannot look like a completed snapshot or authorize retention pruning.
-func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquisitionFault) (snapshotManifest, error) {
+// One verified, durable publication. An attempt that ends in order removes its
+// own stage. After a crash the stage stays private and held; it cannot look
+// like a completed snapshot or authorize retention pruning.
+func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquisitionFault) (_ snapshotManifest, result error) {
 	var empty snapshotManifest
 	ctx, cancel := context.WithTimeout(ctx, snapshotDuration)
 	defer cancel()
@@ -450,21 +499,46 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	pending := "pending-" + id
-	stage, e := mkdirOwned(s.dir, pending)
+	first, stage, found, e := s.firstStage()
 	if e != nil {
+		if first != "" {
+			snapshotStageStays(first) // it was made, but can't be used
+		}
 		return empty, e
 	}
 	defer stage.Close()
+	// The complete copy gets its name with this operation. A drive without it
+	// is refused before anything is copied to it. Nothing can be removed safely
+	// there either, so the empty folder stays for the next attempt.
+	if e = giveName(s.dir, first, pending); e != nil {
+		snapshotStageStays(first)
+		return empty, e
+	}
+	made := createdFiles{}
+	defer made.close()
+	interrupted := false // fault hooks model a killed process
+	if inject := fault; inject != nil {
+		fault = func(step string) error {
+			e := inject(step)
+			interrupted = interrupted || e != nil
+			return e
+		}
+	}
+	defer func() {
+		if result != nil && !interrupted {
+			s.discard(pending, stage, made, found)
+		}
+	}()
 	if e = tripAcquisition(fault, "snapshot-stage"); e != nil {
 		return empty, e
 	}
-	if e = copyOnlineCatalogue(ctx, s.archive.catalogue, stage, limit, fault); e != nil {
+	if e = copyOnlineCatalogue(ctx, s.archive.catalogue, stage, made, limit, fault); e != nil {
 		return empty, e
 	}
 	if e = tripAcquisition(fault, "snapshot-copied"); e != nil {
 		return empty, e
 	}
-	if e = s.archive.settings.copyTo(stage); e != nil {
+	if e = s.archive.settings.copyTo(stage, made.output); e != nil {
 		return empty, e
 	}
 	m, e := snapshotDBEvidence(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
@@ -478,7 +552,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if m.CreatedAt <= 0 || m.CreatedAt > 253402300799999 {
 		return empty, errCatalogueSnapshot
 	}
-	if e = writeSnapshotJSON(stage, catalogueSnapshotManifest, m); e != nil {
+	if e = made.output(stage, catalogueSnapshotManifest, snapshotJSON(m)); e != nil {
 		return empty, e
 	}
 	checked, e := readCatalogueSnapshot(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
@@ -500,12 +574,24 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	}
 	same := sameSnapshotDirectory(current, stage)
 	current.Close()
-	if !same {
+	if !same || !made.exactly(stage) {
 		return empty, errUnsafePath
 	}
-	if e = unix.Renameat2(int(s.dir.Fd()), pending, int(s.dir.Fd()), m.name(), unix.RENAME_NOREPLACE); e != nil {
+	if e = giveName(s.dir, pending, m.name()); e != nil {
 		return empty, e
 	}
+	// Only what was checked may keep the name of a complete copy.
+	if !isExactly(s.dir, m.name(), stage, new(int)) || !made.exactly(stage) {
+		if e = giveName(s.dir, m.name(), pending); e != nil {
+			slog.Warn("a folder that PodCairn did not write has the name of a backup copy", "folder", m.name())
+		}
+		return empty, errUnsafePath
+	}
+	defer func() {
+		if result != nil {
+			slog.Warn("a backup did not complete, but its copy may be there", "folder", m.name())
+		}
+	}()
 	if e = tripAcquisition(fault, "snapshot-renamed"); e != nil {
 		return empty, e
 	}
@@ -527,6 +613,71 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 		return empty, e
 	}
 	return m, nil
+}
+
+const firstStageName = "pending-check"
+
+// firstStage makes the folder of a copy, or takes the empty one that an earlier
+// attempt left under the name that is reserved for this.
+func (s *snapshotStore) firstStage() (name string, stage *os.File, found bool, e error) {
+	name = firstStageName
+	if pathExistsAt(s.dir, name) {
+		if d, e := openChildDir(s.dir, name); e == nil {
+			if ownedPrivateDir(d) && emptyDirectory(d) {
+				return name, d, true, nil
+			}
+			d.Close()
+		}
+		if name, e = randomName("pending-"); e != nil { // it is something else
+			return "", nil, false, e
+		}
+	}
+	stage, e = mkdirOwned(s.dir, name)
+	if errors.Is(e, errOccupied) {
+		name = ""
+	}
+	return name, stage, false, e
+}
+
+// discard removes the unpublished stage of this attempt. The directory is still
+// open and must be the one under its name; a published or replaced one stays.
+// One with a file that this attempt didn't make stays as it is, and so does the
+// folder itself if this attempt found it.
+func (s *snapshotStore) discard(pending string, stage *os.File, made createdFiles, found bool) {
+	var v unix.Stat_t
+	if unix.Fstatat(int(s.dir.Fd()), pending, &v, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
+		return // published, or gone already
+	}
+	current, e := openChildDir(s.dir, pending)
+	same := e == nil && sameSnapshotDirectory(current, stage)
+	current.Close()
+	if !same || s.check() != nil || !made.exactly(stage) {
+		snapshotStageStays(pending)
+		return
+	}
+	for name := range made {
+		if e = made.remove(stage, name); e != nil {
+			break
+		}
+	}
+	if e == nil && found {
+		e = errUnsafePath
+	} else if e == nil { // refuses a folder that isn't empty
+		e = removeExactly(s.dir, pending, stage)
+	}
+	if e != nil {
+		if pathExistsAt(s.dir, pending) {
+			snapshotStageStays(pending)
+		} else {
+			snapshotStageStays(presentName(pending, e))
+		}
+		return
+	}
+	_ = s.dir.Sync()
+}
+
+func snapshotStageStays(pending string) {
+	slog.Warn("the unfinished backup copy was not removed", "folder", pending)
 }
 
 func snapshotCandidateName(name string) bool {
@@ -555,7 +706,7 @@ func snapshotFailure(e error) string {
 	switch {
 	case errors.Is(e, errBudget):
 		return "insufficient-space"
-	case errors.Is(e, errUnsafePath):
+	case errors.Is(e, errUnsafePath) || errors.Is(e, errDriveUnsupported):
 		return "unsafe-mount"
 	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
 		return "interrupted"
@@ -578,7 +729,7 @@ func snapshotResultText(result string) string {
 	case "insufficient-space":
 		return "Failed: not enough free space on the backup volume"
 	case "unsafe-mount":
-		return "Failed: no private directory owned by the service is mounted at /backup"
+		return "Failed: no private directory owned by the service is mounted at /backup, or its drive can't rename without replacing files, as with NFS"
 	case "interrupted":
 		return "Interrupted before it finished; the last good copy is kept"
 	}

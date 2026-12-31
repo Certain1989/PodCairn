@@ -283,7 +283,7 @@ func initSettingsStore(ctx context.Context, dir *os.File, id string) (*settingsS
 	if !validRootBinding(id) || !ownedPrivateDir(dir) || !settingsJournalSafe(dir, true) {
 		return nil, errLocalSettings
 	}
-	release, err := reserveSharedDisk(dir, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(dir, settingsWriteHeadroom)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func initSettingsStore(ctx context.Context, dir *os.File, id string) (*settingsS
 	rev, err := randomName("")
 	if err == nil {
 		var tx *sql.Tx
-		tx, err = conn.BeginTx(ctx, nil)
+		tx, err = conn.BeginTx(context.WithoutCancel(ctx), nil)
 		if err == nil {
 			ddl := fmt.Sprintf("PRAGMA application_id=%d; PRAGMA user_version=%d; %s", settingsApplicationID, settingsVersion, settingsSchema())
 			_, err = tx.ExecContext(ctx, ddl)
@@ -342,7 +342,7 @@ func (s *settingsStore) Close() error {
 // copyTo writes an exact private copy. All writers in this process use the same
 // mutex and other processes are excluded by the archive lock, so the closed
 // file is a complete database while the mutex is held.
-func (s *settingsStore) copyTo(dir *os.File) error {
+func (s *settingsStore) copyTo(dir *os.File, output func(*os.File, string, func(io.Writer) error) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil || s.poisoned || pathExistsAt(s.dir, settingsName+"-journal") || s.checkFile() != nil {
@@ -352,7 +352,7 @@ func (s *settingsStore) copyTo(dir *os.File) error {
 	if err != nil {
 		return err
 	}
-	return privateOutput(dir, settingsName, func(w io.Writer) error { _, err := w.Write(data); return err })
+	return output(dir, settingsName, func(w io.Writer) error { _, err := w.Write(data); return err })
 }
 
 func (s *settingsStore) connection(ctx context.Context) (*sql.Conn, error) {
@@ -472,6 +472,29 @@ func validateSettingsPatch(current settingsRecord, expected string, patch map[st
 	return next, fallback, nil
 }
 
+// change is one transaction. If the request ends, that takes effect in the
+// statements, and for the last time right before the commit, as in the catalogue.
+// Only what may have been saved without anybody knowing needs a new start.
+func (s *settingsStore) change(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) error) error {
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return err
+	}
+	if err = fn(tx); err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) && !noTransaction(conn) {
+			s.poisoned = true
+		}
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		s.poisoned = true
+	}
+	return err
+}
+
 // A nil patch value resets one saved field. Environment-locked fields cannot
 // be modified, and validation of both complete vectors precedes every write.
 func (s *settingsStore) save(ctx context.Context, expected string, patch map[string]*string, overrides preferenceValues) (settingsRecord, error) {
@@ -496,7 +519,7 @@ func (s *settingsStore) save(ctx context.Context, expected string, patch map[str
 	if maps.Equal(current.saved, next) {
 		return current, nil
 	}
-	release, err := reserveSharedDisk(s.dir, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(s.dir, settingsWriteHeadroom)
 	if err != nil {
 		return settingsRecord{}, err
 	}
@@ -516,29 +539,22 @@ func (s *settingsStore) save(ctx context.Context, expected string, patch map[str
 		args = append(args, value)
 	}
 	args = append(args, s.id, expected)
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return settingsRecord{}, errLocalSettings
-	}
-	res, err := tx.ExecContext(ctx, "UPDATE preferences SET "+strings.Join(assignments, ",")+" WHERE singleton=1 AND archive_id=? AND revision=?", args...)
-	if err == nil {
-		var n int64
-		n, err = res.RowsAffected()
-		if n != 1 {
-			err = errSettingsConflict
+	if err = s.change(ctx, conn, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "UPDATE preferences SET "+strings.Join(assignments, ",")+" WHERE singleton=1 AND archive_id=? AND revision=?", args...)
+		if err != nil {
+			return err
 		}
-	}
-	if err != nil {
-		if tx.Rollback() != nil {
-			s.poisoned = true
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errSettingsConflict
+		}
+		return nil
+	}); err != nil {
+		if s.poisoned {
 			return settingsRecord{}, errSettingsUncertain
 		}
 		return settingsRecord{}, errLocalSettings
 	}
-	if err := tx.Commit(); err != nil {
-		s.poisoned = true
-		return settingsRecord{}, errSettingsUncertain
-	}
+	ctx = context.WithoutCancel(ctx) // it is saved
 	committed, readErr := readSettingsRecord(ctx, conn, s.id)
 	if errors.Join(readErr, conn.Close(), s.checkFile(), s.dir.Sync()) != nil || committed.revision != rev || !maps.Equal(committed.saved, next) {
 		s.poisoned = true

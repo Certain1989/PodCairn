@@ -89,6 +89,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		"companion-damaged":   func(p *problemArchive) { p.Integrity.CompanionDamaged = 1 },
 		"companion-stale":     func(p *problemArchive) { p.Integrity.CompanionStale = 1 },
 		"companion-unchecked": func(p *problemArchive) { p.Integrity.CompanionUnchecked = 1 },
+		"unavailable":         func(p *problemArchive) { p.CoverGone = 1 },
 		"conflict":            func(p *problemArchive) { p.Integrity.Conflicts = 1 },
 		"unknown":             func(p *problemArchive) { p.Integrity.UnknownPaths = 1 },
 		"recovery":            func(p *problemArchive) { p.Integrity.RepairPending = 1 },
@@ -100,7 +101,7 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 		},
 	}
 	// Work that PodCairn repeats by itself does not ask for the owner.
-	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream", "acknowledged"}
+	waiting := []string{"stale", "unchecked", "protected", "incomplete", "companion-stale", "companion-unchecked", "recovery", "refresh", "upstream", "acknowledged", "unavailable"}
 	for _, k := range problemCategories {
 		if k.Key == "degraded" {
 			continue // only repeats the other categories
@@ -113,7 +114,10 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 				t.Fatal("category does not count its own evidence")
 			}
 			p.describe()
-			if len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" && !p.Sentences[0].Known {
+			if k.Key == "unavailable" { // stands apart from the problems
+				p.Sentences, p.NotOffered = p.NotOffered, p.Sentences
+			}
+			if len(p.NotOffered) != 0 || len(p.Sentences) != 1 || p.Sentences[0].Text == "" || p.Sentences[0].Detail == "" && !p.Sentences[0].Known {
 				t.Fatalf("sentences: %+v", p.Sentences)
 			}
 			if want := !slices.Contains(waiting, k.Key); p.NeedsOwner != want {
@@ -125,5 +129,26 @@ func TestProblemSentencesCoverEveryCategory(t *testing.T) {
 	p := problemArchive{Failed: true, NotificationIncidents: []notificationIncidentView{{Rule: "feed", First: time.Unix(1, 0)}}}
 	if p.describe(); !p.NeedsOwner || len(p.Sentences) != 1 {
 		t.Fatalf("lasting feed failure: %+v", p.Sentences)
+	}
+}
+
+// Each sentence stands in its own section, also of a podcast that needs the
+// owner for something else.
+func TestProblemSectionsSplitPodcasts(t *testing.T) {
+	texts := func(rows []problemArchive) (out string) {
+		for _, p := range rows {
+			for _, s := range p.Sentences {
+				out += s.Text
+			}
+			out += map[bool]string{true: "+ ", false: " "}[p.Repeated]
+		}
+		return
+	}
+	owner := []problemSentence{{Owner: true, Text: "a"}, {Text: "b"}, {Known: true, Text: "c"}}
+	v := problemOverview{Owner: []problemArchive{{Sentences: owner}, {Sentences: owner[:1]}}, Waiting: []problemArchive{{Sentences: owner[1:]}, {Sentences: owner[2:]}}}
+	for i, want := range []string{"a a ", "b+ b ", "c+ c+ c "} {
+		if got := texts([]func() []problemArchive{v.NeedsYou, v.ByItself, v.Acknowledged}[i]()); got != want {
+			t.Errorf("section %d: %q", i, got)
+		}
 	}
 }

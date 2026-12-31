@@ -319,7 +319,7 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 	}
 	now = now.Add(61 * time.Minute)
 	status = 200
-	if !s.refreshArchive(testPodcastID, newPassBudget(), nil) {
+	if !refreshWhenFree(s, testPodcastID) {
 		t.Fatal("corrected server not recovered")
 	}
 	if requests != 21 {

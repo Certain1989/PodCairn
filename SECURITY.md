@@ -1,14 +1,14 @@
 # Security policy
 
-Report suspected vulnerabilities privately through GitHub's private vulnerability
-reporting feature (when enabled), rather than a public issue. If unavailable,
-contact the maintainer privately before sending sensitive evidence. Do not include
+Report suspected vulnerabilities privately: on the repository's **Security** tab, choose
+**Report a vulnerability**. If that button is missing, open a public issue that only asks
+for a private contact, without any details of the problem. Do not include
 subscription URLs, credentials, real archives, personal information or production
 logs in public issues, pull requests or test fixtures. A minimal synthetic
 reproduction with the affected revision/image digest is preferred.
 
-Security maintenance targets the current supported release and current main;
-older revisions may lack fixes. Unreleased development functionality is not
+Security fixes go into the newest release, including a pre-release of the 2.0.0 line, and
+into current main. Older releases and revisions may lack them. Unreleased development functionality is not
 an announcement of support or a security certification. There is no promised
 response time or support SLA.
 

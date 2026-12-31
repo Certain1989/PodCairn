@@ -204,7 +204,7 @@ func writeBackupHealthReport(path string, value backupHealthReport, roots ...*os
 		return errBackupHealthReport
 	}
 	defer dir.Close()
-	err = privateOutput(dir, filepath.Base(path), func(w io.Writer) error {
+	err = commandOutput(dir, filepath.Base(path), func(w io.Writer) error {
 		enc := json.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		if e := enc.Encode(value); e != nil {
@@ -213,7 +213,7 @@ func writeBackupHealthReport(path string, value backupHealthReport, roots ...*os
 		return nil
 	})
 	if err != nil {
-		return errBackupHealthReport
+		return errors.Join(errBackupHealthReport, err)
 	}
 	return nil
 }
@@ -228,6 +228,11 @@ func backupManifestSHA256(ctx context.Context, d *os.File) (string, error) {
 		return "", errCatalogue
 	}
 	return digest, nil
+}
+
+// BackupReportDiagnostic is for a complete backup whose report failed.
+func BackupReportDiagnostic(e error) string {
+	return "the backup is complete and verified; " + commandOutputDiagnostic("its report", e)
 }
 
 func backupHealthReportError(err error) error {

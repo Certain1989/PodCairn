@@ -19,7 +19,7 @@ type inspectedMaterial struct {
 	ID, Kind, Role, State, Integrity, Version, Digest, Parent, Note, NoteState, Distribution, Selection string
 	Size                                                                                                int64
 	body                                                                                                []byte
-	intact, structured                                                                                  bool
+	deliverable, structured                                                                             bool
 	Checked                                                                                             time.Time
 }
 type materialSummary struct {
@@ -116,8 +116,8 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 	var published publicationDate
 	var eligibleForSelection bool
 	e = capture.read(ctx, func(q *sql.Conn) error {
-		var enabled, archiveScope, eligible bool
-		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.archived_at,coalesce(e.final_duration,0),e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-capture.c.freshness())), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &archived, &duration, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
+		var enabled, archiveScope, downloading, eligible bool
+		e = q.QueryRowContext(ctx, `SELECT `+publisherDisplayTitleSQL+`,e.author,e.publisher,`+publisherDisplayDescriptionSQL+`,e.published,e.published_subms,e.first_seen,e.archived_at,coalesce(e.final_duration,0),e.checked_at,e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssOpenScopeSQL+`),`+mediaProtectionIncompleteSQL+`, (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, catalogueDeadline(v.Observed.Add(-capture.c.freshness())), v.Observed.UnixMilli(), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &archived, &duration, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &name, &v.Size, &v.Digest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &downloading, &eligible, &v.HasGrant)
 		if e != nil {
 			return e
 		}
@@ -174,6 +174,9 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			if v.Copy != nil {
 				v.RSSState = "Can be offered as a repaired copy; checked once more when an app asks for it"
 			}
+			if downloading {
+				v.RSSState += ". PodCairn is downloading something for this podcast right now, and apps have to wait for that"
+			}
 			eligibleForSelection = true
 		}
 		if v.Recordings, v.OtherVersions, e = readEpisodeRecordings(ctx, q, &m, podcast, episode); e != nil {
@@ -197,7 +200,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 		if e = q.QueryRowContext(ctx, `SELECT count(*) FROM companion_overflow WHERE podcast_id=? AND episode_id=?`, podcast, episode).Scan(&v.Overflow); e != nil {
 			return e
 		}
-		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,a.kind,`+companionRoleSQL("a")+`,a.state,coalesce(f.size,length(a.body),0),coalesce(a.sha256,''),coalesce(a.parent_id,''),coalesce(cv.status, bv.status,''),coalesce(cv.checked_at,bv.checked_at),(`+currentMaterialSQL+`),`+companionIntegritySQL("a")+`,a.mime=?,CASE WHEN a.kind='notes' AND a.state='retained' AND length(a.body)<=? THEN a.body END FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN companion_verifications bv ON bv.asset_id=a.asset_id LEFT JOIN companion_file_observations cv ON cv.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id=? AND a.asset_id>? AND (?='' OR a.asset_id=?) ORDER BY a.asset_id LIMIT ?`, publisherMetadataMIME, maxMediaNoteBytes, podcast, episode, after, asset, asset, inspectionPageSize+1)
+		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,a.kind,`+companionRoleSQL("a")+`,a.state,coalesce(f.size,length(a.body),0),coalesce(a.sha256,''),coalesce(a.parent_id,''),coalesce(cv.status, bv.status,''),coalesce(cv.checked_at,bv.checked_at),(`+currentMaterialSQL+`),`+deliverableCompanionSQL("a")+`,a.mime=?,CASE WHEN a.kind='notes' AND a.state='retained' AND length(a.body)<=? THEN a.body END FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN companion_verifications bv ON bv.asset_id=a.asset_id LEFT JOIN companion_file_observations cv ON cv.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id=? AND a.asset_id>? AND (?='' OR a.asset_id=?) ORDER BY a.asset_id LIMIT ?`, publisherMetadataMIME, maxMediaNoteBytes, podcast, episode, after, asset, asset, inspectionPageSize+1)
 		if e != nil {
 			return e
 		}
@@ -209,16 +212,16 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			}
 			var a inspectedMaterial
 			var checked sql.NullInt64
-			var preferred, intact bool
+			var preferred, deliverable bool
 			var note []byte
-			if e = rows.Scan(&a.ID, &a.Kind, &a.Role, &a.State, &a.Size, &a.Digest, &a.Parent, &a.Integrity, &checked, &preferred, &intact, &a.structured, &note); e != nil {
+			if e = rows.Scan(&a.ID, &a.Kind, &a.Role, &a.State, &a.Size, &a.Digest, &a.Parent, &a.Integrity, &checked, &preferred, &deliverable, &a.structured, &note); e != nil {
 				return e
 			}
 			a.Checked = catalogueTime(checked)
 			if a.Integrity == "" {
 				a.Integrity = "Not checked"
 			}
-			if !intact && (a.Integrity == "verified" || a.Integrity == "Not checked") {
+			if !deliverable && (a.Integrity == "verified" || a.Integrity == "Not checked") {
 				a.Integrity = "Recovery pending"
 			}
 			if a.State == "retained" && preferred {
@@ -229,7 +232,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			if a.Kind == "wavpack-correction" {
 				a.NoteState = "Correction file, kept privately"
 			}
-			a.intact, a.body = intact, note
+			a.deliverable, a.body = deliverable, note
 			v.Materials = append(v.Materials, a)
 		}
 		return rows.Err()
@@ -266,17 +269,20 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 			a.Distribution = "Never offered on its own"
 		case a.State != "retained":
 			a.Distribution = "The original is not kept"
-		case !a.intact:
+		case !a.deliverable:
 			a.Distribution = "Not offered: the file needs a look first"
 		case !eligibleForSelection:
 			a.Distribution = v.RSSState
 		default:
 			a.Distribution = "Can be offered; checked once more when an app asks for it"
+			if a.Integrity == "unreadable" {
+				a.Distribution = "Offered whenever the file can be read; the last verification could not read it"
+			}
 			if !v.HasGrant {
 				a.Distribution += ". No login exists yet"
 			}
 		}
-		if eligibleForSelection && a.State == "retained" && a.intact {
+		if eligibleForSelection && a.State == "retained" && a.deliverable {
 			switch {
 			case a.Kind == "wavpack-correction":
 				a.Selection = "Not offered on its own"
@@ -299,7 +305,7 @@ func captureEpisodeInspection(ctx context.Context, capture *managementCapture, p
 		}
 		if a.Kind == "notes" && a.State == "retained" {
 			a.NoteState = "Kept; the text can’t be shown safely"
-			if a.intact && len(a.body) > 0 {
+			if a.deliverable && len(a.body) > 0 {
 				if catalogueDigest(a.body) != a.Digest {
 					a.Integrity = "mismatch"
 					a.Distribution = "Not offered: the stored text no longer matches its checksum"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"time"
 
@@ -93,7 +94,7 @@ func openRemovableRecording(ctx context.Context, r *archiveRoots, podcast, asset
 	}
 	f, e := inspectIntentFile(dir, companionFilename(asset))
 	if e == nil && f != nil && !exactCompanionFile(ctx, f, claim.size, claim.hash) {
-		e = errors.Join(errAcquisitionHeld, ctx.Err())
+		e = errors.Join(otherFile(f), ctx.Err())
 	}
 	if e != nil {
 		f.close()
@@ -177,6 +178,7 @@ func recoverRecordingRemovals(ctx context.Context, r *archiveRoots) (result erro
 			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
 				return e
 			}
+			slog.Warn("an old version could not be removed yet", "reason", failureReason(e), "podcast", publicID(podcast))
 			result = errors.Join(result, e)
 		}
 	}

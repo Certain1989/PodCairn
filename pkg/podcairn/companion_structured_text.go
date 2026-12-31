@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"html"
 	"io"
 	"regexp"
@@ -38,21 +39,27 @@ func withDecodedTranscript(ctx context.Context, v companionFilePresentation, con
 			result = ctx.Err()
 		}
 	}()
-	input := io.NewSectionReader(v.f.file, int64(v.skip), v.f.size-int64(v.skip))
+	input := io.NewSectionReader(v.f.data(), int64(v.skip), v.f.size-int64(v.skip))
 	if v.encoding == "" || v.encoding == "utf-8" {
 		return consume(backupContextReader{ctx, input})
 	}
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		e := walkEncodedTranscript(ctx, input, v.encoding, writer)
-		_ = writer.CloseWithError(e)
-		done <- e
+		var e error
+		defer func() {
+			_ = writer.CloseWithError(e)
+			done <- e
+		}()
+		defer contained("transcript", errMediaHeld, &e)
+		checking("transcript")
+		e = walkEncodedTranscript(ctx, input, v.encoding, writer)
 	}()
+	defer reader.Close()
 	e := consume(reader)
 	_ = reader.Close()
 	decodeErr := <-done
-	if e != nil {
+	if e != nil && !errors.Is(decodeErr, errCheckFault) {
 		return e
 	}
 	return decodeErr

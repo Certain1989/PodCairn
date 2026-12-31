@@ -219,6 +219,8 @@ func (d *directoryLookup) search(ctx context.Context, query, country, choice str
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer contained("podcast search", errDirectory, &answers[i].err)
+			checking("podcast search")
 			answers[i].results, answers[i].err = d.request(ctx, p, query, country, time.Now())
 		}()
 	}

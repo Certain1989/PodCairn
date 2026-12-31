@@ -41,7 +41,36 @@ roots and incomplete restore markers are refused, not migrated or deleted.
 > preserve the complete original database and journal together before
 > attempting recovery; do not delete, substitute or mix journal files.
 
-With the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
+**With Docker Compose**, in the directory of the Compose file. The command runs in the service's
+own configuration, with its user, directories, credentials and secret files, so that the backup
+checks and records what your installation really uses. Only the backup directory is added; it
+belongs to the same user:
+
+```bash
+docker compose stop podcairn
+sudo install -d -m 0700 -o 12345 -g 12345 /mnt/backup/podcairn /mnt/backup/podcairn/2026-01-31
+docker compose run --rm --no-deps -v /mnt/backup/podcairn:/backups podcairn \
+  backup /backups/2026-01-31 && echo "Backup complete and verified"
+```
+
+Look at the result before you go on. The line `Backup complete and verified` must be there. The
+report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`, counts files that
+are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
+was there before. Then start PodCairn again, also if you want to repeat a failed backup later:
+
+```bash
+docker compose start podcairn
+```
+
+- Mount the directory **above** the backup, as here, because the report is written beside it. If
+  only the backup directory itself is mounted, the command ends with an error although the
+  backup is complete.
+- Passwords in the environment and secret files outside the two archive directories are not in
+  the backup. It records only which ones were in use, so keep them separately.
+- A one-off container with `MANAGEMENT_MODE=headless` can also write a complete backup of both
+  directories. It then neither checks nor records the sign-in and certificate files.
+
+In general: with the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
 empty, private service-owned external directory, separate from both archive
 roots. The command also creates a private sibling report at
 `/full-backup.health.json`; that path must not already exist. In this example
@@ -175,16 +204,33 @@ In management, open **Settings → Backups** to configure the policy, then selec
 days, a local clock time, an explicit IANA timezone and the number of copies to
 retain. **Backup now** on the same page writes a backup at once; it is also
 under **Storage → Backups**. The offered default is daily at 03:00 UTC, seven copies, initially
-disabled. Zero disables the schedule and never deletes copies. **Backup
-now** works without a schedule and then never removes older copies. Missed runs coalesce into one attempt;
+disabled. Zero disables the schedule and never deletes copies. While the schedule is on,
+every new backup that was verified, also one from **Backup now**, removes the copies
+beyond that number. While it is off, **Backup now** works too and never removes older copies. Missed runs coalesce into one attempt;
 nonexistent civil times are skipped, repeated times run once at their first
 occurrence. Settings cannot be changed during an admitted attempt. Cancellation
-stops copying and future pruning; a publication or individual deletion already
-admitted at a durable boundary may finish. Restart never invents success for an
-interrupted attempt.
+stops copying and future pruning; a publication or the removal of one older copy that
+has begun is finished. Restart never invents success for an
+interrupted attempt. A backup that fails or is stopped tries to remove its unfinished copy. It
+deletes only the files that it has written itself, so a folder with anything else in it stays. If
+the copy can't be removed, the log names its folder. Then, or if PodCairn is killed meanwhile, a folder
+`pending-…` stays under `/backup/catalogue`. If it is killed while it removes an older copy, the
+rest stays as `pruning-…` or, rarely, `removing-…`. Later backups then say that some older copies
+could not be checked or removed, and the log names these folders. If there is nothing of yours in
+one, you can delete it while PodCairn is stopped. If one older copy can't be removed, the
+others are removed all the same.
+
+PodCairn only removes something from a backup or report folder that belongs to its own user
+with mode 0700, so that nobody else but root can exchange files there in that moment. The drive
+must be able to rename without replacing anything. NFS and some FUSE drives can't: a backup to
+one fails before anything is copied, and the *Backup* page and the log give this as a possible
+reason. One empty folder `pending-check` then stays under `/backup/catalogue`. It is used for
+the next attempt, so the name is reserved for PodCairn. If something else has it, each attempt
+on such a drive leaves an empty folder `pending-…` instead, which the log names.
 
 Each copy uses SQLite's online backup API, yielding between bounded page
 batches, with a separate read connection, elapsed-time and free-space admission.
+If frequent saves keep it from ending, they wait for a moment until the copy is complete.
 It is not a copy of a live database file. The worker checks the dedicated
 mount, distinct root identity and private task ownership; it never falls back
 into `/config`, `/media` or the container root. Failed or unconfigured backup
@@ -218,7 +264,7 @@ A move takes one backup folder and a copy of the media directory.
 
 1. On the old installation, pause all podcasts and let the current episode
    finish. Open **Settings → Backups**: if it says **Not ready to move yet**,
-   wait for the listed file work.
+   it is better to wait for the listed file work, because that isn't moved.
 2. Press **Backup now**, wait for the result, then stop the old container. Do
    not start it again: two running copies of one archive drift apart.
 3. Copy the complete media directory, including `podcairn-private`, with
@@ -240,11 +286,12 @@ A move takes one backup folder and a copy of the media directory.
    paused until then so that nothing happens unseen.
    Afterwards you can delete the backup folder from the config directory.
 
-If a file is missing or different, the move is refused, the log names the
+If an archived file is missing or different, the move is refused, the log names the
 reason and nothing in the media directory is changed. Correct the copy and
-start again. If the log says the move had already begun, first remove
-everything except the backup folder from the new config directory; the old installation
-still has the original. Never do this with a config directory that was in use.
+start again. If the files are really gone or were replaced since the backup, accept that
+as described [below](#explicit-catalogue-only-recovery). If the new config directory then holds
+more than the backup folder, leave it as it is, and copy the backup folder into another empty
+config directory for the next try.
 
 ### Explicit catalogue-only recovery
 
@@ -268,11 +315,47 @@ make this command succeed.
 The executable verifies the snapshot, both root bindings and locks, current
 configuration, then the complete expected archived audio, sidecar artwork and
 file-backed companion inventory including digests, permissions and topology.
-An older snapshot may be used only when independently retained media matches
-that inventory exactly and no unfinished physical intent or unaccounted-for
-path exists. Newer unmatched media, missing or modified files, foreign names,
-and in-flight physical state cause conservative refusal rather than adoption,
-deletion or automatic reacquisition. Refusal before copy does not alter media
+The archive may have gone on after the backup:
+
+- **Files written since then** stay where they are. The backup doesn't know them, so they are
+  listed as unknown and no new file takes their name. Newer episodes are downloaded again,
+  under another name, if the publisher still offers them. A newer cover in the folder keeps
+  a new one from being stored, and a podcast with unknown files in its folder can't be deleted
+  until you have moved them away. `podcairn inventory-report` names all such files.
+- **Archived files that are missing or have other bytes**, for example because they were
+  deleted or replaced by a repair since then, cause a refusal, because an incomplete copy of
+  the media directory looks the same. The log names up to 20 of them. If the media directory is
+  complete, run the command with `--accept-missing` before the folder. The files are then marked
+  as missing or changed and listed under **Problems**:
+
+  ```bash
+  podcairn restore-catalogue --accept-missing /backup/catalogue/snapshot-EXAMPLE
+  ```
+
+- **Recordings that were private during the backup** and that PodCairn has moved to the podcast's
+  folder since then count as missing, too. The file in the podcast's folder is only an unknown one
+  for the backup, even with the same bytes, because nothing shows who put it there. You can keep the
+  recording without `--accept-missing`: move the file from the podcast's folder to the path under
+  `podcairn-private` that the log names, set its permissions to `0600`, keep its owner, and run the
+  command again. If the folder there is gone, create it with the permissions `0700` and the same
+  owner. PodCairn then moves it to the podcast's folder by itself if it still can be offered.
+- **Work that was under way during the backup** ends. Downloads start again. One that was
+  complete and checked, and only about to get its name, counts as archived. If its file isn't there
+  or has other bytes, it is listed as missing or changed under **Problems**, without
+  `--accept-missing`, and you can have it downloaded again there. Repairs and changes of covers
+  are dropped, and a podcast whose deletion was confirmed is gone. If some of its files are still there, they stay as unknown files.
+
+Another owner or type, other permissions, or a second name of a file are mistakes of the
+copy and always cause a refusal, and the log names the file. No media file is changed, moved or
+deleted. If PodCairn was killed at the moment when it put a file in place, the same file can have
+a second name in `podcairn-private/staging`. Remove that second name, not the one in the
+podcast's folder, and run the command again.
+
+A backup from before a database upgrade is upgraded in the same step. PodCairn writes no further
+copy to `config/backups` then, because the backup is that copy: keep it. What is already in
+`config/backups` stays as it is.
+
+Refusal before copy does not alter media
 or create a destination catalogue; an interruption after copy begins leaves a
 pending marker and refuses startup or another overwrite. Preserve all partial
 state and return to separate qualified recovery copies. The command does not
@@ -290,18 +373,20 @@ upstream history can be downloaded again.
 
 ### What is tested
 
-Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.10:
+Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.11:
 
 **With every change to the code**, automated tests with small synthetic archives:
 
 - Archives that the released versions themselves wrote, at present 2.0.0-beta.6 to
-  2.0.0-beta.9, are upgraded and used afterwards: new episodes, extras and private
+  2.0.0-beta.10, are upgraded and used afterwards: new episodes, extras and private
   RSS. Every recorded detail and every file is compared before and after.
 - A backup made by each of these versions is restored with the current one.
 - A move with a backup folder and a copied media directory, the complete backup and its
   restore, also for another user or permission profile, and the catalogue-only recovery.
-- Refusals: a missing, changed or additional file, a backup that is incomplete or was made
-  during unfinished work, and interruptions at many points.
+- Restoring a backup after the archive went on: new, missing and changed files, a deleted
+  podcast, and backups made during a download or a deletion.
+- Refusals: a missing or changed file without `--accept-missing`, a backup that is
+  incomplete, and interruptions at many points.
 
 **With a published image**, by hand: a real podcast with several gigabytes of recordings
 was moved with the 2.0.0-beta.9 image into a fresh installation, as described under
@@ -318,11 +403,51 @@ of 2 to 101 MB, 16.7 GB together, on a local SSD.
 | Complete backup | Written and verified | 93 s |
 | Complete restore into empty directories | All 821 recordings identical, all episodes archived | 114 s |
 
-A hard disk or a network share takes much longer: every file is read completely, some
-steps read it more than once.
+A hard disk takes much longer: every file is read completely, some steps read it more than
+once.
 
 **Not tested:** archives of several hundred gigabytes, and restoring on every kind of
-storage. A test elsewhere also says nothing about your copy. Try your own backup once: restore
-it into two empty directories on another disk, with a container name and port of its own, and
-look at **Problems** and a few episodes. Keep its podcasts paused and don't approve its
-logins, so that it does nothing beside the original. Remove it afterwards.
+storage. A test elsewhere also says nothing about your copy.
+
+### Try your own backup
+
+Restore a backup once into two empty directories on another disk, and look at **Problems** and a
+few episodes. Don't approve its logins, and remove it afterwards.
+
+**A complete restore keeps active podcasts active.** At its first start it would load their
+feeds and download beside the original. So pause them after the restore and **before** the
+first start. Create a new directory with empty `config` and `media` directories for the same user as
+in the [quickstart](quickstart.md#1-create-the-directories), and this `compose.yaml`, with the image,
+the user and, if you set one, the permission profile of your installation (a shared archive needs mode
+0750 for `media`):
+
+```yaml
+name: podcairn-trial
+services:
+  podcairn:
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    user: "12345:12345"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    volumes:
+      - ./config:/config
+      - ./media:/media
+      - /mnt/backup/podcairn:/backups:ro
+    environment:
+      MANAGEMENT_MODE: headless
+      VERIFY_INTERVAL: "off" # no scheduled checks of the copy
+```
+
+```bash
+docker compose run --rm podcairn restore /backups/2026-01-31
+printf '%s\n' '{"action":"list"}' | docker compose run --rm -T podcairn manage
+printf '%s\n' '{"action":"pause","archive":"p-…"}' | docker compose run --rm -T podcairn manage
+```
+
+`list` names the `id` of every podcast. Repeat the last command for each one, until `list` shows
+`"paused":true` everywhere. These commands need the headless mode without any sign-in settings.
+Only then replace `MANAGEMENT_MODE: headless` with the sign-in and address settings for the copy,
+with a port or host name of its own, and start it. After a catalogue-only restore
+or a move, all podcasts are paused already.

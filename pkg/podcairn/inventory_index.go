@@ -85,6 +85,15 @@ func scanInventoryRow(s interface{ Scan(...any) error }) (inventoryEntry, error)
 	v.Alias = alias
 	return v, nil
 }
+
+// otherName is another path of the same file, if the tree has one.
+func (v treeInventory) otherName(ctx context.Context, file inventoryEntry) (path string) {
+	if file.Kind == "file" {
+		_ = v.index.QueryRowContext(ctx, `SELECT path FROM inventory WHERE kind='file' AND device=? AND inode=? AND path!=? ORDER BY path LIMIT 1`, file.Device, file.Inode, file.Path).Scan(&path)
+	}
+	return path
+}
+
 func (v treeInventory) entry(ctx context.Context, path string) (inventoryEntry, bool, error) {
 	if path == v.exclude[0] || path == v.exclude[1] {
 		return inventoryEntry{}, false, nil

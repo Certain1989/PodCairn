@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +73,10 @@ func snapshotManifestDigest(dir *os.File) (string, error) {
 func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaPath, outputPath string) error {
 	if ctx == nil || ctx.Err() != nil || snapshotPath == "" || mediaPath == "" || outputPath == "" {
 		return errInventoryReport
+	}
+	// Before the comparison, which can take hours.
+	if _, e := os.Lstat(outputPath); e == nil && visibleComponent(filepath.Base(outputPath)) {
+		return errors.Join(errInventoryReport, reportExists(filepath.Base(outputPath)))
 	}
 	snapshot, err := openAbsoluteDir(snapshotPath)
 	if err != nil {
@@ -203,65 +207,117 @@ func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaP
 	}, expected, observed, permissions, cat)
 }
 
-func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) (result error) {
-	partial := name + ".partial"
-	if !visibleComponent(partial) || pathExistsAt(dir, name) || pathExistsAt(dir, partial) {
+// InventoryReportDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func InventoryReportDiagnostic(e error) string {
+	var kept keptOutput
+	errors.As(e, &kept)
+	if kept.state == outputUncertain {
+		return "the report is written; " + kept.Error()
+	}
+	text := "the comparison did not finish; there is no complete report"
+	var exists reportExists
+	found, unsupported := errors.As(e, &exists), errors.Is(e, errDriveUnsupported)
+	if found {
+		text = exists.Error()
+	}
+	if unsupported {
+		drive := "the drive can’t rename without the risk of replacing files, as with NFS; write the report to another one"
+		if found {
+			text += "; " + drive
+		} else {
+			text = drive
+		}
+	}
+	var other reportInTheWay
+	if errors.As(e, &other) {
+		text += "; " + other.Error()
+	} else if kept.name != "" {
+		text += "; " + kept.Error()
+	}
+	return text
+}
+
+// reportExists says nothing about what is in it, which was not looked at.
+type reportExists string
+
+func (n reportExists) Error() string {
+	return string(n) + " exists already and was not replaced; look whether it is the report of an earlier run, or write to another name"
+}
+
+type reportInTheWay string
+
+func (n reportInTheWay) Error() string {
+	return string(n) + " is in the way; it is no complete report, or not from PodCairn"
+}
+
+func publishInventoryReport(ctx context.Context, dir *os.File, name string, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
+	if !visibleComponent(name) {
 		return errInventoryReport
 	}
-	f, err := openRegularAt(dir, partial, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if seenAt(dir, name) {
+		return errors.Join(errInventoryReport, reportExists(name))
+	}
+	write := func(w io.Writer) error {
+		buf := bufio.NewWriterSize(w, 32<<10)
+		if e := errors.Join(writeInventoryReport(ctx, json.NewEncoder(buf), header, expected, observed, permissions, cat), buf.Flush(), ctx.Err()); e != nil {
+			return e
+		}
+		return cat.checkFile()
+	}
+	done, e := unnamedOutput(dir, name, write)
+	if !done {
+		e = partialOutput(dir, name, write)
+	}
+	if e == nil {
+		return nil
+	}
+	result := errInventoryReport
+	if errors.Is(e, errDriveUnsupported) {
+		result = errors.Join(result, errDriveUnsupported)
+	}
+	var kept keptOutput
+	errors.As(e, &kept)
+	if kept.state != outputUncertain && seenAt(dir, name) { // it came meanwhile
+		result = errors.Join(result, reportExists(name))
+	}
+	if kept.name != "" {
+		return errors.Join(result, kept)
+	}
+	for _, other := range []string{name + ".partial", name + ".check"} {
+		if !done && seenAt(dir, other) {
+			return errors.Join(result, reportInTheWay(other))
+		}
+	}
+	return result
+}
+
+func writeInventoryReport(ctx context.Context, enc *json.Encoder, header inventoryReportHeader, expected *sql.DB, observed treeInventory, permissions archivePermissions, cat *catalogue) error {
+	if err := enc.Encode(header); err != nil {
+		return err
+	}
+	counts, err := compareSnapshotInventory(ctx, expected, observed, permissions, func(row inventoryReportRow) error { return enc.Encode(row) })
 	if err != nil {
-		return errInventoryReport
+		return err
 	}
-	published := false
-	defer func() {
-		if !published {
-			if err := unix.Unlinkat(int(dir.Fd()), partial, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-				result = errors.Join(result, fmt.Errorf("inventory partial cleanup failed: %w", err))
+	var unresolved int64
+	if err = cat.read(ctx, func(q *sql.Conn) error {
+		for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"} {
+			var present int64
+			if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&present); e != nil {
+				return e
 			}
-			if err := dir.Sync(); err != nil {
-				result = errors.Join(result, fmt.Errorf("inventory partial directory sync failed: %w", err))
-			}
+			unresolved += present
 		}
-	}()
-	buf := bufio.NewWriterSize(f, 32<<10)
-	enc := json.NewEncoder(buf)
-	if err = enc.Encode(header); err == nil {
-		var counts inventoryReportCounts
-		counts, err = compareSnapshotInventory(ctx, expected, observed, permissions, func(row inventoryReportRow) error { return enc.Encode(row) })
-		var unresolved int64
-		if err == nil {
-			err = cat.read(ctx, func(q *sql.Conn) error {
-				for _, table := range []string{"intents", "deletion_intents", "artwork_intents", "protected_promotions", "companion_file_intents", "companion_file_repairs", "companion_removals", "staging_holds"} {
-					var present int64
-					if e := q.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&present); e != nil {
-						return e
-					}
-					unresolved += present
-				}
-				return nil
-			})
-		}
-		if err == nil && unresolved != 0 {
-			err = enc.Encode(inventoryReportRow{Type: "state", Class: "recovery", Status: "unknown", Reason: "unresolved-physical-transactions"})
-		}
-		if err == nil {
-			err = enc.Encode(inventoryReportFooter{Type: "footer", FinishedAt: time.Now().UTC().UnixMilli(), Complete: unresolved == 0, Counts: counts})
+		return nil
+	}); err != nil {
+		return err
+	}
+	if unresolved != 0 {
+		if err = enc.Encode(inventoryReportRow{Type: "state", Class: "recovery", Status: "unknown", Reason: "unresolved-physical-transactions"}); err != nil {
+			return err
 		}
 	}
-	flushErr := buf.Flush()
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if err != nil || flushErr != nil || syncErr != nil || closeErr != nil || ctx.Err() != nil || cat.checkFile() != nil {
-		return errInventoryReport
-	}
-	if unix.Renameat2(int(dir.Fd()), partial, int(dir.Fd()), name, unix.RENAME_NOREPLACE) != nil {
-		return errInventoryReport
-	}
-	published = true
-	if dir.Sync() != nil {
-		return errInventoryReport
-	}
-	return nil
+	return enc.Encode(inventoryReportFooter{Type: "footer", FinishedAt: time.Now().UTC().UnixMilli(), Complete: unresolved == 0, Counts: counts})
 }
 
 type inventoryReportRow struct {

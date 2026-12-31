@@ -74,8 +74,7 @@ func observeFeedRedirects(client *checkedClient, refs *feedReferenceEvidence, re
 // the existing private locator context and restriction mechanism; do not
 // write a new journal or advance the accepted representation on a quiet poll.
 func retainObservedFeedRedirects(ctx context.Context, c *catalogue, podcast string, refs *feedReferenceEvidence) error {
-	finish, cancel := protectionCompletionContext(ctx)
-	defer cancel()
+	finish := recording(ctx)
 	var needed bool
 	err := c.read(finish, func(q *sql.Conn) error {
 		restricted, e := contextRestricted(finish, q, podcast)
@@ -112,16 +111,13 @@ func retainObservedFeedRedirects(ctx context.Context, c *catalogue, podcast stri
 	if err == nil {
 		return nil
 	}
-	// Use a fresh bounded completion budget when an ordinary write rolls
-	// back. If exact evidence cannot be retained, restrict descriptions.
-	fallback, stop := protectionCompletionContext(ctx)
-	defer stop()
-	if e := c.write(fallback, func(tx *sql.Tx) error {
+	// If exact evidence cannot be retained, restrict descriptions.
+	if e := c.write(finish, func(tx *sql.Tx) error {
 		var exists bool
-		if e := tx.QueryRowContext(fallback, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, podcast).Scan(&exists); e != nil || !exists {
+		if e := tx.QueryRowContext(finish, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE podcast_id=?)`, podcast).Scan(&exists); e != nil || !exists {
 			return e
 		}
-		return restrictMediaContext(fallback, tx, podcast, "locator-unqualified")
+		return restrictMediaContext(finish, tx, podcast, "locator-unqualified")
 	}); e != nil {
 		c.requireRecovery()
 		return errCatalogueUncertain

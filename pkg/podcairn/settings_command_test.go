@@ -6,11 +6,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSettingsStoppedBootstrapIndependence(t *testing.T) {
@@ -192,6 +197,10 @@ func TestSettingsFutureVersionRecoveryRefusal(t *testing.T) {
 	confirmation := `{"archive_id":"` + id + `","confirm":true}`
 	if err := invoke("list", ""); !errors.Is(err, errSettingsVersion) {
 		t.Fatalf("unsupported version list: %v", err)
+	} else if text := ConfigureDiagnostic(err); !strings.Contains(text, "from another PodCairn version") {
+		t.Fatal(text)
+	} else if text = StartupDiagnostic(startupError("opening the archive", err)); !strings.Contains(text, "from another PodCairn version") {
+		t.Fatal(text)
 	}
 	if err := invoke("recover-defaults", confirmation); !errors.Is(err, errSettingsVersion) {
 		t.Fatalf("unsupported version recovery: %v", err)
@@ -242,4 +251,155 @@ func TestSettingsMissingRecovery(t *testing.T) {
 		t.Fatal("missing-store recovery changed binding or defaults")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
+}
+
+type closedOutput struct{}
+
+func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// What the commands say after a failure is true, also if only the end failed.
+func TestCommandsTellWhatHolds(t *testing.T) {
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	catMust(t, r.Close())
+	var status settingsStatus
+	list := func() {
+		var output bytes.Buffer
+		catMust(t, runConfigure(t.Context(), cfg, "list", strings.NewReader(""), &output, false))
+		catMust(t, json.Unmarshal(output.Bytes(), &status))
+	}
+	list()
+	before := status.Revision
+	values := map[string]*string{}
+	for name, value := range status.Defaults {
+		if _, locked := status.Locked[name]; !locked {
+			values[name] = &value
+		}
+	}
+	change, e := json.Marshal(settingsCommand{ArchiveID: id, Revision: before, Values: values})
+	catMust(t, e)
+	e = runConfigure(t.Context(), cfg, "patch", bytes.NewReader(change), closedOutput{}, false)
+	if text := ConfigureDiagnostic(e); !strings.Contains(text, "settings are saved") {
+		t.Fatal(e, text)
+	}
+	if list(); status.Revision == before {
+		t.Fatal("not saved")
+	}
+	e = runConfigure(t.Context(), cfg, "list", strings.NewReader(""), closedOutput{}, false)
+	if text := ConfigureDiagnostic(e); text != "the settings were not changed" {
+		t.Fatal(text)
+	}
+	if text := ConfigureDiagnostic(errors.Join(errSettingsUncertain, errCatalogue)); !strings.Contains(text, "not certain") {
+		t.Fatal(text)
+	}
+
+	if text := StartupDiagnostic(startupError("opening the archive", &movedArchiveError{errors.Join(errRestoreUnsynced, unix.EIO)})); !strings.Contains(text, "restored completely") || strings.Contains(text, "remove") {
+		t.Fatal(text)
+	}
+	defer func() { syncFolder = (*os.File).Sync }()
+	syncFolder = func(*os.File) error { return unix.EIO }
+	// The mark of a recovery is there, but nothing after it was done.
+	catMust(t, os.Remove(filepath.Join(cfg.ConfigDir, settingsName)))
+	e = runConfigure(t.Context(), cfg, "recover-defaults", strings.NewReader(`{"archive_id":"`+id+`","confirm":true}`), io.Discard, false)
+	if text := ConfigureDiagnostic(e); !strings.Contains(text, "not certain") {
+		t.Fatal(text)
+	}
+	if _, e = os.Stat(filepath.Join(cfg.ConfigDir, settingsRecoveryPending)); e != nil {
+		t.Fatal(e)
+	}
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "config"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	catMust(t, os.WriteFile(filepath.Join(path, restoreMarker), nil, 0o600))
+	if text := OfflineDiagnostic(endRestore(dir)); !strings.Contains(text, "The restore is complete") {
+		t.Fatal(text)
+	}
+	if text := OfflineDiagnostic(endRestore(dir)); strings.Contains(text, "is complete") { // no mark there
+		t.Fatal(text)
+	}
+}
+
+// A refusal names the reason that is known, and nothing that is only likely.
+func TestRefusedCommandNamesReason(t *testing.T) {
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	list := func() error {
+		return runConfigure(t.Context(), cfg, "list", strings.NewReader(""), io.Discard, false)
+	}
+	expect := func(text, want string) {
+		t.Helper()
+		if !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
+	}
+	expect(ConfigureDiagnostic(list()), "not changed: another PodCairn is using this archive")
+	catMust(t, r.Close())
+	expect(ManageDiagnostic(errors.Join(errWriterBusy, unix.EIO)), "repeat it: another PodCairn")
+	expect(ManageDiagnostic(errors.Join(context.Canceled, errWriterBusy)), "repeat it: it was interrupted")
+	expect(ManageDiagnostic(errors.Join(context.Canceled, errCatalogueUncertain)), "not certain")
+	expect(ConfigureDiagnostic(runConfigure(t.Context(), cfg, "recover-defaults", strings.NewReader(`{"archive_id":"`+id+`","confirm":true}`), io.Discard, false)), "can be read; use reset")
+	expect(ConfigureDiagnostic(errSettingsConflict), "read them again")
+	for _, more := range []error{errBudget, errUnsafePath, errOccupied} {
+		expect(ConfigureDiagnostic(errors.Join(errSettingsUncertain, more)), "not certain")
+	}
+
+	for _, name := range []string{restoreMarker, ".restore-pending", settingsRecoveryPending} {
+		path := filepath.Join(cfg.ConfigDir, name)
+		catMust(t, os.WriteFile(path, nil, 0o600))
+		_, _, e = openStartupArchive(t.Context(), cfg, false, false)
+		expect(StartupDiagnostic(startupError("opening the archive", e)), "was not finished here; see the recovery guide")
+		expect(ConfigureDiagnostic(list()), "was not finished here")
+		catMust(t, os.Remove(path))
+	}
+
+	stopped, stop := context.WithCancel(t.Context())
+	phase := "opening the archive"
+	after := func(ctx context.Context, e error) string {
+		return StartupDiagnostic(interruptedStart(ctx, startupError(phase, e)))
+	}
+	expect(after(stopped, errUnsafePath), "wrong owner")
+	stop()
+	expect(after(stopped, errUnsafePath), phase+": it was interrupted")
+	expect(after(stopped, errCatalogueUncertain), "not certain")
+	expect(after(stopped, errRestoreUnsynced), "restored completely")
+	expect(after(stopped, &newArchiveError{errUnsafePath}), "new, empty folders")
+	expect(after(stopped, &movedArchiveError{errCatalogueUncertain}), "not certain that the last change was saved; check the disk")
+	moved := after(stopped, &movedArchiveError{errUnsafePath})
+	expect(moved, "interrupted")
+	expect(moved, "leave it as it is and copy the backup folder into a new, empty config directory")
+	if strings.Contains(moved, "remove") || strings.Contains(moved, "delete") {
+		t.Fatal(moved)
+	}
+}
+
+// interruptingInput interrupts the command that reads it.
+type interruptingInput struct{ io.Reader }
+
+func (in interruptingInput) Read(b []byte) (int, error) {
+	n, e := in.Reader.Read(b)
+	if e == io.EOF {
+		_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+		time.Sleep(50 * time.Millisecond)
+	}
+	return n, e
+}
+
+func TestInterruptedCommandSaysSo(t *testing.T) {
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGINT) // it never ends the tests
+	defer signal.Stop(guard)
+	cfg := emptyStartupConfig(t)
+	r, _, e := openStartupArchive(t.Context(), cfg, false, true)
+	catMust(t, e)
+	catMust(t, r.Close())
+	// The input ends too early, so another error comes after the interruption.
+	e = runLocalWithMount(cfg, true, interruptingInput{strings.NewReader(`<opml version="2.0"><body>`)}, io.Discard, false)
+	if text := ManageDiagnostic(e); !strings.HasSuffix(text, ": it was interrupted") {
+		t.Fatal(e, text)
+	}
 }

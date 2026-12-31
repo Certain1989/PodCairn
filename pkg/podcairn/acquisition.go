@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -34,14 +35,89 @@ type intentFile struct {
 	mode   uint32
 	change *rssChangeToken // set only on RSS opens
 	recipe *deliveryRecipe // of the repaired copy to deliver instead of the file
+	failed *atomic.Bool    // see watchedReads
+	opened unix.Stat_t     // its state then
+
+	podcast, object string // whose file it is, on RSS opens
+}
+
+// data reads the file for a check, see watchedReads.
+func (f *intentFile) data() io.ReaderAt {
+	if f.failed == nil {
+		return f.file
+	}
+	return watchedReads{f.file, f.size, f.failed}
+}
+
+// verdict is the result e of a check that read the file through data.
+func (f *intentFile) verdict(e error) error {
+	return watchedReads{f.file, f.size, f.failed}.verdict(e)
+}
+
+// watchedReads remembers whether a read failed, or the file ended before its
+// size when it was opened. A check of audio, pictures or texts has three
+// results: the content is good, it is refused, or nobody could look at it (see
+// unseen). The code that reads a format reports a failed read as if the content
+// were wrong, or overlooks it. So every check reads through this and passes its
+// result through verdict.
+type watchedReads struct {
+	src    io.ReaderAt
+	size   int64
+	failed *atomic.Bool
+}
+
+func watchReads(src io.ReaderAt, size int64) watchedReads {
+	return watchedReads{src, size, new(atomic.Bool)}
+}
+
+func (r watchedReads) ReadAt(b []byte, at int64) (int, error) {
+	n, e := r.src.ReadAt(b, at)
+	if e != nil && at >= 0 && (e != io.EOF || at+int64(n) < r.size && n < len(b)) {
+		r.failed.Store(true)
+	}
+	return n, e
+}
+
+// verdict is e, unless a read failed. Then nothing is known about the content,
+// whatever e says. This does not depend on the time that is left, because a
+// check can go on after the request that began it.
+func (r watchedReads) verdict(e error) error {
+	if r.failed == nil || !r.failed.Load() || errors.Is(e, errCheckFault) {
+		return e
+	}
+	return errInspectionUncertain
+}
+
+// unlessBusy is the refusal for a read that failed or found an unusable state.
+// After a read that the catalogue had no time for, nothing is known, so it is
+// only busy.
+func unlessBusy(e, refusal error) error {
+	if errors.Is(e, errWriterBusy) {
+		return errWriterBusy
+	}
+	return refusal
+}
+
+// unseen reports whether a check ended without a result about the content: the
+// file could not be read, or the program has a fault. Whatever was checked is
+// left out this time, and nothing is given up or remembered.
+func unseen(e error) bool {
+	return errors.Is(e, errInspectionUncertain) || errors.Is(e, errCheckFault)
+}
+
+// refused reports whether a check found the content or its file unfit, or gone.
+// Only then may a result be given up or a refusal be remembered. After any other
+// error nothing is known about it.
+func refused(e error) bool {
+	return !unseen(e) && !errors.Is(e, context.Canceled) && !errors.Is(e, context.DeadlineExceeded) && (errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) || errors.Is(e, sql.ErrNoRows))
 }
 
 // content is what an app gets, which is the file itself or a repaired copy.
 func (f *intentFile) content() io.ReaderAt {
 	if f.recipe != nil {
-		return assembledMedia{f.file, f.recipe}
+		return assembledMedia{f.data(), f.recipe}
 	}
-	return f.file
+	return f.data()
 }
 
 func (f *intentFile) contentSize() int64 {
@@ -72,11 +148,15 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, errInspectionUncertain
 	}
-	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || !serviceOwned(s) || !noExtendedACL(fd, false) {
+	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || !serviceOwned(s) {
 		_ = f.Close()
 		return nil, errUnsafePath
 	}
-	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777}, nil
+	if e = checkNoACL(fd, false); e != nil {
+		_ = f.Close()
+		return nil, e
+	}
+	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777, failed: new(atomic.Bool), opened: s}, nil
 }
 func (f *intentFile) close() {
 	if f != nil {
@@ -109,7 +189,7 @@ func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (s
 		return "", errAcquisitionHeld
 	}
 	h := sha256.New()
-	r := io.NewSectionReader(f.file, 0, f.size)
+	r := io.NewSectionReader(f.data(), 0, f.size)
 	buf := make([]byte, 64<<10)
 	var read int64
 	for {
@@ -199,15 +279,14 @@ func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string
 // does not authorize further I/O or publication. A real crash or uncertain
 // commit still leaves recovery to the durable intent and physical evidence.
 func recordScratchIdentity(ctx context.Context, c *catalogue, record func(context.Context, *sql.Tx) error) error {
-	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	durable := recording(ctx)
 	return c.write(durable, func(tx *sql.Tx) error { return record(durable, tx) })
 }
 
 func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.stageID.inode != "" {
-		return nil, errAcquisitionHeld
+		return nil, unlessBusy(e, errAcquisitionHeld)
 	}
 	if e = tripAcquisition(fault, "before-stage-create"); e != nil {
 		return nil, e
@@ -282,7 +361,7 @@ func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact 
 			return nil
 		}
 		if e != nil {
-			return errUnsafePath
+			return errInspectionUncertain
 		}
 	}
 }
@@ -306,7 +385,7 @@ func holdAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent, rea
 func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
 		return errAcquisitionHeld
@@ -377,7 +456,8 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		if unix.Fstat(int(st2.file.Fd()), &before) != nil {
 			return errAcquisitionHeld
 		}
-		envelope, e = wavPackEnvelope(ctx, st2.file, size, false)
+		envelope, e = wavPackEnvelope(ctx, st2.data(), size, false)
+		e = st2.verdict(e)
 		if q.protected && errors.Is(e, errMediaHeld) {
 			// A damaged original is kept without a proof for its correction file.
 			envelope, e = "", nil
@@ -744,7 +824,6 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		if r.catalogue.recoveryRequired() || ctx.Err() != nil {
 			return e
 		}
-		slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
 	}
 	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
 		return e
@@ -800,7 +879,7 @@ func scratchPhase(v acquisitionIntent) bool {
 func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
-		return nil, errAcquisitionHeld
+		return nil, unlessBusy(e, errAcquisitionHeld)
 	}
 	name := id + ".raw"
 	if e = tripAcquisition(fault, "before-raw-create"); e != nil {
@@ -875,7 +954,7 @@ func removeAcquisitionRawWithFault(r *archiveRoots, v acquisitionIntent, fault a
 func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || (v.kind != "acquire" || v.phase != "acquiring") || v.hold != "" {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if e = removeAcquisitionRawWithFault(r, v, fault); e != nil {
 		return e

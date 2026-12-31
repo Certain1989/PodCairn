@@ -95,8 +95,10 @@ saved fallback and effective vector must be valid; removing an override reveals 
 saved preference or the built-in default if no preference was saved. Invalid or incompatible configuration refuses admission.
 
 Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
-and Private RSS. General, Resources and Storage edits are pending until restart;
-locked environment values cannot be edited or reset. Backup policy, notifications,
+and Private RSS. General, Resources and Storage edits are pending until restart, except
+**Versions of changed extras** under Storage: that choice applies at once, and surplus
+versions are deleted when the next one arrives. Locked environment values cannot be
+edited or reset. Backup policy, notifications,
 network rules and distribution grants are catalogue policy, not local preferences.
 Byte-size preferences are shown in binary units with the exact byte count, for
 example `3 GiB (3,221,225,472 bytes)`. The browser accepts the plain base
@@ -268,7 +270,7 @@ budgets to the destination by default.
 | `RSS_PROOF_WORKERS` | 2 | 1–8 shared background proofs |
 | `RSS_CACHE_ENTRIES` | 131584 | 1024–524288 per completed audio evidence cache |
 | `RSS_PARTIAL_CACHE_ENTRIES` | 16 | 4–256 |
-| `RSS_REQUESTS_PER_SECOND` | 8 | 1–128 per client address |
+| `RSS_REQUESTS_PER_SECOND` | 8 | 1–128 per client |
 | `MANAGEMENT_MAX_REQUESTS` | 16 | 1–64 |
 | `MANAGEMENT_HASH_WORKERS` | 2 | 1–4 |
 | `HTTP_MAX_CONNECTIONS` | 128 | 4–512 |
@@ -302,10 +304,13 @@ start. The message names every setting involved, its value and the value it need
 RSS requests must exceed streams plus long assemblies; HTTP connections must
 cover RSS and management requests together. Hash workers must not exceed
 management requests, and partial-cache entries must cover proof workers.
-Each password hash uses 64 MiB. RSS rate admission uses a per-address burst
-of at least 32 or the configured RSS request count, whichever is larger;
-the global burst and sustained rate are four times the per-address values.
-The separate management authentication rate gates remain fixed. A proxy must
+Each password hash uses 64 MiB. One client is an IPv4 address or an IPv6 /64
+network. RSS rate admission uses a burst for each client
+of at least 32 or the configured RSS request count, whichever is larger. The shared
+burst and sustained rate are four times those values, once for the clients that PodCairn
+remembers as signed in, for private feeds with their login or address, and once for
+all others.
+The separate [limits for signing in](authentication.md#limits-for-signing-in) remain fixed. A proxy must
 provide correct trusted client addressing; multiple clients sharing an address
 share its rate allowance. OPML import is atomic at queue admission and must fit
 remaining queue capacity; export is not constrained by import settings.
@@ -347,7 +352,7 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.10
+image=ghcr.io/certain1989/podcairn:2.0.0-beta.11
 ```
 
 To fix the exact bytes, use the digest instead of the tag; the
@@ -362,7 +367,7 @@ docker run --rm --user 12345:12345 --read-only --cap-drop ALL --security-opt no-
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image" init-archive
-docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
+docker run --user 12345:12345 --stop-timeout 30 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
   -e MANAGEMENT_MODE=headless "$image"
@@ -370,6 +375,13 @@ docker run --user 12345:12345 --read-only --cap-drop ALL --security-opt no-new-p
 
 Keep `--pids-limit`, or `pids_limit` with Compose. The audio decoder reads files from
 publishers and sets no process limit of its own, so this is the only one.
+
+Keep `--stop-timeout`, or `stop_grace_period` with Compose, too. When it stops, PodCairn
+ends open requests and saves what it has just found out. From then on, a step that is
+already done waits at most five seconds for its turn at the database. A step whose turn has
+come is still finished, which can take longer with a large database or a slow disk. Docker's
+usual ten seconds can be too short for that. A container that is killed loses no archived file, but some work is
+done again.
 
 ### Docker Compose
 
@@ -381,10 +393,11 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -497,10 +510,11 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.10
+    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -567,25 +581,38 @@ Podcasts may stay paused during the update.
    media directory as it is now, see below.
 4. Select the new image in the Compose file, then run
    `docker compose pull podcairn` and `docker compose up -d podcairn`.
-5. Look at `docker compose logs podcairn`. The line `database upgraded` names the
-   old and the new schema.
+5. Look at `docker compose logs podcairn`. If the update changes the database, the line
+   `database upgraded` names the old and the new schema.
 6. Resume paused podcasts. Episodes that were held are only downloaded again once
    their podcast is active.
 
-Before it changes anything, PodCairn writes a verified copy of the old catalogue to
-`config/backups/catalogue-v39-to-v40`. If the start is
-interrupted or ends with an error, start the same version again: it continues or
-repeats the upgrade by itself.
+Before it upgrades the database, PodCairn writes a verified copy of the old catalogue to
+`config/backups/catalogue-v39-to-v40`. If the start is interrupted or ends with an error,
+start the same version again: it continues or repeats the upgrade by itself. This doesn't
+help if the log says that the copy can't be written or used. The database is then not
+upgraded yet. Check the free space and the owner and permissions of the folder that the log
+names. If the folder holds anything else, for example an incomplete copy, move the folder out
+of `config/backups`, keep it, and start again. An interrupted start can leave an incomplete
+copy with earlier versions, and with this one if the filesystem or the container doesn't
+support files without a name. Then an error such as a full disk can leave one, too, if the
+filesystem can't rename without the risk of replacing a file.
 
 After the update, PodCairn checks the archived files of podcasts with private RSS once in
 the background. Until the podcast's *Private RSS* page says that the feed is ready, an app
 may have to wait for it, see [private RSS](private-rss.md#when-a-feed-is-ready).
 
-**Going back.** Whether the old version still fits depends on the directory
-`config/backups/catalogue-v39-to-v40`, not on the log:
+**Going back without a database change.** 2.0.0-beta.8 to 2.0.0-beta.11 use the same
+database schema, 40. Between them, stop the container, select the old image and start it. The
+archive stays as it is now, with everything that was added since the update. A directory
+`config/backups/catalogue-v39-to-v40` comes from an earlier update then and doesn't matter.
 
-- **The directory does not exist:** nothing was changed.
-  Select the old image again and start it.
+**Going back to beta 6 or beta 7.** These versions can't open an upgraded database. Whether the
+upgrade has begun depends on the directory `config/backups/catalogue-v39-to-v40`, not on
+the log:
+
+- **The directory does not exist:** the database was not upgraded.
+  Select the old image again and start it. This doesn't apply if you restored an older
+  backup with the new version: that upgrades the database without this directory.
 - **It exists:** the upgrade has begun and may be complete, even if the log has no
   line `database upgraded`. Do not start the old version. If the new one keeps
   failing, stop it, leave both directories as they are and look for the cause.
@@ -606,8 +633,8 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.10 therefore opens archives of beta 6 to beta 10. |
-| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. |
+| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.11 therefore opens archives of beta 6 to beta 11. |
+| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. This counts from 2.0.0; archives of 1.0.0 are not included. |
 
 An older archive is refused and nothing in it is changed. The message names the release to
 start once in between; its image stays available. For an archive of 2.0.0-beta.3,
@@ -615,5 +642,5 @@ start once in between; its image stays available. For an archive of 2.0.0-beta.3
 `ghcr.io/certain1989/podcairn:2.0.0-beta.6` once with the archive, wait for
 `catalogue upgraded` with the new schema 39 in its log, stop it, then start the current
 version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and
-earlier can't be upgraded. How upgrades and restores are
+earlier, also those of 1.0.0, can't be upgraded. How upgrades and restores are
 tried out is described under [What is tested](backup-and-restore.md#what-is-tested).

@@ -39,19 +39,23 @@ func (s *rssSpool) reserve(n int64) error {
 		s.release()
 		s.release = nil
 	}
-	s.reserved = s.size
-	need := n - s.size
+	var written int64 // what is still in memory takes no space yet
+	if s.file != nil {
+		written = s.size
+	}
+	s.reserved = written
+	need := n - written
 	amount := max(int64(rssSpoolReservation), need)
-	end, e := checkedArchiveBytes(s.size, amount)
+	end, e := checkedArchiveBytes(written, amount)
 	if e != nil {
 		amount = need
 		end = n
 	}
-	release, e := reserveSharedDisk(s.dir, amount)
+	release, e := reserveEssentialDisk(s.dir, amount)
 	if e != nil && amount != need {
 		amount = need
 		end = n
-		release, e = reserveSharedDisk(s.dir, amount)
+		release, e = reserveEssentialDisk(s.dir, amount)
 	}
 	if e != nil {
 		return e
@@ -174,7 +178,13 @@ func openUnlinkedSpool(dir *os.File) (*os.File, error) {
 		f.Close()
 		return nil, errUnsafePath
 	}
-	if e = unix.Unlinkat(dfd, name, 0); e != nil {
+	e = removeExactly(dir, name, f)
+	if errors.Is(e, errDriveUnsupported) {
+		// Without this, large feeds could not be sent from such a drive. The file
+		// was made a moment ago under a random name, and is compared above.
+		e = unix.Unlinkat(dfd, name, 0)
+	}
+	if e != nil {
 		f.Close()
 		return nil, e
 	}

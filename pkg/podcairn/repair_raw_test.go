@@ -36,8 +36,8 @@ func TestRepairRawRemovalContention(t *testing.T) {
 		return previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, fault)
 	}
 	client := repairFixtureClient(t, item.Enclosure.URL, raw)
-	// A lock held beyond the wait for the catalogue produces an
-	// actual errWriterBusy after unlink. Live cleanup has its own deadline.
+	// A lock held beyond a request's wait for the catalogue doesn't lose what
+	// was done: recording the removal waits longer than a request.
 	// Ensure that the mutex is eventually released even on a test failure.
 	occupy := func(duration time.Duration) {
 		c := r.catalogue
@@ -52,14 +52,19 @@ func TestRepairRawRemovalContention(t *testing.T) {
 		}
 		time.AfterFunc(duration, c.mu.Unlock)
 	}
-	if _, e := preview(ctx, client, func(step string) error {
+	first, e := preview(ctx, client, func(step string) error {
 		if step == "after-raw-unlink" {
 			occupy(catalogueRequestWait + time.Second)
 		}
 		return nil
-	}); !errors.Is(e, errWriterBusy) {
-		t.Fatalf("raw removal contention: %v", e)
+	})
+	catMust(t, e)
+	if first.Status != "awaiting-confirmation" {
+		t.Fatal("removal not recorded", first.Status)
 	}
+	done, e := loadRepair(ctx, r.catalogue, first.Transaction)
+	catMust(t, e)
+	catMust(t, cancelRepairPreview(ctx, r, done))
 	check()
 	// Cancellation at the same boundary while the catalogue is briefly busy
 	// must not cancel the separately bounded private cleanup.
@@ -83,6 +88,11 @@ func TestRepairRawRemovalContention(t *testing.T) {
 		t.Fatalf("truncated transfer: %v", e)
 	}
 	check()
+	// The pause for the publisher was recorded although the catalogue was busy.
+	if _, e := preview(ctx, client, nil); !errors.Is(e, errUpstreamDeferred) {
+		t.Fatalf("pause not recorded: %v", e)
+	}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM upstream_retry`); return e }))
 	// A brief post-unlink conflict can instead finish the original preview.
 	p, e := preview(ctx, client, func(step string) error {
 		if step == "after-raw-unlink" {

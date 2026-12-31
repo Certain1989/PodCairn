@@ -25,6 +25,7 @@ type schedulerJob struct {
 	strictMetadata, plainHTTP             bool
 	audioFormat, folder                   string
 	login                                 *feedLogin
+	placed                                bool // has a reserved place in the queue
 	full                                  bool // read the whole feed, even if it has not changed
 	verifyCtx                             context.Context
 	repair                                repairJobSpec
@@ -35,6 +36,7 @@ type schedulerJob struct {
 // A manual verification covers the whole podcast in bounded steps, so that
 // other scheduler work continues in between.
 type verificationRun struct {
+	passed  passedOver
 	started time.Time
 	total   int
 	report  verificationReport
@@ -113,7 +115,9 @@ type archiveScheduler struct {
 	coverRetries                            map[string]retryState
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
 	mediaReady                                       map[string]bool
+	reserved                                         int // places in the queue
 	mediaAfter                                       map[string]uint32
+	mediaRest                                        map[string]time.Time // see restAfter
 	nativePollAfter, nativeMediaAfter                string
 	deletionCursor, deletionRecoveryCursor           string
 	deletionResults                                  chan deletionWorkResult // coordinator-owned; one worker, joined on shutdown
@@ -140,7 +144,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *archiveScheduler {
-	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed), promotions: promotionSweep{started: time.Now().UnixMilli(), before: time.Now().UnixMilli()}}
+	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), mediaRest: make(map[string]time.Time), coverRetries: make(map[string]retryState), mediaState: make(map[string]string), polled: make(map[string]polledFeed), promotions: promotionSweep{started: time.Now().UnixMilli(), before: time.Now().UnixMilli()}}
 }
 
 // Only the already-admitted native coordinator and its two bounded worker
@@ -170,6 +174,18 @@ func verificationHintQuantumLimits(budget verificationPassBudget) (int, int64, t
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
 // refreshes and adds. Completed job IDs are bounded, process-local status only.
+// reserve keeps a place in the queue for one job of a request that has to change
+// something first. That job is marked as placed, and release follows once it is queued or not.
+func (s *archiveScheduler) reserve() (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil || len(s.queue)+s.reserved >= s.app.budgets.effective().QueueJobs {
+		return nil, false
+	}
+	s.reserved++
+	return func() { s.mu.Lock(); defer s.mu.Unlock(); s.reserved-- }, true
+}
+
 func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 	if len(jobs) == 0 || len(jobs) > s.app.budgets.effective().QueueJobs || s.ctx.Err() != nil {
 		return nil, errQueueBusy
@@ -201,7 +217,7 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 			}
 			repairCount++
 		}
-		if len(s.queue)+len(fresh) >= s.app.budgets.effective().QueueJobs {
+		if !job.placed && len(s.queue)+s.reserved+len(fresh) >= s.app.budgets.effective().QueueJobs {
 			return nil, errQueueBusy
 		}
 		id, err := randomName("")
@@ -440,15 +456,25 @@ func (s *archiveScheduler) runVerify(ctx context.Context, job schedulerJob) {
 	p := job.verify
 	if e == nil {
 		var step verificationReport
-		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started)
+		passed := len(p.passed.ids)
+		step, e = verifyPodcastStep(ctx, s.app.Roots, job.podcastID, job.episode, p.started, &p.passed)
 		bytes := p.report.Bytes + step.Bytes
-		if e == nil && step.Status == "partial" && step.checked() == 0 {
+		if e == nil && step.Status == "partial" && step.checked() == 0 && len(p.passed.ids) == passed {
 			e = errVerificationDeferred // nothing left that fits a step
 		}
 		// A cancelled step still tells what was observed until then.
 		report, total, re := observedSince(context.WithoutCancel(ctx), s.app.Roots.catalogue, job.podcastID, job.episode, p.started)
 		if re == nil {
 			p.report, p.total = report, total
+			for status, n := range p.passed.held.AudioOutcomes {
+				p.report.record("audio", status, n)
+			}
+			for status, n := range p.passed.held.CompanionOutcomes {
+				p.report.record("companion", status, n)
+			}
+			if status := p.passed.held.CoverStatus; status != "" {
+				p.report.record("cover", status, 1)
+			}
 		} else if e == nil {
 			e = re
 		}
@@ -638,7 +664,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.turnContext(), min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
-				slog.Warn("expired repair previews could not be removed")
+				slog.Warn("expired repair previews could not be removed", "reason", failureReason(e))
 			}
 			cancel()
 			if !s.app.Roots.catalogue.recoveryRequired() {
@@ -774,7 +800,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		// Nothing else wakes the coordinator for the next try of the sweep.
 		var sweep <-chan time.Time
 		if s.mediaActive == "" {
-			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.notBefore)))
+			sweep = time.After(max(100*time.Millisecond, time.Until(s.promotions.wakeAt())))
 		}
 		select {
 		case <-s.ctx.Done():

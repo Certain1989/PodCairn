@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Beta for testing (2.0.0-beta.10).** This documentation describes the 2.0.0 beta (schema 40; beta 6 and beta 7 shipped schema 39), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 6 and beta 7 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 to beta 5 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
+> **Beta for testing (2.0.0-beta.11).** This documentation describes the 2.0.0 beta (schema 40; beta 6 and beta 7 shipped schema 39), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 6 and beta 7 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 to beta 5 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
@@ -49,7 +49,7 @@ To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
 | **Handle publisher changes** | Stable local episode identities and paths; preview and confirm corroborated publisher mappings or distinct acquisitions, including source rotation. Preserve historical material without mandatory archive duplication. |
 | **Listen privately** | Opt-in authenticated RSS over HTTPS, enabled globally and per archive; Basic credentials or revocable private access URLs, separate from management access. |
 | **Manage** | Search and filter archives, inspect episodes and associated material, local labels, bulk refresh/verify/pause/resume, activity, storage and problem views; acknowledge problems that nobody can solve, and check a podcast for completeness before its subscription ends. Light, Dark and System themes. |
-| **Configure** | Built-in defaults, saved local preferences and explicit deployment overrides; configurable acquisition, interface and storage budgets. General, Resources and Storage changes take effect after restart. |
+| **Configure** | Built-in defaults, saved local preferences and explicit deployment overrides; configurable acquisition, interface and storage budgets. General, Resources and Storage changes take effect after restart, except how many versions of changed extras are kept. |
 | **Monitor** | Optional actionable administrator alerts via webhook, Gotify or ntfy, with a test notification, bounded retries and optional recovery notices. |
 | **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups, on-demand or scheduled database backups and a simple move to another machine. |
 | **Deploy** | Native Linux amd64/arm64 containers, non-root, ordinary files and embedded SQLite. Headless, Basic, trusted external identity or native OIDC management; opt-in trusted private HTTPS destinations. |

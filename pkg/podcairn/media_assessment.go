@@ -52,6 +52,7 @@ func noteAssessed(ctx context.Context, e error) {
 		return
 	}
 	s.assessed = true
+	noteFault(ctx, e)
 	switch {
 	case errors.Is(e, errMediaTag):
 		noteFinding(ctx, findingTag)
@@ -64,6 +65,13 @@ func noteAssessed(ctx context.Context, e error) {
 func noteUndecided(ctx context.Context) {
 	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s != nil {
 		s.undecided = true
+	}
+}
+
+// noteFault marks an examination that a program fault ended as undecided.
+func noteFault(ctx context.Context, e error) {
+	if errors.Is(e, errCheckFault) {
+		noteUndecided(ctx)
 	}
 }
 

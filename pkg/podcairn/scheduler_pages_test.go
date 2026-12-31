@@ -95,6 +95,7 @@ func TestNativeRetryLazyFailedPersistence(t *testing.T) {
 	failure := &mediaHTTPFailure{status: http.StatusServiceUnavailable, retryAt: now.Add(10 * time.Minute)}
 	// A concurrent local read can prevent the bounded retry-state write.
 	// It must not cause another attempt before the observed server deadline.
+	r.catalogue.recordWait = time.Second // the length of the wait is not the subject
 	r.catalogue.mu.Lock()
 	s.recordRetry(testPodcastID, "feed", failure)
 	r.catalogue.mu.Unlock()

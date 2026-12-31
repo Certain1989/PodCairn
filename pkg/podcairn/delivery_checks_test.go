@@ -48,6 +48,7 @@ func (v *checkedArchive) open() {
 	var e error
 	v.r, _, e = openStartupArchive(v.t.Context(), v.cfg, false, false)
 	catMust(v.t, e)
+	catMust(v.t, v.r.results.endUnread(v.t.Context(), v.r.catalogue))
 	v.g = newRSSNativeTLS(v.t, v.r)
 }
 
@@ -81,7 +82,16 @@ func (v *checkedArchive) list() string {
 	if code != http.StatusOK {
 		v.t.Fatal(code)
 	}
+	v.stored()
 	return strings.ReplaceAll(string(b), v.g.server.URL, "")
+}
+
+// stored waits until everything found out is stored.
+func (v *checkedArchive) stored() {
+	v.t.Helper()
+	if !v.r.results.finish(v.t.Context()) {
+		v.t.Fatal("not stored")
+	}
 }
 
 // opened counts the files that this process has looked at.
@@ -340,8 +350,7 @@ func TestDeliveryChecksGoWithDistributionNative(t *testing.T) {
 	v := newCheckedArchive(t)
 	first := v.list()
 	for _, page := range []string{v.page(), "/settings/distribution"} {
-		checks, e := v.g.delivery.deliveryChecks(t.Context(), v.id)
-		catMust(t, e)
+		late := v.use()
 		if v.rows() == 0 {
 			t.Fatal("nothing stored")
 		}
@@ -349,12 +358,12 @@ func TestDeliveryChecksGoWithDistributionNative(t *testing.T) {
 		if n := v.rows(); n != 0 {
 			t.Fatal("results kept", n)
 		}
-		late := &feedChecks{deliveryChecks: checks, d: v.g.delivery}
-		late.keep(strings.Repeat("a", 32), deliveryRow{hash: strings.Repeat("b", 64), facts: pictureFacts}, false, &intentFile{})
-		late.store(t.Context(), true)
+		result := fileResult{hash: strings.Repeat("b", 64), facts: pictureFacts}
+		late.take(strings.Repeat("a", 32), result, v.watched("late"))
+		v.stored()
 		v.g.action(t, page, "enable", "", http.StatusSeeOther)
-		late.keep(strings.Repeat("a", 32), deliveryRow{hash: strings.Repeat("b", 64), facts: pictureFacts}, false, &intentFile{})
-		late.store(t.Context(), true)
+		late.take(strings.Repeat("a", 32), result, v.watched("late"))
+		v.stored()
 		if n := v.rows(); n != 0 {
 			t.Fatal("late results stored", n)
 		}
@@ -403,11 +412,18 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	if !bytes.Contains(b, []byte(`<dt>Feed for apps</dt><dd><span class="badge success">Ready</span>`)) {
 		t.Fatalf("the page does not show that the feed is ready: %s", b)
 	}
+	if bytes.Contains(b, []byte(`Being rechecked`)) {
+		t.Fatal("the page still announces a finished check")
+	}
 	// An episode that arrived during a pass was perhaps not reached by it.
 	d.preparation.mu.Lock()
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
-	d.finishPreparation(v.id, 4, 3)
+	after, e := d.feedReadiness(t.Context(), v.id)
+	catMust(t, e)
+	before := after
+	before.files--
+	d.finishPreparation(v.id, before, after)
 	if s, _ := d.feedReadiness(t.Context(), v.id); s.looked {
 		t.Fatal("a pass that began with fewer episodes counts as complete")
 	}
@@ -416,8 +432,69 @@ func TestFeedCompleteWhilePreparedNative(t *testing.T) {
 	clear(d.preparation.finished)
 	d.preparation.mu.Unlock()
 	_, _, b = v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
-	if !bytes.Contains(b, []byte(`Being prepared</span> 4 of 5 episodes and 5 of 5 extras checked`)) {
-		t.Fatal("the page does not show the progress")
+	if !bytes.Contains(b, []byte(`Not ready yet</span> 4 of 5 episodes and 5 of 5 extras checked`)) || !bytes.Contains(b, []byte(`data-live="20"`)) {
+		t.Fatal("the page does not show that files are left", string(b))
+	}
+	d.preparation.mu.Lock()
+	d.preparation.queue = append(d.preparation.queue, v.id)
+	d.preparation.mu.Unlock()
+	if s, _ := d.feedReadiness(t.Context(), v.id); !s.Working() {
+		t.Fatal("a queued podcast is not shown as being prepared")
+	}
+}
+
+// Results from before a start can belong to other circumstances. Until the files
+// were looked at again, the page says so and does not promise a quick feed.
+func TestFeedReadyFromEarlierResultsNative(t *testing.T) {
+	v := newCheckedArchive(t)
+	_ = v.list()
+	// The result of the first episode no longer passes.
+	v.write(`INSERT INTO private_locators(podcast_id,value,role) VALUES(?,'https://media.invalid/x?token=Synthetic+title','link')`, v.id)
+	v.restart(0)
+	page := func() string {
+		_, _, b := v.g.exchange(t, "GET", v.page(), rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
+		return string(b)
+	}
+	d := v.g.delivery
+	waits := func(b string) bool {
+		return strings.Contains(b, `Ready</span> Not rechecked yet</dd>`) && strings.Contains(b, `data-view-region="rss-status" data-live="20"`)
+	}
+	if !waits(page()) {
+		t.Fatal("results from before the start shown as current")
+	}
+	// While the files can't be reached, the page follows closely only during an
+	// attempt, and afterwards says that the check is still missing.
+	var folder string
+	catMust(t, v.r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT folder_name FROM podcasts WHERE podcast_id=?`, v.id).Scan(&folder)
+	}))
+	folder = filepath.Join(v.media, folder)
+	catMust(t, os.Rename(folder, folder+"-away"))
+	d.startPreparing(nil)
+	d.prepare(v.id)
+	if b := page(); !strings.Contains(b, `Ready</span> Being rechecked</dd>`) || !strings.Contains(b, `data-view-region="rss-status" data-live="5"`) {
+		t.Fatal("a running check is not shown")
+	}
+	for tries := 0; ; tries++ {
+		if s, e := d.feedReadiness(t.Context(), v.id); e == nil && !s.Working() {
+			break
+		}
+		if tries == 600 {
+			t.Fatal("the failing check does not end")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !waits(page()) {
+		t.Fatal("a failed check shown as running")
+	}
+	catMust(t, os.Rename(folder+"-away", folder))
+	v.prepared()
+	if b := page(); !strings.Contains(b, `Ready</span></dd>`) || strings.Contains(b, "looking at the files again") {
+		t.Fatal("the finished check is not shown")
+	}
+	opened := v.opened()
+	if n := strings.Count(v.list(), "<item>"); n != 4 || v.opened() != opened {
+		t.Fatal("a feed had to look at files after the check", n)
 	}
 }
 

@@ -19,7 +19,7 @@ func TestUnresolvedAcquisitionRequiresRestart(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
-			r.catalogue.requestWait = time.Second // the length of the wait is not the subject
+			r.catalogue.requestWait, r.catalogue.recordWait = time.Second, time.Second // the length of the wait is not the subject
 			raw := nativeIngestFixture(t, r, media, 1)
 			old := filepath.Join(media, "Example", "retained.mp3")
 			prior, e := os.Stat(old)
@@ -185,7 +185,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 			defer d.Close()
 			avail, total, e := availableDisk(d)
 			catMust(t, e)
-			usable := avail - max(maxEpisodeBytes, total/20)
+			usable := avail - sharedDisk.policy.floor(total)
 			if usable <= a+b+(8<<20) {
 				t.Skip("insufficient fixture capacity for simulated pressure")
 			}
@@ -199,7 +199,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 			release()
 			avail, total, e = availableDisk(d)
 			catMust(t, e)
-			usable = avail - max(maxEpisodeBytes, total/20)
+			usable = avail - sharedDisk.policy.floor(total)
 			releaseEnough, e := reserveSharedDisk(d, usable-a-b-(8<<20))
 			catMust(t, e)
 			defer releaseEnough()

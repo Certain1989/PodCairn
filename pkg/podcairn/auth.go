@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -35,6 +36,7 @@ const (
 )
 
 var errManagementConfig = errors.New("management configuration missing or invalid")
+var errPasswordFile = fmt.Errorf("no password file can be written: %w", errManagementConfig)
 
 // Fixed, qualified parameters. No attacker-controlled PHC cost or allocation.
 type passwordHash struct {
@@ -103,11 +105,11 @@ func readPasswordHash(path string) (passwordHash, error) {
 // create a different hash file and change the configured file on restart.
 func SetPasswordFile(path string, r io.Reader) error {
 	if !filepath.IsAbs(path) {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	password, err := readBounded(r, maxPasswordBytes+1)
 	if err != nil {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	defer clear(password)
 	if len(password) > 0 && password[len(password)-1] == '\n' {
@@ -115,24 +117,29 @@ func SetPasswordFile(path string, r io.Reader) error {
 	}
 	h, err := derivePasswordHash(password)
 	if err != nil {
-		return err
+		return errPasswordFile
 	}
 	dir, err := openAbsoluteDir(filepath.Dir(path))
 	if err != nil {
-		return errManagementConfig
+		return errPasswordFile
 	}
 	defer dir.Close()
-	f, err := openRegularAt(dir, filepath.Base(path), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
-	if err != nil {
-		return errManagementConfig
-	}
-	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(h.salt[:])+":"+hex.EncodeToString(h.digest[:])+"\n")
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || dir.Sync() != nil {
-		return errManagementConfig
+	if err = commandOutput(dir, filepath.Base(path), func(w io.Writer) error {
+		_, e := io.WriteString(w, "argon2id-v1:"+hex.EncodeToString(h.salt[:])+":"+hex.EncodeToString(h.digest[:])+"\n")
+		return e
+	}); err != nil {
+		return errors.Join(errManagementConfig, err)
 	}
 	return nil
+}
+
+// PasswordFileDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func PasswordFileDiagnostic(e error) string {
+	text := commandOutputDiagnostic("the password file", e)
+	if errors.Is(e, errPasswordFile) {
+		text += fmt.Sprintf("; name it with its full path, in a folder that can be used, and give a password of 12 to %d bytes in one line", maxPasswordBytes)
+	}
+	return text
 }
 
 type tokenBucket struct {
@@ -154,9 +161,11 @@ func (b *tokenBucket) take(now time.Time, capacity, rate float64) bool {
 	return true
 }
 
+type allowance struct{ requests, hashes tokenBucket }
 type clientLimit struct {
-	requests, hashes tokenBucket
-	last             time.Time
+	allowance
+	last  time.Time
+	known bool // has signed in
 }
 type authGate struct {
 	rss                           *rssDelivery
@@ -169,7 +178,7 @@ type authGate struct {
 	mu                            sync.Mutex
 	clients                       map[netip.Addr]*clientLimit
 	lastDenial                    map[string]time.Time
-	requests, hashes              tokenBucket
+	known, others                 allowance
 	requestBurst, requestRate     int
 	importFormBytes               int64
 	verified                      map[[32]byte]time.Time
@@ -312,48 +321,102 @@ func (g *authGate) noteDenial(reason string) {
 	}
 }
 
+const maxLogCategories = 16384 // several per podcast
+
 // logDue admits one diagnostic of a fixed category per interval.
 func (g *authGate) logDue(category string, every time.Duration) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	if g.lastDenial == nil || len(g.lastDenial) >= 4096 {
+	if g.lastDenial == nil {
 		g.lastDenial = make(map[string]time.Time)
 	}
-	if last, seen := g.lastDenial[category]; seen && now.Sub(last) < every {
+	last, seen := g.lastDenial[category]
+	if seen && now.Sub(last) < every {
 		return false
+	}
+	if !seen && len(g.lastDenial) >= maxLogCategories {
+		oldest := ""
+		for name, at := range g.lastDenial {
+			if oldest == "" || at.Before(g.lastDenial[oldest]) {
+				oldest = name
+			}
+		}
+		delete(g.lastDenial, oldest)
 	}
 	g.lastDenial[category] = now
 	return true
 }
 
+// clientOf is what counts as one client: an IPv4 address, or the /64 network
+// that a connection with IPv6 is usually given as a whole.
+func clientOf(ip netip.Addr) netip.Addr {
+	if ip.Is6() {
+		if network, e := ip.Prefix(64); e == nil {
+			return network.Addr()
+		}
+	}
+	return ip
+}
+
+// client returns the entry of an address, with g.mu held. A full table lets go
+// of the client that was idle for the longest time, and of one that has signed
+// in only if there is no other.
+func (g *authGate) client(ip netip.Addr, now time.Time) *clientLimit {
+	key := clientOf(ip)
+	limit := g.clients[key]
+	if limit == nil {
+		if len(g.clients) >= maxAuthClients {
+			var idle netip.Addr
+			var longest *clientLimit
+			for k, v := range g.clients {
+				if longest == nil || !v.known && longest.known || v.known == longest.known && v.last.Before(longest.last) {
+					idle, longest = k, v
+				}
+			}
+			delete(g.clients, idle)
+		}
+		limit = &clientLimit{}
+		g.clients[key] = limit
+	}
+	limit.last = now
+	return limit
+}
+
+// admit counts a request, or an attempt to sign in, for its client and then
+// for everyone. The client comes first: refused repeats must not use up what
+// others share. Clients that have signed in share an allowance of their own.
 func (g *authGate) admit(ip netip.Addr, hash bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	limit := g.clients[ip]
-	if limit == nil {
-		for key, v := range g.clients {
-			if now.Sub(v.last) > 10*time.Minute {
-				delete(g.clients, key)
-			}
-		}
-		if len(g.clients) >= maxAuthClients {
-			return false
-		}
-		limit = &clientLimit{}
-		g.clients[ip] = limit
+	limit := g.client(ip, now)
+	shared := &g.others
+	if limit.known {
+		shared = &g.known
 	}
-	limit.last = now
 	if hash {
-		return g.hashes.take(now, 12, 1) && limit.hashes.take(now, 6, 0.5)
+		return limit.hashes.take(now, 6, 0.5) && shared.hashes.take(now, 12, 1)
 	}
 	burst, rate := g.requestBurst, g.requestRate
 	if burst == 0 {
 		burst, rate = 32, 8
 	}
-	// The address first: refused repeats must not use up what others share.
-	return limit.requests.take(now, float64(burst), float64(rate)) && g.requests.take(now, float64(4*burst), float64(4*rate))
+	return limit.requests.take(now, float64(burst), float64(rate)) && shared.requests.take(now, float64(4*burst), float64(4*rate))
+}
+
+// signedIn remembers that a client had access, until client makes room for others.
+func (g *authGate) signedIn(ip netip.Addr) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.client(ip, time.Now()).known = true
+}
+
+func (g *authGate) hasSignedIn(ip netip.Addr) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	limit := g.clients[clientOf(ip)]
+	return limit != nil && limit.known
 }
 
 func (g *authGate) cached(key [32]byte) bool {
@@ -668,6 +731,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, text, status)
 			return
 		}
+		g.signedIn(ip)
 		noteSignedIn(w)
 		// Validate a POST's authenticated session and origin before reading
 		// the bounded form body; the hidden token is checked after parsing.

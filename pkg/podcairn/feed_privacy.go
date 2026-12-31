@@ -102,6 +102,7 @@ type feedReferenceEvidence struct {
 	refs                                 map[string]feedReferenceKind
 	bytes                                int
 	incomplete                           bool
+	markup                               feedMarkupBudget
 }
 
 func (r *feedReferenceEvidence) maxBytes() int {

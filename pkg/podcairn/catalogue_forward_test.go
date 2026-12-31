@@ -174,15 +174,17 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				}
 				return
 			case "insufficient-space":
-				avail, total, err := availableDisk(r.config)
+				_, total, err := availableDisk(r.config)
 				catMust(t, err)
-				n := avail - max(maxEpisodeBytes, total/20) - (16 << 20)
-				if n <= 0 {
-					t.Skip("fixture lacks space to simulate reservation")
-				}
-				release, err := reserveSharedDisk(r.config, n)
-				catMust(t, err)
-				defer release()
+				sharedDisk.Lock()
+				old := sharedDisk.policy
+				sharedDisk.policy.rest = total
+				sharedDisk.Unlock()
+				defer func() {
+					sharedDisk.Lock()
+					sharedDisk.policy = old
+					sharedDisk.Unlock()
+				}()
 				if err := commitCatalogueTransition(ctx, r, next, nil, change, validate); !errors.Is(err, errUpgradeBackup) {
 					t.Fatal(err)
 				}

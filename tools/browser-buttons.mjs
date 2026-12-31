@@ -213,7 +213,12 @@ export async function pressEveryButton({origin, opml, places, page, send, evalua
   await open('/problems');
   await press('problems problems: Acknowledge', {within: problem('backup')});
   await open('/problems');
-  await press('problems problems: Undo', {within: problem('backup')});
+  await press('problems problems: Undo (2)', {within: problem('backup')});
+  // A recording that is still missing moves to what is only noted.
+  await open('/problems');
+  await press('problems problems: Try again', {within: problem('gone')});
+  await open('/problems');
+  await press('problems problems: Undo', {within: `section[aria-labelledby="not-available"] li:has(a[href="${at('gone')}"])`});
   await open('/problems');
   await press('problems refresh: Try now', {within: problem('ended')});
   await open('/problems');

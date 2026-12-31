@@ -29,6 +29,9 @@ type notificationWorker struct {
 	testRevision string
 	testAt       sql.NullInt64
 	testResult   string
+	testPause    *receiverPause // that the receiver asked for, while it isn't saved yet
+	testNext     time.Time
+	unsettled    *sentMessage // sent, but the outcome isn't saved yet
 	send         func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult
 }
 
@@ -53,6 +56,7 @@ func (w *notificationWorker) run() { w.runWithStep(w.step) }
 func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 	defer close(w.done)
 	c := w.app.Roots.catalogue
+	defer c.stopOnFault("notifications")
 	// A previous process may have died after sending a test; never auto-replay it.
 	for w.ctx.Err() == nil {
 		if e := interruptNotificationTest(w.ctx, c); e == nil {
@@ -67,12 +71,25 @@ func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 	w.ready.Store(true)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var pause time.Time
+	contain := func(now time.Time) (e error) {
+		defer contained("notifications", errCatalogue, &e)
+		checking("notifications")
+		return step(now)
+	}
 	for {
 		select {
 		case <-w.ctx.Done():
 			return
-		case <-ticker.C:
-			if e := step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
+		case now := <-ticker.C:
+			if now.Before(pause) {
+				continue
+			}
+			e := contain(time.Now())
+			if errors.Is(e, errCheckFault) {
+				pause = now.Add(time.Minute) // don't fill the log with it
+			}
+			if e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
 				slog.Warn("notifications could not be brought up to date", "reason", failureReason(e))
 			}
 		}
@@ -107,6 +124,8 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 		if e != nil {
 			return e
 		}
+		seen := c.sending.observed
+		s.observed = &seen
 		if scope != "" {
 			if changed, e = pruneProblemRecords(ctx, q, nil, scope, now); e != nil {
 				return e
@@ -120,13 +139,9 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 	}); e != nil || !changed {
 		return e
 	}
-	return c.write(ctx, func(tx *sql.Tx) error {
-		s, e := readNotificationSettings(ctx, tx)
-		if e != nil {
-			return e
-		}
+	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		if scope != "" {
-			if _, e = pruneProblemRecords(ctx, tx, tx, scope, now); e != nil {
+			if _, e := pruneProblemRecords(ctx, tx, tx, scope, now); e != nil {
 				return e
 			}
 		}
@@ -141,11 +156,12 @@ func (w *notificationWorker) reconcileWith(now time.Time, scope string, summary 
 type storageNotificationSnapshot struct {
 	devices   []operationalDevice
 	rootReady bool
+	noBackup  bool // no scheduled backup can begin
 }
 
 func (w *notificationWorker) globalObservations(now time.Time) (storageNotificationSnapshot, notificationObservation) {
 	r := w.app.Roots
-	storage := storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r)}
+	storage := storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r), w.app.backup.stuck(now)}
 	scheduler := notificationUnknown
 	switch w.app.activity.schedulerStatus(now, nil).State {
 	case "stalled":
@@ -156,6 +172,15 @@ func (w *notificationWorker) globalObservations(now time.Time) (storageNotificat
 	return storage, scheduler
 }
 func (w *notificationWorker) step(now time.Time) error {
+	// What cannot be brought up to date delays no other message.
+	e := w.observe(now)
+	if w.ctx.Err() != nil {
+		return w.ctx.Err()
+	}
+	return errors.Join(e, w.deliver(now))
+}
+
+func (w *notificationWorker) observe(now time.Time) (result error) {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
 	// In-process timers ordinarily carry monotonic readings. Bound a
@@ -167,9 +192,7 @@ func (w *notificationWorker) step(now time.Time) error {
 		// The summary looks at every podcast, so it is considered less often.
 		w.nextNotices = minTime(w.nextNotices, now.Add(5*time.Minute))
 		summary := !now.Before(w.nextNotices)
-		if e := w.reconcileWith(now, "", summary); e != nil {
-			return e
-		}
+		result = w.reconcileWith(now, "", summary)
 		if summary {
 			w.nextNotices = now.Add(5 * time.Minute)
 		}
@@ -194,47 +217,124 @@ func (w *notificationWorker) step(now time.Time) error {
 			}
 			return rows.Err()
 		}); e != nil {
-			return e
+			return errors.Join(result, e)
 		}
+		pause := 15 * time.Second
 		for _, id := range ids {
-			if e := w.reconcile(now, id); e != nil {
-				return e
-			}
 			w.cursor = id
+			e := w.reconcileOne(now, id)
+			if errors.Is(e, errCheckFault) {
+				pause, e = time.Minute, nil // it is in the log already
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if result == nil {
+				result = e
+			}
 		}
 		if len(ids) < 8 {
 			w.cursor = ""
-			w.nextScopes = now.Add(15 * time.Second)
+			w.nextScopes = now.Add(pause)
 		}
 	}
-	s, e := loadNotificationSchedule(ctx, c, now)
+	return result
+}
+
+func (w *notificationWorker) reconcileOne(now time.Time, id string) (e error) {
+	defer contained("the messages about a podcast", errCatalogue, &e)
+	checking("podcast notifications")
+	return w.reconcile(now, id)
+}
+
+func (w *notificationWorker) deliver(now time.Time) error {
+	s, e := loadNotificationSchedule(w.ctx, w.app.Roots.catalogue, now)
 	if e != nil {
 		return e
 	}
 	if now.Before(w.nextAttempt) {
 		return nil
 	}
-	if s.TestResult == "pending" && s.TestAttempt.Valid && !s.ReviewRequired {
-		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + catalogueTime(s.TestAttempt).String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: catalogueTime(s.TestAttempt)}
-		if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
-			w.testRevision, w.testAt = s.Revision, s.TestAttempt
-			w.nextAttempt = now.Add(time.Second)
-			w.testResult = w.attempt(s, event, true).Status
-		}
-		return finishNotificationTest(ctx, c, s.Revision, catalogueTime(s.TestAttempt), w.testResult)
+	if w.unsettled != nil {
+		return w.settle() // it may ask for a pause, which s doesn't know; the answer to a test is newer
 	}
-	w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, ""
+	sent, e := w.deliverTest(s, now)
+	if sent || w.ctx.Err() != nil {
+		return errors.Join(e, w.ctx.Err())
+	}
+	return errors.Join(e, w.deliverIncident(s, now))
+}
+
+// deliverTest reports whether it used this turn. A test about which nothing can
+// be found out yet waits for a minute, and the other messages go on.
+func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) (bool, error) {
+	if w.testPause != nil {
+		return true, w.saveTestPause() // s doesn't know of it
+	}
+	if s.TestResult != "pending" || !s.TestAttempt.Valid || s.ReviewRequired {
+		w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, notificationUndecided
+		return false, nil
+	}
+	at := catalogueTime(s.TestAttempt)
+	if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
+		w.testRevision, w.testAt, w.testResult, w.testNext = s.Revision, s.TestAttempt, notificationUndecided, now
+	}
+	sent := false
+	if w.testResult == notificationUndecided && s.paused(now) {
+		w.testResult = s.Failure // asked for since the test was requested
+	}
+	if w.testResult == notificationUndecided {
+		w.testNext = minTime(w.testNext, now.Add(time.Minute))
+		if now.Before(w.testNext) {
+			return false, nil
+		}
+		w.nextAttempt, w.testNext, sent = now.Add(time.Second), now.Add(time.Minute), true
+		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + at.String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: at}
+		result := w.attempt(s, event, true)
+		w.testResult, now = result.Status, time.Now()
+		if result.Status == notificationUndecided {
+			return true, nil
+		}
+		if result.Status == "rate-limited" {
+			w.testPause = &receiverPause{s.Destination, now, now.Add(result.delay(1))}
+			if e := w.saveTestPause(); e != nil {
+				return true, e
+			}
+		}
+	}
+	return sent, finishNotificationTest(w.ctx, w.app.Roots.catalogue, s.Revision, at, w.testResult)
+}
+
+func (w *notificationWorker) saveTestPause() error {
+	if e := pauseReceiver(w.ctx, w.app.Roots.catalogue, *w.testPause); e != nil {
+		return e
+	}
+	w.testPause = nil
+	return nil
+}
+
+func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Time) error {
+	c := w.app.Roots.catalogue
+	ctx := w.ctx
 	if !s.Enabled {
 		return nil
 	}
 	var v notificationIncident
+	var e error
 	if e = c.read(ctx, func(q *sql.Conn) error { var e error; v, e = nextNotification(ctx, q, s, now); return e }); errors.Is(e, sql.ErrNoRows) {
 		return nil
 	} else if e != nil {
 		return e
 	}
+	// Whatever cannot be read for this message delays this one alone.
+	wait := func(e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.Join(e, finishNotification(ctx, c, v, notificationResult{Status: notificationUndecided}, time.Now()))
+	}
 	if e = w.reconcileWith(now, v.scope, v.rule == summaryRule); e != nil {
-		return e
+		return wait(e)
 	}
 	// Do not deliver a stale projection. A deletion, suppression or newer
 	// revision invalidates this exact pending event before any outbound request.
@@ -254,12 +354,12 @@ func (w *notificationWorker) step(now time.Time) error {
 			if e = c.read(ctx, func(q *sql.Conn) error {
 				return q.QueryRowContext(ctx, `SELECT coalesce(sum(1-login),0),coalesce(sum(login),0) FROM (`+waitingDecisionsSQL+`) WHERE podcast_id=?`, v.scope).Scan(&event.NewAudio, &event.Logins)
 			}); e != nil {
-				return e
+				return wait(e)
 			}
 		}
 	} else if v.rule == summaryRule {
 		if event.Podcasts, event.PodcastCount, e = w.summaryDetails(ctx, s, now); e != nil {
-			return e
+			return wait(e)
 		}
 	}
 	// Recheck source authority at each transport admission, including after
@@ -275,36 +375,71 @@ func (w *notificationWorker) step(now time.Time) error {
 			superseded.Store(true)
 			return errOutboundPolicy
 		}
-		eligible := false
-		apply := func(_, rule string, o notificationObservation) error {
-			if rule == v.rule {
-				eligible = v.pending == "recovery" && o.state == "healthy" || v.pending != "recovery" && o.state == "active"
-			}
-			return nil
-		}
-		if v.rule == summaryRule {
-			e = readNoticeSummary(ctx, q, time.Now(), apply)
-		} else if v.scope == "" {
-			storage, scheduler := w.globalObservations(time.Now())
-			e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
-		} else {
-			e = readPodcastNotificationEvidence(ctx, q, v.scope, time.Now(), apply)
-		}
+		state, e := w.evidence(ctx, q, v)
 		if e != nil {
 			return e
 		}
-		if !eligible {
+		wanted := "active"
+		if v.pending == "recovery" {
+			wanted = "healthy"
+		}
+		if state != wanted {
 			superseded.Store(true)
 			return errOutboundPolicy
 		}
 		return nil
 	}
 	w.nextAttempt = now.Add(time.Second)
+	c.sending.begin(v, s.Destination)
 	result := w.attempt(s, event, false, guard)
 	if superseded.Load() {
+		c.sending.end()
 		return nil
 	}
-	return finishNotification(ctx, c, v, result, time.Now())
+	w.unsettled = &sentMessage{v, result, time.Now()}
+	return w.settle()
+}
+
+// sentMessage is an attempt whose outcome isn't saved yet.
+type sentMessage struct {
+	attempt notificationIncident
+	result  notificationResult
+	at      time.Time
+}
+
+// settle saves the outcome of the last attempt. Until that has worked, what is
+// seen of its problem is still noted, and no other problem is told.
+func (w *notificationWorker) settle() error {
+	if w.unsettled == nil {
+		return nil
+	}
+	c, v := w.app.Roots.catalogue, w.unsettled
+	if e := finishNotification(w.ctx, c, v.attempt, v.result, v.at); e != nil {
+		return e
+	}
+	w.unsettled = nil
+	c.sending.end()
+	return nil
+}
+
+// evidence is what is known about the problem of a message at this moment.
+func (w *notificationWorker) evidence(ctx context.Context, q catalogueQuery, v notificationIncident) (state string, e error) {
+	now := time.Now()
+	apply := func(_, rule string, o notificationObservation) error {
+		if rule == v.rule {
+			state = o.state
+		}
+		return nil
+	}
+	if v.rule == summaryRule {
+		e = readNoticeSummary(ctx, q, now, apply)
+	} else if v.scope == "" {
+		storage, scheduler := w.globalObservations(now)
+		e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
+	} else {
+		e = readPodcastNotificationEvidence(ctx, q, v.scope, now, apply)
+	}
+	return state, e
 }
 func (w *notificationWorker) attempt(s notificationSettings, event notificationEvent, test bool, guards ...notificationGuard) notificationResult {
 	ctx, cancel := context.WithCancel(w.ctx)

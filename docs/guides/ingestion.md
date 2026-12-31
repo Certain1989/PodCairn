@@ -18,10 +18,10 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer; adjustable |
 | Incoming episode | 2 GiB; adjustable from 1 MiB up to the supported 4 GiB episode ceiling; worst-case disk reservation three times the configured limit |
 | Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
-| Feed | 64 MiB / 100,000 items; adjustable |
+| Feed | 64 MiB / 100,000 items; adjustable. Elements and attributes also count with what they take in memory, up to 24 MiB for one item; an item beyond that is left out |
 | OPML import | 2 MiB / 200 feeds; adjustable |
 | Incoming cover / external companion | 64 MiB / 256 MiB; adjustable downward |
-| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A larger original is archived without a delivered copy |
+| Image decode | 16,384 per dimension, 64 million pixels per image; delivered copies at most 3000 per dimension; embedded tag pictures 256 million pixels in total; fixed. A JPEG can take as many passes as are common for the largest picture. An original beyond that is archived without a delivered copy |
 | Tags inside audio | 64 MiB for one ID3 tag, 32 MiB for one item, 4096 chapters; fixed |
 | Show notes | Archived up to the size of the feed; up to 1 MiB of visible text is delivered; 4096 linked images per episode; fixed |
 | RSS XML | Depth 64, 1024 attributes per element, addresses 32 KiB; text, attributes and comments only by the feed size; token budget max(1,048,576, configured feed bytes / 8); fixed |
@@ -31,12 +31,14 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 | Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
 | HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
 | Password hashing | Two Argon2id slots; adjustable; fixed 64 MiB, 3 passes, 2 lanes per hash |
-| Rate limiting | Finite global/client limits, 256 client buckets; RSS rate adjustable |
+| Rate limiting | Finite global/client limits, 256 client buckets, one for each IPv4 address or IPv6 /64 network; RSS rate adjustable |
 
 Episodes above the 2 GiB default are supported up to 4 GiB. To accept them, raise
 `ACQUISITION_MAX_EPISODE_MIB` and, if needed, `ACQUISITION_PASS_MIB` so that one
 pass still covers its feed refreshes plus one full acquisition turn. Each episode
-transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB). The
+transfer must complete within 60 minutes (about 10 Mbit/s for 4 GiB) and, after five
+minutes, have kept up 4 KiB per second on average. A podcast whose turn took longer than
+five minutes lets others with work go first, for three times as long. The
 structure check and the complete decoding each have five minutes plus one second
 for every 128 KiB, at most one hour; the wait for another file's decoding does not
 count. A fully received original that runs out of this time is kept privately and
@@ -78,8 +80,8 @@ charsets, malformed surrogates and undefined Windows-1252 bytes are refused.
 Both parser passes share the same bounded UTF-8 stream, with no guessed legacy
 charset. XML 1.1 is
 accepted only in the XML 1.0-compatible subset. Processing instructions
-are inert; no stylesheet, DTD, external entity or arbitrary named HTML
-entity is fetched or expanded. The raw transfer and decoded and normalized document are
+are inert; no stylesheet, DTD or external entity is fetched, and nothing but the
+names of characters in HTML is expanded. The raw transfer and decoded and normalized document are
 each bounded by `FEED_MAX_BYTES` (gzip wire overhead up to 64 KiB is allowed).
 The item count is bounded by `FEED_MAX_ITEMS`. Resolved-reference expansion
 and evidence also have a structural bound of four times the actual normalized
@@ -223,8 +225,11 @@ are never persisted. Full restore normally uses destination defaults; a catalogu
 restore keeps the local preferences it finds, or takes those of the backup when the config directory is empty. Existing
 transaction, staging and recovery headroom reservations remain additional.
 Unknown capacity or insufficient headroom defers admission; existing work
-can retry when capacity returns. PodCairn never deletes or evicts archive
-material to satisfy the reserve.
+can retry when capacity returns. The reserve is kept from downloads, backups, repairs and
+prepared copies. What keeps the archive usable may use it, down to 64 MiB: starting, saving
+and settings, sending feeds, and deleting a podcast, each with free space of its own and
+more of it for saving a large feed. PodCairn never deletes or evicts archive material to
+satisfy the reserve.
 
 Native feed and media passes walk the subscription registry in bounded keyset
 pages; each class has one pass, and companion discovery yields between pages.
@@ -288,18 +293,23 @@ archive and are never delivered in feeds, notes or files.
 A feed that names an older page with `atom:link rel="next"` is read to its end,
 so the whole history is archived rather than its newest part. At most 5000
 pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
-together. When a page cannot be read, the pages before it are accepted and the
-next refresh reads the feed in full again. The episodes that were not shown do
-not count as withdrawn. A feed's validators cover only
+together. When the publisher's server doesn't deliver a further page, or a page can't
+be read, the pages before it are accepted and the next refresh reads the feed in full
+again. The episodes that were not shown do not count as withdrawn. If new episodes appear
+meanwhile, a page can repeat an earlier one: the pages after it are still read, and what
+the publisher added to an episode in between, such as a transcript, is kept. Only after
+three such pages in a row does PodCairn take a feed to be at its end. When the feed exceeds
+one of these limits, or PodCairn itself ends the refresh, because it is being stopped or its
+transfer budget is used up, nothing of that refresh is accepted and the earlier state stays. A feed's validators cover only
 its first page. If they say that nothing changed, the older pages are not
-requested, except once a day and after a start, so that a correction on an
-older page arrives within a day. Page addresses are kept as private as the
+requested, except about once a day and after a start, so that a correction on an
+older page arrives too. That takes longer while the podcast is paused or its feed can't be loaded. Page addresses are kept as private as the
 feed's own address.
 
 #### Images in show notes
 
-Every image that the show notes of a podcast or an episode link to is archived
-once per podcast as the unchanged original, after the audio. An image embedded
+The images that the show notes of a podcast or an episode link to are archived
+once per podcast as unchanged originals, after the audio, with the exceptions below. An image embedded
 in the notes themselves is kept with them. The private feed shows both in their
 original place as re-encoded copies from this server, so a podcast app contacts
 nobody else. See [private RSS](private-rss.md#images-in-show-notes).
@@ -350,8 +360,9 @@ in the meantime, nothing is changed and you decide again.
 **Remove this version** deletes an additional file after confirmation, never
 the original. For another language or cut this is possible once the podcast no
 longer archives other versions. A backup taken before such a removal names a
-file that is gone: restoring only the catalogue then reports the difference
-instead of continuing, so take a new backup after removing files.
+file that is gone: restoring only the catalogue then stops and needs
+[`--accept-missing`](backup-and-restore.md#explicit-catalogue-only-recovery), so take a
+new backup after removing files.
 
 ### Publisher feed changes and source rotation
 

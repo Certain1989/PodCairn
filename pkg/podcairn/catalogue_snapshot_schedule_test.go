@@ -354,3 +354,33 @@ func TestSnapshotStalePolicyPreservesCopies(t *testing.T) {
 	post(form(snapshotPolicy{true, 2, 210, 5, "UTC"}), 303)
 	post(lower, 409)
 }
+
+// A backup while the clock was ahead doesn't move the next one to that date.
+func TestSnapshotScheduleAfterClockWasAhead(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	s := newSnapshotScheduler(ctx, r, privateTestDir(t, filepath.Join(t.TempDir(), "backup")), false)
+	p := defaultSnapshotPolicy()
+	p.Enabled, p.Keep, p.Weekdays = true, 2, 127
+	now := time.Now()
+	catMust(t, s.configure(ctx, p, now, currentSnapshotPolicyToken(t, r.catalogue)))
+	run := func(at time.Time) bool {
+		t.Helper()
+		started, e := s.start(ctx, at, false)
+		catMust(t, e)
+		s.wg.Wait()
+		return started
+	}
+	if !run(now.AddDate(3, 0, 0)) {
+		t.Fatal("no backup while the clock was ahead")
+	}
+	if run(now) {
+		t.Fatal("backup before it was due")
+	}
+	for day := 1; day <= 3; day++ {
+		if !run(now.AddDate(0, 0, day)) {
+			t.Fatal("no backup on day", day)
+		}
+	}
+}

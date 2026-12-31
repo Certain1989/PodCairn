@@ -67,6 +67,25 @@ func answerCause(status int) string {
 	return "http-" + strconv.Itoa(status)
 }
 
+// goneAnswerSQL holds for a thing that the publisher's server said it doesn't
+// have. state is the column with the state of its failures.
+func goneAnswerSQL(podcast, kind, subject, state string) string {
+	return `(` + state + `!='blocked' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=` + podcast + ` AND ga.kind='` + kind + `' AND ga.subject=` + subject + ` AND ga.status IN (404,410)))`
+}
+
+// neverOffered holds for the cover or an extra that the publisher no longer has.
+// PodCairn asks again by itself and nobody can do more, so it is noted, but is
+// no lasting problem and needs no acknowledgement.
+func (i problemItem) neverOffered() bool {
+	return i.Cause == causeGone && (i.Kind == problemExtra || i.Kind == problemCover)
+}
+
+// notOffered holds for a missing recording as well, once the operator has
+// acknowledged it or tried it again. The archive is there for the audio.
+func (i problemItem) notOffered() bool {
+	return i.neverOffered() || i.Cause == causeGone && i.Kind == problemEpisode && !i.Acknowledged.IsZero()
+}
+
 func fetchCause(state string, status int) string {
 	switch {
 	case status != 0 && (state != "blocked" || answerCause(status) == causeRefused):
@@ -129,13 +148,20 @@ func recordServerAnswer(ctx context.Context, tx *sql.Tx, podcast, kind, subject 
 		return e
 	}
 	var status int
+	var last int64
 	first := now.UnixMilli()
-	e := tx.QueryRowContext(ctx, `SELECT status,min(first_at,?) FROM server_answers WHERE podcast_id=? AND kind=? AND subject=?`, first, podcast, kind, subject).Scan(&status, &first)
+	e := tx.QueryRowContext(ctx, `SELECT status,min(first_at,?),last_at FROM server_answers WHERE podcast_id=? AND kind=? AND subject=?`, first, podcast, kind, subject).Scan(&status, &first, &last)
 	if errors.Is(e, sql.ErrNoRows) || e == nil && (fresh || answerCause(status) != answerCause(failure.status)) {
 		first, e = now.UnixMilli(), nil
 	}
 	if e != nil {
 		return e
+	}
+	if gone := (problemItem{Kind: kind, Cause: answerCause(status)}); gone.neverOffered() && !fresh && answerCause(failure.status) == causeServer {
+		return nil // a fault of the server says nothing new about what it doesn't have
+	}
+	if (kind == problemCover || kind == problemExtra) && !fresh && answerCause(status) == causeRefused && answerCause(failure.status) != causeRefused && now.Sub(time.UnixMilli(last)).Abs() < accessCheckInterval {
+		return nil // some servers answer in turn, and that is one problem
 	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO server_answers(podcast_id,kind,subject,status,first_at,last_at) VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET status=excluded.status,first_at=excluded.first_at,last_at=excluded.last_at`, podcast, kind, subject, failure.status, first, now.UnixMilli())
 	return e
@@ -159,6 +185,9 @@ func readProblemItems(ctx context.Context, q catalogueQuery, id string, now time
 			v.Cause = fetchCause(v.Cause, v.status)
 		} else {
 			v.Cause = causeToken(v.Cause)
+		}
+		if v.neverOffered() {
+			v.rule = ""
 		}
 		items = append(items, v)
 	}
@@ -307,8 +336,11 @@ func matchAcknowledgements(v *knownProblems, acknowledged []problemItem) {
 	extras := map[[2]string][]problemItem{}
 	for _, a := range acknowledged {
 		i, ok := index[[2]string{a.Kind, a.Subject}]
-		if ok && a.covers(v.items[i].Cause) {
-			v.items[i].Acknowledged = a.Acknowledged
+		if ok && (v.items[i].neverOffered() || a.covers(v.items[i].Cause)) {
+			// What isn't offered needs none now, but may again after another answer.
+			if !v.items[i].neverOffered() {
+				v.items[i].Acknowledged = a.Acknowledged
+			}
 			if a.Kind == problemExtra {
 				key := [2]string{v.items[i].Episode, v.items[i].extra}
 				extras[key] = append(extras[key], a)
@@ -323,7 +355,7 @@ func matchAcknowledgements(v *knownProblems, acknowledged []problemItem) {
 	// Some feeds give an extra a new address at every check, and each address
 	// is an item of its own. The same extra of the same episode stays known.
 	for i, item := range v.items {
-		if item.Kind != problemExtra || !item.Acknowledged.IsZero() {
+		if item.Kind != problemExtra || item.neverOffered() || !item.Acknowledged.IsZero() {
 			continue
 		}
 		for _, a := range extras[[2]string{item.Episode, item.extra}] {
@@ -346,6 +378,21 @@ func (v *knownProblems) count(match func(problemItem) bool) (n int) {
 // remaining is the evidence of a rule without what was acknowledged. An
 // incident with nothing left is withdrawn silently: nothing has recovered.
 func (v *knownProblems) remaining(rule string, o notificationObservation) notificationObservation {
+	if v != nil && o.state == "uncertain" {
+		// Known, but not certain at the moment: its end is no news either.
+		kind := incidentKinds[rule]
+		if rule == "feed" {
+			kind = problemFeed
+		}
+		of := func(known bool) int {
+			return v.count(func(i problemItem) bool {
+				return i.Kind == kind && !i.neverOffered() && i.Acknowledged.IsZero() != known
+			})
+		}
+		if of(true) > 0 && of(false) == 0 {
+			return notificationSuppressed
+		}
+	}
 	if v == nil || o.state != "active" {
 		return o
 	}
@@ -380,6 +427,9 @@ func pruneProblemRecords(ctx context.Context, q catalogueQuery, tx *sql.Tx, id s
 		}
 		stale = v != nil && len(v.stale) > 0
 		if tx != nil && stale {
+			if e = acknowledgementTimes.keep(ctx, tx, id); e != nil {
+				return false, e
+			}
 			for _, item := range v.stale {
 				if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, item.Kind, item.Subject); e != nil {
 					return false, e
@@ -418,6 +468,26 @@ const (
 // current time in milliseconds.
 func endedAccessSQL(podcast, limit, now string) string {
 	return `EXISTS(SELECT 1 FROM server_answers fa JOIN podcasts fp ON fp.podcast_id=fa.podcast_id WHERE fa.podcast_id=` + podcast + ` AND fa.kind='feed' AND fa.subject='' AND fa.status IN (401,403) AND fp.feed_failures>0 AND fa.first_at<=` + limit + ` AND fa.last_at<=` + now + `)`
+}
+
+// A missing recording is asked for again after as long as it has been failing,
+// between a minute and six hours. Once the server has said for a week that it
+// doesn't have it, and nothing else, it is asked for once a day.
+const (
+	missingFirstRest = time.Minute
+	missingRest      = 6 * time.Hour
+	missingLong      = 7 * 24 * time.Hour
+	missingLongRest  = 24 * time.Hour
+)
+
+// goneEpisodeSQL holds for an episode (e) of podcast ?1 whose recording the
+// server didn't have, while it isn't asked for again yet. The other episodes go
+// on. now is the current time in milliseconds. An answer from later than now says
+// nothing: the clock was corrected, or the operator asked again.
+func goneEpisodeSQL(now string) string {
+	failing := `(ga.last_at-coalesce(e.acquisition_failed_at,ga.first_at))`
+	rest := fmt.Sprintf(`CASE WHEN ga.last_at-ga.first_at>=%[2]d THEN %[3]d ELSE min(max(%[1]s,%[4]d),%[5]d) END`, failing, missingLong.Milliseconds(), missingLongRest.Milliseconds(), missingFirstRest.Milliseconds(), missingRest.Milliseconds())
+	return `(e.acquisition_failure_state='retry' AND EXISTS(SELECT 1 FROM server_answers ga WHERE ga.podcast_id=?1 AND ga.kind='` + problemEpisode + `' AND ga.subject=e.episode_id AND ga.status IN (404,410) AND ga.last_at<=` + now + ` AND ga.last_at+` + rest + `>` + now + `))`
 }
 
 // refusedTodaySQL holds for a thing that the server refused within the last

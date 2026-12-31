@@ -194,6 +194,29 @@ func TestPoisonedCatalogueSignalsSupervisor(t *testing.T) {
 	}
 }
 
+// Whatever ends last can still leave a save uncertain. That is no normal end.
+func TestLateUncertainSaveIsReported(t *testing.T) {
+	for _, c := range []struct {
+		before error
+		phase  string
+	}{{nil, servePhase}, {errUnsafePath, servePhase}, {startupError("listing the media folder", errUnsafePath), "listing the media folder"}} {
+		r, _, _ := syntheticArchive(t)
+		r.catalogue.poison()
+		result := c.before
+		closeArchive(r, &result)
+		var failure *startupFailure
+		if !uncertainSave(result) || !errors.As(result, &failure) || failure.phase != c.phase || !strings.Contains(StartupDiagnostic(result), "not certain") || !strings.Contains(OfflineDiagnostic(result), "not certain") {
+			t.Error(c.phase, result)
+		}
+		r, _, _ = syntheticArchive(t)
+		result = c.before
+		closeArchive(r, &result)
+		if result != c.before {
+			t.Error(result)
+		}
+	}
+}
+
 func nativeBackupFixture(t *testing.T, reference string) (Config, string) {
 	t.Helper()
 	ctx := t.Context()
@@ -291,7 +314,7 @@ func TestBackupRestoreSpaceAdmission(t *testing.T) {
 	defer d.Close()
 	avail, total, e := availableDisk(d)
 	catMust(t, e)
-	n := avail - max(maxEpisodeBytes, total/20) - (16 << 20)
+	n := avail - sharedDisk.policy.floor(total) - (16 << 20)
 	if n <= 0 {
 		t.Skip("fixture lacks space to simulate reservation")
 	}

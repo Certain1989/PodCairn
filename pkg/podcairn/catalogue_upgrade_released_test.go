@@ -5,11 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // asReleased39 turns an archive into the one that 2.0.0-beta.7 would have
@@ -305,5 +309,133 @@ func TestPromotionSweepRemembersRefusalNative(t *testing.T) {
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.Exec(`DELETE FROM delivery_copies WHERE outcome='ready'`))
 		}))
+	}
+}
+
+// A backup from before an update can be restored into the same installation as
+// often as needed. The backup is the copy from before the upgrade then, so what
+// is in the folder for such copies plays no part and stays as it is.
+func TestRestoreBackupFromBeforeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	a := newGrowingArchive(t, 2)
+	a.fetch(t)
+	asReleased39(t, a.r)
+	backup := snapshotRecoveryCopy(t, a.r)
+	catMust(t, a.r.Close())
+	media := mediaFiles(t, a.cfg.MediaDir)
+	folder := filepath.Join(a.cfg.ConfigDir, "backups", "catalogue-v39-to-v40")
+	first := filepath.Join(folder, catalogueName)
+	open := func() {
+		t.Helper()
+		r, _, e := openStartupArchive(ctx, a.cfg, false, false)
+		catMust(t, e)
+		if r.catalogue.version != catalogueVersion {
+			t.Fatal("not upgraded", r.catalogue.version)
+		}
+		catalogueCount(t, r.catalogue, "episodes", 2)
+		catMust(t, r.Close())
+	}
+	open() // the update
+	for name, prepare := range map[string]func(){
+		"the copy of the update": func() {},
+		"another file":           func() { catMust(t, os.WriteFile(filepath.Join(folder, "note"), []byte("synthetic"), 0600)) },
+		"something else":         func() { catMust(t, os.WriteFile(first, []byte("something else"), 0600)) },
+		"only a journal": func() {
+			catMust(t, os.Rename(first, filepath.Join(t.TempDir(), catalogueName)))
+			catMust(t, os.WriteFile(first+"-journal", []byte("synthetic"), 0600))
+		},
+		"no folder": func() { catMust(t, os.RemoveAll(filepath.Dir(folder))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := os.Lstat(folder); errors.Is(e, os.ErrNotExist) {
+				catMust(t, os.MkdirAll(folder, 0700))
+			}
+			prepare()
+			before := mediaFiles(t, filepath.Join(a.cfg.ConfigDir))
+			delete(before, filepath.Join(a.cfg.ConfigDir, catalogueName))
+			catMust(t, os.Rename(filepath.Join(a.cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), catalogueName)))
+			catMust(t, restoreCatalogueSnapshot(ctx, a.cfg, backup, false, nil))
+			open()
+			after := mediaFiles(t, filepath.Join(a.cfg.ConfigDir))
+			delete(after, filepath.Join(a.cfg.ConfigDir, catalogueName))
+			if !maps.Equal(before, after) {
+				t.Fatal("something else in the config directory changed")
+			}
+			if _, e := os.Lstat(folder); name == "no folder" && !errors.Is(e, os.ErrNotExist) {
+				t.Fatal("a needless copy was made", e)
+			}
+		})
+	}
+	if !maps.Equal(media, mediaFiles(t, a.cfg.MediaDir)) {
+		t.Fatal("a media file changed")
+	}
+}
+
+// The copy from before an upgrade goes only into an empty folder. Otherwise
+// nothing is written or upgraded. The copy gets its name when it is complete,
+// so an interrupted start leaves an empty folder at most.
+func TestUpgradeCopyNeedsEmptyFolder(t *testing.T) {
+	ctx := t.Context()
+	for _, other := range []string{"note", catalogueName + "-journal", catalogueName, ""} {
+		t.Run("with "+other, func(t *testing.T) {
+			a := newGrowingArchive(t, 1)
+			a.fetch(t)
+			asReleased39(t, a.r)
+			catMust(t, a.r.Close())
+			folder := filepath.Join(a.cfg.ConfigDir, "backups", "catalogue-v39-to-v40")
+			catMust(t, os.MkdirAll(folder, 0700))
+			if other != "" {
+				catMust(t, os.WriteFile(filepath.Join(folder, other), []byte("synthetic"), 0600))
+			}
+			before := mediaFiles(t, a.cfg.ConfigDir)
+			r, _, e := openStartupArchive(ctx, a.cfg, false, false)
+			if other == "" {
+				catMust(t, e)
+				catMust(t, r.Close())
+				return
+			}
+			if !errors.Is(e, errUpgradeBackup) || !maps.Equal(before, mediaFiles(t, a.cfg.ConfigDir)) {
+				t.Fatal("not refused, or something was written:", e)
+			}
+			catMust(t, os.Rename(filepath.Join(folder, other), filepath.Join(t.TempDir(), "moved")))
+			r, _, e = openStartupArchive(ctx, a.cfg, false, false)
+			catMust(t, e)
+			catMust(t, r.Close())
+		})
+	}
+}
+
+func TestUpgradeCopyIsWholeOrMissing(t *testing.T) {
+	broken := errors.New("synthetic")
+	for name, output := range map[string]func(*os.File, string, func(io.Writer) error) error{"unnamed": wholePrivateOutput, "named": namedPrivateOutput} {
+		t.Run(name, func(t *testing.T) {
+			dir, e := os.Open(privateTestDir(t, filepath.Join(t.TempDir(), "copy")))
+			catMust(t, e)
+			defer dir.Close()
+			e = output(dir, "copy", func(w io.Writer) error {
+				_, e := w.Write([]byte("part"))
+				if name == "unnamed" && !emptyDirectory(dir) {
+					t.Error("a part of the copy has its name")
+				}
+				return errors.Join(e, broken)
+			})
+			if !errors.Is(e, broken) || !emptyDirectory(dir) {
+				t.Fatal("a part of the copy is left", e)
+			}
+			whole := func(w io.Writer) error { _, e := w.Write([]byte("whole")); return e }
+			catMust(t, output(dir, "copy", whole))
+			f, e := openRegularAt(dir, "copy", unix.O_RDONLY, 0)
+			catMust(t, e)
+			defer f.Close()
+			if b, e := io.ReadAll(f); e != nil || string(b) != "whole" || !privateRegular(f) {
+				t.Fatal("wrong copy", b, e)
+			}
+			if e = output(dir, "copy", func(w io.Writer) error { _, e := w.Write([]byte("other")); return e }); e == nil {
+				t.Fatal("an existing file was replaced")
+			}
+			if b, e := os.ReadFile(filepath.Join(dir.Name(), "copy")); e != nil || string(b) != "whole" {
+				t.Fatal("an existing file was changed", b, e)
+			}
+		})
 	}
 }

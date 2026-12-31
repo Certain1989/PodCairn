@@ -373,7 +373,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 		}
 	}
 	code, _, _ = g.exchange(t, "GET", firstURL.Path, cred, nil, nil)
-	if code != 503 {
+	if code != 404 {
 		t.Fatal("mismatched media served", code)
 	}
 	catMust(t, os.WriteFile(file, original, 0640))

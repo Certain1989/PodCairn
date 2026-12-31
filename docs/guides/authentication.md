@@ -4,7 +4,7 @@
 
 **2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
+[Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Limits for signing in](#limits-for-signing-in) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
 ## Native OpenID Connect (OIDC)
 
@@ -134,6 +134,17 @@ restart with explicit Basic mode, a valid `AUTH_USER` and one supported
 password source, or use headless mode for offline maintenance. Do not edit the
 catalogue or disable TLS validation to regain access.
 
+## Limits for signing in
+
+With Basic Auth and OpenID Connect, attempts to sign in are limited for each client first and then
+for all of them together. One client is an IPv4 address or an IPv6 /64 network. Clients that PodCairn
+remembers as signed in share an allowance of their own. PodCairn remembers up to 256 clients, at most
+until it restarts. If there are more, it forgets the one that was idle for the longest time, and one that
+has signed in only if there is no other. Management pages and private feeds remember their clients separately. With OpenID
+Connect, one client can have 16 unfinished sign-ins at a time. If PodCairn says that it is busy, wait a few
+seconds and try again. Behind a proxy this needs the right client address, see
+[Basic authentication](installation.md#basic-authentication).
+
 ## Stopped-writer administrator recovery
 
 Local control of the protected deployment and both bound archive roots is
@@ -233,7 +244,9 @@ requests; downloaded files still pass the ordinary qualification before
 delivery. The choice affects only that podcast. Explicit enabled trusted network rules may authorize narrowly
 scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
 All resolved addresses must be authorized; rules match address, optional exact
-hostname and port together. Other special-purpose ranges, literal IP URLs,
+hostname and port together. The name of a server on port 443 is always looked up first,
+because only the answer shows whether it needs a rule. For another port, nothing is looked up
+unless an enabled rule names that port and, if it has one, that hostname. Other special-purpose ranges, literal IP URLs,
 userinfo and downgrade redirects remain denied. Ordinary TLS chain and hostname
 verification apply. Directory provider traffic is always public-only.
 Acquisition uses a fresh HTTP/1 connection for every request and redirect;

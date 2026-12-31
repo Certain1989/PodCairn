@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type companionRSSRef struct {
@@ -30,11 +32,29 @@ type companionRSSRef struct {
 const maxRSSCompanionRefs = 50000
 const rssCompanionPageSize = 4096
 
+// companionIntegritySQL is for the extras that the last verification found
+// intact, if there was one.
 func companionIntegritySQL(alias string) string {
+	return companionStateSQL(alias, "!='verified'")
+}
+
+// deliverableCompanionSQL also takes those that it could not read. That says
+// nothing about them, so whoever delivers them has to look, as always.
+func deliverableCompanionSQL(alias string) string {
+	return companionStateSQL(alias, "NOT IN ('verified','unreadable')")
+}
+
+// unreadCompanionSQL is for the extras that the last verification could not
+// read. That they were complete when they were archived is not enough then.
+func unreadCompanionSQL(alias string) string {
+	return "EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status='unreadable')"
+}
+
+func companionStateSQL(alias, unfit string) string {
 
 	base := "NOT EXISTS(SELECT 1 FROM companion_verifications cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
 
-	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
+	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status " + unfit + ")"
 
 	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_repairs cr WHERE cr.asset_id=" + alias + ".asset_id AND cr.phase IN ('approved','cleanup'))"
 
@@ -48,7 +68,7 @@ const artworkCurrentVersionSQL = `EXISTS(SELECT 1 FROM companion_versions v WHER
 const artworkPresentationGenerationSQL = `CASE WHEN a.asset_id=r.fallback_asset_id AND NOT ` + artworkCurrentVersionSQL + ` THEN r.fallback_generation ELSE r.last_generation END`
 
 func currentArtworkJoin(podcast, episode string) string {
-	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=coalesce((SELECT ca.asset_id FROM companion_assets ca WHERE ca.asset_id=d.current_id AND ca.state='retained' AND ` + companionIntegritySQL("ca") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=ca.asset_id AND v.source_generation=r.source_generation)),r.fallback_asset_id) AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + companionIntegritySQL("a")
+	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=coalesce((SELECT ca.asset_id FROM companion_assets ca WHERE ca.asset_id=d.current_id AND ca.state='retained' AND ` + deliverableCompanionSQL("ca") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=ca.asset_id AND v.source_generation=r.source_generation)),r.fallback_asset_id) AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 }
 
 // One bounded catalogue pass, not one query per episode of an entire history.
@@ -142,7 +162,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
 	historySource = "companion_assets n INDEXED BY companion_role_order"
 
 	base := func(src string) string {
-		return `SELECT a.asset_id FROM ` + src + ` WHERE a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind=k.kind AND a.state='retained' AND ` + companionIntegritySQL("a")
+		return `SELECT a.asset_id FROM ` + src + ` WHERE a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind=k.kind AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 	}
 	order := ` ORDER BY a.generation DESC,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END,a.asset_id LIMIT 1`
 	selectOne := func(q string) string {
@@ -171,7 +191,7 @@ func visitCompanionRSSRefs(ctx context.Context, c catalogueReader, podcast strin
  SELECT e.episode,e.ordinal,a.asset_id,0 AS artwork_roles FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,0 FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id,sum(CASE k.role WHEN 'itunes' THEN 1 WHEN 'media' THEN 2 ELSE 4 END) FROM eligible e CROSS JOIN (SELECT 'itunes' AS role UNION ALL SELECT 'media' UNION ALL SELECT 'rss') k` + currentArtworkJoin("?1", "coalesce(e.episode,'')") + ` WHERE a.asset_id IS NOT NULL AND ` + position + ` GROUP BY e.episode,e.ordinal,a.asset_id
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s CROSS JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + deliverableCompanionSQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s CROSS JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -224,7 +244,7 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 		if prev.kind == "notes" || prev.kind == "chapters" {
 			source += " INDEXED BY companion_role_order"
 		}
-		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,` + companionFileFlag("a") + `,` + captionDeclarationSQL("a") + ` FROM ` + source + ` WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + companionIntegritySQL("a")
+		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,` + companionFileFlag("a") + `,` + captionDeclarationSQL("a") + ` FROM ` + source + ` WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + deliverableCompanionSQL("a")
 		keyset := ` AND (a.generation<?4 OR (a.generation=?4 AND (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END>?5 OR (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END=?5 AND a.asset_id>?6))))`
 		order := ` ORDER BY a.generation DESC,priority,a.asset_id LIMIT 1`
 		args := []any{podcast, dbText(episode), prev.kind, prev.generation, prev.priority, prev.id}
@@ -274,6 +294,25 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 	return v, e
 }
 
+// companionVersionPlace says whether a version is the one that its declaration
+// names now, and whether it is the first of its role. If neither, a version
+// before it was passed over, even if this is the first one selected.
+func companionVersionPlace(ctx context.Context, c *catalogue, podcast, episode string, a companionRSSRef) (current, first bool, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_declarations WHERE current_id=?)`, a.id).Scan(&current); e != nil || current {
+			return e
+		}
+		role := ""
+		args := []any{podcast, dbText(episode), a.kind, a.id, a.generation, a.priority}
+		if a.kind == "notes" || a.kind == "chapters" {
+			role = ` AND n.kind IN ('notes','chapters') AND ` + companionRoleSQL("n") + `=?7`
+			args = append(args, a.role)
+		}
+		return q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM companion_assets n WHERE n.podcast_id=?1 AND n.episode_id IS ?2 AND n.kind=?3 AND n.state='retained'`+role+` AND n.asset_id!=?4 AND (n.generation>?5 OR n.generation=?5 AND (CASE WHEN n.mime='text/html' THEN 0 ELSE 1 END<?6 OR CASE WHEN n.mime='text/html' THEN 0 ELSE 1 END=?6 AND n.asset_id<?4) OR EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=n.asset_id)))`, args...).Scan(&first)
+	})
+	return current, first, e
+}
+
 type companionProofKey struct {
 	id, hash, context string
 	change            *rssChangeToken
@@ -281,6 +320,7 @@ type companionProofKey struct {
 type companionProof struct {
 	key           companionProofKey
 	allowed       bool
+	unread        bool // nobody could look at it, so it is left out this time only
 	mime, excerpt string
 	packed        []byte // the excerpt while it is kept
 	checked       time.Time
@@ -379,6 +419,16 @@ func (d *rssDelivery) inlineProofAsset(ctx context.Context, podcast string, ref 
 	return asset, nil
 }
 
+func invalidInlineProof(asset companionAsset, ref companionRSSRef) error {
+	switch {
+	case validInlineProof(asset, ref):
+		return nil
+	case asset.kind != "" && catalogueDigest(asset.body) != ref.hash:
+		return errRSSDigestMismatch
+	}
+	return errMediaHeld
+}
+
 func validInlineProof(asset companionAsset, ref companionRSSRef) bool {
 	return asset.kind == ref.kind && asset.hash == ref.hash && validInlineCompanionBody(asset) && (asset.kind != "notes" || validNoteScope(asset.locator, asset.effective, asset.hash))
 }
@@ -455,7 +505,22 @@ func (d *rssDelivery) visitInlineProofInputs(ctx context.Context, podcast string
 	return nil
 }
 
+// companionProof reports whether an extra is listed in a feed. One whose file
+// goes on changing is left out this time.
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string, input *companionAsset) (companionProof, error) {
+	p, e := startingAgain(func() (companionProof, error) {
+		return d.companionProofOnce(ctx, podcast, base, a, meta, contextKey, input)
+	})
+	if errors.Is(e, errInspectionUncertain) && ctx.Err() == nil && d.ctx.Err() == nil {
+		p, e = companionProof{unread: true}, nil
+	}
+	if e == nil && p.unread {
+		leftOutNow(ctx)
+	}
+	return p, e
+}
+
+func (d *rssDelivery) companionProofOnce(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string, input *companionAsset) (companionProof, error) {
 	physicalKey := ""
 	var inline companionAsset
 	if !a.file {
@@ -471,7 +536,8 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				return companionProof{}, e
 			}
 		}
-		if !validInlineProof(inline, a) {
+		if e := invalidInlineProof(inline, a); e != nil {
+			d.noteWithheld(podcast, a.kind, a.role, e)
 			return companionProof{}, nil
 		}
 		if a.kind == "notes" {
@@ -485,12 +551,15 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	// versioned children on every projection; the parent hash alone cannot
 	// establish whether an image was acquired, replaced, damaged or repaired.
 	if a.kind == "chapters" && a.role == "inline" {
-		b, m, e := projectSmallCompanion(ctx, d.roots, podcast, a.id, base, true, inline, *meta)
+		b, m, e := projectSmallCompanion(ctx, d, podcast, a.id, base, true, inline, *meta)
 		if ctx.Err() != nil {
 			return companionProof{}, ctx.Err()
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errCover) {
-			return companionProof{}, nil
+		if refused(e) && !errors.Is(e, sql.ErrNoRows) {
+			d.noteWithheld(podcast, a.kind, a.role, e)
+		}
+		if refused(e) || unseen(e) {
+			return companionProof{unread: unseen(e)}, nil
 		}
 		if e != nil {
 			return companionProof{}, e
@@ -508,7 +577,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	if a.file && checks.unopenedExtra(ctx, a.id, a.hash, facts) {
 		return listed, nil
 	}
-	start := time.Now()
+	start, trusted := time.Now(), false
 	var current companionFilePresentation
 	if a.file {
 		var e error
@@ -520,8 +589,16 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		} else {
 			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
-			checks.forget(a.id)
+		if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
+			// Only this extra is left out, and only this time. That it can't be
+			// looked at says nothing about it, so its result stays.
+			return companionProof{unread: true}, nil
+		}
+		if refused(e) {
+			// Whoever found something wrong with the file has ended its results.
+			if !errors.Is(e, sql.ErrNoRows) {
+				d.noteWithheld(podcast, a.kind, a.role, e)
+			}
 			return companionProof{}, nil
 		}
 		if e != nil {
@@ -532,14 +609,15 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if !picture {
 			facts, listed.mime = checks.textFacts(a, current.representation, current.f.size), deliveredTextMIME(a.kind, current.representation)
 		}
-		trusted := d.trustState(current.f, a.hash, checks.extraStamp(a.id, a.hash, facts))
+		stamp := checks.extraStamp(a.id, a.hash, facts)
+		var now string
+		if trusted, now, e = d.trustState(current.f, a.hash, stamp); e != nil {
+			return companionProof{}, d.settled(current.f, e)
+		}
 		if trusted {
-			checks.looked(a.id, start, current.f)
-			if !picture {
-				return listed, nil
-			}
+			checks.looked(a.id, stamp, start, current.f)
 		} else {
-			checks.forget(a.id)
+			checks.rejectStamp(a.id, now, current.f)
 		}
 	}
 	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
@@ -548,14 +626,17 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 
 	zero := companionProof{key: key}
-	if ctx.Err() != nil {
-		return zero, ctx.Err()
+	stopped := ctx.Err()
+	if a.file {
+		stopped = d.settled(current.f, stopped)
+	}
+	if stopped != nil {
+		return zero, stopped
+	}
+	if trusted && !picture {
+		return listed, nil
 	}
 	d.mu.Lock()
-	if a.file && !d.changes.valid(key.change) {
-		d.mu.Unlock()
-		return zero, errRSSProofIncomplete
-	}
 	c := &d.companionProofs
 	if c.entries == nil {
 		c.entries = map[companionProofKey]*list.Element{}
@@ -564,7 +645,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	if entry := c.entries[key]; entry != nil {
 		p := entry.Value.(companionProof)
 		// Check it once more to store the result while private RSS is on.
-		unstored := a.file && p.allowed && checks != nil && facts != "" && fileStamp(current.stat) != "" && checks.extraStamp(a.id, a.hash, facts) == ""
+		unstored := a.file && p.allowed && checks != nil && facts != "" && fileStamp(current.stat) != "" && checks.stamp(a.id, a.hash, facts) == ""
 		if p.allowed && !unstored || !p.allowed && time.Since(p.checked) < time.Minute {
 			c.list(p).MoveToFront(entry)
 			d.mu.Unlock()
@@ -578,7 +659,22 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	c.busy[key] = true
 	d.mu.Unlock()
+	busy, handedOver := true, false
+	release := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if busy {
+			delete(c.busy, key)
+			busy = false
+		}
+	}
+	defer func() {
+		if !handedOver {
+			release()
+		}
+	}()
 	var withheld error
+	unread := false // left out this time only, so nothing is remembered
 	qualify := func(work context.Context, foreground bool, asset companionAsset) (companionProof, error) {
 		p := zero
 		if a.file {
@@ -604,8 +700,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if work.Err() != nil {
 				return p, work.Err()
 			}
-			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
+			if refused(e) {
 				withheld = e
+				return p, nil
+			}
+			if unseen(e) && d.ctx.Err() == nil {
+				unread = true
 				return p, nil
 			}
 			if e != nil {
@@ -617,7 +717,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			} else if p.mime == listed.mime {
 				feedChecksOf(work).keepText(a.id, a.hash, facts, fileStamp(v.stat), v.meta.compared, v.f)
 			}
-			storeFileResults(work, false)
 			return p, nil
 		}
 
@@ -627,8 +726,10 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		var e error
 		if !foreground {
 			asset, e = d.inlineProofAsset(work, podcast, a)
-			if e == nil && !validInlineProof(asset, a) {
-				return p, nil
+			if e == nil {
+				if withheld = invalidInlineProof(asset, a); withheld != nil {
+					return p, nil
+				}
 			}
 			if e == nil && a.kind == "notes" && asset.locator != physicalKey {
 				return p, errRSSProofIncomplete
@@ -638,13 +739,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		var m string
 		if e == nil {
 			project := func() (e error) {
-				b, m, e = projectSmallCompanion(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
+				b, m, e = projectSmallCompanion(work, d, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
 				return e
 			}
 			if pictureKind(a.kind) {
 				m = "image/jpeg"
 				e = checkPicture(work, pictureServable, a.hash, errCover, project)
-				storeFileResults(work, false)
 			} else {
 				e = project()
 			}
@@ -652,8 +752,12 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		if work.Err() != nil {
 			return p, work.Err()
 		}
-		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errCover) {
+		if refused(e) {
 			withheld = e
+			return p, nil
+		}
+		if unseen(e) {
+			unread = true
 			return p, nil
 		}
 		if e != nil {
@@ -667,15 +771,22 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return p, nil
 	}
 	finish := func(p companionProof, e error) (companionProof, error) {
+		if a.file {
+			if e := d.settled(current.f, nil); e != nil {
+				release()
+				return zero, e
+			}
+		}
 		kept := p.pack()
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(c.busy, key)
-		if a.file && !d.changes.valid(key.change) {
-			return zero, errRSSProofIncomplete
-		}
+		busy = false
 		if e != nil {
 			return zero, e
+		}
+		if unread {
+			return companionProof{key: key, unread: true}, nil
 		}
 		if !p.allowed && withheld != nil && !errors.Is(withheld, sql.ErrNoRows) {
 			d.noteWithheld(podcast, a.kind, a.role, withheld)
@@ -694,7 +805,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	d.mu.Lock()
 	if d.stopping || c.workers+d.proofWorkers >= d.proofWorkerLimit {
-		delete(c.busy, key)
 		d.mu.Unlock()
 		return zero, errRSSProofIncomplete
 	}
@@ -709,15 +819,18 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		d.proofDone.Done()
 		return finish(zero, errRSSProofIncomplete)
 	}
+	handedOver = true
 	go func() {
 		defer releaseMetadata()
 		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
-		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 2*time.Minute)
+		defer release()
+		var fault error
+		defer contained("extra", errRSSProofIncomplete, &fault)
+		work, cancel := context.WithTimeout(withResultsOf(d.ctx, ctx), 2*time.Minute)
 		defer cancel()
 		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)
-		storeFileResults(work, true)
 	}()
 	return zero, errRSSProofIncomplete
 }
@@ -747,7 +860,18 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 			return e
 		}
 	}
+	// An older version takes the place of the current one only if that is unfit
+	// or damaged. Among the older ones, one that can't be read now is passed over.
 	for !p.allowed && a.kind != "artwork" {
+		if p.unread {
+			current, first, e := companionVersionPlace(ctx, d.roots.catalogue, podcast, episode, a)
+			if e != nil {
+				return e
+			}
+			if current || a.id == root && first {
+				break
+			}
+		}
 		a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
 		if errors.Is(e, sql.ErrNoRows) {
 			break
@@ -864,6 +988,12 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 // feed leaves something out, and why. No publisher text is logged.
 func (d *rssDelivery) noteWithheld(podcast, kind, role string, e error) {
 	reason, action := failureReason(e), "inspect the companion files on the episode page"
+	switch {
+	case errors.Is(e, unix.ENOENT):
+		reason = "file-missing"
+	case errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errRSSSizeMismatch):
+		reason = "file-mismatch"
+	}
 	switch kind {
 	case "notes":
 		kind, reason, action = "show notes", "contain a private address or value of this podcast's feed, or cannot be read", "the original stays archived; see it on the episode page"

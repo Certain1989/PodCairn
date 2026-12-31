@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,7 +83,8 @@ var (
 // the caller must reopen and reconcile actual durable state before mutation.
 // No callback may hold a transaction across network or filesystem work.
 type catalogue struct {
-	mu catalogueAdmission
+	mu     catalogueAdmission
+	saving catalogueAdmission // writers take it before mu, so that a backup can hold them back alone
 	// A live export retains its token. A new non-zero-sized allocation
 	// after a potentially relevant commit cannot equal a retained older token.
 	opmlEpoch          *byte // guarded by mu
@@ -101,12 +103,18 @@ type catalogue struct {
 	scopeDisabled      bool         // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	requestWait        time.Duration // catalogueRequestWait
+	recordWait         time.Duration // recordingWait
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
-	recordedFeeds      sync.Map      // podcast to the source whose items this process recorded in full
-	fullReads          sync.Map      // podcast, its last complete read of the feed in this process, a fullRead
-	factsRead          sync.Map      // podcast whose publisher facts are complete, or were read in full by this process
+	sending            sendingMessage
+	recordedFeeds      sync.Map // podcast to the source whose items this process recorded in full
+	fullReads          sync.Map // podcast, its last complete read of the feed in this process, a fullRead
+	factsRead          sync.Map // podcast whose publisher facts are complete, or were read in full by this process
 	poisoned           chan struct{}
+	stopping           chan struct{} // closed once PodCairn stops, after setting stopBy
+	stopBy             time.Time
+	stopOnce           sync.Once
+	closed             atomic.Bool
 }
 
 func catalogueURI(path, mode string) string {
@@ -254,7 +262,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	// Opening SQLite and parsing the schema costs more than most reads.
 	// Every use still checks the file identity and all connection settings.
 	reads.SetMaxIdleConns(1)
-	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, poisoned: make(chan struct{})}
+	c := &catalogue{db: db, reads: reads, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, requestWait: catalogueRequestWait, recordWait: recordingWait, poisoned: make(chan struct{}), stopping: make(chan struct{})}
 	if err := c.read(ctx, func(conn *sql.Conn) error { return conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&c.version) }); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -322,7 +330,7 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, p
 		_ = db.Close()
 		return nil, err
 	}
-	tx, err := conn.BeginTx(ctx, nil)
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err == nil {
 		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
 		if err == nil {
@@ -355,6 +363,7 @@ func (c *catalogue) Close() error {
 	c.evidence.clear()
 	err := errors.Join(c.reads.Close(), c.db.Close(), c.file.Close())
 	c.db, c.reads = nil, nil
+	c.closed.Store(true)
 	return err
 }
 
@@ -370,16 +379,29 @@ type schedulerCatalogueContext struct{}
 // synchronous scheduler callers retain their existing wait budgets.
 type catalogueQueuedContext struct{}
 
-// A previously armed disclosure barrier must retain its observed context
-// and finish even if unrelated ordinary work temporarily owns the writer.
-// This is a bounded completion budget, not extra admission for new work.
-type catalogueProtectionCompletionContext struct{}
-
-const protectionCompletionTimeout = 5 * time.Second
-
-func protectionCompletionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), catalogueProtectionCompletionContext{}, true), protectionCompletionTimeout)
+// recording is for a step that only records what has already happened, such as
+// a file that was received or an address that was used. It must not fail because
+// somebody pauses the podcast or because the catalogue is busy, so it can't be
+// cancelled and queues for the catalogue. Only that wait has a limit: a step
+// whose turn has come is carried out, however long it takes, and also if it
+// comes after the limit and nobody else uses the catalogue. Admission of new
+// work must not use it.
+//
+// A caller that wants its own limit sets it on the returned context. Steps
+// within it keep that limit. It also applies to a transaction, up to its commit.
+func recording(ctx context.Context) context.Context {
+	if ctx.Value(recordingContext{}) == true {
+		return ctx
+	}
+	return context.WithValue(context.WithoutCancel(ctx), recordingContext{}, true)
 }
+
+type recordingContext struct{}
+
+const (
+	recordingWait     = 2 * time.Minute
+	recordingStopWait = 5 * time.Second // from the moment PodCairn stops, for all of them
+)
 
 // A one-token channel gives admitted waiters a cancellable queue. Immediate
 // requests cannot repeatedly steal the token from a waiting protection
@@ -419,14 +441,13 @@ func (m *catalogueAdmission) lock(ctx context.Context) bool {
 	}
 }
 
-func (c *catalogue) lockFor(ctx context.Context) bool {
-	if ctx.Value(catalogueProtectionCompletionContext{}) == true {
-		// Already armed: the caller supplies the bounded independent completion
-		// context. Queue once instead of repeatedly racing ordinary work.
-		return c.mu.lock(ctx)
+// lockFor takes the locks one after the other within one wait.
+func (c *catalogue) lockFor(ctx context.Context, locks ...*catalogueAdmission) bool {
+	if ctx.Value(recordingContext{}) == true {
+		return c.lockRecording(ctx, locks)
 	}
 	if ctx.Value(catalogueQueuedContext{}) == true {
-		return c.mu.lock(ctx)
+		return lockAll(ctx, locks)
 	}
 	if ctx.Err() != nil {
 		return false
@@ -434,7 +455,7 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	if ctx.Value(schedulerCatalogueContext{}) == true {
 		wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer cancel()
-		return c.mu.lock(wait)
+		return lockAll(wait, locks)
 	}
 	// Archive work holds the catalogue only for short transactions. A
 	// foreground request (a management page or the redirect after a
@@ -443,10 +464,60 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	// several seconds on a small server.
 	wait, cancel := context.WithTimeout(ctx, c.requestWait)
 	defer cancel()
-	return c.mu.lock(wait)
+	return lockAll(wait, locks)
+}
+
+func lockAll(ctx context.Context, locks []*catalogueAdmission) bool {
+	for i, m := range locks {
+		if !m.lock(ctx) {
+			unlockAll(locks[:i])
+			return false
+		}
+	}
+	return true
+}
+
+func unlockAll(locks []*catalogueAdmission) {
+	for _, m := range slices.Backward(locks) {
+		m.Unlock()
+	}
 }
 
 const catalogueRequestWait = 12 * time.Second
+
+func (c *catalogue) lockRecording(ctx context.Context, locks []*catalogueAdmission) bool {
+	limit := time.NewTimer(c.recordWait)
+	defer limit.Stop()
+	stopping := c.stopping
+	for i := 0; i < len(locks); {
+		if locks[i].TryLock() {
+			i++
+			continue
+		}
+		select {
+		case locks[i].channel() <- struct{}{}:
+			i++
+		case <-stopping:
+			stopping = nil
+			limit.Reset(time.Until(c.stopBy))
+		case <-limit.C:
+			unlockAll(locks[:i])
+			return false
+		case <-ctx.Done():
+			unlockAll(locks[:i])
+			return false
+		}
+	}
+	return true
+}
+
+// stop shortens the wait of what is still to be recorded.
+func (c *catalogue) stop() {
+	c.stopOnce.Do(func() {
+		c.stopBy = time.Now().Add(recordingStopWait)
+		close(c.stopping)
+	})
+}
 
 // Read access checks file identity and connection settings. Close all query
 // cursors before returning; do not nest a second catalogue read.
@@ -454,7 +525,7 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
-	if !c.lockFor(ctx) {
+	if !c.lockFor(ctx, &c.mu) {
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()
@@ -506,7 +577,13 @@ func (c *catalogue) recoveryRequired() bool {
 }
 
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
-	return c.writeTransaction(ctx, fn, checkCatalogueInvariants, true)
+	return c.writeTransaction(ctx, 0, fn, checkCatalogueInvariants, true)
+}
+
+// writeLarge is write for a save that can add more than the usual reservation,
+// up to about growth bytes.
+func (c *catalogue) writeLarge(ctx context.Context, growth int64, fn func(*sql.Tx) error) error {
+	return c.writeTransaction(ctx, growth, fn, checkCatalogueInvariants, true)
 }
 
 // Schema transitions use the same checked transaction, reservation, rollback
@@ -514,10 +591,10 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
 // against the destination schema before committing. Only the stopped-writer
 // upgrade path supplies a different validator.
 func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
-	return c.writeTransaction(ctx, fn, validate, false)
+	return c.writeTransaction(ctx, 0, fn, validate, false)
 }
 
-func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
+func (c *catalogue) writeTransaction(ctx context.Context, growth int64, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
 	if validate == nil {
 		return errCatalogue
 	}
@@ -527,9 +604,10 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
-	if !c.lockFor(ctx) {
+	if !c.lockFor(ctx, &c.saving, &c.mu) {
 		return errWriterBusy
 	}
+	defer c.saving.Unlock()
 	defer c.mu.Unlock()
 	if c.db == nil || c.recoveryRequired() {
 		return errCatalogueUncertain
@@ -543,11 +621,11 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if err != nil || st.Size() < 0 {
 		return errBudget
 	}
-	need, err := checkedArchiveBytes(st.Size(), 64<<20)
+	need, err := checkedArchiveBytes(st.Size(), max(growth, 64<<20))
 	if err != nil {
 		return err
 	}
-	release, err := reserveSharedDisk(c.dir, need)
+	release, err := reserveEssentialDisk(c.dir, need)
 	if err != nil {
 		// The catalogue cannot reserve its own safe transaction. Never
 		// recursively write or bypass the reservation to record a denial.
@@ -586,7 +664,9 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if opmlActive || managementActive || mutation != nil {
 		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive, mutation)
 	}
-	tx, err := conn.BeginTx(ctx, nil)
+	// A cancel at the commit would leave open whether it was saved. It takes
+	// effect in the statements, and for the last time right before the commit.
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return errCatalogue
 	}
@@ -598,6 +678,9 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 			err = validate(ctx, tx)
 		}
 	}
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		rollbackErr := tx.Rollback()
 		var se *sqlite.Error
@@ -605,7 +688,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		// uncertain even if the driver reports a successful rollback.
 		const sqliteIOErr, sqliteFull, sqliteCorrupt = 10, 13, 11
 		fatalSQLite := errors.As(err, &se) && (se.Code()&255 == sqliteIOErr || se.Code()&255 == sqliteFull || se.Code()&255 == sqliteCorrupt)
-		if fatalSQLite || (rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone)) {
+		if fatalSQLite || (rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && !noTransaction(conn)) {
 			c.poison()
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			return errors.Join(errCatalogueUncertain, err)
@@ -636,6 +719,18 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 		c.managementEpoch = new(byte)
 	}
 	return nil
+}
+
+// SQLite itself undoes a transaction whose statement was cancelled, and then
+// refuses the rollback because there is none left. Only if that is so can
+// another one begin.
+func noTransaction(conn *sql.Conn) bool {
+	ctx := context.Background()
+	if _, e := conn.ExecContext(ctx, "BEGIN"); e != nil {
+		return false
+	}
+	_, e := conn.ExecContext(ctx, "ROLLBACK")
+	return e == nil
 }
 
 type catalogueQuery interface {
@@ -1005,7 +1100,7 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 }
 
 func deletionClaimInvariant() string {
-	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE /*affected*/ p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
+	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE /*affected*/ p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR NOT (e.phase='archived' AND e.final_sha256 IS f.sha256 AND e.final_size IS f.size OR e.phase!='archived' AND e.final_sha256 IS NULL AND f.file_inode='absent'))) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
 	// The name leads to the extra directly; a search for each file would compare
 	// all files of the podcast with all its extras.
 	query = strings.Replace(query, " WHERE /*affected*/ p.claim_key IS NULL OR", " WHERE /*affected*/ NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.asset_id=substr(f.exact_name,11,length(f.exact_name)-16) AND ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)

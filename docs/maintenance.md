@@ -69,9 +69,10 @@ and scan completion times, and advisory modification timestamp. An unchanged
 Go advisory modification timestamp is not stale evidence. Missing, invalid or
 unsuccessful scans fail qualification; release evidence expires seven days after
 retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
-its documented mirror. The receipt binds the database and metadata hashes before
-and after scanning, refresh and download timestamps, and both report hashes;
-its seven-day content age policy remains in effect.
+its documented mirror or, if that can't deliver it, from the project's own
+registry; the receipt names the one used. It also binds the database and metadata
+hashes before and after scanning, refresh and download timestamps, and both
+report hashes; its seven-day content age policy remains in effect.
 
 ### Debian advisories for the native decoder
 
@@ -81,7 +82,8 @@ Debian security tracker. Every open, undetermined, missing-suite or older-than-f
 record blocks admission unless an individual review in
 `tools/debian-linked-review.json` or `tools/debian-glibc-review.json` matches the
 exact decoder, linker map, source material, runtime layout and launch contract,
-and the advisory record is unchanged. Debian's `fixed_version: "0"` counts only
+and the advisory record is unchanged, apart from Debian's lists of repository versions and
+its plan for the next point release. Debian's `fixed_version: "0"` counts only
 when the pinned version is still in the vendor repository listing; no-DSA and
 severity are never exclusions. Refresh the individual review when any of those
 inputs or the advisory record changes.
@@ -173,7 +175,8 @@ An upgrade does not lead through every schema there has ever been:
 
 - **2.0.0 betas** open archives and backups of the current and the previous schema.
 - **From 2.0.0 on**, a release opens every schema that was current in a stable release
-  during the last 12 months, and always at least the previous one.
+  during the last 12 months, and always at least the previous one. This counts from
+  2.0.0: the storage format of 1.0.0 is a different one and can't be converted.
 - **An older archive** is refused unchanged, and the refusal names the release to start
   once in between. The images and sources of releases stay available for that.
 
@@ -244,7 +247,7 @@ linked Debian libc and GCC inputs to the decoder and corresponding source. The
 runtime SBOM covers the exact distributed image. Both evidence sets are bound
 to the same attempt and verified again during release preparation.
 
-PR candidate binaries are retained for seven days. Full canonical `main`
+PR candidate binaries are retained for one day, their sources for two. Full canonical `main`
 candidates and security evidence are retained for 35 days to support weekly
 monitoring between reconstructions. The exact source packages outlive their
 binary recipients by at least one hour, verified after each binary upload.

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 const envPasswordFixture = "synthetic-env-password-01"
@@ -165,5 +169,61 @@ func TestEnvironmentPasswordBackupRestore(t *testing.T) {
 		catalogueCount(t, r.catalogue, "episodes", 1)
 		catMust(t, r.Close())
 		expectEnvironmentBasic(t, saved, envPasswordFixture, 200)
+	}
+}
+
+// What the command says after a failure is true for the file that is there.
+func TestPasswordFileTellsWhatIsThere(t *testing.T) {
+	defer func() { syncFolder = (*os.File).Sync }()
+	syncFolder = func(*os.File) error { return unix.EIO }
+	path := filepath.Join(t.TempDir(), "auth.hash")
+	e := SetPasswordFile(path, strings.NewReader(envPasswordFixture+"\n"))
+	if text := PasswordFileDiagnostic(e); e == nil || !strings.Contains(text, "written completely") {
+		t.Fatal(text)
+	}
+	b, e := os.ReadFile(path)
+	catMust(t, e)
+	if _, e = readPasswordHash(path); e != nil {
+		t.Fatal(e)
+	}
+	e = SetPasswordFile(path, strings.NewReader(envPasswordReplacement+"\n"))
+	if text := PasswordFileDiagnostic(e); !strings.Contains(text, "taken already") {
+		t.Fatal(text)
+	}
+	assertUpgradeBytes(t, path, b)
+	e = SetPasswordFile(filepath.Join(filepath.Dir(path), "missing", "auth.hash"), strings.NewReader(envPasswordFixture+"\n"))
+	if text := PasswordFileDiagnostic(e); !strings.HasPrefix(text, "the password file was not written; ") {
+		t.Fatal(text)
+	}
+	// A refused password says nothing about a file that is there.
+	if text := PasswordFileDiagnostic(SetPasswordFile(path, strings.NewReader("short"))); !strings.HasPrefix(text, "the password file was not written; ") {
+		t.Fatal(text)
+	}
+	// One that ended in between is no complete file, and nobody is told to delete it.
+	dir, e := openAbsoluteDir(filepath.Dir(path))
+	catMust(t, e)
+	defer dir.Close()
+	for _, write := range []func(io.Writer) error{
+		func(w io.Writer) error {
+			return errors.Join(unix.ENOSPC, func() error { _, e := io.WriteString(w, "part"); return e }())
+		},
+		func(w io.Writer) error { return w.(*os.File).Close() }, // the end of the file is not confirmed
+	} {
+		e = commandOutput(dir, "part.hash", write)
+		if text := PasswordFileDiagnostic(e); e == nil || !strings.Contains(text, "not written completely") || strings.Contains(text, "delete") {
+			t.Fatal(text)
+		}
+		catMust(t, os.Remove(filepath.Join(filepath.Dir(path), "part.hash")))
+	}
+	// If the system refuses the file, there is none.
+	gone := filepath.Join(filepath.Dir(path), "gone")
+	catMust(t, os.Mkdir(gone, 0o700))
+	folder, e := openAbsoluteDir(gone)
+	catMust(t, e)
+	defer folder.Close()
+	catMust(t, os.Remove(gone))
+	e = commandOutput(folder, "new.hash", func(io.Writer) error { t.Fatal("something was written"); return nil })
+	if text := PasswordFileDiagnostic(e); !errors.Is(e, unix.ENOENT) || !strings.Contains(text, "was not written; check") {
+		t.Fatal(text, e)
 	}
 }

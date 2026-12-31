@@ -142,8 +142,18 @@ delivered as its [repaired copy](storage.md#repaired-copies-for-podcast-apps), i
 feed then states the size of the copy, and a warning in front of the notes says how much audio
 may be missing. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
-An uncertain operational error opening or inspecting a file or cover fails
-the feed with 503 rather than silently omitting history.
+If the main recording of an episode can't be opened or read for the moment, the
+feed fails with 503 rather than silently omitting history. If a verification
+finds that it still can't be read, **Problems** shows that, and the feed goes on
+without this episode until a later verification can read it. If the folder with
+the repaired copies of a podcast is missing or has other permissions, only the
+episodes that need a copy are left out. A picture, a
+transcript, a chapter file or an [archived other version](ingestion.md#other-languages-and-cuts)
+of the audio that can't be read is only left out of that feed and returns with
+a later one. An older version of a transcript, chapter file or chapter picture
+takes the place of the current one only if that is missing, damaged or doesn't
+pass its checks. Of the older ones, the first that can be read and passes is used.
+The same applies to chapters that the publisher wrote into the feed itself.
 Bounded in-memory least-recently-used caches retain completed digest and
 metadata qualification evidence; the default limit is 131,584 entries per
 completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.
@@ -155,11 +165,14 @@ Relevant changes or loss of observation invalidate affected evidence even when
 timestamps match. If observation cannot be established, file admission fails
 closed rather than falling back to stat metadata alone. This avoids rehashing
 or reinspecting unchanged files while their evidence remains valid.
-Every audio file is checked against its recorded digest before a feed names it.
+Every audio file is checked against its recorded digest once before a feed names it.
 A completed check is stamped in the catalogue, so later feeds, also after a
-restart, do not read an unchanged file again. What was found out about the audio
-itself is kept in the same way, so playback after a restart reads only the tags
-and pictures again before it starts. Newly archived files are
+restart, do not read an unchanged file again. Being listed and being sent are
+separate: directly after a start, a feed can still list a file that was changed or
+removed meanwhile, but every request for a file checks it again first and
+refuses such a file. See [when a feed is ready](#when-a-feed-is-ready). What was
+found out about the audio itself is kept in the same way, so playback after a
+restart reads only the tags and pictures again before it starts. Newly archived files are
 stamped when they are published. The first feed after files were restored or
 touched reads them once: allow roughly the time of copying them.
 The stamp shows only that the bytes are unchanged. Tags, pictures and chapters
@@ -173,9 +186,21 @@ apps wait. PodCairn therefore prepares each distributed podcast in the
 background: when private RSS is switched on, at every start and after changes.
 Preparation gives way to downloads, checks and apps that are loading something.
 The podcast's *Private RSS* page says how many episodes and extras (transcripts,
-chapter files and chapter pictures) are checked and when the feed is ready. If an
-app asks earlier, the feed is completed in its request, and
-preparation continues if the app gives up.
+chapter files and chapter pictures) are checked and when the feed is ready.
+*Ready* with *Being rechecked* means that the results come from an earlier check, for example
+before a restart, and the files are being looked at again: apps can load the feed, but it can
+take longer where a result no longer fits. *Not rechecked yet* or *Not ready yet* means that
+nothing is running at the moment, because the last attempt did not get through all files or new
+ones have arrived. PodCairn looks for such podcasts every five minutes. If the check of a file
+ends without a result again and again, for example because it can't be read, it waits longer,
+up to an hour. It prepares one podcast after the other and waits while apps load feeds, so with
+many or large podcasts, or with apps that keep loading, the next attempt can come much later. A
+file that can't be read doesn't keep the others from being prepared. The numbers beside it leave
+out some files, such as older versions of a picture; if all others are checked, the page says that
+the last attempt was not completed. Until it succeeds, the
+feed can lack episodes or extras whose files can't be read, or an app gets no feed; if it stays
+like this, look at **Problems** and the log. If an app asks before the feed is ready, the feed
+is completed in its request, and preparation continues if the app gives up.
 
 The results are stored in the catalogue: for each file its recorded digest, its
 state on disk, and the texts in it that were compared with private values. The
@@ -183,17 +208,21 @@ stored texts may contain private values, like the rest of the catalogue. The
 finished feed is not stored. When private values change, for example after a
 new episode or a new address, the stored texts are compared again with all
 current values. A file is read again if it changed, if a comparison finds
-anything, or if a new version has different rules. Switching RSS distribution
-off deletes the results; switching it on prepares them again.
+anything, if a verification could not read an extra, or if a new version has
+different rules. Switching RSS distribution off deletes the results; switching
+it on prepares them again.
 
 Directly after a start, a feed uses the stored results, and the files themselves
 are looked at in the background. For that time a feed can still list a file that
-was changed or removed while PodCairn was stopped. Its download is refused:
-every request for audio, artwork or an extra checks the file itself first. The
+was changed or removed while PodCairn was stopped, or shortly before if PodCairn
+was killed or could not store that in time. Its download is refused: every
+request for audio, artwork or an extra checks the file itself first. An app gets
+404 for a file that is missing or has changed, and 503, which means to try again
+later, for one that can't be read at the moment. The
 same applies to changes made to a running archive if it has more files than
 PodCairn can observe at a time; other changes are noticed at once.
 
-Podcast clients do not retry a failed subscription, so a feed request is
+Some podcast apps do not repeat a failed subscription by themselves, so a feed request is
 answered when the feed is complete rather than refused early. An ordinary
 assembly has eight seconds. A longer one continues in the same request, in one
 of two separate large-assembly slots by default. That slot uses client/service
@@ -212,9 +241,10 @@ incomplete hash prefixes remain in memory for subsequent requests, so even
 a single slow file can make progress while its checked identity,
 stat metadata and change-observation evidence remain valid.
 
-The log also says when show notes, chapters or transcripts were left out of a
-feed because they repeat a private address or value of the publisher's feed,
-and when a client uses an unknown or revoked credential. It names the podcast,
+The log also says when show notes, chapters, transcripts or pictures were left out of a
+feed, and why: the file is missing or damaged, it did not pass its checks, or it
+repeats a private address or value of the publisher's feed. It says so too
+when an older version took the place. It also says when a client uses an unknown or revoked credential. It names the podcast,
 never the withheld text or the credential.
 Interleaved cold feeds share these bounded caches and may delay progress;
 client retry behavior is not guaranteed. Repeated failures on large feeds

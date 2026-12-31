@@ -227,22 +227,25 @@ func smallTranscript(ctx context.Context, raw []byte, typ string, render bool) (
 
 func largeTranscriptEncoding(f *intentFile, typ string) (string, int, error) {
 	var b [3]byte
-	n, e := f.file.ReadAt(b[:], 0)
+	n, e := f.data().ReadAt(b[:], 0)
 	if e != nil && e != io.EOF {
-		return "", 0, e
+		return "", 0, errInspectionUncertain
 	}
 	return transcriptEncoding(b[:n], typ)
 }
 
 func validateLargeTranscript(ctx context.Context, f *intentFile, typ string) error {
 	encoding, skip, e := largeTranscriptEncoding(f, typ)
-	if e != nil || f.size <= int64(skip) {
+	if e != nil {
+		return e
+	}
+	if f.size <= int64(skip) {
 		return errMediaHeld
 	}
 	if encoding == "utf-8" {
 		return validateCompanionUTF8(ctx, f)
 	}
-	return walkEncodedTranscript(ctx, io.NewSectionReader(f.file, int64(skip), f.size-int64(skip)), encoding, nil)
+	return walkEncodedTranscript(ctx, io.NewSectionReader(f.data(), int64(skip), f.size-int64(skip)), encoding, nil)
 }
 
 func canonicalTranscriptCharset(value string) string {

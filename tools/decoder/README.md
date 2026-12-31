@@ -66,9 +66,17 @@ assembled anew; platform manifests, configs and layers are retained.
 The source-only artifact is uploaded before executable artifacts. Each native
 FFmpeg source package is uploaded and read back before its native OCI artifact
 is uploaded. Artifact downloads check GitHub's digest. The candidate repeats
-the source-retention check before uploading the application candidate. Native OCI,
-test-decoder and combined candidate artifacts have seven-day retention; the
-common source bundle has 35 days and separate FFmpeg packages ten days. The
+the source-retention check before uploading the application candidate. Actions
+keeps the artifacts for this many days:
+
+| Artifact | Pull request | Other runs, such as `main` |
+| --- | --- | --- |
+| Native OCI images and test decoder | 7 | 7 |
+| Combined candidate, scan and SBOM evidence | 7 | 35 |
+| Common source bundle, FFmpeg source package per architecture | 10 | 38 |
+
+This is separate from the seven days for which security evidence counts as current, and from the
+assets of a published release, which stay. The
 service checks actual source expiry before and after each binary upload, with
 at least one hour of additional source availability. These
 short-lived Actions artifacts qualify one workflow run; they are not separate decoder

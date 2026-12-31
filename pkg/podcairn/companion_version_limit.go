@@ -124,17 +124,18 @@ func trimCompanionVersions(ctx context.Context, r *archiveRoots, podcast, declar
 	if e != nil {
 		return e
 	}
-	for _, id := range files {
-		if e = removeCompanionVersion(ctx, r, podcast, id, true, fault); e != nil {
+	// One that can't be removed keeps none of the others.
+	var first error
+	for i, id := range append(files, texts...) {
+		e = removeCompanionVersion(ctx, r, podcast, id, i < len(files), fault)
+		if ctx.Err() != nil || r.catalogue.recoveryRequired() {
 			return e
 		}
-	}
-	for _, id := range texts {
-		if e = removeCompanionVersion(ctx, r, podcast, id, false, fault); e != nil {
-			return e
+		if first == nil {
+			first = e
 		}
 	}
-	return nil
+	return first
 }
 
 // removeCompanionVersion removes one version, for chapters together with the

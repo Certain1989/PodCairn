@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,7 +132,7 @@ func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion
 	}
 	j := catalogueJob{reserved: v.name, meta: meta, ep: ep}
 	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), func(work context.Context) (qualifiedMedia, error) {
-		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+		return inspectCatalogueMedia(work, f.data(), f.size, mediaGeneric, j)
 	})
 	if ctx.Err() != nil {
 		return out, ctx.Err()
@@ -141,6 +142,9 @@ func examineProtected(ctx context.Context, r *archiveRoots, v protectedPromotion
 	}
 	noteAssessed(ctx, e)
 	out.framed = transfer == transferFramed
+	if errors.Is(e, errCheckFault) {
+		return out, nil // no result, so it is examined again
+	}
 	if errors.Is(e, errMediaHeld) {
 		out.repairable, out.refused = transfer != transferUnproven && !errors.Is(e, errMediaTime), copyUnrepairable
 		if errors.Is(e, errMediaTime) {
@@ -220,7 +224,6 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 	ctx, _ = withAudioScan(ctx, "")
 	ctx = r.withPictureResults(ctx, v.podcast)
 	q, e := examineProtected(ctx, r, v, f)
-	storePictureResults(ctx, true)
 	if e != nil {
 		return nil, e
 	}
@@ -450,7 +453,7 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
 				return e
 			}
-			slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e))
+			slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e), "episode", id)
 		}
 	}
 }
@@ -467,6 +470,7 @@ var receivingSQL = strings.Replace(promotableSQL, "p.held_reason IS NULL", "p.he
 type promotionTarget struct {
 	episode, podcast string
 	pending          bool
+	fresh            bool // from the short list of new originals
 }
 
 // promotionOutcome tells the sweep how to go on.
@@ -517,7 +521,7 @@ func examineStoredOriginal(ctx context.Context, r *archiveRoots, episode string)
 		return later
 	}
 	if e != nil {
-		slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e))
+		slog.Warn("an episode could not be moved into its podcast folder yet", "reason", failureReason(e), "episode", episode)
 		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, promotionLimit)
@@ -540,10 +544,20 @@ type promotionSweep struct {
 	failed    bool // in this sweep
 	failures  int  // sweeps in a row
 	notBefore time.Time
+	// New originals that wait while sweeps keep failing. They are examined by
+	// themselves, so that they do not repeat all that failed.
+	fresh []freshOriginal
+}
+
+type freshOriginal struct {
+	episode string
+	after   time.Time
 }
 
 const (
 	promotionLimit = 2 * mediaCheckMaximum
+
+	maxFreshOriginals = 64
 
 	promotionSweepRetry    = 5 * time.Second
 	promotionSweepInterval = 6 * time.Hour
@@ -552,7 +566,7 @@ const (
 // due reports whether the sweep may take the free media lane. While other work
 // is waiting, it goes first and the sweep gets every second turn.
 func (p *promotionSweep) due(waiting bool, now time.Time) bool {
-	if now.Before(p.notBefore) {
+	if now.Before(p.notBefore) && p.freshDue(now) < 0 {
 		return false
 	}
 	if waiting && !p.turn {
@@ -566,6 +580,11 @@ func (p *promotionSweep) due(waiting bool, now time.Time) bool {
 // next selects the following original without using the media lane. After the
 // last one it plans the next sweep.
 func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) (promotionTarget, bool) {
+	if i := p.freshDue(now); i >= 0 {
+		if v, ok := p.nextFresh(ctx, c, i, now); ok || now.Before(p.notBefore) {
+			return v, ok
+		}
+	}
 	const rest = ` AND pr.episode_id>? AND coalesce(e.archived_at,0)<? AND (pp.episode_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM delivery_copies dc WHERE dc.episode_id=e.episode_id AND dc.original=e.final_sha256 AND dc.rules>=? AND (dc.outcome!='undecoded' OR dc.made_at>=?))) ORDER BY pr.episode_id LIMIT 1`
 	args := []any{p.cursor, p.before, mediaRules, max(p.started, now.Add(-undecodedRetryInterval).UnixMilli())}
 	var v promotionTarget
@@ -587,17 +606,66 @@ func (p *promotionSweep) next(ctx context.Context, c *catalogue, now time.Time) 
 			wait = min(wait, promotionSweepRetry<<min(p.failures, 16))
 		}
 		at := now.Add(wait)
-		*p = promotionSweep{started: p.started, before: at.UnixMilli(), notBefore: at, failures: failures}
+		*p = promotionSweep{started: p.started, before: at.UnixMilli(), notBefore: at, failures: failures, fresh: p.fresh}
 	case e != nil:
 		p.notBefore = now.Add(promotionSweepRetry)
 	}
 	return v, e == nil
 }
 
+func (p *promotionSweep) wakeAt() time.Time {
+	at := p.notBefore
+	for _, v := range p.fresh {
+		at = minTime(at, v.after)
+	}
+	return at
+}
+
+// freshDue returns the new original that has waited longest, or -1.
+func (p *promotionSweep) freshDue(now time.Time) int {
+	due := -1
+	for i, v := range p.fresh {
+		if !now.Before(v.after) && (due < 0 || v.after.Before(p.fresh[due].after)) {
+			due = i
+		}
+	}
+	return due
+}
+
+func (p *promotionSweep) nextFresh(ctx context.Context, c *catalogue, i int, now time.Time) (promotionTarget, bool) {
+	v, episode := promotionTarget{fresh: true}, p.fresh[i].episode
+	var receiving bool
+	e := c.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT EXISTS(`+receivingSQL+` AND pr.episode_id=?)`, episode).Scan(&receiving); e != nil || receiving {
+			return e
+		}
+		return q.QueryRowContext(ctx, promotableSQL+` AND pr.episode_id=?`, episode).Scan(&v.episode, &v.podcast, &v.pending)
+	})
+	switch {
+	case errors.Is(e, sql.ErrNoRows):
+		p.fresh = slices.Delete(p.fresh, i, i+1)
+	case e != nil || receiving:
+		p.fresh[i].after = now.Add(promotionSweepRetry)
+	default:
+		return v, true
+	}
+	return v, false
+}
+
 // soon plans a sweep for an original that could not be examined right after its
 // download. One that is under way does not include it, but is followed soon.
-func (p *promotionSweep) soon(now time.Time) {
-	if p.cursor != "" || !now.Before(p.notBefore) {
+func (p *promotionSweep) soon(episode string, now time.Time) {
+	if p.failures > 0 {
+		// With more than these, the rest waits for the next sweep, which keeps its
+		// pause. It takes everything that is stored before it begins.
+		if len(p.fresh) < maxFreshOriginals {
+			p.fresh = append(p.fresh, freshOriginal{episode, now.Add(promotionSweepRetry)})
+		} else if now.UnixMilli() >= p.before {
+			p.failed = true
+		}
+		return
+	}
+	if now.UnixMilli() >= p.before { // it has begun, or will without this one
 		p.failed = true
 		return
 	}
@@ -607,6 +675,18 @@ func (p *promotionSweep) soon(now time.Time) {
 }
 
 func (p *promotionSweep) apply(v promotionTarget, outcome promotionOutcome, now time.Time) {
+	if v.fresh {
+		i := slices.IndexFunc(p.fresh, func(f freshOriginal) bool { return f.episode == v.episode })
+		if i >= 0 && outcome == promotionBusy {
+			p.fresh[i].after = now.Add(promotionSweepRetry)
+			return
+		}
+		if i >= 0 {
+			p.fresh = slices.Delete(p.fresh, i, i+1)
+		}
+		p.failed = p.failed || outcome == promotionFailed
+		return
+	}
 	if outcome == promotionBusy {
 		p.notBefore = now.Add(promotionSweepRetry)
 		return

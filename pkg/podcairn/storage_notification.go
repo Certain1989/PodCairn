@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"time"
 )
 
 var errStorageEvidenceUnavailable = errors.New("storage denial evidence could not be committed")
@@ -45,10 +44,8 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 		return errStorageEvidenceUnavailable
 	}
 	// Recording actual evidence is independent of request cancellation, but
-	// bounded by normal write admission and never a retry loop.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return r.catalogue.write(context.WithValue(ctx, catalogueQueuedContext{}, true), func(tx *sql.Tx) error {
+	ctx = recording(ctx)
+	return r.catalogue.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		var configNeed, mediaNeed int64
 		e := tx.QueryRowContext(ctx, `SELECT storage_config_need,storage_media_need FROM notification_incidents WHERE scope='' AND rule='storage'`).Scan(&configNeed, &mediaNeed)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -63,7 +60,7 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 		// Preserve prior unmet requirements and coalesce shared devices. A
 		// fresh successful capacity observation can recover another root, but
 		// this known denial must not disappear before durable admission.
-		o := storageNotificationEvidence(storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r)}, configNeed, mediaNeed)
+		o := storageNotificationEvidence(storageNotificationSnapshot{devices: operationalStorage(r), rootReady: archiveRootBindingReady(r)}, configNeed, mediaNeed)
 		if o.state != "active" {
 			o.state, o.severity, o.count = "active", 2, 1
 		}
@@ -72,10 +69,6 @@ func recordArchiveStorageDenial(ctx context.Context, r *archiveRoots, denied *di
 		}
 		if media {
 			o.storageMedia = max(o.storageMedia, mediaNeed)
-		}
-		s, e := readNotificationSettings(ctx, tx)
-		if e != nil {
-			return e
 		}
 		return observeNotification(ctx, tx, s, "", "storage", o, denied.deferral.Observed)
 	})

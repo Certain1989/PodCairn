@@ -194,7 +194,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 			if action == "enable" && id != "" {
 				app.rss.prepare(id)
 			} else if action == "enable" {
-				app.rss.prepareAll()
+				app.rss.prepareSoon()
 			}
 			if v.CreatedPassword == "" {
 				http.Redirect(w, r, v.Action, http.StatusSeeOther)
@@ -224,7 +224,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	if id != "" {
 		if v.Enabled && v.Global && !v.Restricted {
 			if feed, e := app.rss.feedReadiness(r.Context(), id); e == nil && feed.Episodes > 0 {
-				v.Feed, v.liveView = &feed, newLiveView(!feed.Ready())
+				v.Feed, v.liveView = &feed, newLiveView(feed.Working())
 			}
 		}
 		page = "podcast_distribution.html"

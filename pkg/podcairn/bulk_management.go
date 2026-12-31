@@ -508,8 +508,20 @@ func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
 				app.managementRefusal(w, r, "The selection changed in the meantime, so nothing was started.", 409, "/bulk")
 				return
 			}
+			ended := false
+			defer func() {
+				if !ended {
+					// A fault. The page must not show it as running for good.
+					for i := range state.Results {
+						state.Results[i].Outcome = "Not known; look at Activity"
+					}
+					_ = app.bulk.complete(session, state)
+				}
+			}()
+			checking("bulk")
 			var issued []bulkIssued
 			state.Results, issued = app.applyBulk(ctx, state)
+			ended = true
 			e = app.bulk.complete(session, state)
 			if len(issued) != 0 {
 				// The only time these secrets are shown, whatever else failed.

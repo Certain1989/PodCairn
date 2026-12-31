@@ -37,7 +37,7 @@ func commitSettingsTransition(ctx context.Context, s *settingsStore, target int,
 	if err = verifySettingsUpgradeBackup(ctx, s, target, original); err != nil {
 		return err
 	}
-	check := func(q catalogueQuery) error {
+	check := func(ctx context.Context, q catalogueQuery) error {
 		var version, app int
 		var integrity string
 		if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != target || q.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app) != nil || app != settingsApplicationID || q.QueryRowContext(ctx, "PRAGMA integrity_check(1)").Scan(&integrity) != nil || integrity != "ok" {
@@ -45,31 +45,26 @@ func commitSettingsTransition(ctx context.Context, s *settingsStore, target int,
 		}
 		return validate(ctx, q, original)
 	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return errUpgradeSchema
-	}
-	if err = change(tx); err == nil {
-		_, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", target))
-	}
-	if err == nil {
-		err = check(tx)
-	}
-	if err != nil {
-		if tx.Rollback() != nil || s.checkFile() != nil {
+	if err = s.change(ctx, conn, func(tx *sql.Tx) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", target)); err != nil {
+			return err
+		}
+		return check(ctx, tx)
+	}); err != nil {
+		if s.poisoned || s.checkFile() != nil {
 			s.poisoned = true
 			return errSettingsUncertain
 		}
 		return errUpgradeSchema
 	}
-	if err = tx.Commit(); err != nil {
-		s.poisoned = true
-		return errSettingsUncertain
-	}
+	ctx = context.WithoutCancel(ctx) // it is saved
 	// The old handle is no longer an admitted version, even on success. A
 	// future release must reopen with its independently defined new reader.
 	s.poisoned = true
-	if errors.Join(check(conn), conn.Close(), s.checkFileVersion(target), s.file.Sync(), s.dir.Sync()) != nil {
+	if errors.Join(check(ctx, conn), conn.Close(), s.checkFileVersion(target), s.file.Sync(), s.dir.Sync()) != nil {
 		return errSettingsUncertain
 	}
 	return nil
@@ -95,7 +90,10 @@ func verifySettingsUpgradeBackup(ctx context.Context, s *settingsStore, target i
 	}
 	defer d.Close()
 	if !pathExistsAt(d, settingsName) {
-		if err = privateOutput(d, settingsName, func(w io.Writer) error {
+		if !emptyDirectory(d) {
+			return errUpgradeBackup
+		}
+		if err = wholePrivateOutput(d, settingsName, func(w io.Writer) error {
 			n, e := w.Write(raw)
 			if n != len(raw) && e == nil {
 				e = io.ErrShortWrite

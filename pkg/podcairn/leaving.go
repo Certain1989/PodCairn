@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -40,6 +41,7 @@ type leavingView struct {
 
 type leavingGroup struct {
 	Text, Detail string
+	single       string // the detail if it is only one
 	Rows         []explorerRow
 	More         int
 	Link, Next   string
@@ -59,6 +61,15 @@ func (v leavingView) OnlyDue() bool {
 func (v leavingView) CanCheck() bool { return !v.Meta.Paused && !v.Meta.Retired && !v.Meta.Deleting }
 
 func readLeaving(ctx context.Context, app *App, id string, now time.Time) (leavingView, error) {
+	v, e := compareLeaving(ctx, app, id, now)
+	if errors.Is(e, errManagementChanged) {
+		// The feed was read meanwhile, so its entries are looked at once more.
+		v, e = compareLeaving(ctx, app, id, now)
+	}
+	return v, e
+}
+
+func compareLeaving(ctx context.Context, app *App, id string, now time.Time) (leavingView, error) {
 	c := app.Roots.catalogue
 	items, e := loadAcceptedItems(ctx, c, id)
 	if e != nil {
@@ -132,6 +143,9 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 	add := func(n int, g leavingGroup, one, many string) {
 		if n > 0 {
 			g.Text = counted(n, one, many)
+			if n == 1 && g.single != "" {
+				g.Detail = g.single
+			}
 			v.Missing = append(v.Missing, g)
 		}
 	}
@@ -156,6 +170,9 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 		v.Missing = append(v.Missing, leavingGroup{Text: "The feed could not be read completely.", Detail: "One of its pages failed, or it contains damaged entries. There may be more episodes than PodCairn can see."})
 	}
 	waiting := "Leave the podcast active until they are downloaded, then look here again."
+	if a.Pending == 1 {
+		waiting = "Leave the podcast active until it is downloaded, then look here again."
+	}
 	if failing := problemsOf(p.items, problemEpisode); len(failing) > 0 {
 		it, tried := "them", counted(len(failing), "download failed so far.", "downloads failed so far.")
 		if len(failing) == 1 {
@@ -173,11 +190,11 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 		one, many string
 	}{
 		{a.Pending, "Pending", leavingGroup{Detail: waiting}, "episode is not downloaded yet.", "episodes are not downloaded yet."},
-		{a.Held, "Held", leavingGroup{Detail: "PodCairn could not establish that archiving them is safe. Open one to see why."}, "episode is held back.", "episodes are held back."},
-		{a.Missing, "Missing", leavingGroup{Detail: "They were archived, but the file is gone. While the publisher still offers it, you can repair it."}, "episode file is missing.", "episode files are missing."},
-		{a.Damaged, "Damaged", leavingGroup{Detail: "While the publisher still offers the file, you can repair it."}, "episode is damaged.", "episodes are damaged."},
-		{a.Unreadable, "Unreadable", leavingGroup{Detail: "The disk or its permissions refused the last verification.", Verify: true}, "episode file can’t be read.", "episode files can’t be read."},
-		{a.Ambiguous, "Ambiguous", leavingGroup{Detail: "Something else changed the file while PodCairn looked at it.", Verify: true}, "episode file is unclear.", "episode files are unclear."},
+		{a.Held, "Held", leavingGroup{Detail: "PodCairn could not establish that archiving them is safe. Open one to see why.", single: "PodCairn could not establish that archiving it is safe. Open it to see why."}, "episode is held back.", "episodes are held back."},
+		{a.Missing, "Missing", leavingGroup{Detail: "They were archived, but the files are gone. While the publisher still offers them, you can repair them.", single: "It was archived, but the file is gone. While the publisher still offers it, you can repair it."}, "episode file is missing.", "episode files are missing."},
+		{a.Damaged, "Damaged", leavingGroup{Detail: "While the publisher still offers the files, you can repair them.", single: "While the publisher still offers the file, you can repair it."}, "episode is damaged.", "episodes are damaged."},
+		{a.Unreadable, "Unreadable", leavingGroup{Detail: "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no download and no regular verification is waiting, unless scheduled verification is off.", Verify: true}, "episode file can’t be read.", "episode files can’t be read."},
+		{a.Ambiguous, "Ambiguous", leavingGroup{Detail: "Something else changed the files while PodCairn looked at them.", single: "Something else changed the file while PodCairn looked at it.", Verify: true}, "episode file is unclear.", "episode files are unclear."},
 	} {
 		g, e := episodes(group.n, group.integrity, group.group)
 		if e != nil {
@@ -187,13 +204,13 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 	}
 	details := problemDetailLink(v.Meta.Slug, "conflict", 0)
 	unclear := a.Conflicts - a.DamagedEntries - silent // entries without audio are counted above
-	add(unclear, leavingGroup{Detail: "The feed describes them in a way that fits more than one recording, or none for certain.", Link: details, Next: "Show details"}, "entry of the feed is unclear.", "entries of the feed are unclear.")
-	add(a.DamagedEntries, leavingGroup{Detail: "Only the publisher can repair them. PodCairn can’t tell which episodes they stand for.", Link: details, Next: "Show details"}, "entry of the feed is damaged.", "entries of the feed are damaged.")
-	add(unmatched-unclear, leavingGroup{Detail: "They name an audio file, but PodCairn has no episode for them.", Link: page, Next: "Open podcast"}, "entry of the feed is not an episode here.", "entries of the feed are not episodes here.")
+	add(unclear, leavingGroup{Detail: "The feed describes them in a way that fits more than one recording, or none for certain.", single: "The feed describes it in a way that fits more than one recording, or none for certain.", Link: details, Next: "Show details"}, "entry of the feed is unclear.", "entries of the feed are unclear.")
+	add(a.DamagedEntries, leavingGroup{Detail: "Only the publisher can repair them. PodCairn can’t tell which episodes they stand for.", single: "Only the publisher can repair it. PodCairn can’t tell which episode it stands for.", Link: details, Next: "Show details"}, "entry of the feed is damaged.", "entries of the feed are damaged.")
+	add(unmatched-unclear, leavingGroup{Detail: "They name audio files, but PodCairn has no episodes for them.", single: "It names an audio file, but PodCairn has no episode for it.", Link: page, Next: "Open podcast"}, "entry of the feed is not an episode here.", "entries of the feed are not episodes here.")
 	if others := problemsOf(p.items, problemPublisher); len(others) > 0 {
 		v.Missing = append(v.Missing, leavingGroup{Text: "The feed doesn’t fully match the archive.", Detail: "The publisher changed how episodes are identified, the feed moved, or it exceeds a limit.", Link: "/problems", Next: "Open Problems"})
 	}
-	add(a.ChangedAudio, leavingGroup{Detail: "Your archived originals are safe. Decide whether you want the new versions as well, while they are still offered.", Link: page + "#choices", Next: "Decide"}, "episode has new audio from the publisher.", "episodes have new audio from the publisher.")
+	add(a.ChangedAudio, leavingGroup{Detail: "Your archived originals are safe. Decide whether you want the new versions as well, while they are still offered.", single: "Your archived original is safe. Decide whether you want the new version as well, while it is still offered.", Link: page + "#choices", Next: "Decide"}, "episode has new audio from the publisher.", "episodes have new audio from the publisher.")
 	add(a.RepairPending+a.CleanupPending+a.Preview+a.IntentHeld, leavingGroup{Link: page + "#status", Next: "Open podcast"}, "repair is not finished.", "repairs are not finished.")
 
 	const extras = "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately."
@@ -204,13 +221,17 @@ func captureLeaving(ctx context.Context, app *App, s *managementCapture, id stri
 		v.Missing = append(v.Missing, leavingGroup{Text: "The cover is not downloaded yet.", Detail: commonAnswer(problemsOf(p.items, problemCover), "it")})
 	}
 	add(a.CompanionPending, leavingGroup{Detail: extras}, "extra is not downloaded yet.", "extras are not downloaded yet.")
-	add(a.CompanionIncomplete, leavingGroup{Detail: strings.TrimSpace(commonAnswer(problemsOf(p.items, problemExtra), "them") + " " + extras), Link: incomplete, Next: "Show extras"}, "extra is not complete.", "extras are not complete.")
-	add(a.NoteImagesMissing, leavingGroup{Detail: "The feed names them, but their server does not deliver them."}, "picture in the show notes could not be fetched.", "pictures in the show notes could not be fetched.")
+	failing, them := problemsOf(p.items, problemExtra), "them"
+	if len(failing) == 1 {
+		them = "it"
+	}
+	add(a.CompanionIncomplete, leavingGroup{Detail: strings.TrimSpace(commonAnswer(failing, them) + " " + extras), Link: incomplete, Next: "Show extras"}, "extra is not complete.", "extras are not complete.")
+	add(a.NoteImagesMissing, leavingGroup{Detail: "The feed names them, but their server does not deliver them.", single: "The feed names it, but its server does not deliver it."}, "picture in the show notes could not be fetched.", "pictures in the show notes could not be fetched.")
 	due := a.Unchecked + a.Stale + a.CompanionUnchecked + a.CompanionStale
 	if a.CoverStatus == "unchecked" || a.CoverStatus == "stale" || a.CoverStatus == "future" {
 		due++
 	}
-	add(due, leavingGroup{Detail: "They are archived, but were not verified yet, or not lately. Verify the files to be certain that they are intact.", Verify: true, Due: true}, "file is due for verification.", "files are due for verification.")
+	add(due, leavingGroup{Detail: "They are archived, but were not verified yet, or not lately. Verify the files to be certain that they are intact.", single: "It is archived, but was not verified yet, or not lately. Verify the files to be certain that it is intact.", Verify: true, Due: true}, "file is due for verification.", "files are due for verification.")
 
 	if a.Skipped > 0 {
 		g, e := episodes(a.Skipped, "Skipped", leavingGroup{Text: counted(a.Skipped, "episode is skipped by your filters.", "episodes are skipped by your filters.")})

@@ -292,6 +292,32 @@ func TestRSSAnonymousSpool(t *testing.T) {
 	}
 }
 
+// The first file also takes what was in memory until then.
+func TestSpoolReservesWhatItWrites(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	s := &rssSpool{ctx: t.Context(), dir: r.private}
+	defer s.close()
+	for range 3 {
+		_, e := s.Write(make([]byte, 700<<10))
+		catMust(t, e)
+		if s.file == nil {
+			continue
+		}
+		var promised int64
+		sharedDisk.Lock()
+		for _, n := range sharedDisk.needed {
+			promised += n
+		}
+		sharedDisk.Unlock()
+		if promised != rssSpoolReservation || s.reserved != rssSpoolReservation || s.size > s.reserved {
+			t.Fatal("promised", promised, "for", s.reserved, "with", s.size)
+		}
+	}
+	if s.file == nil {
+		t.Fatal("still in memory")
+	}
+}
+
 // Regression/diagnostic collector. The delivery path consumes pages directly.
 func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (map[string][]companionRSSRef, error) {
 	refs := map[string][]companionRSSRef{}

@@ -67,23 +67,23 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 	if a == nil {
 		return statusLine{Kind: "wait", Text: "Status not available"}
 	}
-	open := a.open()
+	all, open := *a, a.open()
 	a, feedFailed = &open, feedFailed && a.Known.Feed == 0
 	switch broken := a.Missing + a.Damaged + a.Unreadable; {
 	case broken > 0 && broken == a.Missing:
-		return statusLine{"bad", counted(broken, "episode file is missing", "episode files are missing"), episodes("Missing"), "See the problem"}
+		return statusLine{"bad", counted(broken, "episode file is missing", "episode files are missing"), episodes("Missing"), nextOf("See the problem", a.Missing, all.Missing)}
 	case broken > 0 && broken == a.Damaged:
-		return statusLine{"bad", counted(broken, "damaged episode", "damaged episodes"), episodes("Damaged"), "See the problem"}
+		return statusLine{"bad", counted(broken, "damaged episode", "damaged episodes"), episodes("Damaged"), nextOf("See the problem", a.Damaged, all.Damaged)}
 	case broken > 0 && broken == a.Unreadable:
-		return statusLine{"bad", counted(broken, "episode file can’t be read", "episode files can’t be read"), episodes("Unreadable"), "See the problem"}
+		return statusLine{"bad", counted(broken, "episode file can’t be read", "episode files can’t be read"), episodes("Unreadable"), nextOf("See the problem", a.Unreadable, all.Unreadable)}
 	case broken > 0:
 		return statusLine{"bad", counted(broken, "", "episodes are damaged or missing"), page + "#status", "See the problems"}
 	case a.coverFault():
 		return statusLine{"bad", "The cover image is damaged or missing", page + "#status", "See the problem"}
 	case a.CompanionDamaged > 0:
-		return statusLine{"bad", counted(a.CompanionDamaged, "extra file is damaged or missing", "extra files are damaged or missing"), problemDetailLink(m.Slug, "companion-damaged", 0), "See the problem"}
+		return statusLine{"bad", counted(a.CompanionDamaged, "extra file is damaged or missing", "extra files are damaged or missing"), problemDetailLink(m.Slug, "companion-damaged", 0), nextOf("See the problem", a.CompanionDamaged, all.CompanionDamaged)}
 	case a.Held > 0:
-		return statusLine{"warn", counted(a.Held, "episode is held back", "episodes are held back"), episodes("Held"), "See why"}
+		return statusLine{"warn", counted(a.Held, "episode is held back", "episodes are held back"), episodes("Held"), nextOf("See why", a.Held, all.Held)}
 	case a.needsOwner() && a.Choices == 0:
 		return statusLine{"warn", "Needs a look", page + "#status", "See why"}
 	case a.ChangedAudio > 0:
@@ -106,8 +106,10 @@ func podcastStatusLine(m *PodcastMeta, a *archiveStatus, feedFailed bool) status
 		return statusLine{Kind: "busy", Text: "Finishing a repair"}
 	case a.CompanionPending > 0:
 		return statusLine{Kind: "busy", Text: "Fetching extras"}
-	case a.Known.Total > 0:
-		return statusLine{Kind: "wait", Text: "Archived, with " + counted(a.Known.Total, "acknowledged problem", "acknowledged problems")}
+	case a.Known.Total > a.Known.Gone:
+		return statusLine{Kind: "wait", Text: "Archived, with " + counted(a.Known.Total-a.Known.Gone, "acknowledged problem", "acknowledged problems")}
+	case a.Known.Gone > 0:
+		return statusLine{Kind: "wait", Text: "Archived, but " + counted(a.Known.Gone, "recording is not available", "recordings are not available")}
 	case a.CompanionIncomplete > 0:
 		return statusLine{Kind: "wait", Text: "Archived, some extras are missing"}
 	case a.Health == "Healthy":
@@ -195,7 +197,7 @@ func (e EpisodeView) Status() statusLine {
 // evidence that waits for the owner. It reads two small partial indexes and
 // can lag behind a page that derives the same state for every podcast.
 func readNeedsOwner(ctx context.Context, q *sql.Conn) (n int, e error) {
-	e = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT scope FROM notification_incidents WHERE state!='resolved' AND rule NOT IN ('quiet','summary') UNION SELECT podcast_id FROM (`+waitingDecisionsSQL+`))`).Scan(&n)
+	e = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT scope FROM notification_incidents WHERE `+openIncidentSQL+` AND rule NOT IN ('quiet','summary') UNION SELECT podcast_id FROM (`+waitingDecisionsSQL+`))`).Scan(&n)
 	return n, e
 }
 

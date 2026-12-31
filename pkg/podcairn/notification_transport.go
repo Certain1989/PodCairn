@@ -131,6 +131,7 @@ func normalizeNotificationEvent(event notificationEvent) (notificationEvent, boo
 type notificationResult struct {
 	Status     string
 	RetryAfter time.Duration
+	Message    bool // the receiver refused this message, perhaps not others
 }
 
 // admission must check the exact saved destination revision and return the
@@ -142,6 +143,20 @@ type notificationAdmission func(context.Context, notificationDestination) (trust
 func deliverNotification(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission) notificationResult {
 	dial := &net.Dialer{Timeout: notificationTimeout}
 	return deliverNotificationWith(ctx, d, event, admit, net.DefaultResolver.LookupNetIP, dial.DialContext, nil)
+}
+
+// notificationUndecided is a delivery that did not begin, because whether it is
+// allowed could not be read at that moment. It is no result of the receiver or
+// of the settings, and only this message waits.
+const notificationUndecided = ""
+
+var errNotificationUndecided = errors.New("notification settings could not be read")
+
+func notificationRefusal(e error) error {
+	if errors.Is(e, errOutboundPolicy) || errors.Is(e, context.Canceled) {
+		return e
+	}
+	return errors.Join(errNotificationUndecided, e)
 }
 
 func deliverNotificationWith(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission, resolve lookupIP, dial dialIP, roots *x509.CertPool) notificationResult {
@@ -156,8 +171,13 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	ctx, cancel := context.WithTimeout(ctx, notificationTimeout)
 	defer cancel()
 	initial, e := admit(ctx, d)
-	if e != nil {
+	switch {
+	case errors.Is(e, errOutboundPolicy):
 		return result("destination-denied")
+	case errors.Is(e, context.Canceled):
+		return result("cancelled")
+	case e != nil:
+		return result(notificationUndecided)
 	}
 	// Check every DNS answer against the same snapshot, including public
 	// addresses. Re-read after resolution and before returning the connection.
@@ -171,14 +191,19 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		if address != net.JoinHostPort(u.Hostname(), port) {
 			return nil, errOutboundPolicy
 		}
-		var admitted trustedNetworkPolicy
+		admitted := initial
+		var unread error
 		wrappedLookup := func(ctx context.Context, network, name string) ([]netip.Addr, error) {
 			ips, e := resolve(ctx, network, name)
 			if e != nil || len(ips) == 0 || len(ips) > 64 {
 				return nil, errOutboundFetch
 			}
 			admitted, e = admit(ctx, d)
-			if e != nil || admitted.revision() != initial.revision() {
+			if e != nil {
+				unread = notificationRefusal(e)
+				return nil, unread
+			}
+			if admitted.revision() != initial.revision() {
 				return nil, errOutboundPolicy
 			}
 			for _, ip := range ips {
@@ -199,6 +224,9 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		if denied {
 			return nil, errOutboundPolicy
 		}
+		if unread != nil {
+			return nil, unread
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -208,7 +236,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 			return nil, e
 		}
 		current, e := admit(ctx, d)
-		if e != nil || current.revision() != initial.revision() || ctx.Err() != nil {
+		if e != nil {
+			_ = conn.Close()
+			return nil, notificationRefusal(e)
+		}
+		if current.revision() != initial.revision() || ctx.Err() != nil {
 			_ = conn.Close()
 			return nil, errOutboundPolicy
 		}
@@ -217,7 +249,6 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	tr := &http.Transport{DialTLSContext: checked, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: notificationByteLimit, MaxConnsPerHost: 1, Protocols: new(http.Protocols)}
 	tr.Protocols.SetHTTP1(true)
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	title, message := event.words()
 	title = "PodCairn: " + title
 	body, e := json.Marshal(event.payload())
@@ -263,13 +294,16 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		}
 		req.Header.Set("Priority", p)
 	}
-	resp, e := client.Do(req)
+	// One request, whose answer counts as it is.
+	resp, e := tr.RoundTrip(req)
 	if e != nil {
 		var cert *tls.CertificateVerificationError
 		var op net.Error
 		switch {
 		case errors.Is(e, errOutboundPolicy):
 			return result("destination-denied")
+		case errors.Is(e, errNotificationUndecided):
+			return result(notificationUndecided)
 		case errors.Is(e, context.Canceled):
 			return result("cancelled")
 		case errors.Is(e, context.DeadlineExceeded), errors.As(e, &op) && op.Timeout():
@@ -282,9 +316,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	}
 	defer resp.Body.Close()
 	n, e := io.Copy(io.Discard, io.LimitReader(resp.Body, notificationByteLimit+1))
+	// A refusal is known from its first line, whatever follows it.
+	refused := resp.StatusCode >= 300 && resp.StatusCode < 500
 	// Closing our side at the deadline can make the receiver end its response
 	// cleanly just before the connection is gone. That is still a timeout.
-	if e != nil || n > notificationByteLimit || ctx.Err() != nil {
+	if !refused && (e != nil || n > notificationByteLimit || ctx.Err() != nil) {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return result("cancelled")
 		}
@@ -308,9 +344,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		return notificationResult{Status: "rate-limited", RetryAfter: delay}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return result("redirect-rejected")
-	case resp.StatusCode >= 500:
+	case resp.StatusCode >= 500, resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooEarly:
 		return result("receiver-failed")
+	case resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusMethodNotAllowed, resp.StatusCode == http.StatusProxyAuthRequired, resp.StatusCode == http.StatusGone:
+		return result("request-rejected") // about the address
 	default:
-		return result("request-rejected")
+		return notificationResult{Status: "request-rejected", Message: true}
 	}
 }

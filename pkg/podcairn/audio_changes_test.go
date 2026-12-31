@@ -117,7 +117,7 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 	}
 	shown := func(episode string) []audioChoice {
 		t.Helper()
-		choice, ok := parseAudioChoice(view(episode).Change.Choice(episode))
+		choice, ok := parseAudioChoice(view(episode).Change.Choice)
 		if !ok {
 			t.Fatal("unusable form value")
 		}
@@ -160,17 +160,50 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 	if calls["/b/1.mp3"] != 0 || calls["/a/1.mp3"] != 1 {
 		t.Fatal("audio downloaded without a decision", calls)
 	}
-	catMust(t, decideAudioChanges(ctx, r.catalogue, id, shown(one), 0, true))
-	// Notes confirmed after the page was shown are not dismissed with it.
-	newest := int64(count(`SELECT max(confirmed_at) FROM audio_changes WHERE state='open'`))
-	catMust(t, decideAudioChanges(ctx, r.catalogue, id, nil, newest-1, false))
-	if view(two).Change.State != audioChangeOpen {
-		t.Fatal("a note the operator did not see was dismissed")
+	catMust(t, decideAudioChanges(ctx, r.catalogue, id, shown(one), "", true))
+	// Notes other than those on the page are not dismissed with them, whatever
+	// the clock said.
+	open := func() (all string) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) (e error) { _, all, e = openAudioChanges(ctx, q, id); return }))
+		return
 	}
-	catMust(t, decideAudioChanges(ctx, r.catalogue, id, nil, newest, false))
-	if e = decideAudioChanges(ctx, r.catalogue, id, nil, newest, true); e == nil {
+	address := func(v string) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET locator=? WHERE episode_id=?`, v, two))
+		}))
+	}
+	page, all := shown(two), open()
+	address("https://media.invalid/other/2.mp3")
+	for _, keep := range []bool{true, false} {
+		if e = decideAudioChanges(ctx, r.catalogue, id, page, "", keep); !errors.Is(e, errStaleSettings) {
+			t.Fatal("decided about another version", e)
+		}
+	}
+	if e = decideAudioChanges(ctx, r.catalogue, id, nil, all, false); !errors.Is(e, errStaleSettings) || view(two).Change.State != audioChangeOpen {
+		t.Fatal("a note the operator did not see was dismissed", e)
+	}
+	address("https://media.invalid/b/2.mp3")
+	// The same address is another question when it comes back later.
+	again := func(n int) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET changes=changes+? WHERE episode_id=?`, n, two))
+		}))
+	}
+	again(2)
+	if e = decideAudioChanges(ctx, r.catalogue, id, page, "", false); !errors.Is(e, errStaleSettings) {
+		t.Fatal("decided about a later change to the same address", e)
+	}
+	if e = decideAudioChanges(ctx, r.catalogue, id, nil, all, false); !errors.Is(e, errStaleSettings) {
+		t.Fatal("decided about a later change with the others", e)
+	}
+	again(-2)
+	if e = decideAudioChanges(ctx, r.catalogue, id, nil, all, true); e == nil {
 		t.Fatal("all new versions kept at once")
 	}
+	catMust(t, decideAudioChanges(ctx, r.catalogue, id, nil, all, false))
 	acquire()
 	// The kept version survives further feeds.
 	publish(item(1, "b/1.mp3", "One", "newer notes", len(newer)))
@@ -210,7 +243,7 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 		if len(files()) != 0 || len(view(one).Recordings) != 0 || view(one).Change.State != audioChangeDismissed || count(`SELECT count(*) FROM companion_removals`) != 0 {
 			t.Fatal("removal incomplete after", point, files())
 		}
-		catMust(t, decideAudioChanges(ctx, r.catalogue, id, shown(one), 0, true))
+		catMust(t, decideAudioChanges(ctx, r.catalogue, id, shown(one), "", true))
 		acquire()
 	}
 	// Unexpected bytes are never deleted.
@@ -254,7 +287,7 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 	if c = view(one).Change; c == nil || !c.Open() || c.Changes != 2 || c.Described {
 		t.Fatalf("second change %+v", c)
 	}
-	if e = decideAudioChanges(ctx, r.catalogue, id, outdated, 0, true); !errors.Is(e, errStaleSettings) || view(one).Change.State != audioChangeOpen {
+	if e = decideAudioChanges(ctx, r.catalogue, id, outdated, "", true); !errors.Is(e, errStaleSettings) || view(one).Change.State != audioChangeOpen {
 		t.Fatal("an outdated page decided about a newer version", e)
 	}
 	checkAudioChangePages(t, r, client, id, one, shown(one)[0])
@@ -262,7 +295,7 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 
 func checkAudioChangePages(t *testing.T, r *archiveRoots, client HTTPClient, id, episode string, change audioChoice) {
 	t.Helper()
-	choice := fmt.Sprintf("%s.%d", change.episode, change.seen)
+	choice := change.String()
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(t.Context(), app)
 	g := testGate(t, app)
@@ -283,6 +316,11 @@ func checkAudioChangePages(t *testing.T, r *archiveRoots, client HTTPClient, id,
 	if b := show(base); !strings.Contains(b, `value="`+choice+`"`) {
 		t.Fatal("podcast page does not name the change")
 	}
+	var all string
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) (e error) { _, all, e = openAudioChanges(t.Context(), q, id); return }))
+	if b := show(base); !strings.Contains(b, `name="all" value="`+all+`"`) {
+		t.Fatal("podcast page does not name all changes")
+	}
 	for _, v := range []struct {
 		path string
 		form url.Values
@@ -291,9 +329,10 @@ func checkAudioChangePages(t *testing.T, r *archiveRoots, client HTTPClient, id,
 		{"/audio-changes", url.Values{"action": {"keep"}}, 400},
 		{"/audio-changes", url.Values{"action": {"keep"}, "all": {"1"}}, 400},
 		{"/audio-changes", url.Values{"action": {"other"}, "episode": {choice}}, 400},
-		{"/audio-changes", url.Values{"action": {"dismiss"}, "episode": {strings.Repeat("0", 32) + ".1"}}, 409},
+		{"/audio-changes", url.Values{"action": {"dismiss"}, "episode": {strings.Repeat("0", 32) + "." + strings.Repeat("0", 32)}}, 409},
 		{"/audio-changes", url.Values{"action": {"dismiss"}, "episode": {episode}}, 400},
 		{"/audio-changes", url.Values{"action": {"dismiss"}, "all": {"yes"}}, 400},
+		{"/audio-changes", url.Values{"action": {"dismiss"}, "all": {strings.Repeat("0", 32)}}, 409},
 		{"/audio-changes", url.Values{"action": {"dismiss"}, "episode": {choice}, "from": {"episode"}}, 303},
 		{"/audio-changes", url.Values{"action": {"dismiss"}, "episode": {choice}}, 409},
 		{"/recordings/remove", url.Values{"episode": {episode}, "recording": {strings.Repeat("0", 64)}}, 400},

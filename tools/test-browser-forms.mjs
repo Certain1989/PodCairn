@@ -76,10 +76,12 @@ process.once('SIGTERM', () => {
   killGroup('SIGTERM');
 });
 try {
+  // The first start on a fresh machine reads the browser from a cold disk, so
+  // both waits are long; each test has its own limit above them.
   // A browser-owned ephemeral port avoids fixed-port races and shell wrapper
   // issues with inherited descriptors. Never connect to a non-loopback host.
   let endpoint;
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 250; i++) {
     if (eventError) throw eventError;
     try {
       const [port, path] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
@@ -92,7 +94,7 @@ try {
   assert(endpoint, 'browser did not publish a valid DevTools endpoint');
   socket = new WebSocket(endpoint);
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('CDP handshake timeout')), 5000);
+    const timer = setTimeout(() => reject(new Error('CDP handshake timeout')), 20000);
     socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once: true});
     socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP handshake failed')); }, {once: true});
   });

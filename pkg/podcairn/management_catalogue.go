@@ -324,7 +324,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
-		if v.ChangedAudio, v.ChangedAudioTotal, v.ChangedAudioUntil, e = readChangedAudio(ctx, q, &s.meta, id); e != nil {
+		if v.ChangedAudio, v.ChangedAudioTotal, v.ChangedAudioAll, e = readChangedAudio(ctx, q, &s.meta, id); e != nil {
 			return e
 		}
 		if v.Quiet, e = readQuietView(ctx, q, id); e != nil {

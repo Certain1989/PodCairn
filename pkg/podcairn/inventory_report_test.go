@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestInventoryReportHashesExpectedFilesOnly(t *testing.T) {
@@ -280,5 +282,72 @@ func TestInventoryReportDirectoryCustodyAndUnreadableFile(t *testing.T) {
 	if inv, e := inventoryTreeWithExpected(ctx, root, expected); e == nil {
 		inv.close()
 		t.Fatal("unresolved alias custody admitted")
+	}
+}
+
+// On a drive without unnamed files the report has another name until it is
+// complete, and a leftover of an earlier try is named as the reason.
+func TestInventoryReportWithoutUnnamedFiles(t *testing.T) {
+	openUnnamed = func(int, string, int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+	defer func() { openUnnamed = unix.Openat }()
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "report"))
+	dir, e := openAbsoluteDir(path)
+	catMust(t, e)
+	defer dir.Close()
+	expected, e := newScratchIndex(ctx, expectedMediaIndexDDL)
+	catMust(t, e)
+	defer expected.Close()
+	observed, e := inventoryTreeWithExpected(ctx, dir, expected)
+	catMust(t, e)
+	defer observed.close()
+	publish := func() error {
+		return publishInventoryReport(ctx, dir, "report", inventoryReportHeader{Type: "header", Version: 1}, expected, observed, currentArchivePermissions("private"), r.catalogue)
+	}
+	partial := filepath.Join(path, "report.partial")
+	catMust(t, os.WriteFile(partial, nil, 0o600))
+	if e = publish(); e == nil || !strings.Contains(InventoryReportDiagnostic(e), "report.partial is in the way") || pathExistsAt(dir, "report") {
+		t.Fatal(e)
+	}
+	catMust(t, os.Remove(partial))
+	catMust(t, publish())
+	if b, e := os.ReadFile(filepath.Join(path, "report")); e != nil || !strings.HasSuffix(string(b), "\n") || pathExistsAt(dir, "report.partial") {
+		t.Fatal(string(b), e)
+	}
+	// Another one can come while this one is written.
+	defer func() { renameExclusively = unix.Renameat2 }()
+	report := filepath.Join(path, "report")
+	for _, unnamed := range []bool{false, true} {
+		catMust(t, os.Remove(report))
+		arrive := func() {
+			if !pathExistsAt(dir, "report") {
+				catMust(t, os.WriteFile(report, []byte("foreign"), 0o600))
+			}
+		}
+		renameExclusively = func(a int, from string, b int, to string, flags uint) error {
+			arrive()
+			return unix.Renameat2(a, from, b, to, flags)
+		}
+		if unnamed {
+			openUnnamed = func(at int, name string, flags int, mode uint32) (int, error) {
+				arrive()
+				return unix.Openat(at, name, flags, mode)
+			}
+		}
+		if text := InventoryReportDiagnostic(publish()); text != reportExists("report").Error() {
+			t.Error(unnamed, text)
+		}
+		assertUpgradeBytes(t, report, []byte("foreign"))
+	}
+	// Both reasons are named if both are there.
+	catMust(t, os.Remove(report))
+	openUnnamed = func(int, string, int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+	renameExclusively = func(int, string, int, string, uint) error {
+		catMust(t, os.WriteFile(report, []byte("foreign"), 0o600))
+		return unix.EINVAL
+	}
+	if text := InventoryReportDiagnostic(publish()); !strings.HasPrefix(text, "report exists already") || !strings.Contains(text, "NFS") || !strings.Contains(text, "report.check stays") {
+		t.Error(text)
 	}
 }

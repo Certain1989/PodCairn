@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Some publishers sign the address of every episode anew each time the feed is
@@ -121,6 +123,9 @@ func forgetUnusedLocators(ctx context.Context, r *archiveRoots, podcast string, 
 	if found, e := due(); e != nil || !found {
 		return e
 	}
+	if last, ok := r.locatorsSearched.Load(podcast); ok && now.Sub(last.(time.Time)).Abs() < unusedLocatorBatch {
+		return nil // a file couldn't be read then
+	}
 	// Nothing may be stored for the podcast while it is being looked through.
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
@@ -178,8 +183,12 @@ func forgetUnusedLocators(ctx context.Context, r *archiveRoots, podcast string, 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return nil // a file that cannot be read may contain anything
+		// A file that is missing or can't be read may contain anything, so the
+		// addresses stay. Don't look through the podcast again at every check.
+		r.locatorsSearched.Store(podcast, now)
+		return nil
 	}
+	r.locatorsSearched.Delete(podcast)
 	gone := make([]string, 0, len(v.due))
 	for u := range v.due {
 		gone = append(gone, u)
@@ -484,10 +493,11 @@ func (v *unusedLocators) searchFiles(ctx context.Context, r *archiveRoots, podca
 		if f.keptFor(now) > now.Sub(v.seen)+time.Hour {
 			return nil
 		}
+		checking("addresses in an extra")
 		// Overlapping pieces, so that a value across a border is found.
 		piece := make([]byte, 1<<20+2*longest)
 		for at := int64(0); at < f.size; at += 1 << 20 {
-			n, e := f.file.ReadAt(piece, at)
+			n, e := f.data().ReadAt(piece, at)
 			if e != nil && !errors.Is(e, io.EOF) {
 				return e
 			}
@@ -495,7 +505,12 @@ func (v *unusedLocators) searchFiles(ctx context.Context, r *archiveRoots, podca
 				return e
 			}
 		}
-		return nil
+		// Only a complete search shows that a value is nowhere.
+		var now unix.Stat_t
+		if unix.Fstat(int(f.file.Fd()), &now) != nil || !statStable(f.opened, now) {
+			return errInspectionUncertain
+		}
+		return f.verdict(nil)
 	}
 	for _, id := range ids {
 		if e = look(id); e != nil || len(v.due) == 0 {

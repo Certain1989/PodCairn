@@ -188,13 +188,22 @@ func catalogueJobAvailable(ctx context.Context, c *catalogue, podcast string) er
 	return e
 }
 
+// recordingMissing reports whether an episode of the podcast is left out for now
+// because the publisher's server doesn't have its recording.
+func recordingMissing(ctx context.Context, c *catalogue, podcast string) (missing bool, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=?1 AND e.phase='pending' AND `+goneEpisodeSQL("?2")+`)`, podcast, time.Now().UnixMilli()).Scan(&missing)
+	})
+	return missing, e
+}
+
 func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after uint32, qualify bool) (catalogueJob, error) {
 	var j catalogueJob
 	j.allowProtected = true
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub publicationDate
 		limit, day, now := accessLimits(time.Now())
-		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,e.published,e.published_subms,e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,''),e.identity_kind,coalesce(e.guid,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=?1 AND e.phase='pending' AND `+locatorEligibilitySQL("e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>?2 AND NOT `+refusedTodaySQL("?1", problemEpisode, "e.episode_id", "?3", "?4", "?5")+` ORDER BY e.ordinal LIMIT 1`, podcast, after, limit, day, now).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub.ms, &pub.subms, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved, &j.ep.IdentityKind, &j.ep.GUID); e != nil {
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,e.published,e.published_subms,e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,''),e.identity_kind,coalesce(e.guid,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=?1 AND e.phase='pending' AND `+locatorEligibilitySQL("e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>?2 AND NOT `+refusedTodaySQL("?1", problemEpisode, "e.episode_id", "?3", "?4", "?5")+` AND NOT `+goneEpisodeSQL("?5")+` ORDER BY e.ordinal LIMIT 1`, podcast, after, limit, day, now).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub.ms, &pub.subms, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved, &j.ep.IdentityKind, &j.ep.GUID); e != nil {
 			return e
 		}
 		if !qualify {
@@ -269,6 +278,20 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 	if e != nil {
 		return "", e
 	}
+	// A private original also needs a name that is free in its own folder. One
+	// that a restored catalogue doesn't know can be there.
+	var private *directoryIndex
+	if q.protected {
+		d, e := protectedDirectory(ctx, r, j.podcast, true)
+		if e != nil {
+			return "", e
+		}
+		defer d.Close()
+		if private, e = snapshotDirectory(ctx, d); e != nil {
+			return "", e
+		}
+		defer private.close()
+	}
 	for i := int64(1); ; i++ {
 		if e = ctx.Err(); e != nil {
 			return "", e
@@ -286,6 +309,11 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 		if e != nil {
 			return "", e
 		}
+		if !occupied && private != nil {
+			if e = private.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE stem=? OR comparison=?)`, stem, foldName(name)).Scan(&occupied); e != nil {
+				return "", e
+			}
+		}
 		if !occupied {
 			if !snap.stable(dir) {
 				return "", errInspectionUncertain
@@ -300,7 +328,9 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 // readback. Only a fully prepared final inode enters the publication protocol.
 // Caller holds the podcast's writer exclusion and a worst-case disk budget.
 func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob) error {
-	return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
+	return withOwnMetadata(ctx, func(ctx context.Context) error {
+		return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
+	})
 }
 func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault) error {
 	// Fault-boundary tests exercise a single transaction. Production fallback
@@ -343,7 +373,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		if fault == nil && markOperationalJournal(ctx, r, id) {
 			return
 		}
-		v, check := loadAcquisitionIntent(ctx, r.catalogue, id)
+		v, check := loadAcquisitionIntent(recording(ctx), r.catalogue, id)
 		if errors.Is(check, sql.ErrNoRows) || check == nil && v.hold != "" {
 			return
 		}
@@ -363,8 +393,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if ctx.Err() != nil {
 		// A stopped download owns only its private partial file. Discard it
 		// now; anything unproven keeps its journal entry for reconciliation.
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		clean := recording(ctx)
 		if v, e := loadAcquisitionIntent(clean, r.catalogue, id); fault == nil && e == nil && v.phase == "acquiring" && v.hold == "" {
 			if e = finishAcquisition(clean, r, id, nil); errors.Is(e, errCatalogueUncertain) {
 				return e
@@ -380,7 +409,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		return e
 	}
 	if notificationActualFailure(err) {
-		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
+		if err, e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
 			return errors.Join(err, e)
 		}
 	}
@@ -418,7 +447,6 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	}
 	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
 	reclaim()
-	storePictureResults(ctx, true)
 	if e != nil {
 		return e
 	}
@@ -563,8 +591,7 @@ func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob,
 	// Network cancellation is not evidence that the committed history is lost.
 	// Commit the positive proof separately so failure/uncertainty while clearing
 	// the barrier cannot turn complete history into a terminal hold.
-	ctx, cancel := protectionCompletionContext(ctx)
-	defer cancel()
+	ctx = recording(ctx)
 	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionHold, mediaProtectionRetained, fault, "before-media-protection-retained-commit"); e != nil {
 		return e
 	}
@@ -580,9 +607,8 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 		return nil
 	}
 	// Retention remains necessary even if the request was cancelled after a
-	// redirect. Bound the cleanup independently of the network request.
-	ctx, cancel := protectionCompletionContext(ctx)
-	defer cancel()
+	// redirect.
+	ctx = recording(ctx)
 	locators := make(map[string]bool, len(values))
 	for _, v := range values {
 		if v != "" {
@@ -603,20 +629,18 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 	}
 	// A clean rollback does not imply lost history: the locator is still
 	// available here. Retry once, preserving the original durable barrier.
-	fallback, stop := protectionCompletionContext(ctx)
-	defer stop()
-	if e := c.write(fallback, func(tx *sql.Tx) error {
+	if e := c.write(ctx, func(tx *sql.Tx) error {
 		if e := tripAcquisition(fault, "before-media-history-fallback-commit"); e != nil {
 			return e
 		}
-		return retainPrivateLocators(fallback, tx, podcast, locators)
+		return retainPrivateLocators(ctx, tx, podcast, locators)
 	}); e == nil {
 		return nil
 	} else if errors.Is(err, errXMLBounds) || errors.Is(err, errBudget) {
 		// Bounded refusal means the actual locator context cannot be retained.
 		// Preserve the existing privacy protection until it can be qualified.
-		if writeErr := c.write(fallback, func(tx *sql.Tx) error {
-			return restrictMediaContext(fallback, tx, podcast, "locator-unqualified")
+		if writeErr := c.write(ctx, func(tx *sql.Tx) error {
+			return restrictMediaContext(ctx, tx, podcast, "locator-unqualified")
 		}); writeErr == nil {
 			return err
 		}
@@ -646,7 +670,9 @@ func mediaProtectionClient(ctx context.Context, c *catalogue, podcast string, cl
 			return e
 		}
 		if e := retainMediaProtectionWithFault(ctx, c, podcast, fault, req.URL.String()); e != nil {
-			*incomplete = true
+			// Without uncertainty only this address is refused, and it is not
+			// followed. The podcast is already protected accordingly.
+			*incomplete = errors.Is(e, errCatalogueUncertain)
 			return e
 		}
 		if prior != nil {
@@ -678,7 +704,7 @@ func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPC
 	if e := tripAcquisition(fault, "after-media-protection-begin"); e != nil {
 		return failClosed()
 	}
-	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionArmed, mediaProtectionHold, fault, "before-media-protection-active-commit"); e != nil {
+	if e := advanceMediaProtection(recording(ctx), c, j, id, mediaProtectionArmed, mediaProtectionHold, fault, "before-media-protection-active-commit"); e != nil {
 		return failClosed()
 	}
 	incomplete := false

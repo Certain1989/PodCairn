@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +34,9 @@ func TestPicturesDecodedOnceNative(t *testing.T) {
 	// The archive had no results, so this feed had to find them out.
 	results := func(use string) (n int) {
 		t.Helper()
+		if !r.results.finish(ctx) {
+			t.Fatal("not stored")
+		}
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			return q.QueryRowContext(ctx, `SELECT count(`+use+`) FROM picture_checks WHERE podcast_id=? AND rules=?`, id, pictureRules).Scan(&n)
 		}))
@@ -97,24 +101,27 @@ func TestPictureResults(t *testing.T) {
 	if calls != 5 {
 		t.Fatal(calls)
 	}
-	storePictureResults(work, false)
 	catalogueCount(t, r.catalogue, "picture_checks", 0) // waits for more
-	storePictureResults(cancelled, true)
+	stored := func() {
+		t.Helper()
+		if !r.results.finish(ctx) {
+			t.Fatal("not stored")
+		}
+	}
+	stored()
 	catalogueCount(t, r.catalogue, "picture_checks", 2)
 
-	r.pictures = pictureArchive{} // a restart
 	work = r.withPictureResults(ctx, testPodcastID)
 	if check(work, pictureServable, "a", errCover) != nil || !errors.Is(check(work, pictureServable, "b", nil), errCover) || calls != 5 {
 		t.Fatal("results lost")
 	}
 	// Results of other checks do not count.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE picture_checks SET rules=rules+1`); return e }))
-	r.pictures = pictureArchive{}
 	work = r.withPictureResults(ctx, testPodcastID)
 	if check(work, pictureServable, "b", nil) != nil || calls != 6 {
 		t.Fatal("outdated result used")
 	}
-	storePictureResults(work, true)
+	stored()
 	catalogueCount(t, r.catalogue, "picture_checks", 2)
 	// Without an archive at hand every picture is examined.
 	if check(ctx, pictureServable, "b", nil) != nil || calls != 7 {
@@ -150,5 +157,40 @@ func TestCompanionProofCache(t *testing.T) {
 	}
 	if len(c.entries) != 5 || c.entries[key("picture")] != nil || c.entries[key("6")] == nil {
 		t.Fatal("count not bounded", len(c.entries))
+	}
+}
+
+// What makes a copy of a picture possible is part of every stored result. If
+// one of these limits changes, raise pictureRules together with it, so that the
+// results found out with the earlier ones are not used any more.
+func TestPictureRulesRevision(t *testing.T) {
+	const want = "2: 25000000 blocks, 5242880 and 67108864 bytes, 16384x3906 true, 16385x1 false, 8000x8001 false"
+	got := fmt.Sprintf("%d: %d blocks, %d and %d bytes, 16384x3906 %t, 16385x1 %t, 8000x8001 %t", pictureRules, maxRasterBlocks, maxCoverBytes, maxArtworkInputBytes, coverDimensions(16384, 3906), coverDimensions(16385, 1), coverDimensions(8000, 8001))
+	if got != want {
+		t.Fatal(got)
+	}
+}
+
+// Results of an earlier revision are found out anew.
+func TestEarlierPictureResultsAreNotUsed(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	hash := strings.Repeat("a", 64)
+	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO picture_checks(podcast_id,sha256,rules,whole,servable) VALUES(?,?,?,1,1)`, testPodcastID, hash, pictureRules-1)
+		return e
+	}))
+	examined := 0
+	for range 2 {
+		ctx := r.withPictureResults(t.Context(), testPodcastID)
+		if knownPicture(ctx, pictureServable, hash) {
+			t.Fatal("an earlier result is used")
+		}
+		if e := checkPicture(ctx, pictureServable, hash, errCover, func() error { examined++; return errCover }); !errors.Is(e, errCover) {
+			t.Fatal(e)
+		}
+	}
+	if examined != 1 || !r.results.finish(t.Context()) {
+		t.Fatal("examined", examined)
 	}
 }

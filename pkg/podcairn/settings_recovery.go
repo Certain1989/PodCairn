@@ -99,7 +99,7 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 	if err := sharedDisk.setDeploymentPolicy(conservative); err != nil {
 		return nil, err
 	}
-	release, err := reserveSharedDisk(dir, settingsWriteHeadroom)
+	release, err := reserveEssentialDisk(dir, settingsWriteHeadroom)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 	if err = sharedDisk.setDeploymentPolicy(conservative); err != nil {
 		return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
 	}
-	release, err = reserveSharedDisk(dir, settingsWriteHeadroom)
+	release, err = reserveEssentialDisk(dir, settingsWriteHeadroom)
 	if err != nil {
 		return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
 	}
@@ -234,7 +234,7 @@ func finishSettingsRecovery(ctx context.Context, s *settingsStore) (settingsReco
 		if err != nil {
 			return settingsRecord{}, err
 		}
-		tx, err := conn.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 		if err == nil {
 			var temp string
 			temp, err = randomName("")

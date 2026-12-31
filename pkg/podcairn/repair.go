@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -454,7 +455,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 			// A failed candidate never grants publication authority. Resolve an
 			// positively owned private partial, or hold uncertain scratch.
 			if !interrupted && !r.catalogue.recoveryRequired() {
-				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), verificationTimeout)
+				cleanupCtx, stop := context.WithTimeout(recording(ctx), verificationTimeout)
 				defer stop()
 				current, check := loadRepairForCleanup(cleanupCtx, r.catalogue, id)
 				if check == nil && current.phase == "repair_preview" && current.hold == "" && current.hash == "" {
@@ -488,7 +489,9 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		}
 		// A fault hook models process interruption; do not make further
 		// durable writes after the simulated crash boundary.
-		if !interrupted && !r.catalogue.recoveryRequired() {
+		// One missing recording says nothing about the others.
+		var missing *mediaHTTPFailure
+		if !interrupted && !r.catalogue.recoveryRequired() && !(errors.As(e, &missing) && answerCause(missing.status) == causeGone) {
 			e = nativeUpstreamOutcome(ctx, r.catalogue, podcast, "media", e, time.Now())
 		}
 		if e != nil {
@@ -544,7 +547,6 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		}
 		ctx := r.withPictureResults(ctx, podcast)
 		qualified, qualErr := qualifyCatalogueMedia(ctx, f, raw, rawSize, declared, job, fault)
-		storePictureResults(ctx, true)
 		e = qualErr
 		if e != nil {
 			return report, e
@@ -648,7 +650,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 	fingerprint := repairTokenDigest(ready, token)
 	// The ready transition consumes the raw-removal proof and clears the
 	// raw identity in the very same commit that makes confirmation possible.
-	e = retryRepairCatalogue(ctx, func(ctx context.Context) error {
+	e = recordRepair(ctx, func(ctx context.Context) error {
 		// A new occupant must not be mistaken for the already removed raw.
 		if sourceKind == "upstream" {
 			raw, e := inspectIntentFile(r.staging, id+".raw")
@@ -906,7 +908,7 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 			if fault == nil && markOperationalJournal(ctx, r, id) {
 				return
 			}
-			current, e := loadRepair(ctx, r.catalogue, id)
+			current, e := loadRepair(recording(ctx), r.catalogue, id)
 			if !errors.Is(e, sql.ErrNoRows) && (e != nil || current.hold == "") {
 				r.catalogue.requireRecovery()
 			}
@@ -987,7 +989,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 	type entry struct{ id, podcast string }
 	var rowsToExpire []entry
 	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND i.preview_expires_at<=? ORDER BY i.preview_expires_at LIMIT 2`, now.UnixMilli())
+		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND i.preview_expires_at<=? ORDER BY i.preview_expires_at LIMIT 64`, now.UnixMilli())
 		if e != nil {
 			return e
 		}
@@ -1004,6 +1006,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 	if e != nil {
 		return e
 	}
+	var result error
 	for _, a := range rowsToExpire {
 		unlock, ok := tryLockPodcast(a.podcast)
 		if !ok {
@@ -1015,7 +1018,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 				e = cancelRepairPreview(ctx, r, v)
 			}
 			if e != nil && !markOperationalJournal(ctx, r, a.id) {
-				current, check := loadRepair(ctx, r.catalogue, a.id)
+				current, check := loadRepair(recording(ctx), r.catalogue, a.id)
 				if !errors.Is(check, sql.ErrNoRows) && (check != nil || current.hold == "") {
 					r.catalogue.requireRecovery()
 				}
@@ -1023,10 +1026,14 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 		}
 		unlock()
 		if e != nil && !errors.Is(e, errRepairHeld) {
-			return e
+			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
+				return e
+			}
+			slog.Warn("an expired repair preview could not be removed", "reason", failureReason(e), "podcast", publicID(a.podcast))
+			result = errors.Join(result, e)
 		}
 	}
-	return nil
+	return result
 }
 
 func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, req localRequest) (repairReport, error) {
@@ -1062,7 +1069,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		report, e := prepareRepairPreview(ctx, r, repairPreviewRequest{
 			podcast: podcast, episode: req.Episode, backupRoot: root,
 			mode: mode, sourceKind: source, authority: localRepairAuthority(),
-		}, podcastClient(ctx, r.catalogue, client, newPassBudget(), podcast), qualifiedRepairExchange, nil)
+		}, podcastClient(ctx, r.catalogue, client, newRepairBudget(), podcast), qualifiedRepairExchange, nil)
 		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-confirm":

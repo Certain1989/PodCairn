@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -56,7 +57,7 @@ func qualifyLargePlainText(ctx context.Context, f *intentFile, meta *PodcastMeta
 		return e
 	}
 	w := transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, tokenAware: true}
-	if _, e = io.Copy(&w, backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)}); e != nil {
+	if _, e = io.Copy(&w, backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)}); e != nil {
 		return e
 	}
 	return w.finish()
@@ -190,12 +191,50 @@ func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *arch
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
+		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+deliverableCompanionSQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssRequestSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
 	})
 	if e != nil {
 		return v, e
 	}
 	return d.openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
+}
+
+// openExtra opens the file of an extra for a feed or a request. If the file is
+// missing, unsafe or of another size, the extra is given up for every feed. If
+// it could not be looked at, the error is errInspectionUncertain.
+func (d *rssDelivery) openExtra(dir *os.File, podcast, id, hash string, size int64) (*intentFile, error) {
+	name := companionFilename(id)
+	change, e := d.watchName(dir, name)
+	if e != nil {
+		return nil, errInspectionUncertain
+	}
+	f, e := inspectIntentFile(dir, name)
+	if e == nil && f != nil {
+		e = checkPrivate(f.file, false)
+	}
+	if e == nil && f != nil && f.size == size {
+		f.change, f.podcast, f.object = change, podcast, id
+		return f, nil
+	}
+	missing := f == nil
+	f.close()
+	if changed := d.settledName(change, podcast, id, nil); changed != nil {
+		return nil, changed
+	}
+	switch {
+	case foundUnsafe(e):
+		d.mu.Lock()
+		d.rejectLooks(podcast, id, change.found())
+		d.mu.Unlock()
+		return nil, errors.Join(errAcquisitionHeld, e)
+	case e != nil:
+		return nil, errInspectionUncertain
+	}
+	d.rejectFile(verificationClassCompanion, podcast, id, hash, size, change.found(), 1)
+	if missing {
+		return nil, errors.Join(errAcquisitionHeld, unix.ENOENT)
+	}
+	return nil, errRSSSizeMismatch
 }
 
 func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
@@ -206,39 +245,40 @@ func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *a
 	if kind != "artwork" && kind != "chapter-art" && kind != noteImageKind && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
 		return v, errMediaHeld
 	}
-	d, e := protectedDirectory(ctx, r, podcast, false)
-	if e != nil {
-		return v, errAcquisitionHeld
-	}
-	defer d.Close()
-	name := companionFilename(id)
-	change, e := delivery.watchName(d, name)
+	d, e := delivery.extraFolder(ctx, podcast, id)
 	if e != nil {
 		return v, e
 	}
-	f, e := inspectIntentFile(d, name)
-	if errors.Is(e, unix.ENOENT) || e == nil && f == nil {
-		delivery.noteHint(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-	}
-	if e == nil && f != nil && f.links == 1 && privateRegular(f.file) && f.size != size {
-		delivery.noteHint(ctx, verificationClassCompanion, podcast, id, evidence.hash, size, 1)
-	}
-	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
-		f.close()
-		return v, errAcquisitionHeld
+	defer d.Close()
+	f, e := delivery.openExtra(d, podcast, id, evidence.hash, size)
+	if e != nil {
+		return v, e
 	}
 	if unix.Fstat(int(f.file.Fd()), &v.stat) != nil {
+		defer f.close()
+		return v, delivery.settled(f, errInspectionUncertain)
+	}
+	if size > maxLargeCompanionBytes {
 		f.close()
-		return v, errInspectionUncertain
+		return v, errAcquisitionHeld
 	}
 	if kind == "transcript" {
 		v.encoding, v.skip, e = largeTranscriptEncoding(f, typ)
 		if e != nil || size <= int64(v.skip) {
-			f.close()
-			return v, errMediaHeld
+			defer f.close()
+			if errors.Is(e, errInspectionUncertain) {
+				return v, delivery.settled(f, errInspectionUncertain)
+			}
+			// The file may be another one than what was archived.
+			if e = delivery.settled(f, delivery.verify(ctx, f, evidence.hash)); e == nil {
+				return v, errMediaHeld
+			}
+			if !errors.Is(e, errFileChanged) {
+				delivery.rejectUnverified(verificationClassCompanion, podcast, id, evidence.hash, size, f.change.found(), e)
+			}
+			return v, e
 		}
 	}
-	f.change = change
 	v.f = f
 	v.kind = kind
 	// Atime may change on a read, not identity or content. Bind cached
@@ -252,11 +292,14 @@ func (v companionFilePresentation) transformed() bool {
 
 // qualifyCompanionFile checks one companion file and returns or writes what an
 // app receives. With io.Discard as dst only the result of the check is wanted.
-func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
-	if e := d.verify(ctx, v.f, v.hash); e != nil {
-		if errors.Is(e, errRSSDigestMismatch) {
-			d.noteHint(ctx, verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, 2)
-		}
+func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) (_ []byte, _ string, fault error) {
+	defer func() { fault = d.settled(v.f, v.f.verdict(fault)) }()
+	defer contained("extra", errMediaHeld, &fault)
+	checking("extra")
+	if e := d.settled(v.f, d.verify(ctx, v.f, v.hash)); errors.Is(e, errFileChanged) {
+		return nil, "", e
+	} else if e != nil {
+		d.rejectUnverified(verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), e)
 		return nil, "", e
 	}
 	var data []byte
@@ -265,23 +308,23 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if pictureKind(v.kind) {
 		mime = "image/jpeg"
 		if dst == io.Discard {
-			e = checkPicture(ctx, pictureServable, v.hash, errCover, func() error {
-				_, e := largeArtwork(ctx, v.f, true)
-				return e
-			})
+			e = servablePicture(ctx, v.f, v.hash)
 		} else {
 			data, e = largeArtwork(ctx, v.f, true)
 		}
 	} else if v.f.size <= maxCompanionBytes {
 		var original []byte
-		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})
+		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.data(), 0, v.f.size)})
 		if e == nil {
-			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
-				return nil, "", errAcquisitionHeld
+			if int64(len(original)) != v.f.size {
+				return nil, "", errFileChanged
+			}
+			if catalogueDigest(original) != v.hash {
+				return nil, "", d.otherBytes(v)
 			}
 			ctx, closeMetadata := withMetadataScope(ctx)
 			defer closeMetadata()
-			data, mime, e = projectSmallCompanion(ctx, d.roots, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
+			data, mime, e = projectSmallCompanion(ctx, d, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
 		}
 	} else if v.kind == "chapters" || v.typ == "application/json" || v.typ == "application/json+transcript" {
 		if v.kind == "chapters" {
@@ -307,11 +350,31 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", e
 	}
 	var now unix.Stat_t
-	if unix.Fstat(int(v.f.file.Fd()), &now) != nil || !statStable(v.stat, now) || !d.currentChange(v.f) {
-		return nil, "", errAcquisitionHeld
+	if unix.Fstat(int(v.f.file.Fd()), &now) != nil {
+		return nil, "", errInspectionUncertain
+	}
+	if !statStable(v.stat, now) || !d.currentChange(v.f) {
+		return nil, "", errFileChanged
 	}
 	return data, mime, nil
 }
+
+// otherBytes is for an extra whose bytes are not those that its evidence stands
+// for. If nothing says that the file changed meanwhile, it is damaged.
+func (d *rssDelivery) otherBytes(v companionFilePresentation) error {
+	if e := v.f.verdict(nil); e != nil {
+		return e
+	}
+	if e := d.settled(v.f, nil); e != nil {
+		return e
+	}
+	d.mu.Lock()
+	d.verified.remove(rssDigestKey{v.f.id, v.hash})
+	d.mu.Unlock()
+	d.rejectUnverified(verificationClassCompanion, v.podcast, v.id, v.hash, v.f.size, v.f.change.found(), errRSSDigestMismatch)
+	return errRSSDigestMismatch
+}
+
 func companionFileFlag(alias string) string {
 
 	return "coalesce(" + alias + ".storage_kind='file',0)"
@@ -352,7 +415,7 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 				return e
 			}
 			previous = ch.Start
-			if e := projectChapter(ctx, d.roots, &p, v.podcast, v.episode, v.id, v.effective, base, &ch); e != nil {
+			if e := d.projectChapter(ctx, &p, v.podcast, v.episode, v.id, v.effective, base, &ch); e != nil {
 				return e
 			}
 			projected, e := encodeChapterProjection(&p, ch, extensions)

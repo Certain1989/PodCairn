@@ -23,6 +23,9 @@ const companionAudioRetry = 6 * time.Hour
 const companionAudioRejectedRetry = 30 * 24 * time.Hour
 
 func companionAudioRetryDelay(e error) time.Duration {
+	if unseen(e) {
+		return companionAudioRetry
+	}
 	for _, rejected := range []error{errMediaHeld, errMediaInspectionLimit, errObjectCapacity, errBodyLimit} {
 		if errors.Is(e, rejected) {
 			return companionAudioRejectedRetry
@@ -46,9 +49,8 @@ func qualifyCompanionAudio(ctx context.Context, r *archiveRoots, podcast, locato
 		return v, e
 	}
 	ctx, scan := withAudioScan(r.withPictureResults(ctx, podcast), "")
-	defer storePictureResults(ctx, true)
 	inspect := func(work context.Context) (qualifiedMedia, error) {
-		return inspectCatalogueMedia(work, f.file, f.size, mediaGeneric, j)
+		return inspectCatalogueMedia(work, f.data(), f.size, mediaGeneric, j)
 	}
 	q, e := inspectMediaWithin(ctx, mediaCheckLimit(f.size), inspect)
 	if errors.Is(e, errMediaHeld) && !errors.Is(e, errMediaTime) {
@@ -94,57 +96,86 @@ func (d *rssDelivery) companionRecording(ctx context.Context, podcast, id string
 			classified, contextKey = &meta, archiveProofContext(&meta)
 		}
 		f.proofMeta, f.proofContext, f.restricted = classified, contextKey, classified.MetadataContextRestricted
-		return c.QueryRowContext(ctx, `SELECT a.sha256,f.size,m.format,coalesce(m.stamp,''),coalesce(m.scan,''),coalesce(e.guid,'') FROM companion_audio m JOIN companion_assets a ON a.asset_id=m.asset_id JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN episodes e ON e.episode_id=a.episode_id AND e.identity_kind='guid' WHERE a.asset_id=?1 AND a.podcast_id=?2 AND a.state='retained' AND `+companionIntegritySQL("a")+` AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=a.podcast_id AND `+rssScopeSQL+`) AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&f.hash, &f.size, &f.format, &f.stamp, &f.scan, &f.guid)
+		return c.QueryRowContext(ctx, `SELECT a.sha256,f.size,m.format,CASE WHEN `+unreadCompanionSQL("a")+` THEN '' ELSE coalesce(m.stamp,'') END,coalesce(m.scan,''),coalesce(e.guid,'') FROM companion_audio m JOIN companion_assets a ON a.asset_id=m.asset_id JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN episodes e ON e.episode_id=a.episode_id AND e.identity_kind='guid' WHERE a.asset_id=?1 AND a.podcast_id=?2 AND a.state='retained' AND `+deliverableCompanionSQL("a")+` AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=a.podcast_id AND `+rssScopeSQL+`) AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssRequestSQL+`))`, id, podcast).Scan(&f.hash, &f.size, &f.format, &f.stamp, &f.scan, &f.guid)
 	})
 	f.mime = rssMIME(f.format)
 	return f, e
 }
 
 func (d *rssDelivery) openCompanionRecording(ctx context.Context, podcast string, item rssFile) (*intentFile, error) {
-	dir, e := protectedDirectory(ctx, d.roots, podcast, false)
+	dir, e := d.readingFolder(ctx, podcast)
 	if e != nil {
 		return nil, e
 	}
 	defer dir.Close()
-	return d.openRSSFileAt(dir, item, privateFileMode)
+	return d.openRSSFileAt(podcast, dir, item, privateFileMode)
 }
 
-// companionRecordingAllowed proves a recording for a complete feed.
-func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id string, meta *PodcastMeta, contextKey string) (rssFile, bool, error) {
+// companionRecordingAllowed proves a recording for a complete feed. If it is
+// left out, withheld says why.
+func (d *rssDelivery) companionRecordingAllowed(ctx context.Context, podcast, id string, meta *PodcastMeta, contextKey string) (item rssFile, withheld, _ error) {
 	item, e := d.companionRecording(ctx, podcast, id, meta, contextKey)
 	if errors.Is(e, sql.ErrNoRows) {
-		return item, false, nil
+		return item, e, nil
 	}
 	if e != nil {
-		return item, false, e
+		return item, nil, e
 	}
 	checks := feedChecksOf(ctx)
 	if checks.unopened(item) {
-		return item, true, nil
+		return item, nil, nil
 	}
+	withheld, e = d.otherRecordingWithheld(ctx, podcast, item)
+	return item, withheld, e
+}
+
+func (d *rssDelivery) otherRecordingWithheld(ctx context.Context, podcast string, item rssFile) (withheld, _ error) {
+	withheld, e := startingAgain(func() (error, error) { return d.lookAtRecording(ctx, podcast, item) })
+	if unseen(e) && ctx.Err() == nil && d.ctx.Err() == nil {
+		withheld, e = e, nil // left out this time
+	}
+	if e == nil && unseen(withheld) {
+		leftOutNow(ctx)
+	}
+	return withheld, e
+}
+
+// lookAtRecording checks a recording from opening its file on.
+func (d *rssDelivery) lookAtRecording(ctx context.Context, podcast string, item rssFile) (withheld, _ error) {
 	start := time.Now()
+	before := d.fromNow()
 	f, e := d.openCompanionRecording(ctx, podcast, item)
-	if errors.Is(e, errInspectionUncertain) || ctx.Err() != nil {
-		return item, false, errors.Join(e, ctx.Err())
+	if errors.Is(e, errFileChanged) {
+		return nil, e
 	}
+	stopped := errors.Join(ctx.Err(), d.ctx.Err())
 	if e != nil {
-		if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
-			d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 1)
-			checks.forget(id)
-		}
-		return item, false, nil
+		// What is known to be wrong with the file counts also if time is up.
+		d.rejectUnopened(verificationClassCompanion, podcast, item, before, e)
+		return e, stopped
 	}
 	defer f.close()
+	if stopped != nil {
+		return nil, d.settled(f, stopped)
+	}
 	d.trustStamp(f, item)
-	if e = d.verify(ctx, f, item.hash); errors.Is(e, errRSSDigestMismatch) {
-		d.noteHint(ctx, verificationClassCompanion, podcast, id, item.hash, item.size, 2)
-		checks.forget(id)
-		return item, false, nil
+	e = d.settled(f, d.verify(ctx, f, item.hash))
+	if errors.Is(e, errFileChanged) {
+		return nil, e
+	}
+	d.rejectUnverified(verificationClassCompanion, podcast, item.id, item.hash, item.size, f.change.found(), e)
+	if refused(e) {
+		return e, nil
 	} else if e != nil {
-		return item, false, e
+		return nil, e
 	}
 	allowed, e := d.archiveProof(ctx, f, item)
-	storeFileResults(ctx, false)
-	checks.looked(id, start, f)
-	return item, allowed, e
+	if e = d.settled(f, e); e != nil {
+		return nil, e
+	}
+	feedChecksOf(ctx).looked(item.id, "", start, f)
+	if !allowed {
+		return errMediaHeld, nil
+	}
+	return nil, nil
 }

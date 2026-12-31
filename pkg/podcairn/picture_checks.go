@@ -4,29 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log/slog"
 	"sync"
-	"time"
 )
 
 // Decoding a picture completely takes far longer than everything else that is
 // checked before a file is delivered, and a feed needs that for every picture
 // in every episode. The result depends on nothing but the picture's bytes, so
-// it is kept with their digest: for the running program here, and in the
-// catalogue for the next start. The size limits, the search for private values
-// and the check of the picture's metadata are repeated every time.
+// it is kept with their digest in the catalogue, see resultStore. The size
+// limits, the search for private values and the check of the picture's metadata
+// are repeated every time.
 //
 // Raise the revision when a picture decoder or a limit of servable changes;
 // results of another revision are ignored and replaced.
-const pictureRules = 1
-
-const (
-	// Digests held in memory for all podcasts together. The podcast in use is
-	// always held completely.
-	maxPictureResults = 200_000
-	pictureFlushCount = 256
-	pictureFlushDelay = 2 * time.Second
-)
+const pictureRules = 2
 
 type pictureUse uint8
 
@@ -38,161 +28,100 @@ const (
 
 type pictureResult [pictureUses]sql.NullBool
 
-type pictureResults struct {
-	podcast string
-	c       *catalogue
-	mu      sync.Mutex
-	known   map[string]pictureResult
-	pending map[string]bool
-	since   time.Time // of the first pending result
+// merge fills in what this result does not say.
+func (r pictureResult) merge(other pictureResult) pictureResult {
+	for use := range r {
+		if !r[use].Valid {
+			r[use] = other[use]
+		}
+	}
+	return r
 }
 
-// pictureArchive holds the results of the podcasts used last.
-type pictureArchive struct {
-	mu       sync.Mutex
-	podcasts map[string]*pictureResults
+// pictureResults is what one piece of work knows about the podcast's pictures.
+// A feed asks for most of them and reads all when it begins. Other work asks
+// the catalogue for each picture.
+type pictureResults struct {
+	roots   *archiveRoots
+	podcast string
+	each    bool // known is not all that is stored
+	mu      sync.Mutex
+	known   map[string]pictureResult
 }
 
 type pictureResultsKey struct{}
 
 // withPictureResults offers what is known about the podcast's pictures to the
-// inspectors. The caller has them store what they add when it is done, see
-// storePictureResults. Without the catalogue everything is examined again.
+// inspectors. The caller has no transaction open.
 func (r *archiveRoots) withPictureResults(ctx context.Context, podcast string) context.Context {
-	v := r.pictures.get(podcast)
-	if v == nil {
-		var e error
-		if v, e = loadPictureResults(ctx, r.catalogue, podcast); e != nil {
-			return ctx
-		}
-		v = r.pictures.put(podcast, v)
+	if v := pictureResultsOf(ctx); v != nil && v.roots == r && v.podcast == podcast {
+		return ctx
 	}
-	return context.WithValue(ctx, pictureResultsKey{}, v)
+	return context.WithValue(ctx, pictureResultsKey{}, &pictureResults{roots: r, podcast: podcast, each: true, known: map[string]pictureResult{}})
 }
 
-// samePictureResults hands them on to work that outlives its request.
-func samePictureResults(work, ctx context.Context) context.Context {
-	return context.WithValue(work, pictureResultsKey{}, ctx.Value(pictureResultsKey{}))
-}
-
-// storePictureResults stores what was found out, unless all is false and so
-// little is new that it can wait. The caller has no transaction open.
-func storePictureResults(ctx context.Context, all bool) {
-	if v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults); v != nil {
-		v.store(ctx, all)
-	}
-}
-
-func (p *pictureArchive) get(podcast string) *pictureResults {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.podcasts[podcast]
-}
-
-func (p *pictureArchive) put(podcast string, v *pictureResults) *pictureResults {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if old := p.podcasts[podcast]; old != nil {
-		return old
-	}
-	total := len(v.known)
-	for id, old := range p.podcasts {
-		old.mu.Lock()
-		n, busy := len(old.known), len(old.pending) > 0
-		old.mu.Unlock()
-		if total+n > maxPictureResults && !busy {
-			delete(p.podcasts, id)
-			continue
-		}
-		total += n
-	}
-	if p.podcasts == nil {
-		p.podcasts = map[string]*pictureResults{}
-	}
-	p.podcasts[podcast] = v
+func pictureResultsOf(ctx context.Context) *pictureResults {
+	v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults)
 	return v
 }
 
-func loadPictureResults(ctx context.Context, c *catalogue, podcast string) (*pictureResults, error) {
-	v := &pictureResults{podcast: podcast, c: c, known: map[string]pictureResult{}, pending: map[string]bool{}}
-	return v, c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT sha256,whole,servable FROM picture_checks WHERE podcast_id=? AND rules=?`, podcast, pictureRules)
-		if e != nil {
+func (v *pictureResults) load(ctx context.Context, q *sql.Conn) error {
+	rows, e := q.QueryContext(ctx, `SELECT sha256,whole,servable FROM picture_checks WHERE podcast_id=? AND rules=?`, v.podcast, pictureRules)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hash string
+		var result pictureResult
+		if e = rows.Scan(&hash, &result[pictureWhole], &result[pictureServable]); e != nil {
 			return e
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var hash string
-			var result pictureResult
-			if e = rows.Scan(&hash, &result[pictureWhole], &result[pictureServable]); e != nil {
-				return e
-			}
-			v.known[hash] = result
-		}
-		return rows.Err()
-	})
+		v.known[hash] = result
+	}
+	return rows.Err()
 }
 
-func (v *pictureResults) store(ctx context.Context, all bool) {
-	v.mu.Lock()
-	if len(v.pending) == 0 || !all && len(v.pending) < pictureFlushCount && time.Since(v.since) < pictureFlushDelay {
-		v.mu.Unlock()
-		return
-	}
-	batch := make(map[string]pictureResult, len(v.pending))
-	for hash := range v.pending {
-		batch[hash] = v.known[hash]
-	}
-	clear(v.pending)
-	v.mu.Unlock()
-	// The work these results come from may have been cancelled meanwhile.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	e := v.c.write(ctx, func(tx *sql.Tx) error {
-		stmt, e := tx.PrepareContext(ctx, `INSERT INTO picture_checks(podcast_id,sha256,rules,whole,servable) SELECT podcast_id,?2,?3,?4,?5 FROM podcasts WHERE podcast_id=?1 ON CONFLICT(podcast_id,sha256) DO UPDATE SET rules=excluded.rules,whole=excluded.whole,servable=excluded.servable`)
-		if e != nil {
-			return e
-		}
-		defer stmt.Close()
-		for hash, result := range batch {
-			if _, e = stmt.ExecContext(ctx, v.podcast, hash, pictureRules, result[pictureWhole], result[pictureServable]); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-	if e == nil {
-		return
-	}
-	if !errors.Is(e, errWriterBusy) {
-		slog.Warn("picture check results not stored", "reason", failureReason(e))
-	}
+// find returns what is known without asking the catalogue.
+func (v *pictureResults) find(hash string) (result pictureResult, asked bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for hash := range batch {
-		v.note(hash)
-	}
+	result, asked = v.known[hash]
+	return result.merge(v.roots.results.picture(v.podcast, hash)), asked || !v.each
 }
 
-// note marks a result for storing. The caller holds mu.
-func (v *pictureResults) note(hash string) {
-	if len(v.pending) == 0 {
-		v.since = time.Now()
+func (v *pictureResults) add(hash string, result pictureResult) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.known[hash] = result.merge(v.known[hash])
+}
+
+// result asks the catalogue at most once. Without an answer the picture is
+// examined.
+func (v *pictureResults) result(ctx context.Context, use pictureUse, hash string) sql.NullBool {
+	found, asked := v.find(hash)
+	if found[use].Valid || asked {
+		return found[use]
 	}
-	v.pending[hash] = true
+	var stored pictureResult
+	e := v.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT whole,servable FROM picture_checks WHERE podcast_id=? AND sha256=? AND rules=?`, v.podcast, hash, pictureRules).Scan(&stored[pictureWhole], &stored[pictureServable])
+	})
+	if e == nil || errors.Is(e, sql.ErrNoRows) {
+		v.add(hash, stored)
+	}
+	return stored[use]
 }
 
 // checkPicture returns what examine finds out about the bytes with this
 // digest. Only examine's nil and its unfit error are results about them; any
 // other error, for example of a cancelled request, is no result.
 func checkPicture(ctx context.Context, use pictureUse, hash string, unfit error, examine func() error) error {
-	v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults)
+	v := pictureResultsOf(ctx)
 	if v == nil {
 		return examine()
 	}
-	v.mu.Lock()
-	known := v.known[hash][use]
-	v.mu.Unlock()
+	known := v.result(ctx, use, hash)
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -203,26 +132,22 @@ func checkPicture(ctx context.Context, use pictureUse, hash string, unfit error,
 		return unfit
 	}
 	e := examine()
-	if e != nil && e != unfit || ctx.Err() != nil {
+	if e != nil && (unseen(e) || !errors.Is(e, unfit)) || ctx.Err() != nil {
 		return e
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	result := v.known[hash]
+	var result pictureResult
 	result[use] = sql.NullBool{Bool: e == nil, Valid: true}
-	v.known[hash] = result
-	v.note(hash)
+	v.add(hash, result)
+	v.roots.results.keepPicture(v.roots.catalogue, v.podcast, hash, result)
 	return e
 }
 
 // knownPicture reports whether the bytes with this digest are known to be fit.
 func knownPicture(ctx context.Context, use pictureUse, hash string) bool {
-	v, _ := ctx.Value(pictureResultsKey{}).(*pictureResults)
+	v := pictureResultsOf(ctx)
 	if v == nil {
 		return false
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	known := v.known[hash][use]
-	return known.Valid && known.Bool
+	found, _ := v.find(hash)
+	return found[use].Valid && found[use].Bool
 }

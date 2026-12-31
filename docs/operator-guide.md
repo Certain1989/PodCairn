@@ -67,6 +67,8 @@ newer; it follows again once you send or undo the entry. A refused save shows it
 on the same page, with everything you entered still there. If the reason is that something
 has changed in the meantime, the page shows the current state around your entries. Saving
 one form keeps the entries in the others, except for confirmations, which you give again.
+If the field of an entry is gone or no longer offers that choice, the entry is not carried
+over, and the page says so. Reloading the page, for example to sign in again, removes entries.
 Passwords and tokens stay in the browser for this; PodCairn never sends them back. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Counts, episode states, verification and backup results, the settings of a podcast, the
@@ -89,6 +91,18 @@ Recorded problem counts are not a live filesystem scan or a certificate of
 unobserved files. The Storage page links to the free space settings
 and the backup status. Use Settings → Backups to edit the
 snapshot policy.
+
+Expired or stale management previews provide a themed refusal and safe return
+navigation; they do not automatically repeat or authorize an action. Browser
+management pages wait up to 30 seconds and actions up to 12 seconds for
+catalogue access while background work writes; if it stays busy, a themed
+**temporarily unavailable** page (HTTP 503 with `Retry-After: 5`) is shown. A view that changes while it is being read
+is read once more in one piece, during which background writes wait for at most
+five seconds. If that does not succeed either, a themed notice says that the
+page can't be shown at the moment, with a link to the same view.
+Large pages are read one after another. When several tabs ask for one at the same
+time, the others wait up to 15 seconds for their turn before a page says that
+PodCairn is busy.
 
 ## Optional public directory lookup
 
@@ -186,8 +200,8 @@ not a count of successful checks. The wrapped-class bitmask uses audio=1,
 cover=2 and companion=4; 7 means the current sweep has traversed all classes.
 Budget completion can occur without sweep completion, and neither proves health.
 These observations do not prove absence
-of unobserved damage. Verification freshness uses the existing seven-day
-window. Missing measurements are unknown, not zero. Root roles sharing one
+of unobserved damage. A check counts as fresh for 7 to 90 days, depending on the
+[size of the archive](guides/recovery.md#schedule-and-run-checks). Missing measurements are unknown, not zero. Root roles sharing one
 underlying device are reported together. The last denied reservation, when
 present, is a transient per-device observation (requested bytes, reason and
 time), not a count of pending jobs. A later successful reservation at least
@@ -217,15 +231,31 @@ passwords, tokens, private feed addresses, show notes or titles.
 | `management action not completed` | A button or form was refused; the reason is the one shown on the page |
 | `private feed not delivered` | A podcast client got a 503; the reason says whether the archive was busy or files were still being checked |
 | `private feed access denied` | A client uses an unknown, revoked or replaced credential |
-| `item left out of the private feed` | Show notes, chapters or a transcript were withheld; the original stays archived |
+| `item left out of the private feed` | Show notes, chapters, a transcript, a picture or another version of the audio were left out, because the file is missing or damaged or did not pass its checks; `reason` says which. An original that is there stays archived |
 | `podcast title replaced by a general one` | The publisher's title cannot be told apart from a private feed value |
 | `audio not downloaded`, `feed not read` | A download or poll failed and is retried; `reason` names the category |
-| `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that failed and is tried again |
-| `backup not completed` | `meaning` says why. With `result=retention-incomplete` the new backup is complete and verified, and only older copies are left over; with every other result no new backup was written |
-| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `verification ended`, `scheduled verification interrupted` | The result of a requested check, or a scheduled check that ended early and goes on later |
+| `a file could not be verified` | A check ended without a result about this file, for example because its folder could not be opened. `podcast` and `kind` say where it belongs. The other files are verified all the same |
+| `a podcast folder could not be listed completely` | Something was changing in the folder, for example because files were copied into it, or it could not be opened. The podcast stays as it is, and PodCairn lists the folder again |
+| `a folder of the archive is missing or has another owner or other permissions`, `a folder that belongs to every archive is missing` | PodCairn does not start, or the restore stops. `path` names the folder and `action` says what to do |
+| `private values could not be compared` | A read from temporary storage failed while a file or text was checked. That check has no result and is repeated |
+| `backup not completed` | No new backup was recorded; `meaning` says why |
+| `a backup did not complete, but its copy may be there` | The last step failed after the copy had got its name, `folder`. The backup counts as failed. The next complete backup verifies this copy like every older one |
+| `older backup copy not removed` | `folder` is the present name of the copy and `reason` says why. The other older copies are removed all the same |
+| `backup written and verified, but older copies are left over` | The new backup is complete. The lines before this one say which older copies stay |
+| `a scheduled backup can't begin yet` | The database could not be read or saved to at that moment. PodCairn tries again every 15 seconds and repeats the line once an hour. After an hour this also counts as a failed backup for notifications |
+| `the unfinished backup copy was not removed` | A failed or stopped backup left the named `folder`, for example because it holds files that the backup did not write; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
+| `a transfer was too slow and was stopped` | A publisher's server sent less than the [lowest average speed](guides/ingestion.md#acquisition-and-interface-limits); the download is tried again |
+| `a file or folder has another name now` | PodCairn renames what it removes from a backup or report folder first. This entry could not be removed and could not get its name back. `present` is its name now, and `from PodCairn` says whether PodCairn made it |
+| `an incomplete file was not removed` | A report that failed is left as `file`. It is not complete, and you can delete it |
+| `a file that PodCairn did not write has the name of its output`, `a folder that PodCairn did not write has the name of a backup copy` | Something else took the place of a finished file or copy in that moment. PodCairn leaves it alone |
+| `results of file checks not stored` | The database could not save them; PodCairn tries again by itself |
+| `a program fault was caught` | A fault in PodCairn. `during` and `place` say where. While a file or feed was checked, only that is held back; otherwise PodCairn may stop so that the next start can finish the work. Please report it with this line |
+| `older backup copies kept` | How many older copies stay because they are unfinished or could not be verified. `folders` names up to 16 unfinished ones; see [catalogue backups](guides/backup-and-restore.md#catalogue-backups) |
 
 Repeated refusals from outside are logged at most once a minute per reason, and
-withheld items once a day per podcast.
+withheld items once a day per podcast. That a private feed was not prepared completely
+is also logged once a day for each reason.
 
 ## Headless management
 
@@ -304,7 +334,8 @@ stopped and the same explicit headless bootstrap, submit a bounded JSON
 object on protected stdin. Use `network-add`, `network-edit`, `network-remove`
 or `network-review`, the current `network_revision` from the listing, and
 `confirm: true`. `network-add` and `network-edit` take `network_rule` with
-`name`, `cidr`, `hostname`, `ports`, `enabled`; editing additionally requires
+`name`, `cidr`, `hostname`, `ports`, `enabled`; `ports` is a text such as `"8443"` or
+`"443,8443"`; editing additionally requires
 its opaque `id` from the listing. Removal takes `network_rule` containing only
 that `id`. Review has no rule object. An enabled wider CIDR or hostname-less
 rule (including any such enabled rule in a restored policy) also requires
@@ -346,9 +377,35 @@ Each podcast is read at one moment, but not all of them at the same one, so the
 page also loads while downloads and checks keep changing the catalogue.
 Neither **Problems** nor **Episodes** scans or hashes the filesystem.
 
+### What the publisher no longer has
+
+If the publisher's server says that a cover or an extra doesn't exist (HTTP 404 or 410),
+there is nothing for you to do. **Problems** lists
+these in a section of their own, **Not available from the publisher**, without counting
+them beside **Problems**, and no notification is sent. PodCairn keeps asking for them, and
+the podcast still says that some extras are missing. If the server refuses access instead,
+that is an ordinary problem. It stays one until a day has passed without a refusal, whatever
+else the server answers meanwhile.
+
+An episode whose recording still doesn't exist after an hour of attempts stands under
+**Needs you**, because the audio is what the archive is for. Until then it only counts as
+waiting, since publishers often announce an episode a little too early. **Try again** asks
+for it with a look at the feed, as soon as the feed can be read and the server allows it.
+With that, or if you press **Acknowledge**, it moves to **Not available from the publisher**
+as well, for as long as the server gives that answer. After another one it stands under
+**Acknowledged** until the server says the same again. **Undo** brings it back. If the server
+refuses access to it later, that is raised again. While a feed can't be read, PodCairn
+doesn't ask for its recordings.
+
+PodCairn keeps asking for a missing recording by itself, wherever it is listed, and goes on
+with the other episodes meanwhile. It asks again after as long as the download has been
+failing, between a minute and six hours, and once a day when the server has given no other
+answer for a week. A server that asks for fewer requests or reports that it is overloaded
+still makes the whole podcast wait.
+
 ### Acknowledge a problem
 
-Some problems stay, for example an episode whose file the publisher no longer has.
+Some problems stay, for example an extra that the publisher's server refuses.
 **Acknowledge** keeps such a problem on the page, under **Acknowledged**, but it no
 longer counts beside **Problems**, on the podcast list or for notifications, so that a
 new and more serious one stands out. It covers exactly what the page showed: these
@@ -357,9 +414,12 @@ one, is raised again. A download that keeps failing stays acknowledged even if t
 answers each attempt differently; only refused access, or an address that PodCairn may
 not use, is raised again. For extras, it covers the same kind of extra of the same episode,
 because some feeds change the addresses at every check. If something changed since the
-page was shown, nothing is acknowledged
-and you see the current state first. **Undo** takes it back. When a problem is
-solved, its acknowledgement ends, so it is raised again if it returns.
+page was shown, nothing is acknowledged and you see the current state first. **Undo**
+takes back exactly what its line showed, with the same precaution. When a problem is
+solved, its acknowledgement ends, so it is raised again if it returns. A new address or
+login of the podcast changes nothing about episodes and extras that you acknowledged. If the
+feed itself is refused after that, you hear about it again, because you have just changed it,
+and at a new address the cover counts as new, too.
 
 Acknowledging changes nothing else: PodCairn keeps trying, verifies as before, and
 the podcast does not count as completely archived. Decisions that wait for you, held
@@ -491,9 +551,18 @@ metadata without reading their contents. A stable individually unreadable
 expected regular file has unknown byte evidence, not an invented digest.
 Byte matches and namespace ownership are separate: missing required
 directories or incorrect directory ownership/mode are reported, even when
-retained file bytes match. Unsafe or incomplete traversal publishes no final
-report. Protect the output as archive metadata. This comparison is evidence for
-operator review and does not repair or certify the mounted filesystem.
+retained file bytes match. Unsafe or incomplete traversal publishes no
+report. The report gets its name only when it is complete, and a file that already has that
+name is not replaced. On a filesystem without files that have no name yet, the report is called
+`….partial` until it is complete, and an interrupted command can leave that file behind. A
+filesystem that can't rename without the risk of replacing a file either, such as NFS, is
+refused before anything is written; an empty file `….check` then stays, because it can't be
+removed safely there. While a file has one of these two names, the command doesn't use it and
+stops; look whether you still need it, or give the report another name. If a file stays after a
+failure, the command names it and says whether it is complete. A file that has the name of the
+report already is never replaced, and the command says that it is there. Protect the output as archive
+metadata. This comparison is evidence for operator review and does not repair or certify the
+mounted filesystem.
 
 ## Filtering episodes
 
@@ -575,13 +644,16 @@ archives still require repeated scans, real I/O and time, rather than a fixed
 aggregate limit. Preflight is cancellable on service shutdown. Unknown files,
 aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
-removed. Native approved deletion journals are rechecked automatically when
+removed. A file that is already gone, or a reserved name that never got a file, counts
+as removed. Native approved deletion journals are rechecked automatically when
 their original namespace and remaining exact evidence can be established.
 A changed or copied identity does not authorize removal.
 After all owned files are removed, PodCairn removes the verified empty
 podcast directory (never recursively), synchronizes the media root, and
 releases its name reservation. A new subscription can reuse that name.
-Restored deletion journals are held, never automatically replayed on a clone.
+Deletion journals of a complete restore are held, never automatically replayed on a clone.
+A catalogue-only restore ends a confirmed deletion without removing files; what is still
+there stays as unknown files.
 Artwork without recorded digest evidence blocks deletion.
 
 Fresh archives use catalogue schema 40. The previous schema 39 is
@@ -686,6 +758,11 @@ bounded counts of recorded evidence, not necessarily distinct episodes. Ordinary
 acquisition do not generate alerts. Repeated evidence is grouped by affected
 archive and rule, with an opening, at most one severity escalation, and optional
 recovery. Uncertain evidence stops dispatch rather than claiming recovery.
+Saving other settings for the same receiver keeps what it has been told and what still
+waits for it. A receiver at another address, or one that was switched off in between, is
+told of every problem that is still there. So is one with another token, because a token of
+Gotify stands for an application there, and one of a webhook can do so too. For ntfy, the
+topic in the address alone decides.
 Inspect **Problems** for current detail and act there, not in the notification.
 
 **Decisions and quiet podcasts** is a separate setting, off by default. It
@@ -727,10 +804,16 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. After a backward clock correction, outstanding operational
-retry deadlines are durably bounded to one hour, and the explicit test
-throttle to 30 seconds; prior observations and event identities are preserved.
-An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
+other incidents. Of the HTTP answers, only redirects, 401, 403, 404, 405, 407, 410
+and 429 do that; any other one delays only the message concerned. A pause after 429
+lasts at least as long as the receiver asks for, up to an hour. It also holds if the
+problem ended or was acknowledged meanwhile, if the answer was to a test, and after a
+change of other settings; only another receiver ends it early. Until it is over, no test
+is sent either, and the page says when that is. After any other refusal you can send a
+test without waiting for the next try.
+After a backward clock correction, outstanding operational retry deadlines are durably
+bounded to one hour, and the explicit test throttle to 30 seconds; prior
+observations and event identities are preserved. An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
 the catalogue can safely commit; the bounded requirement survives restart and
 is rechecked against available headroom. A failed catalogue reservation or
 unavailable catalogue can prevent recording; external monitoring is necessary.
@@ -743,17 +826,6 @@ credential, disables delivery and requires explicit destination review before
 re-enablement. Podcast titles are excluded by default; opt in only if the
 receiver is authorized to receive them. External liveness, storage and backup
 monitoring remain necessary, including when PodCairn cannot access its catalogue.
-Expired or stale management previews provide a themed refusal and safe return
-navigation; they do not automatically repeat or authorize an action. Browser
-management pages wait up to 30 seconds and actions up to 12 seconds for
-catalogue access while background work writes; if it stays busy, a themed
-**temporarily unavailable** page (HTTP 503 with `Retry-After: 5`) is shown. A view that changes while it is being read
-is read once more in one piece, during which background writes wait for at most
-five seconds. If that does not succeed either, a themed notice says that the
-page can't be shown at the moment, with a link to the same view.
-Large pages are read one after another. When several tabs ask for one at the same
-time, the others wait up to 15 seconds for their turn before a page says that
-PodCairn is busy.
 
 ## Detailed reference and previous section links
 

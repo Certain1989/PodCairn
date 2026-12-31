@@ -186,19 +186,18 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 		return nil, errInspectionUncertain
 	}
 	ctx = r.withPictureResults(ctx, w.target.podcast)
-	defer storePictureResults(ctx, true)
 	within := func(size int64, run func(context.Context) error) error {
 		_, e := inspectMediaWithin(ctx, mediaCheckLimit(size), func(ctx context.Context) (qualifiedMedia, error) { return qualifiedMedia{}, run(ctx) })
 		return e
 	}
 	var recipes []*deliveryRecipe
 	e = within(w.file.size, func(ctx context.Context) (e error) {
-		recipes, e = repairMedia(ctx, w.file.file, w.file.size, title, item.proofJob())
-		return e
+		recipes, e = repairMedia(ctx, w.file.data(), w.file.size, title, item.proofJob())
+		return w.file.verdict(e)
 	})
 	if errors.Is(e, errMediaTime) {
 		v.outcome = copyUndecoded
-	} else if e != nil && !errors.Is(e, errMediaHeld) {
+	} else if e != nil && (unseen(e) || !errors.Is(e, errMediaHeld)) {
 		return nil, e
 	}
 	for _, recipe := range recipes {
@@ -219,7 +218,7 @@ func prepareDeliveryCopy(ctx context.Context, r *archiveRoots, w *copyWork) (*de
 			v.outcome = copyUndecoded // no result about this one
 			continue
 		}
-		if e != nil && !errors.Is(e, errMediaHeld) {
+		if e != nil && (unseen(e) || !errors.Is(e, errMediaHeld)) {
 			return nil, e
 		}
 		if !allowed || scan.found(findingCutFrame) || recipe.lost > lostAudioLimit(scan.length) {

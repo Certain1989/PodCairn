@@ -357,7 +357,7 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 		keys = append(keys, v)
 	}
 	e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT r.episode_key,r.role,a.asset_id,a.sha256,r.attributes,r.locator FROM supplement_roles r JOIN companion_declarations c ON c.declaration_id=r.declaration_id JOIN companion_assets a ON a.asset_id=c.current_id WHERE r.podcast_id=? AND r.episode_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(episodes)), ",")+`) AND a.state='retained' AND a.storage_kind='file' AND `+companionIntegritySQL("a")+` ORDER BY r.episode_key,r.role,r.position`, keys...)
+		rows, e := q.QueryContext(ctx, `SELECT r.episode_key,r.role,a.asset_id,a.sha256,r.attributes,r.locator FROM supplement_roles r JOIN companion_declarations c ON c.declaration_id=r.declaration_id JOIN companion_assets a ON a.asset_id=c.current_id WHERE r.podcast_id=? AND r.episode_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(episodes)), ",")+`) AND a.state='retained' AND a.storage_kind='file' AND `+deliverableCompanionSQL("a")+` ORDER BY r.episode_key,r.role,r.position`, keys...)
 		if e != nil {
 			return e
 		}
@@ -419,12 +419,14 @@ func (d *rssDelivery) supplements(ctx context.Context, podcast, base string, epi
 			}
 			continue
 		}
-		f, allowed, e := d.companionRecordingAllowed(ctx, podcast, v.asset, meta, contextKey)
+		f, withheld, e := d.companionRecordingAllowed(ctx, podcast, v.asset, meta, contextKey)
 		if e != nil {
 			return nil, e
 		}
-		if !allowed {
-			d.noteWithheld(podcast, v.role, "", errMediaHeld)
+		if withheld != nil {
+			if !unseen(withheld) && !errors.Is(withheld, sql.ErrNoRows) {
+				d.noteWithheld(podcast, v.role, "", withheld)
+			}
 			continue
 		}
 		switch v.role {

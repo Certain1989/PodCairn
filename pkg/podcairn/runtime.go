@@ -45,6 +45,7 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 		feed.releaseCapacity()
 		return nil, "", FeedValidators{}, protectionErr
 	}
+	feed.logNotes(podcast)
 	if err == nil {
 		if e := applyAudioFormat(feed, format); e != nil {
 			feed.releaseCapacity()
@@ -299,7 +300,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	// Reconcile physical evidence before checking eligibility, including a
 	// previously unavailable folder. Never hold the podcast lock over I/O
@@ -315,7 +316,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	}
 	p, e = loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Invalid {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if expected != nil && (p.Generation != expected.generation || p.SourceGeneration != expected.sourceGeneration) {
 		return errAcquisitionHeld
@@ -523,6 +524,7 @@ func createCatalogueSubscriptionWithOptions(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
+	feed.logNotes(id)
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	privacy := collectFeedPrivacy(feed, locator, effective)
 	if opts.login != nil {
@@ -968,6 +970,20 @@ type nativeMediaPass struct {
 	progress, finished                             bool
 	blocked, coverDone, inventoried, companionDone map[string]bool
 	budget                                         *passBudget
+	rested                                         bool // A podcast that rests was passed over in this round
+	resting                                        bool // Those that rest have their turn in this round
+}
+
+// Podcasts share one lane for downloads. One whose turn took long, whatever
+// the reason, lets the others go first for a while. It never waits for
+// nothing: if no other podcast has work, it goes on at once.
+const longMediaTurn = 5 * time.Minute
+
+func restAfter(turn time.Duration) time.Duration {
+	if turn < longMediaTurn {
+		return 0
+	}
+	return 3 * turn
 }
 
 func (s *archiveScheduler) startMedia(budget *passBudget) *nativeMediaPass {
@@ -1015,7 +1031,8 @@ type mediaWorkResult struct {
 	clearReadiness, progress bool
 	caughtUp                 catchUpCursor
 	examined                 promotionOutcome
-	unexamined               bool // the new original, for now
+	unexamined               string // the new original, for now
+	took                     time.Duration
 	verificationErr          error
 	hintErr                  error
 	hintDuration             time.Duration
@@ -1031,7 +1048,12 @@ func (s *archiveScheduler) noEligibleAudio(ctx context.Context, v *mediaWorkResu
 	if v.companionDone {
 		v.disposition = mediaDeferPodcast
 		if v.coverDone {
-			v.clearReadiness = true
+			// A recording that is missing for now is asked for again before the
+			// next look at the feed, which may be days away.
+			c := s.app.Roots.catalogue
+			waits, e := recordingMissing(ctx, c, v.podcastID)
+			// Its time may also have come since the look that found nothing.
+			v.clearReadiness = e == nil && !waits && errors.Is(catalogueJobAvailable(ctx, c, v.podcastID), sql.ErrNoRows)
 		}
 	}
 }
@@ -1059,6 +1081,8 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		v.verificationWindow, v.verificationErr = s.executeScheduledVerification(ctx)
 		return
 	}
+	began := time.Now()
+	defer func() { v.took = time.Since(began) }()
 	r, id := s.app.Roots, w.podcastID
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil {
@@ -1183,13 +1207,21 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		s.clearRetryContext(ctx, id, "media")
 		s.setMediaState(id, "episode-archived")
 		slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
-		v.unexamined = examineStoredOriginal(ctx, r, j.id)
+		if examineStoredOriginal(ctx, r, j.id) {
+			v.unexamined = j.id
+		}
 		v.progress = true
 		return
 	}
 	s.setMediaState(id, failureReason(e))
 	logAcquisitionFailure(id, j.id, e)
 	if errors.Is(e, errCatalogueUncertain) || errors.Is(e, errBudget) {
+		var denied *diskReservationDenied
+		if errors.As(e, &denied) {
+			// The download itself was admitted, so it may have arrived in full.
+			// Don't fetch it again every minute.
+			s.recordRetryContext(ctx, id, "media", e)
+		}
 		v.disposition = mediaFinishPass
 		return
 	}
@@ -1199,6 +1231,12 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	}
 	// A terminal hold is already recorded; proceed to other ordinals.
 	if j.ordinal != 0 && (errors.Is(e, errMediaHeld) || errors.Is(e, errOccupied)) {
+		v.progress = true
+		return
+	}
+	// One missing recording says nothing about the others.
+	var gone recordingGone
+	if errors.As(e, &gone) {
 		v.progress = true
 		return
 	}
@@ -1238,13 +1276,19 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 	s.mediaWorking.Store(true)
 	go func() {
 		defer s.mediaWorking.Store(false)
-		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
-		done()
-		results <- v
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		// What the coordinator learns if a fault ends the work.
+		v := mediaWorkResult{mediaWork: w, disposition: mediaFinishPass, verificationErr: errCatalogueUncertain, hintErr: errCatalogueUncertain}
+		defer func() {
+			done()
+			results <- v
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+		}()
+		defer s.app.Roots.catalogue.stopOnFault("download or check")
+		checking("download or check")
+		v = s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
 	}()
 }
 
@@ -1278,8 +1322,12 @@ func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResul
 	p.blocked[id] = v.disposition == mediaDeferPodcast
 	p.progress = p.progress || v.progress
 	p.finished = v.disposition == mediaFinishPass
-	if v.unexamined {
-		s.promotions.soon(time.Now())
+	delete(s.mediaRest, id)
+	if rest := restAfter(v.took); rest > 0 {
+		s.mediaRest[id] = time.Now().Add(rest)
+	}
+	if v.unexamined != "" {
+		s.promotions.soon(v.unexamined, time.Now())
 	}
 	if v.afterOrdinal != 0 {
 		s.mediaAfter[id] = v.afterOrdinal
@@ -1301,11 +1349,13 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 		}
 		id, e := p.walk.next(s.turnContext(), r.catalogue)
 		if errors.Is(e, sql.ErrNoRows) {
-			if !p.progress {
+			// Those that rest have their turn once the others have none.
+			p.resting = !p.progress && p.rested && !p.resting
+			if !p.progress && !p.resting {
 				return true
 			}
 			p.walk.reset()
-			p.progress = false
+			p.progress, p.rested = false, false
 			continue
 		}
 		if e != nil {
@@ -1316,6 +1366,10 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 			p.first = false
 		}
 		if p.blocked[id] || !s.mediaReady[id] {
+			continue
+		}
+		if !p.resting && time.Now().Before(s.mediaRest[id]) {
+			p.rested = true
 			continue
 		}
 		s.dispatchMedia(p, mediaWork{podcastID: id, budget: p.budget, coverDone: p.coverDone[id], inventoried: p.inventoried[id], companionDone: p.companionDone[id], afterOrdinal: s.mediaAfter[id]})
@@ -1379,7 +1433,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	if f.links != 1 || f.mode != r.permissions.fileMode(false) || f.size != size || size <= 0 || size > maxCoverBytes {
 		return nil, errCover
 	}
-	data, e := readBounded(f.file, maxCoverBytes)
+	data, e := readBounded(io.NewSectionReader(f.data(), 0, f.size), maxCoverBytes)
 	if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
 		return nil, errCover
 	}
@@ -1430,7 +1484,7 @@ func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool,
 			return found, nil
 		}
 		if e != nil {
-			return false, errUnsafePath
+			return false, errInspectionUncertain
 		}
 	}
 }
@@ -1538,15 +1592,15 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(e, errBudget) || errors.Is(e, errInspectionUncertain) || errors.Is(e, errUnsafePath) {
-		if r.catalogue.recoveryRequired() {
-			return e
-		}
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+	// Only a finding about the folder holds the podcast. A listing that did not
+	// finish, such as while files are being copied into it, says nothing: the
+	// caller gets the error, and the next one lists it again.
+	if !errors.Is(e, errDirectoryInventoryBudget) && (unseen(e) || !errors.Is(e, errUnsafePath)) || r.catalogue.recoveryRequired() {
+		return e
 	}
-	return e
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
+	})
 }
 
 func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id string) error {
@@ -1555,18 +1609,11 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		return e
 	}
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
-		if !errors.Is(e, errUnsafePath) {
-			return e
-		}
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+		return e
 	}
 	d, e := r.openMediaDirectory(folder)
 	if e != nil {
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
-		})
+		return e
 	}
 	defer d.Close()
 	snap, e := snapshotDirectory(ctx, d)
@@ -1591,8 +1638,22 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, id, folder); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder); e != nil {
+		released, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder)
+		if e != nil {
 			return e
+		}
+		if n, e := released.RowsAffected(); e != nil {
+			return e
+		} else if n != 0 {
+			// What was found out about its files meanwhile was about the folder.
+			for _, query := range []string{
+				`UPDATE episodes SET checked_at=NULL WHERE podcast_id=? AND phase='archived' AND verification_status='ambiguous'`,
+				`UPDATE artwork_evidence SET checked_at=NULL WHERE podcast_id=? AND verification_status='ambiguous'`,
+			} {
+				if _, e = tx.ExecContext(ctx, query, id); e != nil {
+					return e
+				}
+			}
 		}
 		batch := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer batch.close()
@@ -1663,7 +1724,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		// For archived files, clearing the namespace diagnostic is not a
 		// successful digest check. Verification must re-establish integrity.
 		// Never change an owned path, phase or immutable digest here.
-		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
+		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END,checked_at=CASE WHEN phase='archived' THEN NULL ELSE checked_at END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
 		return e
 	})
 }

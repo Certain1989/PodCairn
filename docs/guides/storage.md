@@ -231,7 +231,7 @@ folder when the full decode passes:
   the chapters were made.
 
 A file is only delivered when something proves that it was received to its end.
-That is the transfer itself (a stated length, chunked encoding or HTTP/2), or a size
+That is the transfer itself (a stated length or chunked encoding), or a size
 that equals the one in the feed to the byte. Without either, an intact file is
 kept as a protected original with the reason `unproven-transfer`: a recording that
 breaks off between two frames looks complete. Files that were stored before
@@ -376,14 +376,72 @@ Acquisition is streamed with a 256 MiB transfer bound and a ten-minute request
 deadline; small chapter documents use bounded parsing, larger ones are parsed
 one bounded member at a time (10 MiB per member, 10,000 entries). The 10 MiB
 small-document parsing threshold is not a storage-selection threshold. The
-raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. SRT declared as `application/x-subrip`, `text/srt` or `application/srt` (the podcast namespace form) is the same format and is delivered as `application/x-subrip`. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
-silently dropping content. There are at most 256 explicit chapter/transcript
-declarations per episode. These per-input limits do not impose a lifetime
-companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
-companion work retries separately
-from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
-within the same accepted source generation. Retained external declarations are rechecked while still declared, first after a day and then after as long as the file has been unchanged, at the latest after 30 days, or at once on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version (see [Versions of changed extras](#versions-of-changed-extras)); exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated witness-count ceiling). A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
-integrity status.
+raster dimension/pixel and JPEG derivative limits remain applicable.
+
+**Large transcripts and chapter documents.** Large qualified plain-text transcripts with these
+encodings can be delivered as a complete UTF-8 projection, with byte ranges and a
+representation-specific digest. The projection is staged privately in bounded memory/anonymous
+temporary storage, with no persistent second copy. The same disclosure policy checks the decoded
+stream, including sensitive values crossing a processing window. Large JSON transcripts in
+supported encodings and chapter documents are projected record by record into the same bounded
+staging mechanism. All qualified segment times, speakers, text and chapter
+titles/notes/descriptions are retained in the consumer representation, with local chapter-image
+links, qualified chapter locations and supported descriptive extensions; unknown fields remain
+in the exact private original. Explicit, unambiguous publisher caption relationships are emitted
+for the qualified current transcript version, not inferred from its MIME type. A malformed
+timeline or late unsafe member cannot produce a partial successful response.
+
+**Subtitles.** SRT declared as `application/x-subrip`, `text/srt` or `application/srt` (the
+podcast namespace form) is the same format and is delivered as `application/x-subrip`. Qualified
+SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings,
+ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT
+voice/language/class annotations, internal cue timestamps and region definitions/references (64
+KiB maximum line); malformed, active or unsupported syntax remains private.
+
+**Plain text and HTML transcripts.** Plain transcript proof checks complete text tokens, decoded
+percent escapes and ordinary qualified links in bounded overlapping windows. Qualified
+HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden
+elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original
+markup, formatting and metadata remain in the exact private original. Unsupported or unsafe
+presentation syntax is not served.
+
+**Text encodings.** The transcript encoding evidence is the publisher declaration, a Unicode
+BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized
+representation types are recorded; unrelated header parameters are discarded. The feed
+declaration and original bytes remain unchanged. A changed interpretation of identical bytes is
+a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a
+fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy
+encodings are not guessed. Other large formats remain unqualified rather than silently dropping
+content. There are at most 256 explicit chapter/transcript declarations per episode. These
+per-input limits do not impose a lifetime companion identity quota. Duplicate chapter/transcript
+declarations are counted once.
+
+**Selection for the feed.** RSS selects current companion representations in bounded catalogue
+pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes,
+chapters and artwork do not inflate the selected presentation. Older qualified candidates remain
+available as fallback. Response assembly has its own time and storage budgets (see private RSS
+delivery below); exhaustion fails the whole feed rather than truncating it. Pending companion
+work retries separately from audio, including selected episodes not yet published, with backoff
+and shared upstream throttling; previous declarations remain eligible after withdrawal within
+the same accepted source generation.
+
+**Later checks and corrections.** Retained external declarations are rechecked while still
+declared, first after a day and then after as long as the file has been unchanged, at the latest
+after 30 days, or at once on a changed publisher observation, with conditional validators scoped
+to the unchanged source and direct locator. Corrected content is retained as a new immutable
+version (see [Versions of changed extras](#versions-of-changed-extras)); exact duplicate bytes
+within the same episode and representation share storage. Failed refreshes preserve the last
+original, and private RSS selects the current qualified version with historical fallback.
+Withdrawn originals are not periodically re-fetched.
+
+**Declarations beyond the limit.** Distinct declarations omitted by the per-episode limit are
+tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated
+witness-count ceiling). A subsequent corroborated observation of the exact declaration in the
+same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown
+legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax
+confidentiality restrictions. Retained companion originals also prevent empty-only subscription
+removal. Incomplete material is visible in integrity status.
+
 Recognizable external chapter JSON is retained with explicitly declared chapter
 images even if its timeline cannot be qualified for delivery. Mixed XML markup
 in publisher notes is retained rather than dropping nested text.

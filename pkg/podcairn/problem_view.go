@@ -22,7 +22,9 @@ type problemSentence struct {
 
 	// What the operator can acknowledge here, or has acknowledged at At.
 	Kind, Cause, Seen string
+	Missing           string // the recordings among them that can be asked for again
 	Known             bool
+	Shown             string // the acknowledged ones that Undo is about
 	At                template.HTML
 }
 
@@ -110,6 +112,11 @@ func (p *problemArchive) describe() {
 	}
 	add := func(n int, s problemSentence, one, many string) {
 		if n > 0 {
+			for _, issue := range p.Issues {
+				if issue.Link == s.Link {
+					s.Next = nextOf(s.Next, n, issue.Count)
+				}
+			}
 			s.Text = counted(n, one, many)
 			out = append(out, s)
 		}
@@ -123,13 +130,13 @@ func (p *problemArchive) describe() {
 			text, detail = "The file of “"+p.BrokenTitle+"” is missing.", "It was archived, but it is no longer in the podcast’s folder."
 		case a.Unreadable > 0:
 			cause = "unreadable"
-			text, detail = "The file of “"+p.BrokenTitle+"” can’t be read.", "The disk or its permissions refused the last verification."
+			text, detail = "The file of “"+p.BrokenTitle+"” can’t be read.", "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no download and no regular verification is waiting, unless scheduled verification is off."
 		}
 		out = append(out, problemSentence{Owner: true, Text: text, Detail: detail + " PodCairn never replaces a file on its own.", Link: page + "/repair/" + p.BrokenID, Next: "Repair…", Verify: true, Kind: problemFile, Cause: cause})
 	} else {
 		add(a.Damaged, problemSentence{Owner: true, Detail: "The files on disk no longer match what was archived. PodCairn never replaces a file on its own.", Link: link("damaged"), Kind: problemFile, Cause: "mismatch", Next: "Show episodes", Verify: true}, "episode is damaged.", "episodes are damaged.")
 		add(a.Missing, problemSentence{Owner: true, Detail: "They were archived, but are no longer in the podcast’s folder. PodCairn never replaces a file on its own.", Link: link("missing"), Kind: problemFile, Cause: "missing", Next: "Show episodes", Verify: true}, "episode file is missing.", "episode files are missing.")
-		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification.", Link: link("unreadable"), Kind: problemFile, Cause: "unreadable", Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
+		add(a.Unreadable, problemSentence{Owner: true, Detail: "The disk or its permissions refused the last verification. PodCairn tries again after an hour, once no download and no regular verification is waiting, unless scheduled verification is off.", Link: link("unreadable"), Kind: problemFile, Cause: "unreadable", Next: "Show episodes", Verify: true}, "episode file can’t be read.", "episode files can’t be read.")
 	}
 	add(a.Ambiguous, problemSentence{Owner: true, Detail: "Something else changed or replaced the file while PodCairn looked at it, so its state is open.", Link: link("ambiguous"), Kind: problemFile, Cause: "ambiguous", Next: "Show episodes", Verify: true}, "episode file is unclear.", "episode files are unclear.")
 	if a.coverFault() {
@@ -176,34 +183,106 @@ func (p *problemArchive) describe() {
 	if a.Unchecked+a.Stale == 0 {
 		add(a.CompanionUnchecked+a.CompanionStale, problemSentence{Detail: "The next verification takes care of it.", Link: link("companion-unchecked"), Verify: true}, "extra is waiting to be verified.", "extras are waiting to be verified.")
 	}
-	add(a.CompanionIncomplete-a.CompanionDamaged, problemSentence{Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately, and PodCairn asks for them again later.", Link: link("incomplete"), Next: "Show extras"}, "extra could not be archived yet.", "extras could not be archived yet.")
+	// Those that fail for long have a sentence of their own already.
+	failing := 0
+	if p.incident("companion") != nil {
+		failing = len(openProblems(p.items, problemExtra, ""))
+	}
+	add(a.CompanionIncomplete-a.CompanionDamaged-a.CompanionGone-failing, problemSentence{Detail: "Extras are chapters, transcripts, pictures and show notes. The audio is judged separately, and PodCairn asks for them again later.", Link: link("incomplete"), Next: "Show extras"}, "extra could not be archived yet.", "extras could not be archived yet.")
 	add(a.RepairPending+a.CleanupPending, problemSentence{Detail: "PodCairn finishes it by itself.", Link: link("recovery"), Next: "Show details"}, "repair is being finished.", "repairs are being finished.")
 	add(a.Protected, problemSentence{Detail: "The original files are kept, but left out of your private RSS because they did not pass every check and have no repaired copy.", Link: link("protected"), Next: "Show details"}, "episode is kept but not published.", "episodes are kept but not published.")
 	if p.OtherRetry {
 		out = append(out, problemSentence{Text: "A download from another server failed.", Detail: "PodCairn tries again by itself."})
 	}
-	if p.Integrity.Known.Total > 0 && p.items == nil {
+	if p.Integrity.Known.Total > p.Integrity.Known.Gone && p.items == nil {
 		out = append(out, problemSentence{Known: true, Text: "Acknowledged problems."}) // read without names
 	}
 	out = append(out, p.describeKnown()...)
-	if len(out) == 0 {
+	p.describeNotOffered(a.CompanionGone, link("incomplete"))
+	if len(out) == 0 && len(p.NotOffered) == 0 {
 		out = append(out, problemSentence{Owner: true, Text: "The recorded state of this podcast needs a look.", Detail: "Some of its stored details could not be confirmed.", Link: page, Next: "Open podcast", Verify: true})
 	}
-	rank := func(s problemSentence) int {
-		if s.Owner {
-			return 0
-		} else if s.Known {
-			return 2
-		}
-		return 1
-	}
-	slices.SortStableFunc(out, func(x, y problemSentence) int { return rank(x) - rank(y) })
+	slices.SortStableFunc(out, func(x, y problemSentence) int { return x.rank() - y.rank() })
 	for i, s := range out {
 		if s.Owner && s.Kind != "" {
 			out[i].Seen = problemsSeen(openProblems(p.items, s.Kind, s.Cause))
+			if s.Kind == problemEpisode {
+				out[i].Missing = problemsSeen(openProblems(p.items, s.Kind, causeGone))
+			}
 		}
 	}
-	p.Sentences, p.NeedsOwner = out, out[0].Owner
+	p.Sentences, p.NeedsOwner = out, len(out) > 0 && out[0].Owner
+}
+
+const (
+	rankOwner = iota
+	rankByItself
+	rankKnown
+)
+
+func (s problemSentence) rank() int {
+	switch {
+	case s.Owner:
+		return rankOwner
+	case s.Known:
+		return rankKnown
+	}
+	return rankByItself
+}
+
+// describeNotOffered lists what the publisher doesn't have. It is kept apart
+// from the problems, because nothing is wrong here and nobody has to act.
+func (p *problemArchive) describeNotOffered(extras int, link string) {
+	p.NotOffered = nil
+	answer := func(kind, it, otherwise string) string {
+		var items []problemItem
+		for _, i := range p.items {
+			if i.Kind == kind && i.notOffered() {
+				items = append(items, i)
+			}
+		}
+		if text := commonAnswer(items, it); text != "" {
+			return text
+		}
+		return otherwise
+	}
+	if n := p.Integrity.Known.Gone; n > 0 {
+		s := problemSentence{Text: counted(n, "recording is not available.", "recordings are not available."), Next: "Show episodes", Kind: problemEpisode, Cause: causeGone, Shown: acknowledgedSeen(acknowledgedHere(p.items, problemEpisode, causeGone))}
+		s.Link = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link()
+		s.Detail = answer(problemEpisode, "them", "The publisher’s server says that they don’t exist.")
+		if n == 1 {
+			s.Detail = answer(problemEpisode, "it", "The publisher’s server says that it doesn’t exist.")
+			for _, i := range p.items {
+				if i.Kind == problemEpisode && i.notOffered() {
+					s.Link, s.Next = "/podcasts/"+p.Meta.Slug+"/episode/"+i.Episode, "Open episode"
+					if title := p.titles[i.Episode]; title != "" {
+						s.Text = "“" + title + "” is not available."
+					}
+				}
+			}
+		}
+		p.NotOffered = append(p.NotOffered, s)
+	}
+	if p.CoverGone > 0 {
+		p.NotOffered = append(p.NotOffered, problemSentence{Text: "The cover is not available.", Detail: answer(problemCover, "it", "The publisher’s server says that it doesn’t exist.")})
+	}
+	if extras > 0 {
+		it, otherwise := "them", "The publisher’s server says that they don’t exist."
+		if extras == 1 {
+			it, otherwise = "it", "The publisher’s server says that it doesn’t exist."
+		}
+		s := problemSentence{Text: counted(extras, "extra is not available.", "extras are not available."), Detail: answer(problemExtra, it, otherwise), Link: link, Next: "Show extras"}
+		p.NotOffered = append(p.NotOffered, s)
+	}
+}
+
+// nextOf names a link to a list. A list can hold more than its sentence counts,
+// such as what was acknowledged, and then it says how much.
+func nextOf(next string, n, listed int) string {
+	if next == "" || listed <= n {
+		return next
+	}
+	return fmt.Sprintf("Show all %d", listed)
 }
 
 // failing reports an open problem of a kind that has no count of its own.
@@ -226,7 +305,7 @@ func (p *problemArchive) describeIncident(v notificationIncidentView, page strin
 	switch s.Kind {
 	case problemEpisode:
 		s.Text = counted(len(items), "episode can’t be downloaded.", "episodes can’t be downloaded.")
-		s.Link, s.Next = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link(), "Show episodes"
+		s.Link, s.Next = explorerFilters{Archive: p.Meta.Slug, Integrity: "Pending", Sort: "date"}.link(), nextOf("Show episodes", len(items), p.count("pending"))
 		if !many {
 			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
 			if title := p.titles[items[0].Episode]; title != "" {
@@ -235,7 +314,7 @@ func (p *problemArchive) describeIncident(v notificationIncidentView, page strin
 		}
 	case problemExtra:
 		s.Text = counted(len(items), "extra can’t be downloaded.", "extras can’t be downloaded.")
-		s.Link, s.Next = problemDetailLink(p.Meta.Slug, "incomplete", 0), "Show extras"
+		s.Link, s.Next = problemDetailLink(p.Meta.Slug, "incomplete", 0), nextOf("Show extras", len(items), p.count("incomplete"))
 	case problemCover:
 		s.Text = "The cover can’t be downloaded."
 	default:
@@ -261,7 +340,7 @@ var incidentLabels = map[string]string{
 	"integrity":    "Archived files are damaged or missing",
 	"storage":      "Disk space or a folder needs a look",
 	"scheduler":    "Regular work was interrupted",
-	"verification": "The scheduled verification was interrupted",
+	"verification": "The scheduled verification is incomplete",
 	"snapshot":     "The scheduled backup failed",
 	decisionRule:   "Something waits for your decision",
 	quietRule:      "A podcast has gone quiet",
@@ -306,13 +385,32 @@ func (v problemOverview) Quiet() bool {
 		!v.RestoreReview.Pending && !v.RestoreReview.Uncertain && v.UnknownStaging == 0 && !v.RootIncomplete && !v.StagingIncomplete
 }
 
-// ByItself and Acknowledged split the podcasts that don't need the owner:
-// those where only acknowledged problems are left stand on their own.
-func (v problemOverview) ByItself() []problemArchive     { return v.waitingWhere(false) }
-func (v problemOverview) Acknowledged() []problemArchive { return v.waitingWhere(true) }
-func (v problemOverview) waitingWhere(known bool) (out []problemArchive) {
-	for _, p := range v.Waiting {
-		if p.Sentences[0].Known == known {
+// NeedsYou, ByItself, Acknowledged and NotOffered are the sections of the page.
+// A podcast with problems of more than one sort is listed in each of them, and
+// only the first time with its anchor.
+func (v problemOverview) NeedsYou() []problemArchive     { return v.section(rankOwner) }
+func (v problemOverview) ByItself() []problemArchive     { return v.section(rankByItself) }
+func (v problemOverview) Acknowledged() []problemArchive { return v.section(rankKnown) }
+func (v problemOverview) section(rank int) (out []problemArchive) {
+	for _, p := range slices.Concat(v.Owner, v.Waiting) {
+		sentences := p.Sentences // sorted by rank
+		p.Sentences = nil
+		for _, s := range sentences {
+			if s.rank() == rank {
+				p.Sentences = append(p.Sentences, s)
+			}
+		}
+		if len(p.Sentences) > 0 {
+			p.Repeated = sentences[0].rank() < rank
+			out = append(out, p)
+		}
+	}
+	return out
+}
+func (v problemOverview) NotOffered() (out []problemArchive) {
+	for _, p := range slices.Concat(v.Owner, v.Waiting) {
+		if len(p.NotOffered) > 0 {
+			p.Repeated = len(p.Sentences) > 0
 			out = append(out, p)
 		}
 	}

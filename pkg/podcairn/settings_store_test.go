@@ -2,11 +2,16 @@ package podcairn
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 const settingsTestID = "0123456789abcdef0123456789abcdef"
@@ -208,7 +213,7 @@ func TestSettingsStoreReserveRefusal(t *testing.T) {
 	path := filepath.Join(anchorDir(dir), settingsName)
 	before, err := os.ReadFile(path)
 	catMust(t, err)
-	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: 1 << 62}))
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: 1 << 62, rest: 1 << 62}))
 	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
 	two := "2m"
 	if _, err := s.save(ctx, initial.revision, map[string]*string{"POLL_INTERVAL": &two}, nil); err == nil {
@@ -274,5 +279,45 @@ func TestSettingsStoreValidatesPolicyRangesOnLoad(t *testing.T) {
 	if reopened, err := openSettingsStore(ctx, dir, settingsTestID, false); err == nil {
 		reopened.Close()
 		t.Fatal("out-of-policy saved preference admitted")
+	}
+}
+
+// Whoever leaves the page while something is saved ends only that attempt.
+func TestSettingsOutlastEndedRequest(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	s := r.settings
+	revision := func() string {
+		t.Helper()
+		record, e := s.read(t.Context())
+		catMust(t, e)
+		return record.revision
+	}
+	before := revision()
+	ctx, cancel := context.WithCancel(t.Context())
+	s.mu.Lock()
+	conn, e := s.connection(t.Context())
+	catMust(t, e)
+	e = s.change(ctx, conn, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE preferences SET revision=?`, strings.Repeat("0", 32))
+		cancel()
+		return e
+	})
+	catMust(t, conn.Close())
+	s.mu.Unlock()
+	if !errors.Is(e, context.Canceled) || revision() != before {
+		t.Fatal("saved for an ended request", e)
+	}
+	for i := range 600 {
+		record, e := s.read(t.Context())
+		if e != nil {
+			t.Fatal("round", i, e)
+		}
+		interval := fmt.Sprint(2+i%2, "h")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Duration(i*37%2000)*time.Microsecond)
+		saved, e := s.save(ctx, record.revision, map[string]*string{"POLL_INTERVAL": &interval}, nil)
+		cancel()
+		if now := revision(); e == nil && now != saved.revision || e != nil && now != record.revision {
+			t.Fatal("round", i, "another result than reported", e)
+		}
 	}
 }

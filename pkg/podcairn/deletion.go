@@ -10,6 +10,8 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -390,10 +392,16 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 				}
 				switch reason {
 				case "owned":
-					if f.episode == "" || phase != "archived" {
+					if f.episode == "" {
 						return errAcquisitionHeld
 					}
-					count++
+					if phase == "archived" {
+						count++
+					} else {
+						// A name reserved by an interrupted download. Nothing
+						// was archived under it, so no file may be there.
+						f.hash, f.size = strings.Repeat("0", 64), 1
+					}
 				case "sidecar":
 					if f.episode != "" || f.name != coverFilename || f.size > maxCoverBytes {
 						return errAcquisitionHeld
@@ -501,11 +509,26 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 			}
 		}
 		var before, after unix.Stat_t
+		// Nothing is left to remove for a file that is gone already. The journal
+		// says so, and a file that appears later stops the deletion.
+		if e = scope.each(ctx, false, func(f deletionFile) error {
+			v, e := inspectIntentFile(d, f.name)
+			v.close()
+			if e == nil && v == nil {
+				_, e = p.index.ExecContext(ctx, `UPDATE planned SET mount='absent',device='absent',inode='absent',phase='unlinking' WHERE key=?`, f.key)
+			}
+			return e
+		}); e != nil {
+			return p, e
+		}
 		if e = checkDeletionInventory(ctx, d, scope, &before); e != nil {
 			return p, e
 		}
 		if e = scope.each(ctx, false, func(f deletionFile) error {
 			v, e := inspectIntentFile(d, f.name)
+			if e == nil && v == nil && f.phase == "unlinking" {
+				return nil
+			}
 			if e != nil || v == nil || v.links != 1 || v.size != f.size || !f.validPermissions(v, r.permissions) {
 				v.close()
 				return errAcquisitionHeld
@@ -563,7 +586,7 @@ func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error
 			}
 		}
 		return p.each(ctx, true, func(f deletionFile) error {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_files(podcast_id,claim_key,exact_name,episode_id,sha256,size,file_mount,file_device,file_inode,phase) VALUES(?,?,?,?,?,?,?,?,?,'pending')`, p.id, f.key, f.name, dbText(f.episode), f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_files(podcast_id,claim_key,exact_name,episode_id,sha256,size,file_mount,file_device,file_inode,phase) VALUES(?,?,?,?,?,?,?,?,?,?)`, p.id, f.key, f.name, dbText(f.episode), f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode, f.phase); e != nil {
 				return e
 			}
 			return nil
@@ -784,49 +807,64 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 			return e
 		}
 	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	if e := r.catalogue.write(ctx, func(tx *sql.Tx) error { return forgetDeletedPodcast(ctx, tx, p, fault) }); e != nil {
+		return e
+	}
+	r.forgetPodcast(p.id)
+	return nil
+}
 
-		if _, e := tx.ExecContext(ctx, `DELETE FROM companion_files WHERE asset_id IN(SELECT asset_id FROM companion_assets WHERE podcast_id=?)`, p.id); e != nil {
-			return e
-		}
+// forgetPodcast lets go of what is only in memory about a deleted podcast.
+func (r *archiveRoots) forgetPodcast(id string) {
+	r.results.retire(id)
+	for _, m := range []*sync.Map{&r.conflictsRead, &r.olderPagesRead, &r.heldRetried, &r.locatorsSearched, &r.catalogue.recordedFeeds, &r.catalogue.fullReads, &r.catalogue.factsRead} {
+		m.Delete(id)
+	}
+}
 
-		// Remove the declarations that episode deletion would cascade anyway
-		// in one scoped statement. Repeated parent deletion otherwise searches
-		// the entire remaining podcast declaration range for every episode.
-		// All original-file removal and directory authorization remain above;
-		// this and the parent deletion share the same checked transaction.
-		if _, e := tx.ExecContext(ctx, `DELETE FROM companion_declarations WHERE podcast_id=? AND episode_id IS NOT NULL`, p.id); e != nil {
-			return e
-		}
-		if e := tripAcquisition(fault, "deletion-declarations-removed"); e != nil {
-			return e
-		}
+// forgetDeletedPodcast removes the records of a podcast whose files are gone.
+func forgetDeletedPodcast(ctx context.Context, tx *sql.Tx, p deletionPlan, fault acquisitionFault) error {
 
-		for _, q := range []string{
-			`DELETE FROM repair_history WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=?)`,
-			`DELETE FROM artwork_evidence WHERE podcast_id=?`, `DELETE FROM path_claims WHERE podcast_id=?`,
-			`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`,
-			`DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`,
-			`DELETE FROM deletion_files WHERE podcast_id=?`,
-		} {
-			if _, e := tx.ExecContext(ctx, q, p.id); e != nil {
-				return e
-			}
-		}
-		// The approved directory is absent and its parent synchronized.
-		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=folder_claims.claim_key) AND EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=folder_claims.podcast_id AND d.phase='catalogue' AND d.held_reason IS NULL)`, p.id, p.folder)); e != nil {
-			return e
-		}
-		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM deletion_intents WHERE podcast_id=? AND phase='catalogue'`, p.id)); e != nil {
-			return e
-		}
+	if _, e := tx.ExecContext(ctx, `DELETE FROM companion_files WHERE asset_id IN(SELECT asset_id FROM companion_assets WHERE podcast_id=?)`, p.id); e != nil {
+		return e
+	}
 
-		if e := deleteRSSScope(ctx, tx, p.id); e != nil {
+	// Remove the declarations that episode deletion would cascade anyway
+	// in one scoped statement. Repeated parent deletion otherwise searches
+	// the entire remaining podcast declaration range for every episode.
+	// All original-file removal and directory authorization remain above;
+	// this and the parent deletion share the same checked transaction.
+	if _, e := tx.ExecContext(ctx, `DELETE FROM companion_declarations WHERE podcast_id=? AND episode_id IS NOT NULL`, p.id); e != nil {
+		return e
+	}
+	if e := tripAcquisition(fault, "deletion-declarations-removed"); e != nil {
+		return e
+	}
+
+	for _, q := range []string{
+		`DELETE FROM repair_history WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=?)`,
+		`DELETE FROM artwork_evidence WHERE podcast_id=?`, `DELETE FROM path_claims WHERE podcast_id=?`,
+		`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`,
+		`DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`,
+		`DELETE FROM deletion_files WHERE podcast_id=?`,
+	} {
+		if _, e := tx.ExecContext(ctx, q, p.id); e != nil {
 			return e
 		}
+	}
+	// The approved directory is absent and its parent synchronized.
+	if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=folder_claims.claim_key) AND EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=folder_claims.podcast_id AND d.phase='catalogue' AND d.held_reason IS NULL)`, p.id, p.folder)); e != nil {
+		return e
+	}
+	if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM deletion_intents WHERE podcast_id=? AND phase='catalogue'`, p.id)); e != nil {
+		return e
+	}
 
-		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=? AND held_reason='deletion-in-progress'`, p.id, p.generation))
-	})
+	if e := deleteRSSScope(ctx, tx, p.id); e != nil {
+		return e
+	}
+
+	return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=? AND held_reason='deletion-in-progress'`, p.id, p.generation))
 }
 
 func removeDeletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan, fault acquisitionFault) error {
@@ -1140,11 +1178,17 @@ func (s *archiveScheduler) dispatchDeletion(id string, job *schedulerJob, held b
 	s.deletionActive = true
 	results := s.deletionResults
 	go func() {
-		results <- s.executeDeletion(context.WithValue(s.ctx, catalogueQueuedContext{}, true), id, job, held)
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		result := deletionWorkResult{id: id, job: job, held: held, err: errCatalogueUncertain}
+		defer func() {
+			results <- result
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
+		}()
+		defer s.app.Roots.catalogue.stopOnFault("deletion")
+		checking("deletion")
+		result = s.executeDeletion(context.WithValue(s.ctx, catalogueQueuedContext{}, true), id, job, held)
 	}()
 }
 

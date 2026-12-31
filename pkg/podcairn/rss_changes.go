@@ -17,8 +17,9 @@ import (
 // One notification instance and bounded name/directory working sets serve all
 // RSS files; no per-file descriptors or kernel watches are retained.
 type rssWatchedDir struct {
-	id [2]uint64
-	wd int
+	id      [2]uint64
+	wd      int
+	changed bool // the folder itself, so perhaps every name in it
 }
 
 type rssWatchedName struct {
@@ -28,12 +29,14 @@ type rssWatchedName struct {
 
 type rssChangeToken struct {
 	name    rssWatchedName
-	changed bool // an event named the file, rather than its observation ending
+	order   uint64 // a later one has a higher number
+	changed bool   // an event named the file, rather than its observation ending
 }
 
 type rssChanges struct {
 	active bool
 	fd     int
+	order  uint64 // of the last token
 	dirs   rssEvidenceCache[[2]uint64, *rssWatchedDir]
 	names  rssEvidenceCache[rssWatchedName, *rssChangeToken]
 	byWD   map[int]*rssWatchedDir
@@ -46,7 +49,7 @@ func (c *rssChanges) reset() {
 	if c.active {
 		_ = unix.Close(c.fd)
 	}
-	*c = rssChanges{dirs: rssEvidenceCache[[2]uint64, *rssWatchedDir]{limit: c.dirs.limit}, names: rssEvidenceCache[rssWatchedName, *rssChangeToken]{limit: c.names.limit}}
+	*c = rssChanges{order: c.order, dirs: rssEvidenceCache[[2]uint64, *rssWatchedDir]{limit: c.dirs.limit}, names: rssEvidenceCache[rssWatchedName, *rssChangeToken]{limit: c.names.limit}}
 }
 
 func (c *rssChanges) init() error {
@@ -108,6 +111,7 @@ func (c *rssChanges) events(b []byte) bool {
 		} else if size == 0 {
 			// Self events invalidate every name in this directory. Retain the
 			// kernel watch until its explicit removal or IN_IGNORED.
+			dir.changed = true
 			dir = &rssWatchedDir{id: dir.id, wd: wd}
 			c.byWD[wd] = dir
 			c.dirs.put(dir.id, dir)
@@ -179,7 +183,7 @@ func (c *rssChanges) observe(dir *os.File, name string) (*rssChangeToken, error)
 			c.reset()
 			return nil, errInspectionUncertain
 		}
-		watch = &rssWatchedDir{id, wd}
+		watch = &rssWatchedDir{id: id, wd: wd}
 		c.byWD[wd] = watch
 		c.dirs.put(id, watch)
 	}
@@ -187,9 +191,22 @@ func (c *rssChanges) observe(dir *os.File, name string) (*rssChangeToken, error)
 	if token, ok := c.names.get(key); ok {
 		return token, nil
 	}
-	token := &rssChangeToken{name: key}
+	c.order++
+	token := &rssChangeToken{name: key, order: c.order}
 	c.names.put(key, token)
 	return token, nil
+}
+
+// forget ends the observation of a name in every folder, as if the file had
+// changed.
+func (c *rssChanges) forget(name string) {
+	for _, e := range c.dirs.entries {
+		key := rssWatchedName{e.Value.(rssEvidenceEntry[[2]uint64, *rssWatchedDir]).value, name}
+		if token, ok := c.names.get(key); ok {
+			token.changed = true
+			c.names.remove(key)
+		}
+	}
 }
 
 func (c *rssChanges) valid(token *rssChangeToken) bool {
@@ -200,6 +217,39 @@ func (c *rssChanges) valid(token *rssChangeToken) bool {
 	return ok && current == token
 }
 
+// state tells a file that is as it was from one that is known to have changed or
+// moved with its folder. If neither is the case, nobody watched it any more.
+func (c *rssChanges) state(token *rssChangeToken) (current, changed bool) {
+	current = c.valid(token)
+	return current, !current && token != nil && (token.changed || token.name.dir.changed)
+}
+
+// foundAt says to which looks at a file a finding applies: to those whose token
+// has the number last or a lower one. See rejectLooks.
+type foundAt struct {
+	last    uint64
+	watched bool // the name was watched, so any later token is newer than the finding
+}
+
+// found is for a finding about the name while its token was valid.
+func (t *rssChangeToken) found() foundAt { return foundAt{t.order, true} }
+
+// fromNow is for a finding from what is read from now on, without a token. So it
+// is taken before anything is read.
+func (d *rssDelivery) fromNow() foundAt {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return foundAt{last: d.changes.order}
+}
+
+// unopenedError is why a file with a watched name could not be opened.
+type unopenedError struct {
+	error
+	at foundAt
+}
+
+func (e unopenedError) Unwrap() error { return e.error }
+
 func (d *rssDelivery) watchName(dir *os.File, name string) (*rssChangeToken, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -207,6 +257,47 @@ func (d *rssDelivery) watchName(dir *os.File, name string) (*rssChangeToken, err
 		return nil, errInspectionUncertain
 	}
 	return d.changes.observe(dir, name)
+}
+
+// errFileChanged ends a check whose file changed meanwhile. Nothing that was
+// found out until then applies to the file that has this name now, not even
+// that a check failed. So the whole check starts again from opening the file,
+// see startingAgain.
+var errFileChanged = errors.New("archive file changed during its check")
+
+// settled is the result e of a check of the open file f, unless the file changed.
+// Then no feed goes on using an earlier result, whether or not there is still
+// time to check the file again. The result of a later look at it stays.
+func (d *rssDelivery) settled(f *intentFile, e error) error {
+	return d.settledName(f.change, f.podcast, f.object, e)
+}
+
+// settledName is settled for a file that may not have been opened.
+func (d *rssDelivery) settledName(change *rssChangeToken, podcast, object string, e error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	current, changed := d.changes.state(change)
+	if changed && object != "" {
+		d.rejectLooks(podcast, object, change.found())
+	}
+	if !current {
+		return errFileChanged
+	}
+	return e
+}
+
+// startingAgain runs a check that opens its file itself, and once more if the
+// file changed meanwhile. If it goes on changing, nobody could look at it.
+func startingAgain[T any](check func() (T, error)) (T, error) {
+	v, e := check()
+	if errors.Is(e, errFileChanged) {
+		v, e = check()
+	}
+	if errors.Is(e, errFileChanged) {
+		var none T
+		return none, errInspectionUncertain
+	}
+	return v, e
 }
 
 func (d *rssDelivery) currentChange(f *intentFile) bool {

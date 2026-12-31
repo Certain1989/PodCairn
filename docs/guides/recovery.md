@@ -44,9 +44,21 @@ edit catalogue rows to force progress. Review recorded verification results
 separately from distribution eligibility: a matching digest is evidence about
 the observed bytes, not proof of codec health or publisher correctness.
 
-Scheduled verification, catalogue snapshots and notifications are
-local policy. Review their effective values and restart requirements before
-enabling them. A restored archive does not automatically resume those jobs.
+What runs again by itself depends on the way of restoring:
+
+- **A complete restore** (`restore`, `restore-logical`) keeps every podcast as it was. Active
+  ones load their feeds and download at the first start.
+- **A catalogue-only restore or a move** pauses all podcasts and ends the work that was
+  under way during the backup, see
+  [what happens to it](backup-and-restore.md#explicit-catalogue-only-recovery).
+
+After either, scheduled verification follows the saved settings and the environment; if
+neither says anything, it runs daily. Scheduled catalogue backups, notifications and private
+RSS stay off until you turn them on, and every login waits for your approval.
+
+To keep a complete restore from contacting publishers, for example beside the original,
+[pause its podcasts before the first start](backup-and-restore.md#try-your-own-backup). Set
+`VERIFY_INTERVAL=off` if it should not read its files on a schedule either.
 Check external deployment references, TLS/identity-provider configuration,
 service UID/GID, consumer read-only access and mount options on the host; these
 cannot be confirmed by a catalogue checklist. Keep the writer stopped until
@@ -127,7 +139,7 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. The previous schema is upgraded at the first start, and all others are refused
 unchanged; see [older archives](installation.md#older-archives).
 
-Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status, without replacing its recorded digest. Missing or mismatched material is excluded from private RSS. An extra that could not be read is read again before a feed lists it and for every request, and an episode whose recording could not be read is left out of the feed until a verification can read it. Exact restoration followed by successful verification clears the mismatch. A recording, cover or extra that could not be read or clearly assigned, or that changed while it was read, does not wait for the next round: it can be verified again after an hour, as soon as no download and no regular verification is waiting, unless scheduled verification is off. A file that can't be verified, or takes longer than ten minutes, does not keep the others from it: a scheduled check goes on after it, and a requested one says at the end that not every file could be checked. After a scheduled one, *Problems* says that the scheduled verification is incomplete, until the file has had its turn again, or after a restart until the next round through the archive begins. A file whose podcast is in use at that moment, for example because an app is downloading an episode, is passed over by a scheduled check and verified as soon as the podcast is free. If it is larger by then than PodCairn recorded, it waits for the next scheduled check that comes to it. While the whole podcast is held, for example because of its folder, nothing is recorded about its files, extras included, and they keep their earlier result. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 
 ### Controlled repair
 
@@ -192,8 +204,11 @@ confirmation and recovery (including the container mount namespace). A
 copied archive or changed identity is not authorization to publish or remove
 files. Approval expires after 15 minutes if not started; durable approved
 operations reconcile on restart rather than using the token again. At most two
-active repair intents and 4 GiB of candidate reservations are permitted;
-upstream preparation also reserves raw scratch capacity. Held private files
+repairs are active at a time. Each may set aside up to 4 GiB for the new file, so both
+together 8 GiB. While a file is fetched from the publisher again, a little more than
+8 GiB of the media disk and 64 MiB of the config disk are set aside for that one repair, in
+addition to the space that always stays free. This is a worst case, not the size of the
+result. Held private files
 retain their recorded identities and occupy real disk space, but do not
 reserve additional transfer slots indefinitely. A ready held preview may
 resume when a slot is free; expired previews are eligible for safe cancellation. Ordinary failed or
@@ -276,10 +291,14 @@ companion-repair operation or automatic repair is currently provided.
 ### Operational recovery and retry limits
 
 Ordinary refresh, verification and startup recheck previously held folder and
-file namespaces. A temporary obstruction is not an enduring archive decision.
+file namespaces. A temporary obstruction is not an enduring archive decision, and a folder that
+could not be listed to its end, for example because files were just being copied into it,
+holds nothing.
 Known episode conflicts can clear only when a fresh current feed independently
 corroborates the original identity; original ordinals, claims and hashes remain
-unchanged. Unallocated ambiguous identities retain bounded independent evidence
+unchanged. An entry that can't be assigned to an episode waits alone: the other
+entries of the feed are accepted. A small, fixed
+number of its descriptions is kept as evidence; beyond that it simply stays undecided. Unallocated ambiguous identities retain bounded independent evidence
 (200,000 observations or 64 MiB per subscription, whichever comes first).
 At raw-history exhaustion, a compact tier retains full-width identity digests
 and separate title, date, and locator evidence. Its growth is governed by
@@ -308,7 +327,10 @@ No past observation alone authorizes a duplicate or replacement archive file.
 
 Feed, media and cover failures use per-subscription exponential backoff from
 one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
-These statuses also defer other upstream operations for the affected subscription,
+A recording that the publisher's server doesn't have (HTTP 404 or 410) waits alone, for as
+long as its download has been failing, between a minute and six hours, and for a day once the
+server has given no other answer for a week; the other episodes go on.
+HTTP 429 and 503 also defer other upstream operations for the affected subscription,
 including manual refresh, explicit requalification and upstream repair previews.
 At most four current retry records per subscription survive restart; successful
 work clears elapsed corresponding records without shortening newer upstream

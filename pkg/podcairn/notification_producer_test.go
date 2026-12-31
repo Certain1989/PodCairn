@@ -141,7 +141,7 @@ func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
 	read := func(want string, need int64) {
 		t.Helper()
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return readGlobalNotificationEvidence(ctx, q, storageNotificationSnapshot{operationalStorage(r), true}, notificationUnknown, false, func(_, rule string, o notificationObservation) error {
+			return readGlobalNotificationEvidence(ctx, q, storageNotificationSnapshot{devices: operationalStorage(r), rootReady: true}, notificationUnknown, false, func(_, rule string, o notificationObservation) error {
 				if rule == "storage" && (o.state != want || o.storageConfig != need || o.storageMedia != need || want == "active" && o.count != 1) {
 					t.Fatalf("storage: %+v want %s/%d", o, want, need)
 				}
@@ -181,7 +181,7 @@ func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
 	catalogueCount(t, r.catalogue, "notification_incidents", 0)
 	// If the catalogue itself cannot reserve its transaction, fail closed and
 	// explicitly report that persistence is unavailable rather than bypass it.
-	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: available + 1}))
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: available + 1, rest: available + 1}))
 	_, e = reserveArchiveDisk(ctx, r, r.media, 512*mib)
 	if !errors.Is(e, errBudget) || !errors.Is(e, errStorageEvidenceUnavailable) {
 		t.Fatal("unrecordable denial was not explicit", e)
@@ -232,9 +232,12 @@ func TestNotificationScheduledVerificationFailureWithQueue(t *testing.T) {
 	// A genuine pre-admission yield neither records a failure nor clears one.
 	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return true }))
 	check("active")
+	// The restart forgot which file it was, so the mark ends with the next round.
 	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(25*time.Hour), verificationPassBytes, func() bool { return false }))
+	check("active")
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(50*time.Hour), verificationPassBytes, func() bool { return false }))
 	check("healthy")
-	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(50*time.Hour), verificationPassBytes, func() bool { return true }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(75*time.Hour), verificationPassBytes, func() bool { return true }))
 	check("healthy")
 }
 
@@ -243,7 +246,7 @@ func TestNotificationStorageSplitDeviceEvidence(t *testing.T) {
 	mediaAvailable := int64(200)
 	config := operationalDevice{Roots: []string{"config"}, State: "available", AvailableBytes: &available, ReservedBytes: &reserved, ReserveBytes: &floor}
 	media := operationalDevice{Roots: []string{"media"}, State: "available", AvailableBytes: &mediaAvailable, ReservedBytes: &reserved, ReserveBytes: &floor}
-	physical := storageNotificationSnapshot{[]operationalDevice{config, media}, true}
+	physical := storageNotificationSnapshot{devices: []operationalDevice{config, media}, rootReady: true}
 	o := storageNotificationEvidence(physical, 200, 300)
 	if o.state != "active" || o.count != 1 || o.storageConfig != 0 || o.storageMedia != 300 {
 		t.Fatal("independent devices", o)

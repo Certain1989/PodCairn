@@ -7,10 +7,12 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -340,6 +342,32 @@ func TestStartupRefusesEarlierBrandedArchive(t *testing.T) {
 		catMust(t, err)
 		if len(entries) != 1 {
 			t.Fatal("unexpected state created in earlier archive")
+		}
+	}
+}
+
+// If a new archive is not set up completely, the reason is named, and that its
+// folders are not empty any more.
+func TestUnfinishedNewArchiveNamesReason(t *testing.T) {
+	cfg := emptyStartupConfig(t)
+	cfg.ManagementMode = "headless"
+	catMust(t, os.Chmod(cfg.MediaDir, 0o700))
+	_, e := initializeArchiveConfig(t.Context(), cfg, false)
+	if text := OfflineDiagnostic(e); !strings.Contains(text, "not set up completely. Check") || !strings.Contains(text, "new, empty folders") {
+		t.Fatal(text)
+	}
+	e = &newArchiveError{errors.Join(errBudget, errStorageEvidenceUnavailable)}
+	for _, text := range []string{OfflineDiagnostic(e), StartupDiagnostic(startupError("opening the archive", e))} {
+		if !strings.Contains(text, "not set up completely: not enough free space") {
+			t.Error(text)
+		}
+	}
+	for _, uncertain := range []error{errCatalogueUncertain, errSettingsUncertain} {
+		e = &newArchiveError{errors.Join(errBudget, uncertain)}
+		for _, text := range []string{OfflineDiagnostic(e), StartupDiagnostic(startupError("opening the archive", e))} {
+			if !strings.Contains(text, "not certain that the new archive is set up") || !strings.Contains(text, "Check the disk, then start PodCairn") || !strings.Contains(text, "new, empty folders") {
+				t.Error(text)
+			}
 		}
 	}
 }

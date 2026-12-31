@@ -67,7 +67,7 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 }
 
 // The mount flag is false only in isolated filesystem tests.
-func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer, requireMount bool) error {
+func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer, requireMount bool) (result error) {
 	var req localRequest
 	var locators []string
 	if !importOPML {
@@ -91,6 +91,11 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer func() {
+		if result != nil && ctx.Err() != nil {
+			result = errors.Join(context.Canceled, result)
+		}
+	}()
 	// Offline writer-exclusive work can traverse the complete archive.
 	// The signal context controls cancellation; network/object budgets remain.
 	readOnly := req.Action == "restore-review" || req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list"
@@ -125,7 +130,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer closeArchive(root, &result)
 	if req.Action == "restore-review" {
 		review, err := readRestoreReview(ctx, root)
 		if err != nil {
@@ -144,7 +149,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
 		return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
 	}
-	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
+	if err = inventoryRootClaims(ctx, root); err != nil && !passingInventory(err) {
 		return err
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {

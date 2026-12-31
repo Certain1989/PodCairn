@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -39,6 +40,28 @@ const rssInlineProofBytes = 8 << 20
 
 var errRSSProofIncomplete = errors.New("archive metadata proof incomplete")
 
+// proofEnd tells a request that asks again and again whether the background
+// check that it began has ended without a result. Such an end is not remembered
+// for others, and the request does not begin another one.
+type proofEnd struct{ e atomic.Pointer[error] }
+
+type proofEndKey struct{}
+
+func (p *proofEnd) note(e error) {
+	if p != nil && unseen(e) {
+		p.e.Store(&e)
+	}
+}
+
+func (p *proofEnd) noted() error {
+	if p != nil {
+		if e := p.e.Load(); e != nil {
+			return *e
+		}
+	}
+	return nil
+}
+
 // Only a previously hash-verified stable open file is eligible. A long proof
 // can outlive a short feed request, but not the service or its bounded worker
 // deadline. It holds a duplicate of the admitted descriptor, never reopens a
@@ -47,6 +70,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
+	end, _ := ctx.Value(proofEndKey{}).(*proofEnd)
 	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.copyHash(), item.mime, item.published, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
@@ -80,12 +104,31 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 			d.proofs.remove(key)
 		}
 	}
+	// A background check notes its end before it stops being busy.
+	if e := end.noted(); e != nil {
+		d.mu.Unlock()
+		return false, e
+	}
 	if d.proofBusy[key] {
 		d.mu.Unlock()
 		return false, pending
 	}
 	d.proofBusy[key] = true
 	d.mu.Unlock()
+	busy, handedOver := true, false
+	release := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if busy {
+			delete(d.proofBusy, key)
+			busy = false
+		}
+	}
+	defer func() {
+		if !handedOver {
+			release()
+		}
+	}()
 
 	finish := func(f *intentFile, allowed bool, e error) (bool, error) {
 		var found []byte
@@ -96,9 +139,11 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 			e = errInspectionUncertain
 		}
+		end.note(e)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.proofBusy, key)
+		busy = false
 		if !d.changes.valid(f.change) {
 			return false, errRSSProofIncomplete
 		}
@@ -134,7 +179,6 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 	d.mu.Lock()
 	if d.stopping || d.proofWorkers+d.companionProofs.workers >= d.proofWorkerLimit {
-		delete(d.proofBusy, key)
 		d.mu.Unlock()
 		return false, pending
 	}
@@ -153,25 +197,30 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, false, errInspectionUncertain)
 	}
 	copy := *f
-	copy.file = os.NewFile(uintptr(fd), "archive-proof")
+	copy.file, copy.failed = os.NewFile(uintptr(fd), "archive-proof"), new(atomic.Bool)
 	releaseMetadata, ok := retainMetadataIndex(item.proofMeta)
 	if !ok {
 		copy.close()
 		releaseWorker()
 		return finish(f, false, errRSSProofIncomplete)
 	}
+	handedOver = true
 	go func() {
 		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
-		work, cancel := context.WithTimeout(sameFileResults(d.ctx, ctx), 15*time.Minute)
+		defer release()
+		var fault error
+		defer func() { end.note(fault) }()
+		defer contained("recording", errRSSProofIncomplete, &fault)
+		work, cancel := context.WithTimeout(withResultsOf(d.ctx, ctx), 15*time.Minute)
 		defer cancel()
 		work, scan := withAudioScan(work, item.scan)
 		allowed, err := currentArchiveProof(work, &copy, item)
 		if allowed, err = finish(&copy, allowed, err); allowed && err == nil && item.copy == nil {
 			d.keepAudioScan(work, item, scan.recorded)
 		}
-		storeFileResults(work, true)
+		_ = d.settled(&copy, nil) // the request may be over by now
 	}()
 	return false, pending
 }
@@ -182,8 +231,7 @@ func (d *rssDelivery) keepAudioScan(ctx context.Context, item rssFile, scan stri
 	if scan == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	ctx = recording(ctx)
 	e := d.roots.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// A companion recording has no place for it and matches no episode.
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET final_scan=? WHERE episode_id=? AND phase='archived' AND final_sha256=?`, scan, item.id, item.hash)
@@ -297,7 +345,9 @@ func (f rssFile) proofJob() catalogueJob {
 	return j
 }
 
-func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (allowed bool, result error) {
+	defer contained("recording", errMediaHeld, &result)
+	checking("recording")
 	if s, _ := ctx.Value(audioScanKey{}).(*audioScan); s == nil {
 		ctx, _ = withAudioScan(ctx, item.scan)
 	}
@@ -308,7 +358,7 @@ func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(e, errMediaHeld) {
+	if errors.Is(e, errMediaHeld) && !unseen(e) {
 		return false, nil
 	}
 	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e

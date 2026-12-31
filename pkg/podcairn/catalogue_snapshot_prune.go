@@ -77,10 +77,14 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 	}
 	survivors := make([]snapshotManifest, 0, keep-1)
 	unfinished, unverified := 0, 0
+	var left []string // with a name that PodCairn gives
 	if e = s.scan(ctx, func(name string) error {
 		if strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "pruning-") ||
-			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") {
+			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") || strings.HasPrefix(name, "removing-") {
 			unfinished++
+			if len(left) < 16 && (name == firstStageName || validRootBinding(name[strings.IndexByte(name, '-')+1:])) {
+				left = append(left, name)
+			}
 			return nil
 		}
 		if !snapshotCandidateName(name) || name == newest.name() {
@@ -116,6 +120,15 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 	// Never mutate the directory while consuming its enumeration. Collect a
 	// bounded batch of verified victims and rescan after each batch.
 	batchFull := errors.New("snapshot retention batch full")
+	var failed error
+	interrupted := false // fault hooks model a killed process
+	if inject := fault; inject != nil {
+		fault = func(step string) error {
+			e := inject(step)
+			interrupted = interrupted || e != nil
+			return e
+		}
+	}
 	for {
 		victims, changed := make([]snapshotManifest, 0, 64), 0
 		e = s.scan(ctx, func(name string) error {
@@ -144,32 +157,40 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 			break
 		}
 		for _, m := range victims {
-			if e = s.pruneOne(ctx, m, fault); e != nil {
-				slog.Warn("older backup copy not removed")
-				return errors.Join(errSnapshotPrune, e)
+			name, e := s.pruneOne(ctx, m, fault)
+			if e == nil {
+				continue
 			}
+			slog.Warn("older backup copy not removed", "folder", name, "reason", failureReason(e))
+			failed = errors.Join(errSnapshotPrune, e)
+			// Another copy can still be removed, unless the drive is gone.
+			if interrupted || ctx.Err() != nil || s.check() != nil || errors.Is(e, errDriveUnsupported) {
+				return failed
+			}
+			retain[m.name()] = true
 		}
 	}
 
 	if unfinished+unverified > 0 {
 		// Names of foreign entries stay out of the log.
-		slog.Warn("older backup copies kept", "unverified", unverified, "unfinished", unfinished)
-		return errSnapshotPrune
+		slog.Warn("older backup copies kept", "unverified", unverified, "unfinished", unfinished, "folders", strings.Join(left, " "))
+		return errors.Join(errSnapshotPrune, failed)
 	}
-	return nil
+	return failed
 }
 
 // Retain the checked descriptors across the no-clobber rename into a private
 // deletion namespace. Recheck both identities before unlink; no recursive
 // deletion, no guessed ownership of extra files, no cleanup of partial work
 // left by an interrupted invocation. A leftover pruning directory is held.
-func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault acquisitionFault) error {
+// After a failure it returns the present name of the copy.
+func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault acquisitionFault) (string, error) {
 	if e := s.check(); e != nil {
-		return e
+		return m.name(), e
 	}
 	d, e := openChildDir(s.dir, m.name())
 	if e != nil {
-		return e
+		return m.name(), e
 	}
 	defer d.Close()
 	var files [3]*os.File
@@ -178,17 +199,17 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	for i, name := range names {
 		f, e := openRegularAt(d, name, unix.O_RDONLY, 0)
 		if e != nil {
-			return e
+			return m.name(), e
 		}
 		files[i] = f
 		defer f.Close()
 		if !privateRegular(f) || unix.Fstat(int(f.Fd()), &stats[i]) != nil {
-			return errUnsafePath
+			return m.name(), errUnsafePath
 		}
 	}
 	checked, e := readRetainedSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
 	if e != nil || checked != m || m.TaskID != s.owner.TaskID {
-		return errSnapshotPrune
+		return m.name(), errSnapshotPrune
 	}
 	sameFile := func(i int) bool {
 		f, e := openRegularAt(d, names[i], unix.O_RDONLY, 0)
@@ -208,33 +229,35 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 		return sameSnapshotDirectory(child, d)
 	}
 	if e = s.check(); e != nil {
-		return e
+		return m.name(), e
 	}
+	// From here on it is finished even if the backup is stopped. Otherwise a
+	// part of the copy would stay for good.
 	if ctx.Err() != nil || !sameDir(m.name()) || !sameFile(0) || !sameFile(1) || !sameFile(2) {
-		return errSnapshotPrune
+		return m.name(), errSnapshotPrune
 	}
 	deleting := "pruning-" + m.SnapshotID
-	if e = unix.Renameat2(int(s.dir.Fd()), m.name(), int(s.dir.Fd()), deleting, unix.RENAME_NOREPLACE); e != nil {
-		return e
+	if e = giveName(s.dir, m.name(), deleting); e != nil {
+		return m.name(), e
 	}
 	if e = s.dir.Sync(); e != nil {
-		return e
+		return deleting, e
 	}
 	if e = tripAcquisition(fault, "snapshot-prune-renamed"); e != nil {
-		return e
+		return deleting, e
 	}
 	for i, name := range names {
 		if e = s.check(); e != nil {
-			return e
+			return deleting, e
 		}
-		if ctx.Err() != nil || !sameDir(deleting) || !sameFile(i) {
-			return errSnapshotPrune
+		if !sameDir(deleting) || !sameFile(i) {
+			return deleting, errSnapshotPrune
 		}
-		if e = unix.Unlinkat(int(d.Fd()), name, 0); e != nil {
-			return e
+		if e = removeExactly(d, name, files[i]); e != nil {
+			return deleting, e
 		}
 		if e = d.Sync(); e != nil {
-			return e
+			return deleting, e
 		}
 		point := "snapshot-prune-database"
 		switch i {
@@ -244,18 +267,18 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 			point = "snapshot-prune-manifest"
 		}
 		if e = tripAcquisition(fault, point); e != nil {
-			return e
+			return deleting, e
 		}
 	}
 	if e = s.check(); e != nil {
-		return e
+		return deleting, e
 	}
-	if ctx.Err() != nil || !sameDir(deleting) {
-		return errSnapshotPrune
+	if !sameDir(deleting) {
+		return deleting, errSnapshotPrune
 	}
 	// AT_REMOVEDIR refuses any unexpected remaining entry.
-	if e = unix.Unlinkat(int(s.dir.Fd()), deleting, unix.AT_REMOVEDIR); e != nil {
-		return e
+	if e = removeExactly(s.dir, deleting, d); e != nil {
+		return presentName(deleting, e), e
 	}
-	return s.dir.Sync()
+	return m.name(), s.dir.Sync()
 }

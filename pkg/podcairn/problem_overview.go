@@ -6,12 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
 const problemPageSize = 20
 
 type problemCategory struct{ Key, Label, Unit, Integrity string }
+
+// Counted is the number with its unit.
+func (k problemCategory) Counted(n int64) string {
+	return counted(int(n), strings.TrimSuffix(k.Unit, "s"), k.Unit)
+}
 
 var problemCategories = []problemCategory{
 	{"degraded", "Podcasts with a problem", "podcasts", ""},
@@ -27,6 +33,7 @@ var problemCategories = []problemCategory{
 	{"unchecked", "Not verified yet", "episodes", "Unchecked"},
 	{"protected", "Kept but not published", "episodes", ""},
 	{"incomplete", "Missing extras", "extras", ""},
+	{"unavailable", "Not available from the publisher", "items", ""},
 	{"companion-damaged", "Damaged extras", "extras", ""},
 	{"companion-stale", "Extras due for verification", "extras", ""},
 	{"companion-unchecked", "Extras not verified yet", "extras", ""},
@@ -55,6 +62,9 @@ type problemArchive struct {
 	LastPoll, RetryUntil                  time.Time
 	State, NextAction, NextActionKind     string
 	Sentences                             []problemSentence
+	NotOffered                            []problemSentence // what the publisher doesn't have, apart from the problems
+	CoverGone                             int               // 1 if the publisher doesn't have the cover
+	Repeated                              bool              // the page shows this podcast before
 	NeedsOwner                            bool
 	BrokenID, BrokenTitle                 string // the one episode with a file problem, if exactly one
 	id                                    string
@@ -85,7 +95,7 @@ func (p problemArchive) count(key string) int {
 	case "actionable":
 		return len(p.NotificationIncidents)
 	case "acknowledged":
-		return a.Known.Total
+		return a.Known.Total - a.Known.Gone
 	case "degraded":
 		if a.Health == "Degraded" {
 			return 1
@@ -104,6 +114,8 @@ func (p problemArchive) count(key string) int {
 		return a.Ambiguous
 	case "held":
 		return a.Held
+	case "pending": // no category, but a list
+		return a.Pending
 	case "changed":
 		return a.ChangedAudio
 	case "credentials":
@@ -116,6 +128,8 @@ func (p problemArchive) count(key string) int {
 		return a.Protected
 	case "incomplete":
 		return a.CompanionIncomplete
+	case "unavailable":
+		return a.CompanionGone + p.CoverGone + a.Known.Gone
 	case "companion-damaged":
 		return a.CompanionDamaged
 	case "companion-stale":
@@ -310,8 +324,11 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		if e != nil {
 			return e
 		}
+		if e = q.QueryRowContext(ctx, `SELECT count(*) FROM podcasts WHERE podcast_id=?1 AND cover_failures>0 AND image_url!='' AND `+goneAnswerSQL("?1", problemCover, "''", "cover_failure_state"), id).Scan(&p.CoverGone); e != nil {
+			return e
+		}
 		var retry int64
-		if e = q.QueryRowContext(ctx, `SELECT coalesce(max(operation IN ('feed','server')),0),coalesce(max(operation IN ('media','cover','server')),0),coalesce(max(retry_at),0) FROM upstream_retry WHERE podcast_id=?`, id).Scan(&p.FeedRetry, &p.OtherRetry, &retry); e != nil {
+		if e = q.QueryRowContext(ctx, `SELECT coalesce(max(operation IN ('feed','server')),0),coalesce(max(operation IN ('media','server') OR operation='cover' AND ?2=0),0),coalesce(max(retry_at),0) FROM upstream_retry WHERE podcast_id=?1`, id, p.CoverGone).Scan(&p.FeedRetry, &p.OtherRetry, &retry); e != nil {
 			return e
 		}
 		if retry > 0 {

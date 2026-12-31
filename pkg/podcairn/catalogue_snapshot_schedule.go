@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata" // Explicit IANA schedules also work in minimal images.
 )
@@ -128,6 +129,8 @@ type snapshotScheduler struct {
 	requireMount     bool
 	mu               sync.Mutex
 	active, stopping bool
+	logged           time.Time                 // see began
+	refused          atomic.Pointer[time.Time] // since when no backup can begin; read without mu
 	wg               sync.WaitGroup
 	cancel           context.CancelFunc
 	wake             chan struct{}
@@ -205,6 +208,22 @@ func (s *snapshotScheduler) claim(ctx context.Context, now time.Time, manual boo
 	if state.Result == "running" {
 		return snapshotPolicy{}, false, errWriterBusy
 	}
+	if state.Enabled && !due {
+		// No later time is ever stored, unless the clock was ahead for a while.
+		// Without this, the next backup would wait for that wrong date.
+		v, e := state.next(now)
+		if e != nil {
+			return snapshotPolicy{}, false, e
+		}
+		if at := catalogueDeadline(v); !state.Next.Valid || state.Next.Int64 > at {
+			if e = s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET next_due=? WHERE singleton=1`, at))
+			}); e != nil {
+				return snapshotPolicy{}, false, e
+			}
+			state.Next = sql.NullInt64{Int64: at, Valid: true}
+		}
+	}
 	if !manual && !due {
 		return state.snapshotPolicy, false, nil
 	}
@@ -224,6 +243,14 @@ func (s *snapshotScheduler) claim(ctx context.Context, now time.Time, manual boo
 	return state.snapshotPolicy, e == nil, e
 }
 func (s *snapshotScheduler) perform(ctx context.Context, p snapshotPolicy, now time.Time) (result string, success bool) {
+	var fault error
+	defer func() {
+		if fault != nil {
+			result, success = snapshotFailure(fault), false
+		}
+	}()
+	defer contained("backup", errCatalogue, &fault)
+	checking("backup")
 	ctx, cancel := context.WithTimeout(ctx, snapshotDuration)
 	defer cancel()
 	store, e := openSnapshotStore(s.archive, s.path, s.requireMount)
@@ -245,8 +272,7 @@ func (s *snapshotScheduler) perform(ctx context.Context, p snapshotPolicy, now t
 	return "success", true
 }
 func (s *snapshotScheduler) finish(result string, success bool, now time.Time) error {
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), schedulerCatalogueContext{}, true), 5*time.Second)
-	defer cancel()
+	ctx := recording(context.Background())
 	return s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result=?,last_success=CASE WHEN ? THEN ? ELSE last_success END,scheduled_result=CASE WHEN scheduled_result='running' THEN ? ELSE scheduled_result END WHERE singleton=1 AND result='running'`, result, success, now.UnixMilli(), result)
 		return e
@@ -286,25 +312,60 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer s.archive.catalogue.stopOnFault("backup")
 		defer cancel()
+		defer func() {
+			s.mu.Lock()
+			s.active = false
+			s.cancel = nil
+			s.mu.Unlock()
+		}()
 		result, success := s.perform(work, p, now)
 		if !success && work.Err() != nil {
 			result = "interrupted"
 		}
 		if result == "success" {
 			slog.Info("backup written and verified")
+		} else if success {
+			slog.Warn("backup written and verified, but older copies are left over", "result", result, "meaning", snapshotResultText(result))
 		} else {
 			slog.Warn("backup not completed", "result", result, "meaning", snapshotResultText(result))
 		}
 		if e := s.finish(result, success, time.Now()); e != nil {
 			slog.Warn("the result of the backup could not be saved")
 		}
-		s.mu.Lock()
-		s.active = false
-		s.cancel = nil
-		s.mu.Unlock()
 	}()
 	return true, nil
+}
+
+// began keeps in mind since when scheduled backups can't even begin. Nothing
+// about that can be saved then.
+func (s *snapshotScheduler) began(e error, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e == nil || s.ctx.Err() != nil {
+		s.logged = time.Time{}
+		s.refused.Store(nil)
+		return
+	}
+	if s.refused.Load() == nil {
+		s.refused.Store(&now)
+	}
+	if s.logged.IsZero() || now.Sub(s.logged) >= time.Hour {
+		s.logged = now
+		slog.Warn("a scheduled backup can't begin yet", "reason", failureReason(e))
+	}
+}
+
+// stuck reports that no scheduled backup could begin for an hour. It is asked
+// while the catalogue is in use, and start waits for the catalogue with mu held,
+// so it must not wait for mu.
+func (s *snapshotScheduler) stuck(now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	since := s.refused.Load()
+	return since != nil && now.Sub(*since) >= time.Hour
 }
 
 // A failed attempt is not retried repeatedly within a civil occurrence.
@@ -312,6 +373,7 @@ func (s *snapshotScheduler) start(ctx context.Context, now time.Time, manual boo
 // missed occurrences are coalesced and an explicit manual attempt is allowed.
 func (s *snapshotScheduler) run() {
 	defer close(s.done)
+	defer s.archive.catalogue.stopOnFault("backup schedule")
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -319,8 +381,9 @@ func (s *snapshotScheduler) run() {
 			break
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
-		_, _ = s.start(ctx, time.Now(), false)
+		_, e := s.start(ctx, time.Now(), false)
 		cancel()
+		s.began(e, time.Now())
 		select {
 		case <-s.ctx.Done():
 		case <-s.wake:

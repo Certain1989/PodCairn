@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -98,11 +99,39 @@ func loadFeedLogin(ctx context.Context, q catalogueQuery, podcast string) (*feed
 	return &l, e
 }
 
+// forgetRefusals is for a new address or login, before the answers to the former
+// one are deleted. A refusal is no longer the reason then, and the address of the
+// thing itself was never the problem. Nothing is known until it is asked for again.
+// If the feed is refused then too, that is news, because it was just changed.
+func forgetRefusals(ctx context.Context, tx *sql.Tx, podcast string) error {
+	if e := acknowledgementTimes.keep(ctx, tx, podcast); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND cause=?`, podcast, problemFeed, causeRefused); e != nil {
+		return e
+	}
+	const refused = `UPDATE %[1]s SET %[2]s='stale' WHERE podcast_id=?1 AND %[2]s='blocked' AND EXISTS(SELECT 1 FROM server_answers a WHERE a.podcast_id=?1 AND a.kind='%[3]s' AND a.subject=%[4]s AND a.status IN (401,403))`
+	for _, v := range []struct{ table, column, kind, subject string }{
+		{"podcasts", "feed_failure_state", problemFeed, "''"}, {"podcasts", "cover_failure_state", problemCover, "''"},
+		{"episodes", "acquisition_failure_state", problemEpisode, "episode_id"},
+		{"companion_assets", "failure_state", problemExtra, "asset_id"}, {"companion_declarations", "failure_state", problemExtra, "declaration_id"},
+	} {
+		if _, e := tx.ExecContext(ctx, fmt.Sprintf(refused, v.table, v.column, v.kind, v.subject), podcast); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 // storeFeedLogin replaces or, with nil, removes the login. The evidence of an
 // earlier login stays, like that of an earlier feed address.
 func storeFeedLogin(ctx context.Context, tx *sql.Tx, podcast string, login *feedLogin) error {
-	// What the server refused so far says nothing about the new access.
-	if _, e := tx.ExecContext(ctx, `DELETE FROM server_answers WHERE podcast_id=?`, podcast); e != nil {
+	if e := forgetRefusals(ctx, tx, podcast); e != nil {
+		return e
+	}
+	// What the server refused so far says nothing about the new access. What it
+	// doesn't have stays noted until it is asked again.
+	if _, e := tx.ExecContext(ctx, `DELETE FROM server_answers WHERE podcast_id=? AND NOT (kind IN (?,?) AND status IN (404,410))`, podcast, problemCover, problemExtra); e != nil {
 		return e
 	}
 	if _, e := tx.ExecContext(ctx, `DELETE FROM feed_credentials WHERE podcast_id=?`, podcast); e != nil || login == nil {

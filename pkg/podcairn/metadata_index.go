@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
@@ -66,11 +68,37 @@ type metadataScope struct {
 	mu      sync.Mutex
 	indexes []*metadataIndex
 	closed  bool
+	cancel  context.CancelCauseFunc
+}
+
+// metadataContext ends when a private value could not be looked up. What is
+// found out with it is then neither stored nor delivered, as at the end of the
+// request, and the next check starts anew.
+type metadataContext struct {
+	context.Context
+	parent context.Context
+}
+
+func (c metadataContext) Err() error {
+	if e := c.parent.Err(); e != nil {
+		return e
+	}
+	return c.Context.Err()
+}
+
+func metadataLookupFailed(ctx context.Context, e error) {
+	if s, ok := ctx.Value(metadataScopeKey{}).(*metadataScope); ok && ctx.Err() == nil {
+		slog.Warn("private values could not be compared", "reason", failureReason(e))
+		s.cancel(e)
+	}
 }
 
 func withMetadataScope(ctx context.Context) (context.Context, func()) {
 	s := &metadataScope{}
-	return context.WithValue(ctx, metadataScopeKey{}, s), func() {
+	inner, cancel := context.WithCancelCause(context.WithValue(ctx, metadataScopeKey{}, s))
+	s.cancel = cancel
+	return metadataContext{inner, ctx}, func() {
+		cancel(nil)
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -85,6 +113,20 @@ func withMetadataScope(ctx context.Context) (context.Context, func()) {
 		}
 	}
 }
+
+// withOwnMetadata runs one step in a scope of its own. A failed lookup in it is
+// then an ordinary failure of this step, with the usual pause before the next
+// attempt, and doesn't end the work around it.
+func withOwnMetadata(ctx context.Context, step func(context.Context) error) error {
+	scoped, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	e := step(scoped)
+	if e != nil && scoped.Err() != nil && ctx.Err() == nil && !errors.Is(e, errCatalogueUncertain) {
+		return errBodyRead
+	}
+	return e
+}
+
 func (i *metadataIndex) retain() bool {
 	for {
 		n := i.refs.Load()
@@ -182,7 +224,7 @@ func (b *metadataBuilder) reserve(n int64) error {
 		b.releaseDisk = nil
 	}
 	amount := max(int64(metadataSpillChunk), n)
-	release, e := reserveSharedDisk(b.dir, amount)
+	release, e := reserveEssentialDisk(b.dir, amount)
 	if e != nil {
 		return e
 	}
@@ -380,6 +422,9 @@ func (i *metadataIndex) contains(ctx context.Context, s, public string) bool {
 		}
 		var found bool
 		e := i.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM secrets WHERE value=?)`, []byte(v)).Scan(&found)
+		if e != nil {
+			metadataLookupFailed(ctx, e)
+		}
 		return e != nil || found
 	}
 	cache := map[string][]int{}
@@ -405,12 +450,14 @@ func (i *metadataIndex) contains(ctx context.Context, s, public string) bool {
 		if !ok {
 			rows, e := i.db.QueryContext(ctx, `SELECT n FROM lengths WHERE prefix=? ORDER BY n`, []byte(prefix))
 			if e != nil {
+				metadataLookupFailed(ctx, e)
 				return true
 			}
 			for rows.Next() {
 				var n int
 				if e = rows.Scan(&n); e != nil || n < metadataPrefix || n > i.longest {
 					rows.Close()
+					metadataLookupFailed(ctx, errors.Join(errInspectionUncertain, e))
 					return true
 				}
 				lengths = append(lengths, n)
@@ -418,6 +465,7 @@ func (i *metadataIndex) contains(ctx context.Context, s, public string) bool {
 			e = rows.Err()
 			rows.Close()
 			if e != nil {
+				metadataLookupFailed(ctx, e)
 				return true
 			}
 			if len(cache) >= 512 || cached+len(lengths) > 32768 {
@@ -475,6 +523,9 @@ func metadataKnownURL(ctx context.Context, m *PodcastMeta, key string) bool {
 		}
 		var found bool
 		e := i.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM urls WHERE value=?)`, []byte(key)).Scan(&found)
+		if e != nil {
+			metadataLookupFailed(ctx, e)
+		}
 		return e != nil || found
 	}
 	return m.privateNoteURLs[key]

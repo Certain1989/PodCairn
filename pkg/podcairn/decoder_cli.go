@@ -37,7 +37,7 @@ func inspectMediaWithin(ctx context.Context, limit time.Duration, inspect func(c
 	if ctx.Err() != nil {
 		return qualifiedMedia{}, ctx.Err()
 	}
-	if bounded.Err() != nil {
+	if bounded.Err() != nil && !errors.Is(e, errInspectionUncertain) {
 		noteUndecided(ctx)
 		return qualifiedMedia{}, errMediaTime
 	}
@@ -144,7 +144,10 @@ func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time
 // Reopen the exact completed candidate through its retained directory, not
 // through the writable original descriptor or an attacker-chosen pathname.
 // The existing stage identity, readback and publication digest checks remain.
-func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, stage *os.File, q qualifiedMedia, allowProtected bool) (qualifiedMedia, error) {
+func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, stage *os.File, q qualifiedMedia, allowProtected bool) (_ qualifiedMedia, fault error) {
+	defer func() { noteFault(ctx, fault) }()
+	defer contained("decoded audio", errMediaHeld, &fault)
+	checking("decoded audio")
 	input, err := inspectIntentFile(dir, name)
 	if err != nil || input == nil {
 		return qualifiedMedia{}, errInspectionUncertain
@@ -168,7 +171,7 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	// Do not label a decoder failure as a verified ordinary acquisition.
 	// Keep the existing protected-original schema while the qualification
 	// model is reconciled; the log reason distinguishes the decoder outcome.
-	slog.Warn("audio could not be decoded completely", "reason", string(result))
+	slog.Warn("audio could not be decoded completely", append(activityNames(ctx), "reason", string(result))...)
 	// The general qualification hold is truthful for an unknown exit cause
 	// and for unavailable or interrupted execution. Reserve codec-specific
 	// reasons for the independent inspectors and budget reasons for observed

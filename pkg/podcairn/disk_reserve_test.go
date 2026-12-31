@@ -1,9 +1,13 @@
 package podcairn
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,5 +137,92 @@ func TestDiskReservationsAtTheSameTime(t *testing.T) {
 	wg.Wait()
 	if len(l.reserved) != 0 {
 		t.Fatal("space still reserved", l.reserved)
+	}
+}
+
+// Two pieces of essential work don't count on the same free space. Downloads
+// don't take it from them.
+func TestEssentialWorkSharesTheReserve(t *testing.T) {
+	const total = 100 << 30
+	l := diskLedger{policy: diskReservePolicy{}}
+	rest := l.policy.essential(total)
+	space := func() (int64, int64, error) { return rest + 10<<20, total, nil }
+	reserve := func(n int64) func() {
+		release, e := l.reserveDeviceFor(1, space, n, true)
+		if e != nil {
+			return nil
+		}
+		return release
+	}
+	l.reserved = map[uint64]int64{1: 1 << 30} // a download
+	first := reserve(8 << 20)
+	if first == nil {
+		t.Fatal("refused because of a download")
+	}
+	if reserve(8<<20) != nil {
+		t.Fatal("promised twice")
+	}
+	if small := reserve(2 << 20); small == nil {
+		t.Fatal("still fits")
+	} else {
+		small()
+	}
+	first()
+	if again := reserve(8 << 20); again == nil {
+		t.Fatal("not given back")
+	} else {
+		again()
+	}
+	if l.needed[1] != 0 {
+		t.Fatal("left", l.needed)
+	}
+}
+
+// Saving a large feed asks for the space that it takes, not for the usual
+// small amount.
+func TestLargeFeedAsksForItsSpace(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	item := func(n int, notes string) string {
+		return fmt.Sprintf(`<item><title>Episode</title><guid>g%d</guid><description>%s</description><enclosure url="https://media.invalid/%d.mp3" type="audio/mpeg"/></item>`, n, notes, n)
+	}
+	size := func() int64 {
+		st, e := r.catalogue.file.Stat()
+		catMust(t, e)
+		return st.Size()
+	}
+	var texts, many strings.Builder
+	for i := range 60 {
+		texts.WriteString(item(i, strings.Repeat("synthetic words ", 40000)))
+	}
+	for i := range 4000 {
+		many.WriteString(item(i, ""))
+	}
+	feeds := map[string]string{"/texts": texts.String(), "/many": many.String()}
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte("<rss><channel><title>Show</title>"+feeds[req.URL.Path]+"</channel></rss>"), "application/rss+xml"), nil
+	})
+	for path, items := range feeds {
+		feed, e := parseWholeFeed([]byte("<rss><channel>"+items+"</channel></rss>"), nil, "https://media.invalid"+path, defaultResourceBudgets())
+		catMust(t, e)
+		var asked int64
+		stop := errors.New("stop")
+		address := "https://media.invalid" + path
+		if e = commitCatalogueFeed(ctx, r.catalogue, strings.Repeat("a", 32), feedScope{requested: address, effective: address}, feed, func(*sql.Tx) error {
+			sharedDisk.Lock()
+			defer sharedDisk.Unlock()
+			for _, n := range sharedDisk.needed {
+				asked += n
+			}
+			return stop
+		}); !errors.Is(e, stop) || asked < feed.growth() {
+			t.Fatal("saved without asking for the space", path, asked, feed.growth(), e)
+		}
+		before := size()
+		_, e = createCatalogueSubscription(ctx, r, client, address)
+		catMust(t, e)
+		if grown := size() - before; grown > feed.growth() || grown < feed.growth()/8 {
+			t.Errorf("%s: grew by %d, expected at most %d", path, grown, feed.growth())
+		}
 	}
 }

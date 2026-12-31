@@ -20,7 +20,7 @@ func validateCompanionUTF8(ctx context.Context, f *intentFile) error {
 // Read at most one fixed chunk plus a bounded overlap. Only complete UTF-8
 // windows reach check, including the final window and its exact EOF boundary.
 func scanCompanionText(ctx context.Context, f *intentFile, overlap int, check func([]byte) bool) error {
-	return scanCompanionReader(ctx, io.NewSectionReader(f.file, 0, f.size), overlap, check, nil)
+	return scanCompanionReader(ctx, io.NewSectionReader(f.data(), 0, f.size), overlap, check, nil)
 }
 
 // A projection may emit validated bytes, but never repeats the overlapping
@@ -91,10 +91,10 @@ func walkLargeCompanionJSON(ctx context.Context, f *intentFile, offset int64, ar
 	if offset < 0 || offset >= f.size {
 		return errMediaHeld
 	}
-	if e := scanCompanionReader(ctx, io.NewSectionReader(f.file, offset, f.size-offset), 0, func(b []byte) bool { return bytes.IndexByte(b, 0) < 0 }, nil); e != nil {
+	if e := scanCompanionReader(ctx, io.NewSectionReader(f.data(), offset, f.size-offset), 0, func(b []byte) bool { return bytes.IndexByte(b, 0) < 0 }, nil); e != nil {
 		return e
 	}
-	return walkLargeCompanionJSONReader(ctx, io.NewSectionReader(f.file, offset, f.size-offset), array, maxEntries, record, member)
+	return walkLargeCompanionJSONReader(ctx, io.NewSectionReader(f.data(), offset, f.size-offset), array, maxEntries, record, member)
 }
 
 func walkLargeCompanionJSONReader(ctx context.Context, src io.Reader, array string, maxEntries int, record func(json.RawMessage) error, member func(string, json.RawMessage) error) (err error) {

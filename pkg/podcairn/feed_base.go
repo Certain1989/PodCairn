@@ -23,6 +23,74 @@ func boundedFeedExpansion(normalizedBytes, configuredBytes int) feedExpansionBud
 	return feedExpansionBudget{deployment, errFeedCapacity}
 }
 
+// feedMarkupBudget bounds what the elements and attributes of a feed become
+// when they are kept, see publisherElement. Each has its complete name there,
+// so that takes several times the room it has in the document. It is counted
+// before any of it is built. Of text and values, only what JSON adds counts, and
+// not for a single episode: one large show note must not cost the entire feed.
+type feedMarkupBudget struct {
+	limit   int
+	refusal error
+	total   int
+	entry   int // of the current episode, or of the podcast itself
+	show    int
+}
+
+const (
+	feedElementCost = 48
+	feedPartCost    = 12
+	// One episode, or the podcast's own elements. They are in memory together.
+	maxFeedEntryMarkup = 24 << 20
+)
+
+func (b *feedMarkupBudget) charge(n int, item bool) error {
+	if b.limit == 0 {
+		return nil
+	}
+	part := &b.show
+	if item {
+		part = &b.entry
+	}
+	b.total, *part = b.total+n, *part+n
+	if b.total > b.limit {
+		return b.refusal
+	}
+	if *part > maxFeedEntryMarkup {
+		return errXMLBounds
+	}
+	return nil
+}
+
+func (b *feedMarkupBudget) element(v xml.StartElement, item bool) error {
+	name := func(n xml.Name) int {
+		return feedElementCost + len(n.Space) + len(n.Local) + jsonGrowth(n.Space)
+	}
+	n := name(v.Name)
+	for _, a := range v.Attr {
+		n += name(a.Name)
+		b.total += jsonGrowth(a.Value)
+	}
+	return b.charge(n, item)
+}
+
+func (b *feedMarkupBudget) text(s []byte, item bool) error {
+	b.total += jsonGrowth(s)
+	return b.charge(feedPartCost, item)
+}
+
+// jsonGrowth is how much longer a text can be in JSON.
+func jsonGrowth[T string | []byte](s T) (n int) {
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c < 0x20 || c == '<' || c == '>' || c == '&':
+			n += 5
+		case c == '"' || c == '\\':
+			n++
+		}
+	}
+	return n
+}
+
 // A document base is interpretation context, never a request target. The
 // lexical declarations stay private; only the resolved locator can acquire.
 // A bad inherited base cannot be replaced with the document URL implicitly.

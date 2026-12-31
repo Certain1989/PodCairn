@@ -82,7 +82,9 @@ func waitCoverDecode(ctx context.Context) error {
 }
 
 // coverCopy encodes a picture anew. The caller holds coverDecode.
-func coverCopy(ctx context.Context, data []byte, inputLimit int64) ([]byte, error) {
+func coverCopy(ctx context.Context, data []byte, inputLimit int64) (_ []byte, fault error) {
+	defer contained("picture", errCover, &fault)
+	checking("picture")
 	if int64(len(data)) > inputLimit {
 		return nil, errCover
 	}
@@ -155,8 +157,10 @@ func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (ima
 	if kind == "gif" {
 		return decodeCompleteGIF(ctx, reader, cfg)
 	}
-	if err = completeRasterExtent(ctx, reader(), kind); err != nil {
-		return nil, err
+	if blocks, e := completeRasterExtent(ctx, reader(), kind); e != nil {
+		return nil, e
+	} else if blocks > maxRasterBlocks {
+		return nil, errCoverWork
 	}
 	im, actual, err := image.Decode(reader())
 	if ctx.Err() != nil {

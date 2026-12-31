@@ -66,7 +66,7 @@ func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapt
 	if f.size > maxCompanionBytes {
 		return largeChapterReferences(ctx, f)
 	}
-	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)})
 	if e != nil {
 		return nil, false, e
 	}
@@ -80,10 +80,13 @@ func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapt
 // Qualification of an original is separate from consumer presentation. This
 // path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
-func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) error {
+func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) (fault error) {
+	defer func() { fault = f.verdict(fault) }()
+	defer contained("downloaded extra", errMediaHeld, &fault)
+	checking("downloaded extra")
 	switch kind {
 	case wavPackCorrectionKind:
-		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
+		_, e := wavPackEnvelope(ctx, f.data(), f.size, true)
 		return e
 	case "transcript":
 		return validateLargeTranscript(ctx, f, mime)
@@ -98,9 +101,26 @@ func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime
 	}
 }
 
+// servablePicture reports errCover for a picture that can't be sent. The result
+// is stored for all files with this digest, so it needs one that is still as it
+// was when it was opened, before its digest was checked.
+func servablePicture(ctx context.Context, f *intentFile, hash string) error {
+	return checkPicture(ctx, pictureServable, hash, errCover, func() error {
+		_, e := largeArtwork(ctx, f, true)
+		var now unix.Stat_t
+		if unix.Fstat(int(f.file.Fd()), &now) != nil || !statStable(f.opened, now) {
+			return errInspectionUncertain
+		}
+		return e
+	})
+}
+
 // Decode a bounded original using the same serialized raster decoder and
 // derivative output limit as ordinary artwork. Raw originals are never served.
-func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, error) {
+func largeArtwork(ctx context.Context, f *intentFile, render bool) (_ []byte, fault error) {
+	defer func() { fault = f.verdict(fault) }()
+	defer contained("picture file", errCover, &fault)
+	checking("picture file")
 	// Apps, pages and downloads all need pictures, but only one is decoded at
 	// a time. None of them starts over because another was first.
 	if e := waitCoverDecode(ctx); e != nil {
@@ -108,23 +128,27 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 	}
 	defer coverDecode.Unlock()
 	if !render {
-		if isWebP(f.file, f.size) {
-			e := inspectWebPStillReader(ctx, f.file, f.size)
-			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.file, f.size) {
+		if isWebP(f.data(), f.size) {
+			e := inspectWebPStillReader(ctx, f.data(), f.size)
+			if e != nil && ctx.Err() == nil && retainableImage(ctx, f.data(), f.size) {
 				return nil, nil
 			}
 			return nil, e
 		}
-		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+		cfg, kind, e := image.DecodeConfig(backupContextReader{ctx, io.NewSectionReader(f.data(), 0, f.size)})
 		if e == nil && cfg.Width > 0 && cfg.Height > 0 && !coverDimensions(cfg.Width, cfg.Height) && kind != "gif" {
 			// Too large to decode here, but a complete original.
-			return nil, completeRasterExtent(ctx, io.NewSectionReader(f.file, 0, f.size), kind)
+			_, e = completeRasterExtent(ctx, io.NewSectionReader(f.data(), 0, f.size), kind)
+			return nil, e
 		}
-		if e != nil && retainableImage(ctx, f.file, f.size) {
+		if e != nil && retainableImage(ctx, f.data(), f.size) {
 			return nil, ctx.Err()
 		}
 	}
-	im, e := decodeCoverReader(ctx, f.file, f.size)
+	im, e := decodeCoverReader(ctx, f.data(), f.size)
+	if errors.Is(e, errCoverWork) && !render {
+		return nil, nil // Not decoded here either, but complete
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -179,8 +203,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 		if result == nil || ctx.Err() == nil || fault != nil {
 			return
 		}
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
+		clean := recording(ctx)
 		if v, e := loadCompanionFileIntent(clean, r.catalogue, a.podcast); e == nil && v.phase == "receiving" && v.stage == stageName {
 			if e = finishCompanionFile(clean, r, a.podcast, nil); e != nil {
 				result = errors.Join(result, e)
@@ -270,11 +293,7 @@ func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a compan
 	if pictureKind(a.kind) {
 		// The feed asks this of every picture; find out while it is at hand.
 		checked := r.withPictureResults(ctx, a.podcast)
-		_ = checkPicture(checked, pictureServable, hash, errCover, func() error {
-			_, e := largeArtwork(checked, f, true)
-			return e
-		})
-		storePictureResults(checked, true)
+		_ = servablePicture(checked, f, hash)
 	}
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
@@ -345,6 +364,17 @@ func exactCompanionFile(ctx context.Context, f *intentFile, size int64, hash str
 	return e == nil && h == hash
 }
 
+// otherFile is why exactCompanionFile was not true: these are other files, or
+// one of them could not be read.
+func otherFile(files ...*intentFile) error {
+	for _, f := range files {
+		if f != nil && f.verdict(nil) != nil {
+			return errInspectionUncertain
+		}
+	}
+	return errAcquisitionHeld
+}
+
 func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, fault acquisitionFault) error {
 	v, e := loadCompanionFileIntent(ctx, r.catalogue, podcast)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -376,7 +406,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
-				return errAcquisitionHeld
+				return otherFile(stage)
 			}
 			if e := unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); e != nil {
 				return e
@@ -399,7 +429,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		defer f.close()
 		if !exactCompanionFile(ctx, f, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(f)
 		}
 		return cancel()
 	}
@@ -424,17 +454,17 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	if owned {
 		if !exactCompanionFile(ctx, final, v.size, v.hash) || !stage.matches(v.stageID) || !exactCompanionFile(ctx, stage, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(final, stage)
 		}
 	} else if final == nil {
 		if !stage.matches(v.stageID) || !exactCompanionFile(ctx, stage, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(stage)
 		}
 		if e = unix.Renameat2(int(r.staging.Fd()), v.stage, int(target.Fd()), name, unix.RENAME_NOREPLACE); e != nil {
 			return e
 		}
 	} else if stage != nil || !final.matches(v.stageID) || !exactCompanionFile(ctx, final, v.size, v.hash) {
-		return errAcquisitionHeld
+		return otherFile(final)
 	}
 	// Reopen the live protected namespace and verify the exact published file
 	// before acknowledging catalogue ownership. A detached directory is not an
@@ -454,7 +484,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	defer published.close()
 	if !exactCompanionFile(ctx, published, v.size, v.hash) || !owned && !published.matches(v.stageID) {
-		return errAcquisitionHeld
+		return otherFile(published)
 	}
 	var kind, episode string
 	if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -466,15 +496,15 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	var oversize bool
 	if kind == "chapters" {
 		refs, oversize, e = companionFileChapterReferences(ctx, published)
-		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
-			return errAcquisitionHeld
+		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
+			return otherFile(published)
 		}
 	}
 	var correctionEnvelope string
 	if kind == wavPackCorrectionKind {
-		correctionEnvelope, e = wavPackEnvelope(ctx, published.file, published.size, true)
-		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
-			return errAcquisitionHeld
+		correctionEnvelope, e = wavPackEnvelope(ctx, published.data(), published.size, true)
+		if published.verdict(e) != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
+			return otherFile(published)
 		}
 	}
 	if e = target.Sync(); e != nil {
@@ -619,16 +649,12 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	if r.catalogue.recoveryRequired() {
 		return
 	}
+	// Whatever a download waits for, removals of other files go on.
+	_ = recoverRecordingRemovals(ctx, r)
 	var id string
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM companion_file_intents WHERE restored=0 ORDER BY podcast_id<=?,podcast_id LIMIT 1`, s.companionRecoveryCursor).Scan(&id)
 	})
-	if errors.Is(e, sql.ErrNoRows) {
-		if e = recoverRecordingRemovals(ctx, r); e != nil && ctx.Err() == nil {
-			slog.Warn("an old version could not be removed yet", "reason", failureReason(e))
-		}
-		return
-	}
 	if e != nil {
 		return
 	}
@@ -648,17 +674,26 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 type companionFileClaim struct {
 	podcast, id, hash string
 	size              int64
+	held              bool // the whole podcast is held; nothing can be said about its files
 }
 
 func companionClaim(ctx context.Context, c *catalogue, podcast, id string) (companionFileClaim, error) {
 	v := companionFileClaim{podcast: podcast, id: id}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.sha256,f.size FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained'`, podcast, id).Scan(&v.hash, &v.size)
+		return q.QueryRowContext(ctx, `SELECT a.sha256,f.size,p.held_reason IS NOT NULL FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained'`, podcast, id).Scan(&v.hash, &v.size, &v.held)
 	})
 	return v, e
 }
 
 func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
+	if v.held {
+		var e error
+		if cursor != nil {
+			cursor.held = true
+			e = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *cursor) })
+		}
+		return "held", 0, e
+	}
 	if v.size > remaining {
 		return "", 0, errVerificationDeferred
 	}
@@ -705,6 +740,9 @@ func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v com
 		}
 		return nil
 	})
+	if e == nil && status == "unreadable" {
+		r.results.unreadExtra(r.catalogue, v.podcast, v.id)
+	}
 	return status, consumed, e
 }
 

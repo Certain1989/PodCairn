@@ -334,7 +334,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 	defer closeMetadata()
 	t, e := loadRequalTarget(ctx, r, job.podcastID, job.episode)
 	if e != nil || t.control.hash != accepted.hash || t.control.generation < scope.generation || t.control.generation > scope.generation+1 {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	scope.generation = t.control.generation
 	if !t.control.current(scope) || !t.control.accepted(scope) {

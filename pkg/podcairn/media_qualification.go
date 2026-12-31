@@ -216,7 +216,11 @@ func validQualifiedMedia(format, name string) bool {
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
-func inspectCatalogueMedia(ctx context.Context, src io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
+func inspectCatalogueMedia(ctx context.Context, file io.ReaderAt, size int64, declared mediaFamily, j catalogueJob) (_ qualifiedMedia, fault error) {
+	src := watchReads(file, size)
+	defer func() { fault = src.verdict(fault) }()
+	defer contained("audio", errMediaHeld, &fault)
+	checking("audio")
 	// Only an independently supplied RSS GUID identifies the episode itself;
 	// a locator fallback identity is not exempt from private-value checks.
 	j.meta.episodeGUID = ""
@@ -400,7 +404,12 @@ func hasMP4FreePrefix(src io.ReaderAt, size int64) bool {
 	return binary.BigEndian.Uint32(prefix[:4]) == 16 && string(prefix[4:8]) == "free" && bytes.Equal(prefix[8:16], make([]byte, 8)) && string(prefix[20:24]) == "ftyp"
 }
 
-func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
+func qualifyCatalogueMedia(ctx context.Context, dst, file *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (_ qualifiedMedia, result error) {
+	src := watchReads(file, size)
+	defer func() { result = src.verdict(result) }()
+	defer func() { noteFault(ctx, result) }()
+	defer contained("downloaded audio", errMediaHeld, &result)
+	checking("downloaded audio")
 	scan, _ := ctx.Value(audioScanKey{}).(*audioScan)
 	if scan == nil {
 		ctx, scan = withAudioScan(ctx, "")
@@ -473,9 +482,10 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 	if e := tripAcquisition(fault, "before-tag-readback"); e != nil {
 		return qualifiedMedia{}, e
 	}
+	// The copy tells nothing about the recording, so it is made again later.
 	st, e := dst.Stat()
 	if e != nil || st.Size() != size {
-		return qualifiedMedia{}, errMediaHeld
+		return qualifiedMedia{}, errBodyRead
 	}
 	var got [64 << 10]byte
 	for pos := int64(0); pos < size; {
@@ -487,7 +497,7 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 			return qualifiedMedia{}, errBodyRead
 		}
 		if _, e := dst.ReadAt(got[:n], pos); e != nil || !bytes.Equal(buf[:n], got[:n]) {
-			return qualifiedMedia{}, errMediaHeld
+			return qualifiedMedia{}, errBodyRead
 		}
 		pos += n
 	}

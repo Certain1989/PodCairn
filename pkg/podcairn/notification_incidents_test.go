@@ -91,7 +91,7 @@ func TestNotificationLifecycleAndRevision(t *testing.T) {
 	catMust(t, finishNotification(ctx, c, old, notificationResult{Status: "accepted"}, now))
 	observe(notificationImpaired(2, 1))
 	v = next("opening")
-	if v.event().ID == old.event().ID || v.occurrence != old.occurrence {
+	if v.event().ID == old.event().ID {
 		t.Fatal("revision did not isolate delivery")
 	}
 	observe(notificationSuppressed)
@@ -215,7 +215,7 @@ func TestNotificationStorageRequirementPersistence(t *testing.T) {
 	now := time.Now()
 	available, reserved, floor := int64(100), int64(20), int64(50)
 	d := operationalDevice{Roots: []string{"config", "media"}, State: "available", AvailableBytes: &available, ReservedBytes: &reserved, ReserveBytes: &floor, LastDeferral: &diskDeferral{Bytes: 80, Reason: "insufficient-headroom", Observed: now}}
-	physical := storageNotificationSnapshot{[]operationalDevice{d}, true}
+	physical := storageNotificationSnapshot{devices: []operationalDevice{d}, rootReady: true}
 	project := func(want string) {
 		t.Helper()
 		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
@@ -280,4 +280,69 @@ func TestNotificationSQLConstraints(t *testing.T) {
 		}
 	}
 	catMust(t, c.fullIntegrity(ctx))
+}
+
+// A message that the receiver refuses waits by itself, while others go on.
+func TestRefusedMessageHoldsBackNoOther(t *testing.T) {
+	for _, alone := range []bool{true, false} {
+		ctx := t.Context()
+		r, _, _ := syntheticArchive(t)
+		c := r.catalogue
+		seedCatalogue(t, c)
+		now := time.Now()
+		catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true}))
+		s, e := loadNotificationSettings(ctx, c)
+		catMust(t, e)
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			return errors.Join(observeNotification(ctx, tx, s, testPodcastID, "feed", notificationImpaired(1, 1), now), observeNotification(ctx, tx, s, testPodcastID, "media", notificationImpaired(1, 1), now.Add(time.Millisecond)))
+		}))
+		next := func(at time.Time) (v notificationIncident) {
+			catMust(t, c.read(ctx, func(q *sql.Conn) error {
+				s, e := readNotificationSettings(ctx, q)
+				if e == nil {
+					v, e = nextNotification(ctx, q, s, at)
+				}
+				if errors.Is(e, sql.ErrNoRows) {
+					return nil
+				}
+				return e
+			}))
+			return v
+		}
+		first := next(now)
+		catMust(t, finishNotification(ctx, c, first, notificationResult{Status: "request-rejected", Message: alone}, now))
+		want := ""
+		if alone {
+			want = "media"
+		}
+		if v := next(now.Add(time.Minute)); first.rule != "feed" || v.rule != want {
+			t.Fatal(alone, first.rule, v.rule)
+		}
+	}
+}
+
+// Evidence that arrives while a message is sent gets a message of its own.
+func TestNotificationKeepsEvidenceDuringSending(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "gotify", Endpoint: "https://notify.example.invalid/message", Token: "fixture-only", CredentialAction: "replace", Enabled: true}))
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	observe := func(evidence int64) (v notificationIncident) {
+		t.Helper()
+		o := notificationImpaired(1, evidence)
+		o.evidence = evidence
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error { return observeNotification(ctx, tx, s, testPodcastID, decisionRule, o, now) }))
+		_ = c.read(ctx, func(q *sql.Conn) error { v, e = nextNotification(ctx, q, s, now); return e })
+		return v
+	}
+	first := observe(1)
+	observe(2)
+	catMust(t, finishNotification(ctx, c, first, notificationResult{Status: "accepted"}, now))
+	if again := observe(2); again.pending != "opening" || again.occurrence == first.occurrence {
+		t.Fatal("never reported", again)
+	}
 }

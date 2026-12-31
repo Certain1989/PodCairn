@@ -130,6 +130,12 @@ class LinkedReview(unittest.TestCase):
                 changed = dict(evidence, **{key: 'c'*64})
                 self.assertEqual(assess(review, changed, report, tracker)['unresolved'], 2)
         changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2000-0001']['releases']['trixie']['next_point_update'] = True
+        self.assertEqual(assess(review, evidence, report, changed)['unresolved'], 1)
+        changed = copy.deepcopy(tracker)
+        changed['glibc']['CVE-2000-0001']['releases']['trixie']['nodsa_reason'] = 'ignored'
+        self.assertEqual(assess(review, evidence, report, changed)['unresolved'], 2)
+        changed = copy.deepcopy(tracker)
         changed['glibc']['CVE-2000-0001']['description'] += ' new scope'
         self.assertEqual(assess(review, evidence, report, changed)['unresolved'], 2)
         changed = copy.deepcopy(tracker)

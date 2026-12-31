@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 )
 
@@ -27,12 +25,9 @@ type audioChangeView struct {
 	Changes, Nearby        int64
 	PreviousLength, Length int64
 	Described              bool
+	Choice                 string // the form value that names this change
 }
 
-// Choice is the form value that names this change.
-func (v audioChangeView) Choice(episode string) string {
-	return fmt.Sprintf("%s.%d", episode, v.Seen.UnixMilli())
-}
 func (v audioChangeView) Open() bool { return v.State == audioChangeOpen }
 func (v audioChangeView) CanKeep() bool {
 	return v.State == audioChangeOpen || v.State == audioChangeDismissed
@@ -95,7 +90,7 @@ func readAudioChange(ctx context.Context, q *sql.Conn, podcast, episode string) 
 	if e != nil {
 		return nil, e
 	}
-	v := &audioChangeView{State: c.state, Seen: time.UnixMilli(c.seen).UTC(), First: catalogueTime(c.first), Changes: c.changes, PreviousLength: c.previousLength, Length: c.length, Described: c.described}
+	v := &audioChangeView{State: c.state, Seen: time.UnixMilli(c.seen).UTC(), First: catalogueTime(c.first), Changes: c.changes, PreviousLength: c.previousLength, Length: c.length, Described: c.described, Choice: newAudioChoice(episode, c.locator, c.changes).String()}
 	day := audioChangeConfirmation.Milliseconds()
 	e = q.QueryRowContext(ctx, `SELECT count(*) FROM audio_changes WHERE podcast_id=? AND state IN ('open','kept','dismissed') AND seen_at BETWEEN ? AND ? AND episode_id!=?`, podcast, c.seen-day, c.seen+day, episode).Scan(&v.Nearby)
 	return v, e
@@ -104,33 +99,32 @@ func readAudioChange(ctx context.Context, q *sql.Conn, podcast, episode string) 
 type changedAudioView struct {
 	ID, Title string
 	Seen      time.Time
+	Choice    string // the form value that names this change
 }
-
-// Choice is the form value that names this change.
-func (v changedAudioView) Choice() string { return fmt.Sprintf("%s.%d", v.ID, v.Seen.UnixMilli()) }
 
 const changedAudioPageSize = 50
 
-func readChangedAudio(ctx context.Context, q *sql.Conn, m *PodcastMeta, podcast string) (out []changedAudioView, total int, confirmed int64, e error) {
-	if e = q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(confirmed_at),0) FROM audio_changes WHERE podcast_id=? AND state='open'`, podcast).Scan(&total, &confirmed); e != nil || total == 0 {
-		return nil, 0, 0, e
+func readChangedAudio(ctx context.Context, q *sql.Conn, m *PodcastMeta, podcast string) (out []changedAudioView, total int, all string, e error) {
+	if total, all, e = openAudioChanges(ctx, q, podcast); e != nil || total == 0 {
+		return nil, 0, "", e
 	}
-	rows, e := q.QueryContext(ctx, `SELECT c.episode_id,`+publisherDisplayTitleSQL+`,c.seen_at FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE c.podcast_id=? AND c.state='open' ORDER BY c.seen_at DESC,c.episode_id LIMIT ?`, podcast, changedAudioPageSize)
+	rows, e := q.QueryContext(ctx, `SELECT c.episode_id,`+publisherDisplayTitleSQL+`,c.seen_at,c.locator,c.changes FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE c.podcast_id=? AND c.state='open' ORDER BY c.seen_at DESC,c.episode_id LIMIT ?`, podcast, changedAudioPageSize)
 	if e != nil {
-		return nil, 0, 0, e
+		return nil, 0, "", e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var v changedAudioView
-		var title string
-		var seen int64
-		if e = rows.Scan(&v.ID, &title, &seen); e != nil {
-			return nil, 0, 0, e
+		var title, locator string
+		var seen, changes int64
+		if e = rows.Scan(&v.ID, &title, &seen, &locator, &changes); e != nil {
+			return nil, 0, "", e
 		}
+		v.Choice = newAudioChoice(v.ID, locator, changes).String()
 		v.Title, v.Seen = episodeLabel(m, &EpisodeEntry{Title: title}), time.UnixMilli(seen).UTC()
 		out = append(out, v)
 	}
-	return out, total, confirmed, rows.Err()
+	return out, total, all, rows.Err()
 }
 
 // handleAudioChanges applies one choice to the noted episodes of a podcast.
@@ -141,12 +135,9 @@ func (app *App) handleAudioChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	back := recordingReturn(r, id)
 	action, all, episodes := field(r, "action"), field(r, "all"), r.PostForm["episode"]
-	var confirmed int64
 	valid := action == "keep" || action == "dismiss"
 	if all != "" {
-		var e error
-		confirmed, e = strconv.ParseInt(all, 10, 64)
-		valid = valid && e == nil && confirmed > 0 && len(episodes) == 0
+		valid = valid && validRootBinding(all) && len(episodes) == 0
 	}
 	choices := make([]audioChoice, 0, min(len(episodes), changedAudioPageSize))
 	for _, v := range episodes {
@@ -165,7 +156,7 @@ func (app *App) handleAudioChanges(w http.ResponseWriter, r *http.Request) {
 		app.managementRefusal(w, r, "No episode was selected, so nothing changed.", 400, back)
 		return
 	}
-	e := decideAudioChanges(r.Context(), app.Roots.catalogue, id, choices, confirmed, action == "keep")
+	e := decideAudioChanges(r.Context(), app.Roots.catalogue, id, choices, all, action == "keep")
 	app.recordingResult(w, r, e, back)
 }
 
@@ -185,6 +176,7 @@ func (app *App) handleRemoveRecording(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	e := errWriterBusy
 	if ok {
+		defer unlock() // at the latest
 		// A confirmed removal is finished even if the browser goes away.
 		e = removeRecording(context.WithoutCancel(r.Context()), app.Roots, id, field(r, "episode"), field(r, "recording"), nil)
 		unlock()

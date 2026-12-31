@@ -109,6 +109,25 @@ type RSSFeed struct {
 	partial      bool              // further pages could not be read, or entries were left out
 	omitted      int               // damaged entries that were left out
 	left         []feedDeclaration // what those declare
+	notes        []feedNote        // for the log, which names the podcast
+}
+
+type feedNote struct {
+	text string
+	args []any
+}
+
+func (f *RSSFeed) note(text string, args ...any) {
+	f.notes = append(f.notes, feedNote{text, args})
+}
+
+func (f *RSSFeed) logNotes(podcast string) {
+	if f == nil {
+		return
+	}
+	for _, n := range f.notes {
+		slog.Warn(n.text, append(n.args, "podcast", publicID(podcast))...)
+	}
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -733,7 +752,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	}
 }
 
-func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
+func parseWholeFeed(data []byte, header http.Header, effective string, budget resourceBudgets) (_ *RSSFeed, fault error) {
+	defer contained("feed", errXMLBounds, &fault)
+	checking("feed")
 	charset, headerXML, err := feedHTTPCharset(header)
 	if err != nil {
 		return nil, err
@@ -746,6 +767,7 @@ func parseWholeFeed(data []byte, header http.Header, effective string, budget re
 	refs := &feedReferenceEvidence{
 		documentBase: documentFeedBase(effective), byteLimit: expansion.limit,
 		byteLimitError: expansion.refusal, entryLimit: max(maxFeedContextEntries, 8*budget.FeedItems),
+		markup: feedMarkupBudget{limit: expansion.limit, refusal: expansion.refusal},
 	}
 	if err := validateXMLWithReferences(data, "rss", "item", budget.FeedItems, max(maxXMLTokens, budget.FeedBytes/8), refs); err != nil {
 		return nil, err

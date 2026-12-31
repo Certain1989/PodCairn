@@ -98,7 +98,7 @@ func TestReadyToLeaveNative(t *testing.T) {
 		}))
 		return episode
 	}(), http.StatusNotFound, time.Now())
-	page("Not everything is here yet", "1 episode is not downloaded yet.", "HTTP 404", "Episode three", "!Episode one", "!Everything is here")
+	page("Not everything is here yet", "1 episode is not downloaded yet.", "can’t archive it.", "!archive them", "HTTP 404", "Episode three", "!Episode one", "!Everything is here")
 
 	// Skipping it on purpose is said as well.
 	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/skip", s, url.Values{"pattern": {"three"}})); w.Code != http.StatusSeeOther {

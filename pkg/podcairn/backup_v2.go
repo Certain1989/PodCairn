@@ -52,8 +52,51 @@ func privateOutput(dir *os.File, name string, write func(io.Writer) error) error
 		return e
 	}
 	e = write(f)
-	return errors.Join(e, f.Sync(), f.Close(), dir.Sync())
+	return errors.Join(e, f.Sync(), f.Close(), syncFolder(dir))
 }
+
+// commandOutput is privateOutput for a file that a command leaves to its user.
+// Its error names what is known: another file has the name, this one is complete,
+// or something of it may be there. Any other error is from before that, such as
+// one of the system that refuses the file.
+func commandOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	if !safeComponent(name) {
+		return errUnsafePath
+	}
+	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if errors.Is(e, unix.EEXIST) {
+		return errOccupied
+	}
+	var refused unix.Errno
+	if errors.As(e, &refused) {
+		return e
+	}
+	if e == nil {
+		e = errors.Join(write(f), f.Sync(), f.Close())
+	}
+	if e != nil {
+		return errors.Join(e, keptOutput{name, outputIncomplete})
+	}
+	return syncOutput(dir, name)
+}
+
+// commandOutputDiagnostic is safe for a CLI diagnostic, even for an unknown error.
+func commandOutputDiagnostic(what string, e error) string {
+	var kept keptOutput
+	var refused unix.Errno
+	switch {
+	case errors.As(e, &kept) && kept.state == outputUncertain:
+		return what + " is written completely, but may not outlast a power failure; check the disk"
+	case errors.As(e, &kept):
+		return what + " was not written completely, or not at all; don’t use a file that has its name now"
+	case errors.Is(e, errOccupied):
+		return what + " was not written, because its name is taken already; what has that name was not changed"
+	case errors.As(e, &refused):
+		return what + " was not written; check the owner, the permissions and the free space of its folder"
+	}
+	return what + " was not written"
+}
+
 func privateInput(dir *os.File, name string, max int64) ([]byte, error) {
 	f, e := openRegularAt(dir, name, unix.O_RDONLY, 0)
 	if e != nil {
@@ -831,10 +874,21 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	if e = verifyRestoreDestination(ctx, r, cfg, options.requireMount); e != nil {
 		return e
 	}
-	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
+	return endRestore(r.config)
+}
+
+// errRestoreUnsynced: everything is restored and can be started, but after a
+// power failure the mark of an unfinished restore could be back.
+var errRestoreUnsynced = errors.New("the end of the restore may not be stored")
+
+func endRestore(config *os.File) error {
+	if e := unix.Unlinkat(int(config.Fd()), restoreMarker, 0); e != nil {
 		return e
 	}
-	return r.config.Sync()
+	if e := syncFolder(config); e != nil {
+		return errors.Join(errRestoreUnsynced, e)
+	}
+	return nil
 }
 
 // Final admission is shared by full and catalogue-only restores. The paths

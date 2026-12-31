@@ -174,6 +174,15 @@ func (p trustedNetworkPolicy) revision() string {
 	return catalogueDigest(b)
 }
 
+// names reports whether a rule in force is about this host and port.
+func (p trustedNetworkPolicy) names(host, port string) bool {
+	return !p.ReviewRequired && slices.ContainsFunc(p.Rules, func(r trustedNetworkRule) bool { return r.names(host, port) })
+}
+
+func (r trustedNetworkRule) names(host, port string) bool {
+	return r.Enabled && (r.Host == "" || strings.EqualFold(host, r.Host)) && slices.Contains(strings.Split(r.Ports, ","), port)
+}
+
 // Pure policy evaluation. The public baseline remains available on 443;
 // pending review or an empty ruleset grants no private access.
 func (p trustedNetworkPolicy) allows(host, port string, addr netip.Addr) bool {
@@ -188,7 +197,7 @@ func (p trustedNetworkPolicy) allows(host, port string, addr netip.Addr) bool {
 		return false
 	}
 	for _, r := range p.Rules {
-		if !r.Enabled || r.Host != "" && !strings.EqualFold(host, r.Host) || !slices.Contains(strings.Split(r.Ports, ","), port) {
+		if !r.names(host, port) {
 			continue
 		}
 		// Parse only a bounded, canonical private prefix. No arbitrary range

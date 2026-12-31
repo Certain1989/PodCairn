@@ -44,7 +44,7 @@ func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key st
 	preserve := len(migration) > 0 && migration[0]
 	var deferMigration bool
 	if preserve && a.kind != "wavpack-correction" {
-		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.podcast_id=? AND ca.episode_id IS ? AND ca.kind=? AND ca.mime=? AND ca.language=? AND ca.parent_id IS ? AND ca.state='retained' AND `+companionIntegritySQL("ca")+`)`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent)).Scan(&deferMigration); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.podcast_id=? AND ca.episode_id IS ? AND ca.kind=? AND ca.mime=? AND ca.language=? AND ca.parent_id IS ? AND ca.state='retained' AND `+deliverableCompanionSQL("ca")+`)`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent)).Scan(&deferMigration); e != nil {
 			return e
 		}
 	}
@@ -66,7 +66,7 @@ func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key st
 		return e
 	}
 	// Verify the exact publisher tuple, not just its recognition fingerprint.
-	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN ?12 AND current_id IS NOT NULL AND EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.asset_id=companion_declarations.current_id AND ca.state='retained' AND `+companionIntegritySQL("ca")+`) AND (source_generation!=?1 OR hint!=?3) THEN max(next_at,?13) WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,migration_deferred=CASE WHEN ?14 AND current_id IS NULL AND (source_generation!=?1 OR hint!=?3) THEN 1 ELSE migration_deferred END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), preserve, time.Now().Add(companionRefreshInterval).UnixMilli(), deferMigration)); e != nil {
+	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN ?12 AND current_id IS NOT NULL AND EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.asset_id=companion_declarations.current_id AND ca.state='retained' AND `+deliverableCompanionSQL("ca")+`) AND (source_generation!=?1 OR hint!=?3) THEN max(next_at,?13) WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,migration_deferred=CASE WHEN ?14 AND current_id IS NULL AND (source_generation!=?1 OR hint!=?3) THEN 1 ELSE migration_deferred END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), preserve, time.Now().Add(companionRefreshInterval).UnixMilli(), deferMigration)); e != nil {
 		return e
 	}
 	var current string
@@ -192,7 +192,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		}
 		defer f.close()
 		if !exactCompanionFile(ctx, f, v.size, v.hash) {
-			return errAcquisitionHeld
+			return otherFile(f)
 		}
 		kept = f.keptFor(time.Now())
 	} else if !errors.Is(e, sql.ErrNoRows) {
@@ -226,15 +226,49 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	})
 }
 
+// chapterPicture checks the file of a picture of a chapter from opening it on.
+func (d *rssDelivery) chapterPicture(ctx context.Context, checks *feedChecks, podcast, id, hash string) error {
+	start := time.Now()
+	v, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
+	if e != nil {
+		return e
+	}
+	if v.hash != hash {
+		return errAcquisitionHeld
+	}
+	dir, e := d.extraFolder(ctx, podcast, id)
+	if e != nil {
+		return e
+	}
+	f, e := d.openExtra(dir, podcast, id, v.hash, v.size)
+	dir.Close()
+	if e != nil {
+		return e
+	}
+	defer f.close()
+	if e = d.exactPicture(ctx, checks, podcast, f, v, start); e != nil {
+		return e
+	}
+	if e = d.settled(f, servablePicture(ctx, f, hash)); e != nil {
+		return e
+	}
+	return d.keepExactPicture(ctx, checks, podcast, v, f)
+}
+
 // Chapter-local artwork is attached to a particular retained chapter version.
 // Prefer the declaration's current image, then older safe exact originals.
-func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, key string) (string, error) {
+func (d *rssDelivery) qualifiedChapterArtwork(ctx context.Context, podcast, parent, key string) (string, error) {
 	var declaration string
 	var id string
 	var previous string
+	r := d.roots
 	ctx = r.withPictureResults(ctx, podcast)
-	defer storeFileResults(ctx, false)
 	checks := feedChecksOf(ctx)
+	unfit := func(e error) {
+		if ctx.Value(feedWorkKey{}) != nil {
+			d.noteWithheld(podcast, chapterArtKind, "", e)
+		}
+	}
 	for {
 		var body []byte
 		var hash, storage string
@@ -249,12 +283,12 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
-				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
+				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+deliverableCompanionSQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
 				if e != nil {
 					return e
 				}
 			}
-			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
+			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+deliverableCompanionSQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e
@@ -263,47 +297,36 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			if checks.unopenedExtra(ctx, id, hash, pictureFacts) {
 				return id, nil
 			}
-			start := time.Now()
-			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
+			_, ce := startingAgain(func() (struct{}, error) {
+				return struct{}{}, d.chapterPicture(ctx, checks, podcast, id, hash)
+			})
 			if ce == nil {
-				d, ce := protectedDirectory(ctx, r, podcast, false)
-				if ce == nil {
-					f, ce := checks.openPicture(d, v)
-					d.Close()
-					exact := false
-					if ce == nil && v.hash == hash {
-						exact, ce = checks.exactPicture(ctx, f, v, start)
-					}
-					if exact {
-						ce = checkPicture(ctx, pictureServable, hash, errCover, func() error {
-							_, e := largeArtwork(ctx, f, true)
-							return e
-						})
-						if ce == nil {
-							ce = checks.keepExactPicture(ctx, v, f)
-						}
-						if ce == nil {
-							f.close()
-							return id, nil
-						}
-					}
-					f.close()
-					if ce != nil && (exact || errors.Is(ce, errRSSVerificationIncomplete)) && !errors.Is(ce, errCover) {
-						return "", ce
-					}
-				}
-			} else if !errors.Is(ce, sql.ErrNoRows) {
-				return "", ce
+				return id, nil
+			}
+			if !refused(ce) && (previous == "" || !unseen(ce)) {
+				return "", ce // an older one takes its place only if it is unfit
+			}
+			if unseen(ce) {
+				leftOutNow(ctx)
+			}
+			if refused(ce) && !errors.Is(ce, sql.ErrNoRows) {
+				unfit(ce)
 			}
 		}
-		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
+		if e == nil && storage == "inline" && catalogueDigest(body) != hash {
+			unfit(errRSSDigestMismatch)
+		} else if e == nil && storage == "inline" {
 			if e = checkPicture(ctx, pictureServable, hash, errCover, func() error {
 				_, e := safeCoverBounded(ctx, body, maxCompanionBytes)
 				return e
 			}); e == nil {
 				return id, nil
-			} else if !errors.Is(e, errCover) {
+			} else if unseen(e) && previous == "" || !unseen(e) && !errors.Is(e, errCover) {
 				return "", e
+			} else if unseen(e) {
+				leftOutNow(ctx)
+			} else {
+				unfit(e)
 			}
 		}
 		if (declaration == "" || previous != "") && errors.Is(e, sql.ErrNoRows) {

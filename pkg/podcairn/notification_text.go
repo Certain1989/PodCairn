@@ -34,7 +34,7 @@ var notificationTexts = map[string]notificationWords{
 		advice: "PodCairn never replaces a file on its own. Look at Problems.", solved: "The archived files are fine again."},
 	"storage":      {kind: "storage", title: "Disk space or a folder needs a look", one: "Disk space is short, or a folder can’t be used.", advice: "Downloads may be on hold. Look at Storage.", solved: "Disk space and folders are fine again."},
 	"scheduler":    {kind: "regular-work", title: "Regular work was interrupted", one: "Regular work was interrupted.", advice: "Feeds and downloads may be late. Look at Activity and the log.", solved: "Regular work goes on again."},
-	"verification": {kind: "verification", title: "The scheduled verification was interrupted", one: "The scheduled verification was interrupted.", advice: "Look at Activity and the log.", solved: "The scheduled verification works again."},
+	"verification": {kind: "verification", title: "The scheduled verification is incomplete", one: "The scheduled verification could not check every file.", advice: "Look at Activity and the log.", solved: "The scheduled verification works again."},
 	"snapshot":     {kind: "backup", title: "The scheduled backup failed", one: "The scheduled backup failed.", advice: "Look at Backups in the settings.", solved: "The scheduled backup works again."},
 	decisionRule:   {kind: "decision", title: "Something waits for your decision", one: "Something waits for your decision."},
 	quietRule:      {kind: "quiet", title: "A podcast has gone quiet", one: "There was no new episode for much longer than usual.", advice: "The feed itself still loads."},

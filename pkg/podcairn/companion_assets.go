@@ -586,7 +586,7 @@ func validChapterValues(ch podcastChapter, last float64) bool {
 
 // Both small and streamed chapters use identical disclosure/child association
 // rules. Never expose the publisher's remote image URL.
-func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata, podcast, episode, parent, effective, base string, ch *podcastChapter) error {
+func (d *rssDelivery) projectChapter(ctx context.Context, p *passthroughMetadata, podcast, episode, parent, effective, base string, ch *podcastChapter) error {
 	if !p.notes(ch.Title) {
 		ch.Title = ""
 	}
@@ -614,9 +614,12 @@ func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata
 		ch.Image = ""
 		if loc != "" {
 			asset := companionRecognitionKey(podcast, episode, "chapter-art", loc, "", "", parent)
-			asset, e := qualifiedChapterArtwork(ctx, r, podcast, parent, asset)
-			if e != nil && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errCover) && !errors.Is(e, errMediaHeld) {
+			asset, e := d.qualifiedChapterArtwork(ctx, podcast, parent, asset)
+			if e != nil && !refused(e) && !unseen(e) {
 				return e
+			}
+			if unseen(e) {
+				leftOutNow(ctx)
 			}
 			if e == nil {
 				ch.Image = base + "/asset/" + asset
@@ -844,7 +847,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified {
-		if e = acceptCompanionNotModified(ctx, r, a, p, resp); e != nil {
+		if e = withOwnMetadata(ctx, func(ctx context.Context) error { return acceptCompanionNotModified(ctx, r, a, p, resp) }); e != nil {
 			return fail(e)
 		}
 		return false, nil
@@ -872,7 +875,9 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 	}
 	// Every external original follows the same checked owned-file lifecycle.
-	e = retainCompanionFileWithLimit(ctx, r, a, p, effective, resp.Body, resp.ContentLength, framedTransfer(resp), resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil, limit)
+	e = withOwnMetadata(ctx, func(ctx context.Context) error {
+		return retainCompanionFileWithLimit(ctx, r, a, p, effective, resp.Body, resp.ContentLength, framedTransfer(resp), resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil, limit)
+	})
 	if e != nil {
 		// Never reinterpret a prepared or uncertain publication as a
 		// failed HTTP refresh. Reconciliation owns that outcome.
@@ -895,15 +900,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	return false, limitCompanionVersions(ctx, r, podcast, a.id)
 }
 
-func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base string, classified ...*PodcastMeta) ([]byte, string, error) {
-	return companionContentMode(ctx, r, podcast, id, base, false, classified...)
-}
-
 // Use the same scoped, bounded body read for direct delivery and RSS proof.
 // The recorded digest is only a baseline; verify the returned bytes after
 // releasing the catalogue lock. A selected RSS ref also binds the exact hash.
 func inlineCompanionQuery() string {
-	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + companionIntegritySQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssEpisodeSQL + `))`
+	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + deliverableCompanionSQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssRequestSQL + `))`
 }
 
 func scanInlineCompanion(row *sql.Row) (companionAsset, error) {
@@ -920,14 +921,15 @@ func validInlineCompanionBody(a companionAsset) bool {
 	return len(a.body) > 0 && int64(len(a.body)) <= maxInlineCompanionBytes && catalogueDigest(a.body) == a.hash
 }
 
-func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, classified ...*PodcastMeta) ([]byte, string, error) {
+// companionContent is an extra from the database for a direct request.
+func (d *rssDelivery) companionContent(ctx context.Context, podcast, id, base string) ([]byte, string, error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	a, meta, e := inlineCompanionContent(ctx, r, podcast, id, classified...)
+	a, meta, e := inlineCompanionContent(ctx, d.roots, podcast, id)
 	if e != nil {
 		return nil, "", e
 	}
-	return projectSmallCompanion(ctx, r, podcast, id, base, formatted, a, meta)
+	return projectSmallCompanion(ctx, d, podcast, id, base, false, a, meta)
 }
 
 // inlineCompanionContent reads one retained inline companion together with
@@ -956,8 +958,11 @@ func inlineCompanionContent(ctx context.Context, r *archiveRoots, podcast, id st
 }
 
 // Storage is independent of the bounded consumer projection. Inline source
-// metadata and small owned originals share the same disclosure policy.
-func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, a companionAsset, meta PodcastMeta) ([]byte, string, error) {
+// metadata and small owned originals share the same disclosure policy. Only
+// chapters need d, for their pictures.
+func projectSmallCompanion(ctx context.Context, d *rssDelivery, podcast, id, base string, formatted bool, a companionAsset, meta PodcastMeta) (_ []byte, _ string, fault error) {
+	defer contained("small extra", errMediaHeld, &fault)
+	checking("small extra")
 	var e error
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {
@@ -1034,7 +1039,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		// document, so a stored result does not depend on it.
 		meta.compared = nil
 		for i := range doc.Chapters {
-			if e = projectChapter(ctx, r, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
+			if e = d.projectChapter(ctx, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
 				return nil, "", e
 			}
 		}
@@ -1055,18 +1060,38 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 	}
 	return nil, "", errMediaHeld
 }
-func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) {
+
+// companionRefused answers for an extra that is not sent. An app may ask again
+// if nothing is known about it.
+func companionRefused(w http.ResponseWriter, r *http.Request, e error) {
+	if refused(e) {
+		http.NotFound(w, r)
+	} else {
+		http.Error(w, "archive unavailable", 503)
+	}
+}
+
+// orLate is the error e of a check, or why its time was over. A check that was
+// stopped can end as if the content were wrong.
+func orLate(ctx context.Context, e error) error {
+	if e != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return e
+}
+
+// serveCompanion reports a file that changed meanwhile, like serveFile.
+func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) (changed bool) {
 
 	_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
 	if e == nil {
 		v, e := d.openCompanionFilePresentation(ctx, d.roots, podcast, id, nil)
 		unlock()
+		if errors.Is(e, errFileChanged) {
+			return true
+		}
 		if e != nil {
-			if errors.Is(e, errInspectionUncertain) {
-				http.Error(w, "archive unavailable", 503)
-				return
-			}
-			http.NotFound(w, r)
+			companionRefused(w, r, e)
 			return
 		}
 		defer v.f.close()
@@ -1080,13 +1105,13 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 			output = io.MultiWriter(spool, hash)
 		}
 		data, typ, e := d.qualifyCompanionFile(proofCtx, v, output, base)
+		e = orLate(proofCtx, e)
 		stop()
+		if errors.Is(e, errFileChanged) {
+			return true
+		}
 		if e != nil {
-			if errors.Is(e, errMediaHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errCover) {
-				http.NotFound(w, r)
-			} else {
-				http.Error(w, "archive unavailable", 503)
-			}
+			companionRefused(w, r, e)
 			return
 		}
 		var reader io.ReadSeeker = v.f.file
@@ -1109,9 +1134,8 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		if !authorized() {
 			return
 		}
-		if !d.currentChange(v.f) {
-			http.Error(w, "archive unavailable", 503)
-			return
+		if d.settled(v.f, nil) != nil {
+			return true
 		}
 		w.Header().Set("Content-Type", typ)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1125,17 +1149,19 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
 		unlock()
-		http.NotFound(w, r)
+		companionRefused(w, r, e)
 		return
 	}
 
-	b, m, e := companionContent(ctx, d.roots, podcast, id, base)
+	b, m, e := d.companionContent(ctx, podcast, id, base)
+	e = orLate(ctx, e)
 	unlock()
 	if e != nil {
-		http.NotFound(w, r)
+		companionRefused(w, r, e)
 		return
 	}
 	serveAssetBytes(ctx, d, w, r, b, m, authorized)
+	return
 }
 
 func serveAssetBytes(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, b []byte, m string, authorized func() bool) {
