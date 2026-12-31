@@ -30,7 +30,9 @@ then most of it has been rewritten:
 - **Files stay as published.** Podstash writes title, show, description and cover into each MP3. PodCairn
   keeps the original bytes, records their checksum and checks them again later.
 - **Downloads are examined.** A recording is decoded completely once before it goes into the folder of
-  its podcast. Damaged or cut-off files are reported instead of passing as complete.
+  its podcast. Damaged or cut-off files are reported instead of passing as complete,
+  and for many damaged ones podcast apps get a [repaired copy](storage.md#repaired-copies-for-podcast-apps)
+  while the original stays unchanged.
 - **More than the audio.** Show notes and the images in them, chapters, transcripts and the artwork of
   each episode are archived where the publisher offers them.
 - **Changes by the publisher.** If a feed moves or gets new episode IDs, PodCairn holds back what it
@@ -55,6 +57,9 @@ What PodCairn does differently:
 - **Downloads are decoded.** PodCairn decodes a recording completely before it goes into the folder of
   its podcast, so it notices a file that was already damaged or cut off at the publisher. Uguisu
   refuses empty files and web pages, and compares checksums from then on.
+- **Repaired copies.** For many damaged recordings, podcast apps get a playable
+  [copy](storage.md#repaired-copies-for-podcast-apps) without the broken parts. Nothing is encoded
+  again, and the original stays as it arrived.
 - **New episode IDs.** If a publisher gives old episodes new IDs, PodCairn holds back what it can't match
   with certainty and asks. Uguisu recognizes episodes by their ID and archives such episodes again.
 - **Replaced audio.** PodCairn says when the publisher offers a new file and lets you decide for
