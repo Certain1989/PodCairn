@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,12 @@ func acknowledge(t *testing.T, c *catalogue, podcast, kind, cause string, now ti
 	t.Helper()
 	seen := problemsSeen(openProblems(podcastItems(t, c, podcast, now), kind, cause))
 	catMust(t, setAcknowledged(t.Context(), c, podcast, kind, cause, seen, false, now))
+}
+
+func undo(t *testing.T, c *catalogue, podcast, kind, cause string, now time.Time) {
+	t.Helper()
+	seen := acknowledgedSeen(acknowledgedHere(podcastItems(t, c, podcast, now), kind, cause))
+	catMust(t, setAcknowledged(t.Context(), c, podcast, kind, cause, seen, true, now))
 }
 
 // observeProblems does what the worker does every few minutes.
@@ -201,9 +208,9 @@ func TestAcknowledgeCoversExactlyWhatWasShown(t *testing.T) {
 	catalogueCount(t, c, "server_answers", 1)
 
 	// Undo raises it at once.
-	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, "", true, now))
+	undo(t, c, id, problemEpisode, causeGone, now)
 	catalogueCount(t, c, "acknowledged_problems", 1) // Undo at the missing recordings
-	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, "", "", true, now))
+	undo(t, c, id, problemEpisode, "", now)
 	check("undone", notificationImpaired(1, 1))
 	catMust(t, c.fullIntegrity(t.Context()))
 }
@@ -309,7 +316,14 @@ func TestAcknowledgeOnTheProblemsPage(t *testing.T) {
 	if strings.Contains(page("/"), "does not solve itself") {
 		t.Fatal("banner stays")
 	}
-	if w := request(h, postRequest(path, s, hidden(body, "undo"))); w.Code != http.StatusSeeOther {
+	form = hidden(body, "undo")
+	fail(episodes[2]) // acknowledged after the page was shown
+	acknowledge(t, c, id, problemEpisode, "", now)
+	if w := request(h, postRequest(path, s, form)); w.Code != http.StatusConflict {
+		t.Fatal("undone although not shown", w.Code)
+	}
+	catalogueCount(t, c, "acknowledged_problems", 3)
+	if w := request(h, postRequest(path, s, hidden(page("/problems"), "undo"))); w.Code != http.StatusSeeOther {
 		t.Fatal("not undone", w.Code)
 	}
 	if !strings.Contains(page("/problems"), `id="needs-you"`) || !strings.Contains(page("/"), "does not solve itself") {
@@ -446,22 +460,74 @@ func TestRefusedNewLoginAfterFault(t *testing.T) {
 	}
 }
 
-// Asking again doesn't make the week shorter after which it is asked once a day.
+// Asking again doesn't make the week shorter after which it is asked once a day,
+// whether that is early or late in it. The recording is asked for at once.
 func TestTryAgainKeepsTheWeek(t *testing.T) {
+	for _, hours := range []int{0, 2, 145} {
+		t.Run(strconv.Itoa(hours), func(t *testing.T) {
+			app, id, episodes := knownProblemArchive(t)
+			c := app.Roots.catalogue
+			start := time.Now().Add(-200 * time.Hour)
+			waits := func(at time.Time) (waits bool) {
+				t.Helper()
+				catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+					return q.QueryRowContext(t.Context(), `SELECT `+goneEpisodeSQL("?2")+` FROM episodes e WHERE e.episode_id=?3`, id, at.UnixMilli(), episodes[0]).Scan(&waits)
+				}))
+				return
+			}
+			ask := func(from, to time.Duration) (at time.Duration) {
+				t.Helper()
+				for at = from; at <= to; at += 10 * time.Minute {
+					if !waits(start.Add(at)) {
+						failEpisode(t, c, id, episodes[0], 404, start.Add(at))
+					}
+				}
+				return
+			}
+			// Another failure came first, which counts for the rest, not for the week.
+			failEpisode(t, c, id, episodes[0], 500, start.Add(-10*time.Hour))
+			pressed := time.Duration(hours) * time.Hour
+			ask(0, pressed)
+			now := start.Add(pressed + time.Second)
+			catMust(t, askAgain(t.Context(), c, id, problemsSeen(openProblems(podcastItems(t, c, id, now), problemEpisode, causeGone)), now))
+			if waits(now) {
+				t.Error("not asked for at once")
+			}
+			ask(pressed+10*time.Minute, 167*time.Hour)
+			last := func() (last int64) {
+				catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+					return q.QueryRowContext(t.Context(), `SELECT last_at FROM server_answers WHERE subject=?`, episodes[0]).Scan(&last)
+				}))
+				return
+			}
+			if waits(time.UnixMilli(last()).Add(missingRest + time.Second)) {
+				t.Error("asked only once a day before the week was over")
+			}
+			ask(167*time.Hour, 176*time.Hour)
+			if !waits(time.UnixMilli(last()).Add(missingRest + time.Second)) {
+				t.Error("still asked several times a day after a week")
+			}
+		})
+	}
+}
+
+// Undo brings a missing recording back even if its server gave other answers
+// until a moment before.
+func TestUndoAfterEarlyTryAgain(t *testing.T) {
 	app, id, episodes := knownProblemArchive(t)
 	c := app.Roots.catalogue
 	now := time.Now()
-	start := now.Add(-6*24*time.Hour - time.Hour)
-	for at := start; at.Before(now); at = at.Add(6 * time.Hour) {
-		failEpisode(t, c, id, episodes[0], 404, at)
+	for h := 5; h > 0; h-- {
+		failEpisode(t, c, id, episodes[0], 500, now.Add(-time.Duration(h)*time.Hour))
+	}
+	failEpisode(t, c, id, episodes[0], 404, now.Add(-10*time.Minute))
+	open := func() int { return len(openProblems(podcastItems(t, c, id, now), problemEpisode, "")) }
+	if open() != 1 {
+		t.Fatal("fixture")
 	}
 	catMust(t, askAgain(t.Context(), c, id, problemsSeen(openProblems(podcastItems(t, c, id, now), problemEpisode, causeGone)), now))
-	failEpisode(t, c, id, episodes[0], 404, now)
-	var waits bool
-	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
-		return q.QueryRowContext(t.Context(), `SELECT `+goneEpisodeSQL("?2")+` FROM episodes e WHERE e.episode_id=?3`, id, now.Add(7*time.Hour).UnixMilli(), episodes[0]).Scan(&waits)
-	}))
-	if waits {
-		t.Error("asked only once a day after six days")
+	undo(t, c, id, problemEpisode, causeGone, now)
+	if open() != 1 {
+		t.Error("Undo doesn't bring it back under Needs you")
 	}
 }

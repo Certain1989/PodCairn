@@ -269,6 +269,27 @@ func nextNotification(ctx context.Context, q catalogueQuery, s notificationSetti
 	return scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE delivery_revision=? AND pending!='' AND state!='uncertain' AND due_at<=? ORDER BY due_at,occurrence LIMIT 1`, s.Revision, now.UnixMilli()))
 }
 
+// receiverWide holds for a refusal that says something about every message.
+func (r notificationResult) receiverWide() bool {
+	switch r.Status {
+	case "rate-limited":
+		return true
+	case "invalid-configuration", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
+		return !r.Message
+	}
+	return false
+}
+
+// delay is the wait after so many attempts without success.
+func (r notificationResult) delay(attempts int) time.Duration {
+	delay := min(time.Hour, time.Minute*time.Duration(1<<(min(attempts, 7)-1)))
+	switch r.Status {
+	case "invalid-event", "invalid-configuration", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
+		delay = time.Hour
+	}
+	return max(delay, min(r.RetryAfter, time.Hour))
+}
+
 // A single sender owns attempts; commit only if its exact pending transition
 // still exists. Never mark an older destination or superseded event delivered.
 func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
@@ -284,6 +305,14 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 		}
 		same, ended, aside := c.sending.outcome(attempt.revision, s.Revision)
 		moved := s.Revision != attempt.revision // other settings of the same receiver
+		delay, wide := result.delay(attempt.attempts+1), result.receiverWide()
+		if wide && (!moved || result.Status == "rate-limited" && !s.ReviewRequired && c.sending.sentTo(s.Destination)) {
+			// It holds for every message, whatever became of this one. Other
+			// refusals may be over with the changed settings.
+			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=? WHERE singleton=1`, now.UnixMilli(), result.Status, now.Add(delay).UnixMilli()); e != nil {
+				return e
+			}
+		}
 		if !s.Enabled || !same || moved && result.Status != "accepted" {
 			return nil
 		}
@@ -346,26 +375,11 @@ func finishNotification(ctx context.Context, c *catalogue, attempt notificationI
 			return e
 		}
 		v.attempts = min(v.attempts+1, 7)
-		delay := min(time.Hour, time.Minute*time.Duration(1<<(v.attempts-1)))
-		var blocked any
-		switch result.Status {
-		case "invalid-event": // about this message alone
-			delay = time.Hour
-		case "invalid-configuration", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
-			delay = time.Hour
-			if !result.Message {
-				blocked = now.Add(delay).UnixMilli()
-			}
-		}
-		delay = max(delay, min(result.RetryAfter, time.Hour))
-		if result.Status == "rate-limited" {
-			blocked = now.Add(delay).UnixMilli()
-		}
 		v.due = sql.NullInt64{Int64: now.Add(delay).UnixMilli(), Valid: true}
-		if e = writeNotificationIncident(ctx, tx, v); e != nil || result.Status == notificationUndecided {
+		if e = writeNotificationIncident(ctx, tx, v); e != nil || wide || result.Status == notificationUndecided {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=? WHERE singleton=1 AND revision=?`, now.UnixMilli(), result.Status, blocked, s.Revision)
+		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), result.Status, s.Revision)
 		return e
 	})
 }

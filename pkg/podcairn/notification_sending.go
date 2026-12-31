@@ -17,14 +17,16 @@ type sendingMessage struct {
 	scope     string
 	rule      string
 	revisions []string // of the settings; empty while nothing is sent
+	receiver  notificationDestination
 	ended     bool
 	aside     bool // paused or acknowledged since; what comes after that is a problem of its own
 }
 
-func (m *sendingMessage) begin(v notificationIncident) {
+func (m *sendingMessage) begin(v notificationIncident, receiver notificationDestination) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.scope, m.rule, m.revisions, m.ended, m.aside = v.scope, v.rule, []string{v.revision}, false, false
+	m.receiver = receiver
 }
 
 func (m *sendingMessage) end() {
@@ -65,6 +67,14 @@ func (m *sendingMessage) outcome(attempt, now string) (same, ended, aside bool) 
 	defer m.mu.Unlock()
 	same = attempt == now || slices.Contains(m.revisions, attempt) && slices.Contains(m.revisions, now)
 	return same, m.ended, m.aside
+}
+
+// sentTo reports whether the message went to this receiver, whatever else was
+// changed in the settings or was switched off and on again.
+func (m *sendingMessage) sentTo(d notificationDestination) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.revisions) > 0 && sameReceiver(m.receiver, d)
 }
 
 // writeLook saves a look at the problems. What it saw counts for the message that

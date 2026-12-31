@@ -144,8 +144,14 @@ func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen st
 // more to do, and refused access is raised again.
 func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time) error {
 	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx) error {
-		// As if the server had been asked long ago, see goneEpisodeSQL.
-		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,min(first_at,last_at-?3)),last_at=max(0,last_at-?3) WHERE podcast_id=?1 AND kind=?4 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?4 AND acknowledged_at=?2)`, id, now.UnixMilli(), missingLongRest.Milliseconds(), problemEpisode)
+		// As if the server had been asked only at the beginning, which stays as it
+		// is, see goneEpisodeSQL. An earlier failure of another sort counts no more,
+		// but the problem still counts as lasting, so that Undo brings it back.
+		const seen = `(SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?2 AND acknowledged_at=?3)`
+		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,min(first_at,?3-?4)),last_at=max(0,min(first_at,?3-?4)) WHERE podcast_id=?1 AND kind=?2 AND subject IN `+seen, id, problemEpisode, now.UnixMilli(), notificationSustained.Milliseconds())
+		if e == nil {
+			_, e = tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failed_at=max(acquisition_failed_at,(SELECT first_at FROM server_answers WHERE podcast_id=?1 AND kind=?2 AND subject=episode_id)) WHERE podcast_id=?1 AND episode_id IN `+seen, id, problemEpisode, now.UnixMilli())
+		}
 		if e == nil {
 			// Another recording may have made the podcast wait. What the server
 			// itself asked for is kept apart and still holds.
@@ -155,34 +161,57 @@ func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time)
 	})
 }
 
-// undoAcknowledged withdraws the acknowledgements of the section in which the
-// button stands. Missing recordings stand apart from the others, with their cause.
-func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause string, now time.Time) error {
+// acknowledgedHere are the items of a line with Undo. Missing recordings have
+// a line apart from the others, with their cause.
+func acknowledgedHere(items []problemItem, kind, cause string) (out []problemItem) {
+	for _, i := range items {
+		if i.Kind == kind && !i.Acknowledged.IsZero() && i.notOffered() == (cause == causeGone) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// acknowledgedSeen identifies them, whatever their server answers meanwhile.
+func acknowledgedSeen(items []problemItem) string {
+	parts := make([]string, len(items))
+	for n, i := range items {
+		parts[n] = i.Subject
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	slices.Sort(parts)
+	return catalogueDigest([]byte(strings.Join(parts, "\x01")))
+}
+
+// undoAcknowledged withdraws the acknowledgements that the operator saw.
+func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause, seen string, now time.Time) error {
 	v, e := readKnownProblems(ctx, tx, id, now)
 	if e != nil {
 		return e
 	}
-	missing, listed := map[string]bool{}, map[[2]string]bool{}
-	if v != nil {
-		for _, i := range v.items {
-			listed[[2]string{i.Episode, i.extra}] = listed[[2]string{i.Episode, i.extra}] || i.Kind == problemExtra && !i.neverOffered()
-		}
-		for _, i := range v.items {
-			// An extra may be listed because of another address of it.
-			if i.Kind == kind && i.notOffered() && !(kind == problemExtra && listed[[2]string{i.Episode, i.extra}]) {
-				missing[i.Subject] = true
-			}
+	if v == nil {
+		v = &knownProblems{}
+	}
+	shown := acknowledgedHere(v.items, kind, cause)
+	if seen != acknowledgedSeen(shown) {
+		return errProblemsChanged
+	}
+	withdraw, extras := map[string]bool{}, map[[2]string]bool{}
+	for _, i := range shown {
+		withdraw[i.Subject] = true
+		extras[[2]string{i.Episode, i.extra}] = kind == problemExtra
+	}
+	for _, i := range v.items {
+		// An extra may be listed because another address of it was acknowledged.
+		if i.Kind == problemExtra && extras[[2]string{i.Episode, i.extra}] {
+			withdraw[i.Subject] = true
 		}
 	}
-	acknowledged, e := readAcknowledgements(ctx, tx, id)
-	if e != nil {
-		return e
-	}
-	for _, i := range acknowledged {
-		if i.Kind == kind && missing[i.Subject] == (cause == causeGone) {
-			if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, kind, i.Subject); e != nil {
-				return e
-			}
+	for subject := range withdraw {
+		if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, kind, subject); e != nil {
+			return e
 		}
 	}
 	return nil
@@ -194,7 +223,7 @@ func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen st
 	}
 	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
 		if undo {
-			if e := undoAcknowledged(ctx, tx, id, kind, cause, now); e != nil {
+			if e := undoAcknowledged(ctx, tx, id, kind, cause, seen, now); e != nil {
 				return e
 			}
 		} else {
@@ -327,14 +356,11 @@ func commonAnswer(items []problemItem, it string) string {
 func (p *problemArchive) describeKnown() (out []problemSentence) {
 	page := "/podcasts/" + p.Meta.Slug
 	for _, kind := range problemKinds {
-		var items []problemItem
+		items := acknowledgedHere(p.items, kind, "")
 		var last time.Time
-		for _, i := range p.items {
-			if i.Kind == kind && !i.Acknowledged.IsZero() && !i.notOffered() {
-				items = append(items, i)
-				if i.Acknowledged.After(last) {
-					last = i.Acknowledged
-				}
+		for _, i := range items {
+			if i.Acknowledged.After(last) {
+				last = i.Acknowledged
 			}
 		}
 		if len(items) == 0 {
@@ -372,7 +398,7 @@ func (p *problemArchive) describeKnown() (out []problemSentence) {
 		case problemRepair:
 			text = counted(n, "repair waits for you.", "repairs wait for you.")
 		}
-		s := problemSentence{Known: true, Kind: kind, Text: text, Detail: answer, At: recordedTime(last, "")}
+		s := problemSentence{Known: true, Shown: acknowledgedSeen(items), Kind: kind, Text: text, Detail: answer, At: recordedTime(last, "")}
 		if n == 1 && items[0].Episode != "" {
 			s.Link, s.Next = page+"/episode/"+items[0].Episode, "Open episode"
 			if title := p.titles[items[0].Episode]; title != "" {

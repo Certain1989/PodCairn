@@ -89,7 +89,7 @@ func TestUndoLeavesUnavailableExtras(t *testing.T) {
 	l.exec(`UPDATE server_answers SET first_at=first_at-86400000,last_at=last_at-86400000`)
 	l.answer["chapters.json"] = 404
 	l.hours(1)
-	catMust(t, setAcknowledged(l.ctx, c, l.id, problemExtra, "", "", true, time.Now()))
+	undo(t, c, l.id, problemExtra, "", time.Now())
 	acknowledge(t, c, l.id, problemExtra, "", time.Now()) // both again
 	l.answer["chapters.json"] = 403
 	l.hours(1)
@@ -112,7 +112,7 @@ func TestUndoWithAnotherAddress(t *testing.T) {
 	if l.banner() != 0 {
 		t.Fatal("fixture: not covered")
 	}
-	catMust(t, setAcknowledged(l.ctx, c, l.id, problemExtra, "", "", true, time.Now()))
+	undo(t, c, l.id, problemExtra, "", time.Now())
 	if l.banner() != 1 {
 		t.Error("Undo did nothing")
 	}

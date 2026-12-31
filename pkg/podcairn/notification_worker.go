@@ -29,6 +29,7 @@ type notificationWorker struct {
 	testRevision string
 	testAt       sql.NullInt64
 	testResult   string
+	testPause    *receiverPause // that the receiver asked for, while it isn't saved yet
 	testNext     time.Time
 	unsettled    *sentMessage // sent, but the outcome isn't saved yet
 	send         func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult
@@ -254,6 +255,9 @@ func (w *notificationWorker) deliver(now time.Time) error {
 	if now.Before(w.nextAttempt) {
 		return nil
 	}
+	if w.unsettled != nil {
+		return w.settle() // it may ask for a pause, which s doesn't know; the answer to a test is newer
+	}
 	sent, e := w.deliverTest(s, now)
 	if sent || w.ctx.Err() != nil {
 		return errors.Join(e, w.ctx.Err())
@@ -264,6 +268,9 @@ func (w *notificationWorker) deliver(now time.Time) error {
 // deliverTest reports whether it used this turn. A test about which nothing can
 // be found out yet waits for a minute, and the other messages go on.
 func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) (bool, error) {
+	if w.testPause != nil {
+		return true, w.saveTestPause() // s doesn't know of it
+	}
 	if s.TestResult != "pending" || !s.TestAttempt.Valid || s.ReviewRequired {
 		w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, notificationUndecided
 		return false, nil
@@ -280,19 +287,32 @@ func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) 
 		}
 		w.nextAttempt, w.testNext, sent = now.Add(time.Second), now.Add(time.Minute), true
 		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + at.String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: at}
-		if w.testResult = w.attempt(s, event, true).Status; w.testResult == notificationUndecided {
+		result := w.attempt(s, event, true)
+		w.testResult = result.Status
+		if result.Status == notificationUndecided {
 			return true, nil
+		}
+		if result.Status == "rate-limited" {
+			w.testPause = &receiverPause{s.Destination, at, now.Add(result.delay(1))}
+			if e := w.saveTestPause(); e != nil {
+				return true, e
+			}
 		}
 	}
 	return sent, finishNotificationTest(w.ctx, w.app.Roots.catalogue, s.Revision, at, w.testResult)
 }
 
+func (w *notificationWorker) saveTestPause() error {
+	if e := pauseReceiver(w.ctx, w.app.Roots.catalogue, *w.testPause); e != nil {
+		return e
+	}
+	w.testPause = nil
+	return nil
+}
+
 func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Time) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
-	if w.unsettled != nil {
-		return w.settle() // it may ask for a pause, which s doesn't know
-	}
 	if !s.Enabled {
 		return nil
 	}
@@ -367,7 +387,7 @@ func (w *notificationWorker) deliverIncident(s notificationSettings, now time.Ti
 		return nil
 	}
 	w.nextAttempt = now.Add(time.Second)
-	c.sending.begin(v)
+	c.sending.begin(v, s.Destination)
 	result := w.attempt(s, event, false, guard)
 	if superseded.Load() {
 		c.sending.end()

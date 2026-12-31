@@ -413,8 +413,8 @@ one, is raised again. A download that keeps failing stays acknowledged even if t
 answers each attempt differently; only refused access, or an address that PodCairn may
 not use, is raised again. For extras, it covers the same kind of extra of the same episode,
 because some feeds change the addresses at every check. If something changed since the
-page was shown, nothing is acknowledged
-and you see the current state first. **Undo** takes it back, for everything that its line names. When a problem is
+page was shown, nothing is acknowledged and you see the current state first. **Undo**
+takes back exactly what its line names, with the same precaution. When a problem is
 solved, its acknowledgement ends, so it is raised again if it returns. A new address or
 login of the podcast changes nothing about episodes and extras that you acknowledged. If the
 feed itself is refused after that, you hear about it again, because you have just changed it,
@@ -804,8 +804,10 @@ phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
 other incidents. Of the HTTP answers, only redirects, 401, 403, 404, 405, 407, 410
-and 429 do that; any other one delays only the message concerned. After a backward clock correction, outstanding operational
-retry deadlines are durably bounded to one hour, and the explicit test
+and 429 do that; any other one delays only the message concerned. A pause after 429
+also holds if the problem ended or was acknowledged meanwhile, if the answer was to a
+test, and after a change of other settings; only another receiver ends it early.
+After a backward clock correction, outstanding operational retry deadlines are durably bounded to one hour, and the explicit test
 throttle to 30 seconds; prior observations and event identities are preserved.
 An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
 the catalogue can safely commit; the bounded requirement survives restart and

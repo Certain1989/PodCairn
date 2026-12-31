@@ -105,6 +105,12 @@ func saveNotificationSettings(ctx context.Context, c *catalogue, change notifica
 		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required,notices,notices_minute,notices_zone) VALUES(1,?,?,?,?,?,?,?,0,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,notices=excluded.notices,notices_minute=excluded.notices_minute,notices_zone=excluded.notices_zone,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle, notices.Mode, notices.Minute, notices.Zone); e != nil {
 			return e
 		}
+		if old.Failure == "rate-limited" && !old.ReviewRequired && sameReceiver(old.Destination, d) {
+			// The pause that this receiver asked for goes on.
+			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=? WHERE singleton=1`, old.LastFailure, old.Failure, old.BlockedUntil); e != nil {
+				return e
+			}
+		}
 		if old.Enabled && change.Enabled && !old.ReviewRequired && sameReceiver(old.Destination, d) {
 			c.sending.carried(old.Revision, revision)
 			return keepNotificationDelivery(ctx, tx, old, revision, change.Recovery, old.Notices == notices)
@@ -235,6 +241,26 @@ func finishNotificationTest(ctx context.Context, c *catalogue, revision string, 
 	ctx = recording(ctx)
 	return c.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE notification_settings SET test_result=? WHERE singleton=1 AND revision=? AND test_attempt=? AND test_result='pending'`, status, revision, now.UnixMilli())
+		return e
+	})
+}
+
+// receiverPause is what a receiver asked for in its answer to a test.
+type receiverPause struct {
+	receiver  notificationDestination
+	at, until time.Time
+}
+
+// pauseReceiver keeps it for every message to this receiver, also if other
+// settings were changed or another test was requested meanwhile.
+func pauseReceiver(ctx context.Context, c *catalogue, p receiverPause) error {
+	ctx = recording(ctx)
+	return c.write(ctx, func(tx *sql.Tx) error {
+		s, e := readNotificationSettings(ctx, tx)
+		if e != nil || s.ReviewRequired || !sameReceiver(s.Destination, p.receiver) {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure='rate-limited',blocked_until=max(coalesce(blocked_until,0),?) WHERE singleton=1`, p.at.UnixMilli(), p.until.UnixMilli())
 		return e
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -695,7 +696,7 @@ func TestFailedSaveDuringMessage(t *testing.T) {
 					case "ack fails":
 						failing(`INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,'feed','','blocked',1)`, id)
 					case "undo":
-						catMust(t, setAcknowledged(ctx, c, id, problemFeed, "", "", true, time.Now()))
+						undo(t, c, id, problemFeed, "", time.Now())
 					case "undo fails":
 						failing(`DELETE FROM acknowledged_problems WHERE podcast_id=?`, id)
 					case "over":
@@ -724,9 +725,9 @@ func TestFailedSaveDuringMessage(t *testing.T) {
 			feed("blocked", 1, 1)
 			for range 5 {
 				catMust(t, w.reconcile(time.Now(), id))
-				s, e := loadNotificationSchedule(ctx, c, time.Now())
-				catMust(t, e)
-				if e = w.deliverIncident(s, time.Now()); errors.Is(e, errWriterBusy) && busy {
+				w.nextAttempt = time.Time{}
+				e := w.deliver(time.Now())
+				if errors.Is(e, errWriterBusy) && busy {
 					busy = false
 					c.saving.Unlock()
 					do(after)
@@ -939,9 +940,8 @@ func TestLooksBeforeLateSave(t *testing.T) {
 				return notificationResult{Status: "accepted"}
 			}
 			turn := func() {
-				s, e := loadNotificationSchedule(ctx, c, time.Now())
-				catMust(t, e)
-				e = w.deliverIncident(s, time.Now())
+				w.nextAttempt = time.Time{}
+				e := w.deliver(time.Now())
 				if locked {
 					locked = false
 					c.saving.Unlock()
@@ -970,7 +970,7 @@ func TestLooksBeforeLateSave(t *testing.T) {
 					case "ack":
 						acknowledge(t, c, id, problemFeed, "", time.Now())
 					case "undo":
-						catMust(t, setAcknowledged(ctx, c, id, problemFeed, "", "", true, time.Now()))
+						undo(t, c, id, problemFeed, "", time.Now())
 					case "pause":
 						exec(`UPDATE podcasts SET paused=1 WHERE podcast_id=?`, id)
 					case "resume":
@@ -1001,6 +1001,224 @@ func TestLooksBeforeLateSave(t *testing.T) {
 			}
 			if !slices.Equal(got, k.want) {
 				t.Error("sent", got, "expected", k.want)
+			}
+		})
+	}
+}
+
+// A pause that the receiver asked for holds for every message, whatever became
+// of the one that met it, and whatever else is changed for the same receiver.
+func TestReceiverPauseOutlivesMessage(t *testing.T) {
+	const limited, refused = "rate-limited", "authentication-rejected"
+	for _, k := range []struct {
+		status, during, after string
+		late                  bool // the outcome can't be saved at once
+		sent                  int  // before the hour is over; 3 for all
+	}{
+		{limited, "ack", "", false, 1},
+		{limited, "ack", "", true, 1},
+		{limited, "over", "", false, 1},
+		{limited, "over", "", true, 1},
+		{limited, "title", "", false, 1},
+		{limited, "title", "", true, 1},
+		{limited, "over,title", "", false, 1},
+		{limited, "off,on", "", true, 1},
+		{limited, "", "title", false, 1},
+		{limited, "", "off,on", false, 1},
+		{limited, "elsewhere", "", false, 3},
+		{limited, "", "elsewhere", false, 3},
+		{refused, "ack", "", false, 1},
+		{refused, "over", "", true, 1},
+		{refused, "title", "", false, 3}, // it may be right with the changed settings
+		{refused, "", "title", false, 3},
+		{"test", "", "", false, 0},
+		{"test", "", "", true, 0},
+	} {
+		t.Run(fmt.Sprint(k), func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			exec := func(q string) {
+				t.Helper()
+				catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, q, id); return e }))
+			}
+			change := notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}
+			do := func(steps string) {
+				t.Helper()
+				for _, op := range strings.Split(steps, ",") {
+					switch op {
+					case "":
+						continue
+					case "ack":
+						acknowledge(t, c, id, problemFeed, "", time.Now())
+						continue
+					case "over":
+						exec(`UPDATE podcasts SET feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=?`)
+						catMust(t, setAcknowledged(ctx, c, id, problemHeld, "", "", true, time.Now()))
+						continue
+					case "title":
+						change.IncludeTitle = !change.IncludeTitle
+					case "off", "on":
+						change.Enabled = op == "on"
+					case "elsewhere":
+						change.Endpoint = "https://notify.example.invalid/b"
+					}
+					old, e := loadNotificationSettings(ctx, c)
+					catMust(t, e)
+					change.Expected = old.Revision
+					catMust(t, saveNotificationSettings(ctx, c, change))
+				}
+			}
+			do("save")
+			w := newNotificationWorker(ctx, app)
+			exec(`UPDATE podcasts SET feed_failed_at=1,feed_failures=1,feed_failure_state='blocked',cover_failed_at=2,cover_failures=1,cover_failure_state='blocked',image_url='https://a.example.invalid/c.jpg' WHERE podcast_id=?`)
+			now := time.Now()
+			catMust(t, w.reconcile(now, id))
+			exec(`UPDATE notification_incidents SET due_at=1 WHERE rule='feed' AND podcast_id=?`)
+			sent, locked := 0, false
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				first := sent == 0
+				if ev.Category == "test" {
+					first = true
+				} else if sent++; !first {
+					return notificationResult{Status: "accepted"}
+				}
+				if do(k.during); k.late {
+					c.recordWait = time.Millisecond
+					locked = true
+					c.saving.Lock()
+				}
+				if k.status == "test" {
+					return notificationResult{Status: limited, RetryAfter: time.Hour}
+				}
+				return notificationResult{Status: k.status, RetryAfter: time.Hour}
+			}
+			if k.status == "test" {
+				s, e := loadNotificationSettings(ctx, c)
+				catMust(t, e)
+				_, e = claimNotificationTest(ctx, c, s.Revision, now)
+				catMust(t, e)
+			}
+			for turn := range 8 {
+				if turn > 1 && turn < 7 {
+					catMust(t, w.reconcile(now, id))
+				}
+				w.nextAttempt = time.Time{}
+				e := w.deliver(now)
+				if locked {
+					c.saving.Unlock()
+					if locked = false; !errors.Is(e, errWriterBusy) {
+						t.Fatal("not busy", e)
+					}
+					continue
+				}
+				catMust(t, e)
+				if turn == 1 {
+					do(k.after)
+				}
+			}
+			s, e := loadNotificationSettings(ctx, c)
+			catMust(t, e)
+			if paused := s.Failure != "" && s.BlockedUntil.Int64 > now.Add(50*time.Minute).UnixMilli(); k.sent < 3 && sent != k.sent || k.sent == 3 && sent < 2 || paused != (k.sent < 3) {
+				t.Error("sent", sent, "paused", paused, s.Failure)
+			}
+		})
+	}
+}
+
+// A pause that a receiver asks for in its answer to a test isn't lost to what
+// is saved around it.
+func TestReceiverPauseAfterTest(t *testing.T) {
+	for _, k := range []string{
+		"test limited, title during it",
+		"test limited, title before its late save",
+		"test limited, elsewhere during it",
+		"message accepted, saved after the pause of a test",
+		"message failed, saved after the pause of a test",
+	} {
+		t.Run(k, func(t *testing.T) {
+			ctx := t.Context()
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			c := app.Roots.catalogue
+			c.recordWait = time.Millisecond
+			change := notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear", Enabled: true, Recovery: true}
+			save := func() {
+				old, e := loadNotificationSettings(ctx, c)
+				catMust(t, e)
+				change.Expected = old.Revision
+				change.IncludeTitle = !change.IncludeTitle
+				if old.Revision != "" && strings.Contains(k, "elsewhere") {
+					change.Endpoint = "https://notify.example.invalid/b"
+				}
+				catMust(t, saveNotificationSettings(ctx, c, change))
+			}
+			save()
+			w := newNotificationWorker(ctx, app)
+			now := time.Now()
+			catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.ExecContext(ctx, `UPDATE podcasts SET feed_failed_at=1,feed_failures=1,feed_failure_state='blocked',cover_failed_at=2,cover_failures=1,cover_failure_state='blocked',image_url='https://a.example.invalid/c.jpg' WHERE podcast_id=?`, id)
+				return e
+			}))
+			catMust(t, w.reconcile(now, id))
+			claim := func() {
+				s, e := loadNotificationSettings(ctx, c)
+				catMust(t, e)
+				_, e = claimNotificationTest(ctx, c, s.Revision, now)
+				catMust(t, e)
+			}
+			late, locked, paused, after := false, false, false, 0
+			status := "accepted"
+			w.send = func(_ context.Context, _ notificationDestination, ev notificationEvent, _ notificationAdmission) notificationResult {
+				if ev.Category != "test" {
+					if paused {
+						after++
+					}
+					if late {
+						late, locked = false, true
+						c.saving.Lock()
+					}
+					return notificationResult{Status: status}
+				}
+				paused = true
+				if strings.Contains(k, "during") {
+					save()
+				}
+				if strings.Contains(k, "before") {
+					locked = true
+					c.saving.Lock()
+				}
+				return notificationResult{Status: "rate-limited", RetryAfter: time.Hour}
+			}
+			turn := func() {
+				w.nextAttempt = time.Time{}
+				e := w.deliver(now)
+				if locked {
+					locked = false
+					c.saving.Unlock()
+					if errors.Is(e, errWriterBusy) {
+						e = nil
+					}
+				}
+				catMust(t, e)
+			}
+			if strings.HasPrefix(k, "message") {
+				if strings.Contains(k, "failed") {
+					status = "receiver-failed"
+				}
+				late = true
+				turn()
+			}
+			claim()
+			turn()
+			if strings.Contains(k, "before") {
+				save()
+			}
+			for range 5 {
+				catMust(t, w.reconcile(now, id))
+				turn()
+			}
+			if (after > 0) != strings.Contains(k, "elsewhere") {
+				t.Error(after, "messages in the pause")
 			}
 		})
 	}
