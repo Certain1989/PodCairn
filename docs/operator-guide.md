@@ -392,7 +392,8 @@ An episode whose recording still doesn't exist after an hour of attempts stands 
 waiting, since publishers often announce an episode a little too early. **Try again** asks
 for it with a look at the feed, as soon as the feed can be read and the server allows it.
 With that, or if you press **Acknowledge**, it moves to **Not available from the publisher**
-as well, until PodCairn has the recording. **Undo** there brings it back. If the server
+as well, for as long as the server gives that answer. After another one it stands under
+**Acknowledged** until the server says the same again. **Undo** brings it back. If the server
 refuses access to it later, that is raised again. While a feed can't be read, PodCairn
 doesn't ask for its recordings.
 
@@ -414,7 +415,7 @@ answers each attempt differently; only refused access, or an address that PodCai
 not use, is raised again. For extras, it covers the same kind of extra of the same episode,
 because some feeds change the addresses at every check. If something changed since the
 page was shown, nothing is acknowledged and you see the current state first. **Undo**
-takes back exactly what its line names, with the same precaution. When a problem is
+takes back exactly what its line showed, with the same precaution. When a problem is
 solved, its acknowledgement ends, so it is raised again if it returns. A new address or
 login of the podcast changes nothing about episodes and extras that you acknowledged. If the
 feed itself is refused after that, you hear about it again, because you have just changed it,
@@ -805,11 +806,14 @@ with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
 other incidents. Of the HTTP answers, only redirects, 401, 403, 404, 405, 407, 410
 and 429 do that; any other one delays only the message concerned. A pause after 429
-also holds if the problem ended or was acknowledged meanwhile, if the answer was to a
-test, and after a change of other settings; only another receiver ends it early.
-After a backward clock correction, outstanding operational retry deadlines are durably bounded to one hour, and the explicit test
-throttle to 30 seconds; prior observations and event identities are preserved.
-An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
+lasts at least as long as the receiver asks for, up to an hour. It also holds if the
+problem ended or was acknowledged meanwhile, if the answer was to a test, and after a
+change of other settings; only another receiver ends it early. Until it is over, no test
+is sent either, and the page says when that is. After any other refusal you can send a
+test without waiting for the next try.
+After a backward clock correction, outstanding operational retry deadlines are durably
+bounded to one hour, and the explicit test throttle to 30 seconds; prior
+observations and event identities are preserved. An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
 the catalogue can safely commit; the bounded requirement survives restart and
 is rechecked against available headroom. A failed catalogue reservation or
 unavailable catalogue can prevent recording; external monitoring is necessary.

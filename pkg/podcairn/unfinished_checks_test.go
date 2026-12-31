@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1221,5 +1222,109 @@ func TestReceiverPauseAfterTest(t *testing.T) {
 				t.Error(after, "messages in the pause")
 			}
 		})
+	}
+}
+
+// No test goes to a receiver that asked for a pause, and the page says so.
+func TestNoTestInReceiverPause(t *testing.T) {
+	ctx := t.Context()
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
+	c := app.Roots.catalogue
+	exec := func(q string, args ...any) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, q, args...); return e }))
+	}
+	change := notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/a", CredentialAction: "clear"}
+	load := func() notificationSettings {
+		t.Helper()
+		s, e := loadNotificationSettings(ctx, c)
+		catMust(t, e)
+		return s
+	}
+	save := func() {
+		t.Helper()
+		change.Expected = load().Revision
+		catMust(t, saveNotificationSettings(ctx, c, change))
+	}
+	save()
+	w := newNotificationWorker(ctx, app)
+	app.notifications = w
+	g := testGate(t, app)
+	h, session := g.middleware(app.routes()), sessionFor(t, g)
+	w.ready.Store(true)
+	sent, status := 0, "rate-limited"
+	var answered time.Time
+	w.send = func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult {
+		sent++
+		time.Sleep(100 * time.Millisecond) // the pause counts from the answer
+		answered = time.Now()
+		return notificationResult{Status: status, RetryAfter: time.Hour}
+	}
+	turn := func() {
+		t.Helper()
+		w.nextAttempt = time.Time{}
+		catMust(t, w.deliver(time.Now()))
+	}
+	claim := func() error {
+		exec(`UPDATE notification_settings SET test_not_before=1 WHERE test_not_before IS NOT NULL`)
+		_, e := claimNotificationTest(ctx, c, load().Revision, time.Now())
+		return e
+	}
+	catMust(t, claim())
+	turn()
+	if s := load(); sent != 1 || s.TestResult != status || s.BlockedUntil.Int64 < answered.Add(time.Hour).UnixMilli() || s.LastFailure.Int64 < answered.UnixMilli() {
+		t.Fatal("the pause doesn't count from the answer", sent, s.BlockedUntil, s.LastFailure, answered)
+	}
+	check := func(paused bool) {
+		t.Helper()
+		r := protectedRequest(http.MethodGet, "/settings/notifications", nil)
+		r.AddCookie(session.cookie)
+		page := request(h, r).Body.String()
+		if strings.Contains(page, "Send test notification") == paused || strings.Contains(page, "The receiver asked for a pause.") != paused {
+			t.Error("wrong page, paused:", paused)
+		}
+		if e := claim(); errors.Is(e, errNotificationPaused) != paused || !paused && e != nil {
+			t.Error("wrong answer to a test, paused:", paused, e)
+		}
+		if paused {
+			if w := request(h, postRequest("/settings/notifications", session, url.Values{"action": {"test"}, "revision": {load().Revision}})); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "The receiver asked for a pause.") {
+				t.Error("wrong refusal", w.Code)
+			}
+		}
+	}
+	check(true)
+	change.IncludeTitle = true
+	save()
+	check(true)
+
+	// Set back, the clock doesn't make the pause longer than an hour.
+	exec(`UPDATE notification_settings SET blocked_until=?`, time.Now().Add(100*time.Hour).UnixMilli())
+	turn()
+	if until := time.UnixMilli(load().BlockedUntil.Int64); until.After(time.Now().Add(time.Hour + time.Second)) {
+		t.Error("paused until", until)
+	}
+
+	// The pause was asked for after the test had been requested.
+	paused := load().BlockedUntil.Int64
+	exec(`UPDATE notification_settings SET blocked_until=1`)
+	check(false)
+	exec(`UPDATE notification_settings SET blocked_until=?`, paused)
+	turn()
+	if s := load(); sent != 1 || s.TestResult != "rate-limited" || s.BlockedUntil.Int64 != paused {
+		t.Error("tested in the pause", sent, s.TestResult, s.BlockedUntil)
+	}
+
+	// Another refusal is what a test is for, and so is another receiver.
+	exec(`UPDATE notification_settings SET failure='authentication-rejected'`)
+	status = "accepted"
+	check(false)
+	turn()
+	exec(`UPDATE notification_settings SET failure='rate-limited'`)
+	change.Endpoint = "https://notify.example.invalid/b"
+	save()
+	check(false)
+	turn()
+	if sent != 3 {
+		t.Error("not tested", sent)
 	}
 }

@@ -280,6 +280,9 @@ func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) 
 		w.testRevision, w.testAt, w.testResult, w.testNext = s.Revision, s.TestAttempt, notificationUndecided, now
 	}
 	sent := false
+	if w.testResult == notificationUndecided && s.paused(now) {
+		w.testResult = s.Failure // asked for since the test was requested
+	}
 	if w.testResult == notificationUndecided {
 		w.testNext = minTime(w.testNext, now.Add(time.Minute))
 		if now.Before(w.testNext) {
@@ -288,12 +291,12 @@ func (w *notificationWorker) deliverTest(s notificationSettings, now time.Time) 
 		w.nextAttempt, w.testNext, sent = now.Add(time.Second), now.Add(time.Minute), true
 		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + at.String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: at}
 		result := w.attempt(s, event, true)
-		w.testResult = result.Status
+		w.testResult, now = result.Status, time.Now()
 		if result.Status == notificationUndecided {
 			return true, nil
 		}
 		if result.Status == "rate-limited" {
-			w.testPause = &receiverPause{s.Destination, at, now.Add(result.delay(1))}
+			w.testPause = &receiverPause{s.Destination, now, now.Add(result.delay(1))}
 			if e := w.saveTestPause(); e != nil {
 				return true, e
 			}

@@ -232,7 +232,7 @@ func loadNotificationSchedule(ctx context.Context, c *catalogue, now time.Time) 
 	if err != nil {
 		return
 	}
-	if !future && (!s.Enabled || !s.BlockedUntil.Valid || s.BlockedUntil.Int64 <= limit) && (!s.TestNotBefore.Valid || s.TestNotBefore.Int64 <= testLimit || s.TestResult == "pending") {
+	if !future && (!s.BlockedUntil.Valid || s.BlockedUntil.Int64 <= limit) && (!s.TestNotBefore.Valid || s.TestNotBefore.Int64 <= testLimit || s.TestResult == "pending") {
 		return
 	}
 	err = c.write(ctx, func(tx *sql.Tx) error {
@@ -241,7 +241,7 @@ func loadNotificationSchedule(ctx context.Context, c *catalogue, now time.Time) 
 		if e != nil {
 			return e
 		}
-		if s.Enabled && s.BlockedUntil.Valid && s.BlockedUntil.Int64 > limit {
+		if s.BlockedUntil.Valid && s.BlockedUntil.Int64 > limit {
 			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET blocked_until=? WHERE singleton=1 AND revision=?`, limit, s.Revision); e != nil {
 				return e
 			}

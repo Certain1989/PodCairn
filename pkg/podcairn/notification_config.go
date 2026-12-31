@@ -200,6 +200,14 @@ var errNotificationTestRate = errors.New("notification test recently requested")
 // is never automatically retried and is reported as interrupted on startup.
 const notificationTestInterval = 30 * time.Second
 
+// A pause that the receiver asked for holds for tests, too. After any other
+// refusal, a test is how the operator finds out whether it is over.
+var errNotificationPaused = errors.New("notification receiver asked for a pause")
+
+func (s notificationSettings) paused(now time.Time) bool {
+	return s.Failure == "rate-limited" && s.BlockedUntil.Valid && s.BlockedUntil.Int64 > now.UnixMilli()
+}
+
 func claimNotificationTest(ctx context.Context, c *catalogue, expected string, now time.Time) (s notificationSettings, e error) {
 	corrected := false
 	e = c.write(ctx, func(tx *sql.Tx) error {
@@ -216,6 +224,9 @@ func claimNotificationTest(ctx context.Context, c *catalogue, expected string, n
 		}
 		if s.TestResult == "pending" {
 			return errNotificationTestRate
+		}
+		if s.paused(now) {
+			return errNotificationPaused
 		}
 		limit := catalogueDeadline(now.Add(notificationTestInterval))
 		if s.TestNotBefore.Valid && s.TestNotBefore.Int64 > limit {

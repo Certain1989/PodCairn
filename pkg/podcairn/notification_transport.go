@@ -316,9 +316,11 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	}
 	defer resp.Body.Close()
 	n, e := io.Copy(io.Discard, io.LimitReader(resp.Body, notificationByteLimit+1))
+	// A refusal is known from its first line, whatever follows it.
+	refused := resp.StatusCode >= 300 && resp.StatusCode < 500
 	// Closing our side at the deadline can make the receiver end its response
 	// cleanly just before the connection is gone. That is still a timeout.
-	if e != nil || n > notificationByteLimit || ctx.Err() != nil {
+	if !refused && (e != nil || n > notificationByteLimit || ctx.Err() != nil) {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return result("cancelled")
 		}

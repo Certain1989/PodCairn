@@ -317,6 +317,12 @@ func TestAcknowledgeOnTheProblemsPage(t *testing.T) {
 		t.Fatal("banner stays")
 	}
 	form = hidden(body, "undo")
+	undo(t, c, id, problemEpisode, causeGone, now)
+	acknowledge(t, c, id, problemEpisode, "", now.Add(time.Second)) // again, in another tab
+	if w := request(h, postRequest(path, s, form)); w.Code != http.StatusConflict {
+		t.Fatal("undone although acknowledged again since", w.Code)
+	}
+	form = hidden(page("/problems"), "undo")
 	fail(episodes[2]) // acknowledged after the page was shown
 	acknowledge(t, c, id, problemEpisode, "", now)
 	if w := request(h, postRequest(path, s, form)); w.Code != http.StatusConflict {
@@ -492,6 +498,10 @@ func TestTryAgainKeepsTheWeek(t *testing.T) {
 			catMust(t, askAgain(t.Context(), c, id, problemsSeen(openProblems(podcastItems(t, c, id, now), problemEpisode, causeGone)), now))
 			if waits(now) {
 				t.Error("not asked for at once")
+			}
+			failEpisode(t, c, id, episodes[0], 404, now)
+			if !waits(now.Add(missingRest-time.Second)) || waits(now.Add(missingRest)) {
+				t.Error("the wait forgot how long the download has been failing")
 			}
 			ask(pressed+10*time.Minute, 167*time.Hour)
 			last := func() (last int64) {

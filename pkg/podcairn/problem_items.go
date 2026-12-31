@@ -479,7 +479,8 @@ const (
 
 // goneEpisodeSQL holds for an episode (e) of podcast ?1 whose recording the
 // server didn't have, while it isn't asked for again yet. The other episodes go
-// on. now is the current time in milliseconds.
+// on. now is the current time in milliseconds. An answer from later than now says
+// nothing: the clock was corrected, or the operator asked again.
 func goneEpisodeSQL(now string) string {
 	failing := `(ga.last_at-coalesce(e.acquisition_failed_at,ga.first_at))`
 	rest := fmt.Sprintf(`CASE WHEN ga.last_at-ga.first_at>=%[2]d THEN %[3]d ELSE min(max(%[1]s,%[4]d),%[5]d) END`, failing, missingLong.Milliseconds(), missingLongRest.Milliseconds(), missingFirstRest.Milliseconds(), missingRest.Milliseconds())

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -144,14 +145,10 @@ func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen st
 // more to do, and refused access is raised again.
 func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time) error {
 	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx) error {
-		// As if the server had been asked only at the beginning, which stays as it
-		// is, see goneEpisodeSQL. An earlier failure of another sort counts no more,
-		// but the problem still counts as lasting, so that Undo brings it back.
-		const seen = `(SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?2 AND acknowledged_at=?3)`
-		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET first_at=max(0,min(first_at,?3-?4)),last_at=max(0,min(first_at,?3-?4)) WHERE podcast_id=?1 AND kind=?2 AND subject IN `+seen, id, problemEpisode, now.UnixMilli(), notificationSustained.Milliseconds())
-		if e == nil {
-			_, e = tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failed_at=max(acquisition_failed_at,(SELECT first_at FROM server_answers WHERE podcast_id=?1 AND kind=?2 AND subject=episode_id)) WHERE podcast_id=?1 AND episode_id IN `+seen, id, problemEpisode, now.UnixMilli())
-		}
+		// The end of time stands for an answer that counts no more, see
+		// goneEpisodeSQL. The next one takes its place. Since when the server has
+		// been answering like that, and the download failing, stays as it is.
+		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET last_at=253402300799999 WHERE podcast_id=?1 AND kind=?2 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?2 AND acknowledged_at=?3)`, id, problemEpisode, now.UnixMilli())
 		if e == nil {
 			// Another recording may have made the podcast wait. What the server
 			// itself asked for is kept apart and still holds.
@@ -172,11 +169,12 @@ func acknowledgedHere(items []problemItem, kind, cause string) (out []problemIte
 	return out
 }
 
-// acknowledgedSeen identifies them, whatever their server answers meanwhile.
+// acknowledgedSeen identifies these acknowledgements, whatever the server
+// answers meanwhile. One that was withdrawn and made again is another one.
 func acknowledgedSeen(items []problemItem) string {
 	parts := make([]string, len(items))
 	for n, i := range items {
-		parts[n] = i.Subject
+		parts[n] = i.Subject + "\x00" + strconv.FormatInt(i.Acknowledged.UnixMilli(), 10)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -336,7 +334,7 @@ func answerText(cause string, status int, it string) string {
 	case causeBlocked:
 		return "PodCairn may not use " + address
 	case causeFailing:
-		return "The connection failed, or the answer was not usable."
+		return "There is no usable answer so far. The connection failed, for example, or the podcast’s address or login was changed since."
 	}
 	if status != 0 {
 		return fmt.Sprintf(server+"does not deliver %s (HTTP %d).", it, status)

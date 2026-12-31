@@ -318,3 +318,80 @@ func TestNotificationToAnotherPort(t *testing.T) {
 		}
 	}
 }
+
+// What a receiver refuses is known before the text that follows, however long
+// or incomplete that is.
+func TestReceiverRefusalWithAnyBody(t *testing.T) {
+	kind := ""
+	code := 429
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Retry-After", "1800")
+		if kind == "breaks off" {
+			w.Header().Set("Content-Length", "100")
+		}
+		w.WriteHeader(code)
+		switch kind {
+		case "long":
+			_, _ = io.WriteString(w, strings.Repeat("x", notificationByteLimit+1))
+		case "never ends":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			_, _ = io.WriteString(w, "short")
+		}
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	var host string
+	for _, name := range srv.Certificate().DNSNames {
+		if validDNSHost(name) && !strings.Contains(name, "*") {
+			host = name
+			break
+		}
+	}
+	if host == "" {
+		t.Fatal("fixture certificate lacks DNS name")
+	}
+	ip := netip.MustParseAddr("1.1.1.1")
+	resolve := func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		if name != host+"." {
+			t.Error("not absolute DNS lookup")
+		}
+		return []netip.Addr{ip}, nil
+	}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		a, e := net.ResolveTCPAddr("tcp", address)
+		if e != nil {
+			return nil, e
+		}
+		if a.AddrPort().Addr().Unmap() != ip || a.Port != 443 {
+			t.Error("unexpected pinned address")
+		}
+		conn, e := (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		if e != nil {
+			return nil, e
+		}
+		return notificationFixtureConn{conn, a}, nil
+	}
+	event := notificationEvent{ID: strings.Repeat("a", 32), Category: "identity", Transition: "opening", Severity: "critical", Count: 4, OccurredAt: time.Now(), PodcastTitle: "Synthetic\n\u202e title"}
+	admit := func(context.Context, notificationDestination) (trustedNetworkPolicy, error) {
+		return trustedNetworkPolicy{}, nil
+	}
+	send := func(d notificationDestination) notificationResult {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		return deliverNotificationWith(ctx, d, event, admit, resolve, dial, pool)
+	}
+	dest := notificationDestination{"webhook", "https://" + host + "/topic", ""}
+	for _, code = range []int{429, 401} {
+		for _, kind = range []string{"short", "long", "breaks off", "never ends"} {
+			got := send(dest)
+			t.Log(code, kind, got.Status, got.RetryAfter)
+			if !got.receiverWide() {
+				t.Error(code, "with a body that is", kind, "is no refusal:", got.Status)
+			}
+		}
+	}
+}
