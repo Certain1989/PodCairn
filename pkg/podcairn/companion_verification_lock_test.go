@@ -226,3 +226,32 @@ func TestFilesInUseCountInThePass(t *testing.T) {
 		t.Fatal("a held file is reported", failed)
 	}
 }
+
+// A file that was passed over and is larger than what the pass paid for waits
+// for the next one.
+func TestGrownFileWaitsForTheNextPass(t *testing.T) {
+	ctx := t.Context()
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	catMust(t, runCompanionBoundaryBody(t, r, []byte("Ordinary synthetic transcript."), nil))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `DELETE FROM companion_file_observations`)
+		return e
+	}))
+	var key verificationKey
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&key.id)
+	}))
+	key.class = verificationClassCompanion
+	for _, v := range []struct {
+		paid int64
+		want int
+	}{{10, 0}, {30, 1}} {
+		r.leftOut.inUse(key, laterFile{testPodcastID, v.paid})
+		_, e := verifyCatchUp(ctx, r, catchUpCursor{class: verificationClassCount})
+		catMust(t, e)
+		catalogueCount(t, r.catalogue, "companion_file_observations", v.want)
+		if len(r.leftOut.later) != 0 || len(r.leftOut.files) != 0 {
+			t.Fatal("still noted", r.leftOut.later, r.leftOut.files)
+		}
+	}
+}

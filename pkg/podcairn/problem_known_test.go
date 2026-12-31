@@ -623,3 +623,34 @@ func TestMissingRecordingIsRecordedFirst(t *testing.T) {
 		t.Error("nothing was recorded")
 	}
 }
+
+// An acknowledgement of an earlier run that ended by itself is not confused
+// with a later one either, whatever the clock says then.
+func TestEndedAcknowledgementKeepsItsTime(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c, now := app.Roots.catalogue, time.Now().Truncate(time.Millisecond)
+	missing := func() {
+		failEpisode(t, c, id, episodes[0], http.StatusNotFound, now.Add(-2*time.Hour))
+		failEpisode(t, c, id, episodes[0], http.StatusNotFound, now.Add(-time.Minute))
+	}
+	missing()
+	acknowledge(t, c, id, problemEpisode, causeGone, now)
+	acknowledgementTimes.mu.Lock()
+	acknowledgementTimes.times = map[int64]bool{} // the restart
+	acknowledgementTimes.mu.Unlock()
+	old := acknowledgedSeen(acknowledgedHere(podcastItems(t, c, id, now), problemEpisode, causeGone))
+	write := func(statement string) {
+		t.Helper()
+		catMust(t, c.write(t.Context(), func(tx *sql.Tx) error { _, e := tx.ExecContext(t.Context(), statement); return e }))
+	}
+	write(`UPDATE episodes SET phase='skipped',acquisition_failures=0,acquisition_failed_at=NULL,acquisition_failure_state='none'`)
+	pruneRecords(t, c, id, now)
+	catalogueCount(t, c, "acknowledged_problems", 0)
+	write(`UPDATE episodes SET phase='pending'`)
+	missing()
+	acknowledge(t, c, id, problemEpisode, causeGone, now)
+	if e := setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, old, true, now); !errors.Is(e, errProblemsChanged) {
+		t.Fatal("an old page undid a new decision", e)
+	}
+	undo(t, c, id, problemEpisode, causeGone, now)
+}

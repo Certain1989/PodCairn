@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -174,6 +175,47 @@ func acknowledgedHere(items []problemItem, kind, cause string) (out []problemIte
 
 var acknowledgementRun = rand.Text()
 
+// usedTimes are those of acknowledgements that a page of this run can have
+// shown, also if they are gone by now. No other one gets the same time.
+type usedTimes struct {
+	mu    sync.Mutex
+	times map[int64]bool
+}
+
+var acknowledgementTimes = usedTimes{times: map[int64]bool{}}
+
+// keep comes before any change to the acknowledgements of a podcast.
+func (u *usedTimes) keep(ctx context.Context, tx *sql.Tx, podcast string) error {
+	rows, e := tx.QueryContext(ctx, `SELECT DISTINCT acknowledged_at FROM acknowledged_problems WHERE podcast_id=?`, podcast)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for rows.Next() {
+		var at int64
+		if e = rows.Scan(&at); e != nil {
+			return e
+		}
+		u.times[at] = true
+	}
+	return rows.Err()
+}
+
+// unused is now, or the next moment if the clock was corrected or the last
+// decision was just made.
+func (u *usedTimes) unused(now time.Time) int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	at := now.UnixMilli()
+	for u.times[at] {
+		at++
+	}
+	u.times[at] = true
+	return at
+}
+
 // acknowledgedSeen identifies these acknowledgements, whatever the server
 // answers meanwhile. One that was withdrawn and made again is another one: within
 // one run no time is used twice, and a page of an earlier run is out of date.
@@ -190,7 +232,7 @@ func acknowledgedSeen(items []problemItem) string {
 }
 
 // undoAcknowledged withdraws the acknowledgements that the operator saw.
-func undoAcknowledged(ctx context.Context, c *catalogue, tx *sql.Tx, id, kind, cause, seen string, now time.Time) error {
+func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause, seen string, now time.Time) error {
 	v, e := readKnownProblems(ctx, tx, id, now)
 	if e != nil {
 		return e
@@ -213,9 +255,6 @@ func undoAcknowledged(ctx context.Context, c *catalogue, tx *sql.Tx, id, kind, c
 			withdraw[i.Subject] = true
 		}
 	}
-	for _, i := range shown {
-		c.acknowledgedTimes[i.Acknowledged.UnixMilli()] = true
-	}
 	for subject := range withdraw {
 		if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, kind, subject); e != nil {
 			return e
@@ -229,12 +268,12 @@ func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen st
 		return errSettings
 	}
 	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
-		if c.acknowledgedTimes == nil {
-			c.acknowledgedTimes = map[int64]bool{}
+		if e := acknowledgementTimes.keep(ctx, tx, id); e != nil {
+			return e
 		}
 		var items []problemItem
 		if undo {
-			if e := undoAcknowledged(ctx, c, tx, id, kind, cause, seen, now); e != nil {
+			if e := undoAcknowledged(ctx, tx, id, kind, cause, seen, now); e != nil {
 				return e
 			}
 		} else {
@@ -251,11 +290,7 @@ func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen st
 			if len(items) == 0 || seen != problemsSeen(items) {
 				return errProblemsChanged
 			}
-			at := now.UnixMilli()
-			for c.acknowledgedTimes[at] {
-				at++ // the clock was corrected, or it was a very short moment
-			}
-			c.acknowledgedTimes[at] = true
+			at := acknowledgementTimes.unused(now)
 			for _, i := range items {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET cause=excluded.cause,acknowledged_at=excluded.acknowledged_at`, id, i.Kind, i.Subject, i.Cause, at); e != nil {
 					return e

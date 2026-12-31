@@ -135,9 +135,12 @@ func (item *RSSItem) supplement(other RSSItem) error {
 	return nil
 }
 
-// supplementSize is the size of what other pages can add to.
-func (item *RSSItem) supplementSize() int {
-	return len(item.CompanionJSON) + len(item.AlternateJSON) + len(item.ContentEncoded) + len(item.ITunesSummary) + len(item.PublisherMetadata) + len(item.StandardEnclosuresJSON) + len(item.FallbackEnclosuresJSON)
+// keptSize is about what the texts of an item take when they are kept.
+func (item *RSSItem) keptSize() (n int) {
+	for _, v := range []string{item.MediaImage, item.PublisherMetadata, item.AlternateJSON, item.CompanionOmitted, item.CompanionJSON, item.Title, item.Description, item.ContentEncoded, item.ITunesSummary, item.Enclosure.URL, item.StandardEnclosuresJSON, item.FallbackEnclosuresJSON, item.GUID, item.RawBlankGUID, item.SharedGUID, item.PubDate, item.ITunesDuration, item.ITunesImage.Href, item.NoteBases.Description, item.NoteBases.Summary, item.NoteBases.Encoded} {
+		n += len(v)
+	}
+	return n
 }
 
 // listedMetadata names what an item can declare several times. The rest is one
@@ -268,6 +271,12 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		return string(h.Sum(nil))
 	}
 	supplements := map[int]int{}
+	kept := 0
+	for i := range first.Channel.Items {
+		kept += first.Channel.Items[i].keptSize()
+	}
+	// The same proportion as for one page.
+	most := max(kept, 4*budget.FeedBytes)
 	read, repeats := map[string]bool{contents(first.Channel.Items): true}, 0
 	for next := first.Channel.next; next != ""; first.pages++ {
 		if visited[next] {
@@ -314,7 +323,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		}
 		same := contents(page.feed.Channel.Items)
 		if read[same] {
-			repeats++ // it doesn't make the feed any larger
+			repeats++ // only counted if anything of it is kept
 		} else {
 			read[same], repeats = true, 0
 			size += page.size
@@ -350,6 +359,7 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 		first.notes = append(first.notes, page.feed.notes...)
 		repeated := visited[page.effective] && page.effective != next
 		visited[page.effective] = true
+		added := len(page.feed.left) > 0
 		for _, item := range page.feed.Channel.Items {
 			// An episode published between two requests moves items across
 			// the page boundary, so the same item can be read twice.
@@ -361,23 +371,33 @@ func appendFeedPages(client HTTPClient, budget resourceBudgets, first *RSSFeed, 
 				if supplements[n]++; supplements[n] > maxItemSupplements {
 					continue
 				}
-				known := first.Channel.Items[n].supplementSize()
+				known := first.Channel.Items[n]
 				if e := first.Channel.Items[n].supplement(item); e != nil {
 					return e
 				}
-				if repeats > 0 {
-					// The page itself wasn't counted, but what it adds is kept.
-					if size += max(0, first.Channel.Items[n].supplementSize()-known); size > budget.FeedBytes {
-						return errFeedCapacity
-					}
+				if first.Channel.Items[n] != known {
+					added = true
+					kept += first.Channel.Items[n].keptSize() - known.keptSize()
+				}
+				if kept > most {
+					return errFeedCapacity
 				}
 				continue
 			}
 			if len(first.Channel.Items) >= budget.FeedItems {
 				return errFeedCapacity
 			}
+			if kept += item.keptSize(); kept > most {
+				return errFeedCapacity
+			}
 			seen[k] = len(first.Channel.Items)
 			first.Channel.Items = append(first.Channel.Items, item)
+		}
+		// Something of this page is kept after all, so it counts like any other.
+		if repeats > 0 && added {
+			if size += page.size; size > budget.FeedBytes {
+				return errFeedCapacity
+			}
 		}
 		if repeated || repeats == maxRepeatedPages {
 			// Some servers answer any page number with a page they have

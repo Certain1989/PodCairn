@@ -84,7 +84,7 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		if inUse[podcast] || r.rechecks.waits(key, now) {
 			continue
 		}
-		status, n, e := verifyFile(ctx, r, key, podcast)
+		status, n, e := verifyFile(ctx, r, key, podcast, maxEpisodeBytes)
 		if ctx.Err() == nil && errors.Is(e, errPodcastInUse) {
 			inUse[podcast] = true
 			continue
@@ -104,27 +104,28 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 	return verifyLeftOut(ctx, r, at, inUse)
 }
 
-func verifyFile(ctx context.Context, r *archiveRoots, key verificationKey, podcast string) (string, int64, error) {
+func verifyFile(ctx context.Context, r *archiveRoots, key verificationKey, podcast string, limit int64) (string, int64, error) {
 	switch key.class {
 	case verificationClassAudio:
-		return verifyCatalogueEpisode(ctx, r, podcast, key.id, maxEpisodeBytes)
+		return verifyCatalogueEpisode(ctx, r, podcast, key.id, min(limit, maxEpisodeBytes))
 	case verificationClassCover:
-		return verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
+		return verifyOwnedCover(ctx, r, podcast, min(limit, maxCoverBytes))
 	}
-	return verifyCompanion(ctx, r, podcast, key.id, maxRetainedCompanionBytes)
+	return verifyCompanion(ctx, r, podcast, key.id, min(limit, maxRetainedCompanionBytes))
 }
 
 // verifyLeftOut makes up for one file that a scheduled verification passed over
 // because its podcast was in use.
 func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse map[string]bool) (catchUpCursor, error) {
 	for {
-		key, podcast, ok := r.leftOut.next(inUse)
+		key, file, ok := r.leftOut.next(inUse)
 		if !ok {
 			at.done = true
 			return at, nil
 		}
 		others, marked := r.leftOut.others(key)
-		status, _, e := verifyFile(ctx, r, key, podcast)
+		podcast := file.podcast
+		status, _, e := verifyFile(ctx, r, key, podcast, file.size)
 		mark := false
 		switch {
 		case ctx.Err() == nil && errors.Is(e, errPodcastInUse):
@@ -132,6 +133,11 @@ func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse
 			continue
 		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
 			return at, e
+		case errors.Is(e, errVerificationDeferred):
+			// It is larger than what was paid for. The next pass that comes to it
+			// pays for all of it.
+			r.leftOut.waited(key)
+			return at, nil
 		case e != nil && !errors.Is(e, sql.ErrNoRows):
 			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[key.class])
 			mark = true

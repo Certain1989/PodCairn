@@ -104,6 +104,9 @@ func loadFeedLogin(ctx context.Context, q catalogueQuery, podcast string) (*feed
 // thing itself was never the problem. Nothing is known until it is asked for again.
 // If the feed is refused then too, that is news, because it was just changed.
 func forgetRefusals(ctx context.Context, tx *sql.Tx, podcast string) error {
+	if e := acknowledgementTimes.keep(ctx, tx, podcast); e != nil {
+		return e
+	}
 	if _, e := tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND cause=?`, podcast, problemFeed, causeRefused); e != nil {
 		return e
 	}

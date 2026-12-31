@@ -2,12 +2,14 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -147,23 +149,48 @@ func confirmAudioChanges(ctx context.Context, c *catalogue, podcast string, now 
 	})
 }
 
-// audioChoice names one noted change by its episode and the time it was seen.
-type audioChoice struct {
-	episode string
-	seen    int64
+// audioChoice names one noted change by its episode and what stands for the
+// new address. A time would not do, because clocks are corrected.
+type audioChoice struct{ episode, version string }
+
+func newAudioChoice(episode, locator string) audioChoice {
+	sum := sha256.Sum256([]byte(locator))
+	return audioChoice{episode, hex.EncodeToString(sum[:16])}
 }
 
+func (v audioChoice) String() string { return v.episode + "." + v.version }
+
 func parseAudioChoice(v string) (audioChoice, bool) {
-	episode, seen, ok := strings.Cut(v, ".")
-	at, e := strconv.ParseInt(seen, 10, 64)
-	return audioChoice{episode, at}, ok && e == nil && at >= 0 && validRootBinding(episode)
+	episode, version, ok := strings.Cut(v, ".")
+	return audioChoice{episode, version}, ok && validRootBinding(episode) && validRootBinding(version)
+}
+
+// openAudioChanges counts the open notes of a podcast. The second result
+// stands for exactly these.
+func openAudioChanges(ctx context.Context, q catalogueQuery, podcast string) (n int, all string, e error) {
+	rows, e := q.QueryContext(ctx, `SELECT episode_id,locator FROM audio_changes WHERE podcast_id=? AND state='open' ORDER BY episode_id`, podcast)
+	if e != nil {
+		return 0, "", e
+	}
+	defer rows.Close()
+	h := sha256.New()
+	for rows.Next() {
+		var episode, locator string
+		if e = rows.Scan(&episode, &locator); e != nil {
+			return 0, "", e
+		}
+		io.WriteString(h, newAudioChoice(episode, locator).String()+"\n")
+		n++
+	}
+	return n, hex.EncodeToString(h.Sum(nil)[:16]), rows.Err()
 }
 
 // decideAudioChanges applies the operator's choice to open notes. It needs no
 // podcast lock: keeping only queues a further recording. Each choice names the
 // change the operator saw; one that was replaced meanwhile refuses them all.
-// Without choices, every note confirmed up to the given time is dismissed.
-func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choices []audioChoice, confirmed int64, keep bool) error {
+// Without choices, all open notes are dismissed, if they are still those that
+// the operator saw.
+func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choices []audioChoice, all string, keep bool) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		m, e := managementMeta(ctx, tx, podcast)
 		if e != nil {
@@ -176,7 +203,14 @@ func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choic
 			if keep {
 				return errSettings // every version is a complete further recording
 			}
-			_, e = tx.ExecContext(ctx, `UPDATE audio_changes SET state='dismissed' WHERE podcast_id=? AND state='open' AND confirmed_at<=?`, podcast, confirmed)
+			_, open, e := openAudioChanges(ctx, tx, podcast)
+			if e != nil {
+				return e
+			}
+			if open != all {
+				return errStaleSettings
+			}
+			_, e = tx.ExecContext(ctx, `UPDATE audio_changes SET state='dismissed' WHERE podcast_id=? AND state='open'`, podcast)
 			return e
 		}
 		// Keeping stays possible after an earlier "only the original".
@@ -189,8 +223,16 @@ func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choic
 			if !validRootBinding(episode) {
 				return errSettings
 			}
-			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET state=? WHERE podcast_id=? AND episode_id=? AND seen_at=? AND `+from, state, podcast, episode, choice.seen)); e != nil {
+			var locator string
+			e = tx.QueryRowContext(ctx, `SELECT locator FROM audio_changes WHERE podcast_id=? AND episode_id=? AND `+from, podcast, episode).Scan(&locator)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && newAudioChoice(episode, locator) != choice {
 				return errStaleSettings
+			}
+			if e != nil {
+				return e
+			}
+			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET state=? WHERE podcast_id=? AND episode_id=?`, state, podcast, episode)); e != nil {
+				return e
 			}
 			if !keep {
 				continue

@@ -539,6 +539,16 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 	return e
 }
 
+// growth is the most that saving a feed adds to the catalogue, as measured
+// with room to spare. Texts and declarations are kept in several forms, and
+// each episode has rows and index entries of its own.
+func (f *RSSFeed) growth() (n int64) {
+	for i := range f.Channel.Items {
+		n += 4*int64(f.Channel.Items[i].keptSize()) + 6<<10
+	}
+	return n
+}
+
 // For a new subscription, create its row and folder claim in the same
 // transaction as the first accepted snapshot and full redaction context.
 func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope feedScope, feed *RSSFeed, create func(*sql.Tx) error) error {
@@ -624,7 +634,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 	}
 	// All subsequent identity, evidence and accepted-snapshot changes share one transaction.
-	e = c.write(ctx, func(tx *sql.Tx) error {
+	e = c.writeLarge(ctx, feed.growth(), func(tx *sql.Tx) error {
 		if create != nil {
 			if e := create(tx); e != nil {
 				return e

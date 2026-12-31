@@ -427,6 +427,9 @@ func pruneProblemRecords(ctx context.Context, q catalogueQuery, tx *sql.Tx, id s
 		}
 		stale = v != nil && len(v.stale) > 0
 		if tx != nil && stale {
+			if e = acknowledgementTimes.keep(ctx, tx, id); e != nil {
+				return false, e
+			}
 			for _, item := range v.stale {
 				if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, item.Kind, item.Subject); e != nil {
 					return false, e

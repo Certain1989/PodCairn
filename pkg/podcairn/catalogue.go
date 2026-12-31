@@ -107,10 +107,9 @@ type catalogue struct {
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
 	sending            sendingMessage
-	acknowledgedTimes  map[int64]bool // that this process recorded or withdrew, guarded by saving
-	recordedFeeds      sync.Map       // podcast to the source whose items this process recorded in full
-	fullReads          sync.Map       // podcast, its last complete read of the feed in this process, a fullRead
-	factsRead          sync.Map       // podcast whose publisher facts are complete, or were read in full by this process
+	recordedFeeds      sync.Map // podcast to the source whose items this process recorded in full
+	fullReads          sync.Map // podcast, its last complete read of the feed in this process, a fullRead
+	factsRead          sync.Map // podcast whose publisher facts are complete, or were read in full by this process
 	poisoned           chan struct{}
 	stopping           chan struct{} // closed once PodCairn stops, after setting stopBy
 	stopBy             time.Time
@@ -578,7 +577,13 @@ func (c *catalogue) recoveryRequired() bool {
 }
 
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
-	return c.writeTransaction(ctx, fn, checkCatalogueInvariants, true)
+	return c.writeTransaction(ctx, 0, fn, checkCatalogueInvariants, true)
+}
+
+// writeLarge is write for a save that can add more than the usual reservation,
+// up to about growth bytes.
+func (c *catalogue) writeLarge(ctx context.Context, growth int64, fn func(*sql.Tx) error) error {
+	return c.writeTransaction(ctx, growth, fn, checkCatalogueInvariants, true)
 }
 
 // Schema transitions use the same checked transaction, reservation, rollback
@@ -586,10 +591,10 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
 // against the destination schema before committing. Only the stopped-writer
 // upgrade path supplies a different validator.
 func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
-	return c.writeTransaction(ctx, fn, validate, false)
+	return c.writeTransaction(ctx, 0, fn, validate, false)
 }
 
-func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
+func (c *catalogue) writeTransaction(ctx context.Context, growth int64, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
 	if validate == nil {
 		return errCatalogue
 	}
@@ -616,7 +621,7 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if err != nil || st.Size() < 0 {
 		return errBudget
 	}
-	need, err := checkedArchiveBytes(st.Size(), 64<<20)
+	need, err := checkedArchiveBytes(st.Size(), max(growth, 64<<20))
 	if err != nil {
 		return err
 	}

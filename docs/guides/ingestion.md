@@ -227,8 +227,9 @@ transaction, staging and recovery headroom reservations remain additional.
 Unknown capacity or insufficient headroom defers admission; existing work
 can retry when capacity returns. The reserve is kept from downloads, backups, repairs and
 prepared copies. What keeps the archive usable may use it, down to 64 MiB: starting, saving
-and settings, sending feeds, and deleting a podcast, each with free space of its own. PodCairn never deletes or evicts archive
-material to satisfy the reserve.
+and settings, sending feeds, and deleting a podcast, each with free space of its own and
+more of it for saving a large feed. PodCairn never deletes or evicts archive material to
+satisfy the reserve.
 
 Native feed and media passes walk the subscription registry in bounded keyset
 pages; each class has one pass, and companion discovery yields between pages.

@@ -39,10 +39,14 @@ func (s *rssSpool) reserve(n int64) error {
 		s.release()
 		s.release = nil
 	}
-	s.reserved = s.size
-	need := n - s.size
+	var written int64 // what is still in memory takes no space yet
+	if s.file != nil {
+		written = s.size
+	}
+	s.reserved = written
+	need := n - written
 	amount := max(int64(rssSpoolReservation), need)
-	end, e := checkedArchiveBytes(s.size, amount)
+	end, e := checkedArchiveBytes(written, amount)
 	if e != nil {
 		amount = need
 		end = n

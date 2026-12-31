@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -344,4 +345,44 @@ func TestAdditionsOfRepeatedPagesCount(t *testing.T) {
 		t.Fatal("kept more than the limit", e)
 	}
 	catMust(t, read(20000))
+	// So does every other thing that is kept, whatever it is.
+	for name, more := range map[string]string{
+		"picture":  `<image xmlns="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://paged.example/%s.jpg"/>`,
+		"media":    `<thumbnail xmlns="http://search.yahoo.com/mrss/" url="https://paged.example/%s.jpg"/>`,
+		"duration": `<duration xmlns="http://www.itunes.com/dtds/podcast-1.0.dtd">%s</duration>`,
+		"notes":    `<encoded xmlns="http://purl.org/rss/1.0/modules/content/">%s</encoded>`,
+	} {
+		first := []byte(strings.Replace(string(pagedFeed("/feed?page=2", 1, 1)), "<item>", "<description>"+strings.Repeat("d", 2000)+"</description><item>", 1))
+		s.pages["/feed"] = first
+		s.pages["/feed?page=2"] = []byte(strings.Replace(string(pagedFeed("", 1, 1)), "</item>", fmt.Sprintf(more, strings.Repeat("1", 900))+"</item>", 1))
+		if e := read(len(first) + 100); !errors.Is(e, errFeedCapacity) {
+			t.Errorf("%s: kept without being counted: %v", name, e)
+		}
+	}
+}
+
+// Every text of an item counts for the limit of all pages.
+func TestKeptSizeCountsEveryText(t *testing.T) {
+	var item RSSItem
+	texts := 0
+	var fill func(reflect.Value, string)
+	fill = func(v reflect.Value, name string) {
+		switch {
+		case !v.CanSet(), name == "AudioFormat", name == "Enclosure.Length", name == "Enclosure.Type":
+			// Not from the publisher, or limited by itself.
+		case v.Kind() == reflect.String:
+			v.SetString(strings.Repeat("x", 100))
+			if texts++; item.keptSize() != 100*texts {
+				t.Fatal("not counted:", name)
+			}
+		case v.Kind() == reflect.Struct:
+			for i := range v.NumField() {
+				fill(v.Field(i), strings.TrimPrefix(name+"."+v.Type().Field(i).Name, "."))
+			}
+		}
+	}
+	fill(reflect.ValueOf(&item).Elem(), "")
+	if texts < 15 {
+		t.Fatal("nothing was tried", texts)
+	}
 }

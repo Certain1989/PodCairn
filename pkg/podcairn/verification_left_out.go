@@ -17,9 +17,14 @@ type leftOutFiles struct {
 	// so there is no other limit. The one without a name is the mark of an
 	// earlier run.
 	files map[verificationKey]int
-	// Those whose podcast was in use, with that podcast. They are looked at as
-	// soon as it is free, and not only in the next sweep.
-	later map[verificationKey]string
+	// Those whose podcast was in use. They are looked at as soon as it is free,
+	// and not only in the next sweep.
+	later map[verificationKey]laterFile
+}
+
+type laterFile struct {
+	podcast string
+	size    int64 // that the pass has paid for
 }
 
 // errPodcastInUse says nothing about the catalogue or about other podcasts.
@@ -92,28 +97,28 @@ func (l *leftOutFiles) checked(key verificationKey) {
 
 // inUse passes over a file whose podcast is in use. That alone marks nothing as
 // incomplete, but a mark that the file has already stays.
-func (l *leftOutFiles) inUse(key verificationKey, podcast string) {
+func (l *leftOutFiles) inUse(key verificationKey, file laterFile) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, left := l.files[key]; left {
 		l.files[key] = l.sweep
 	}
 	if l.later == nil {
-		l.later = map[verificationKey]string{}
+		l.later = map[verificationKey]laterFile{}
 	}
-	l.later[key] = podcast
+	l.later[key] = file
 }
 
 // next returns one of the files that wait for their podcast.
-func (l *leftOutFiles) next(without map[string]bool) (key verificationKey, podcast string, ok bool) {
+func (l *leftOutFiles) next(without map[string]bool) (key verificationKey, file laterFile, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for key, podcast = range l.later {
-		if !without[podcast] {
-			return key, podcast, true
+	for key, file = range l.later {
+		if !without[file.podcast] {
+			return key, file, true
 		}
 	}
-	return verificationKey{}, "", false
+	return verificationKey{}, laterFile{}, false
 }
 
 // waited ends the wait of such a file, whatever came of it.

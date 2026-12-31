@@ -84,7 +84,7 @@ type PodcastDetailView struct {
 	CompanionDeferred                                  int
 	ChangedAudio                                       []changedAudioView
 	ChangedAudioTotal                                  int
-	ChangedAudioUntil                                  int64 // newest confirmation shown
+	ChangedAudioAll                                    string // names all of them in the form
 	Quiet                                              *quietView
 	Labels                                             []adminLabel
 	CSRF                                               string
