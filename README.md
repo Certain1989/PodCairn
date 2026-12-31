@@ -143,9 +143,15 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 | Serve archived episodes | [Private RSS](docs/guides/private-rss.md) |
 | Compare with similar projects | [Comparison](docs/guides/comparison.md) |
 
+## Help and bug reports
+
+[Open an issue](https://github.com/Certain1989/PodCairn/issues) for a bug, a question or an idea. There is no promised response time. For a bug, name the version, what you did, what you expected and what happened, with the matching lines of the log.
+
+Issues are public. Leave out feed addresses, private RSS addresses, passwords and your own domain, also in logs and screenshots. Report a security problem [privately](SECURITY.md) instead.
+
 ## Development, maintenance and licensing
 
-PodCairn is a hobby project developed with substantial LLM-assisted implementation, testing and review. It is offered as-is; automated qualification is not a guarantee of defect-free operation, maintenance or universal client compatibility. Use synthetic reproductions for public reports; see [security reporting](SECURITY.md).
+PodCairn is a hobby project developed with substantial LLM-assisted implementation, testing and review. It is offered as-is; automated qualification is not a guarantee of defect-free operation, maintenance or universal client compatibility.
 
 [Architecture and design decisions](docs/guides/architecture.md) · [Development](DEVELOPMENT.md) · [Contributor conventions](AGENTS.md) · [Maintenance](docs/maintenance.md) · [Release notes](docs/releases/README.md)
 
