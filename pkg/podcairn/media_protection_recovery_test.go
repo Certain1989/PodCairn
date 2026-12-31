@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -501,4 +502,59 @@ func assertRestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCrede
 			t.Fatal("qualified generic media unavailable", code)
 		}
 	}
+}
+
+// An address that can't be kept is not followed. That refuses this request and
+// nothing else, at every start.
+func TestUnusableRedirectFailsOnlyItsRequest(t *testing.T) {
+	var followed atomic.Int32
+	target := "https://example.com/" + strings.Repeat("x", maxLocatorBytes)
+	client := func(ctx context.Context) *checkedClient {
+		return &checkedClient{ctx: ctx, http: &http.Client{CheckRedirect: checkedRedirect, Transport: acquisitionTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() == target {
+				followed.Add(1)
+			}
+			resp := syntheticResponse(req, nil, "text/plain")
+			resp.StatusCode = http.StatusFound
+			resp.Header.Set("Location", target)
+			return resp, nil
+		})}}
+	}
+	check := func(t *testing.T, r *archiveRoots, e error) {
+		t.Helper()
+		var restricted, open bool
+		catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+			return q.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=p.podcast_id),`+mediaProtectionIncompleteSQL+` FROM podcasts p WHERE podcast_id=?`, testPodcastID).Scan(&restricted, &open)
+		}))
+		if e == nil || r.catalogue.recoveryRequired() || !restricted || open || followed.Load() != 0 {
+			t.Fatal(e, r.catalogue.recoveryRequired(), restricted, open, followed.Load())
+		}
+	}
+	t.Run("download", func(t *testing.T) {
+		r, cfg, _, _, _, _ := protectionRecoveryFixture(t, false)
+		for range 3 {
+			j, e := nextCatalogueJob(t.Context(), r.catalogue, testPodcastID)
+			catMust(t, e)
+			unlock := lockPodcast(j.podcast)
+			e = ingestCatalogueEpisode(t.Context(), r, client(t.Context()), j)
+			unlock()
+			check(t, r, e)
+			catMust(t, r.Close())
+			r, e = acquireArchiveRoots(context.Background(), cfg.ConfigDir, cfg.MediaDir, false)
+			catMust(t, e)
+			catMust(t, recoverAcquisitions(t.Context(), r))
+		}
+		catMust(t, r.Close())
+	})
+	t.Run("repair", func(t *testing.T) {
+		r, _, target, _, _, _ := protectionRecoveryFixture(t, true)
+		_, e := previewRepair(t.Context(), r, testPodcastID, target, "", "missing-replacement", "upstream", localRepairAuthority(), client(t.Context()), qualifiedRepairExchange, nil)
+		check(t, r, e)
+	})
+	t.Run("cover", func(t *testing.T) {
+		r, _, _ := syntheticArchive(t)
+		seedCatalogue(t, r.catalogue)
+		_, e := fetchAncillary(t.Context(), r.catalogue, client(t.Context()), testPodcastID, "https://example.com/cover.jpg", time.Second)
+		check(t, r, e)
+	})
 }

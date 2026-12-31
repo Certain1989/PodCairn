@@ -1,0 +1,46 @@
+name: Something doesn't work
+description: PodCairn does something wrong, or a podcast can't be archived or played.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Leave out private feed addresses, private RSS addresses, passwords and your own domain, also in the log and in screenshots. Report a security problem [privately](https://github.com/Certain1989/PodCairn/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? If *Problems* shows a message, copy it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The image tag in your Compose file.
+      placeholder: 2.0.0-beta.11
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The lines from around that time, from `docker compose logs --since 1h podcairn`. Read them before you paste them.
+      render: text
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Only what may matter, for example the server (amd64 or arm64), the filesystem, the reverse proxy, or the podcast app and its version.
+  - type: input
+    id: feed
+    attributes:
+      label: Feed
+      description: Only if the problem is about one podcast and its feed is public. Never the address of a paid or personal feed.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed private addresses, passwords and personal details.
+          required: true

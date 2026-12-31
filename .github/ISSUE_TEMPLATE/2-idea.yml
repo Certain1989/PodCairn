@@ -1,0 +1,21 @@
+name: Question or idea
+description: Ask how something works, or suggest an improvement.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PodCairn archives podcasts and leaves listening to your podcast app. A player, synced progress and recommendations are not planned.
+
+        **Issues are public.** Leave out private addresses, passwords and personal details.
+  - type: textarea
+    id: text
+    attributes:
+      label: Your question or idea
+      description: For an idea, say what you want to achieve and how you do it now.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: If it matters, the image tag in your Compose file.
