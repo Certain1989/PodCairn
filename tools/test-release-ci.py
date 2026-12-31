@@ -302,7 +302,7 @@ class Admission(unittest.TestCase):
         self.assertIn("  source-check:\n    needs: classify\n", workflow)
         self.assertIn("  source-decoder:\n    needs: [classify, qualification]\n", workflow)
         self.assertIn("  browser-forms:\n    needs: [classify, qualification]\n", workflow)
-        self.assertIn("timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || (matrix.shard == 1 || matrix.shard == 5 || matrix.shard == 6) && 16 || 12 }}", workflow)
+        self.assertIn("timeout-minutes: ${{ (matrix.shard == 0 || matrix.shard == 2) && 20 || 18 }}", workflow)
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn(f"part: {list(range(race.DECODER_PARTS))}\n", workflow)
