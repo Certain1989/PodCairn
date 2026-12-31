@@ -90,7 +90,7 @@ func readAudioChange(ctx context.Context, q *sql.Conn, podcast, episode string) 
 	if e != nil {
 		return nil, e
 	}
-	v := &audioChangeView{State: c.state, Seen: time.UnixMilli(c.seen).UTC(), First: catalogueTime(c.first), Changes: c.changes, PreviousLength: c.previousLength, Length: c.length, Described: c.described, Choice: newAudioChoice(episode, c.locator).String()}
+	v := &audioChangeView{State: c.state, Seen: time.UnixMilli(c.seen).UTC(), First: catalogueTime(c.first), Changes: c.changes, PreviousLength: c.previousLength, Length: c.length, Described: c.described, Choice: newAudioChoice(episode, c.locator, c.changes).String()}
 	day := audioChangeConfirmation.Milliseconds()
 	e = q.QueryRowContext(ctx, `SELECT count(*) FROM audio_changes WHERE podcast_id=? AND state IN ('open','kept','dismissed') AND seen_at BETWEEN ? AND ? AND episode_id!=?`, podcast, c.seen-day, c.seen+day, episode).Scan(&v.Nearby)
 	return v, e
@@ -108,7 +108,7 @@ func readChangedAudio(ctx context.Context, q *sql.Conn, m *PodcastMeta, podcast 
 	if total, all, e = openAudioChanges(ctx, q, podcast); e != nil || total == 0 {
 		return nil, 0, "", e
 	}
-	rows, e := q.QueryContext(ctx, `SELECT c.episode_id,`+publisherDisplayTitleSQL+`,c.seen_at,c.locator FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE c.podcast_id=? AND c.state='open' ORDER BY c.seen_at DESC,c.episode_id LIMIT ?`, podcast, changedAudioPageSize)
+	rows, e := q.QueryContext(ctx, `SELECT c.episode_id,`+publisherDisplayTitleSQL+`,c.seen_at,c.locator,c.changes FROM audio_changes c JOIN episodes e ON e.episode_id=c.episode_id WHERE c.podcast_id=? AND c.state='open' ORDER BY c.seen_at DESC,c.episode_id LIMIT ?`, podcast, changedAudioPageSize)
 	if e != nil {
 		return nil, 0, "", e
 	}
@@ -116,11 +116,11 @@ func readChangedAudio(ctx context.Context, q *sql.Conn, m *PodcastMeta, podcast 
 	for rows.Next() {
 		var v changedAudioView
 		var title, locator string
-		var seen int64
-		if e = rows.Scan(&v.ID, &title, &seen, &locator); e != nil {
+		var seen, changes int64
+		if e = rows.Scan(&v.ID, &title, &seen, &locator, &changes); e != nil {
 			return nil, 0, "", e
 		}
-		v.Choice = newAudioChoice(v.ID, locator).String()
+		v.Choice = newAudioChoice(v.ID, locator, changes).String()
 		v.Title, v.Seen = episodeLabel(m, &EpisodeEntry{Title: title}), time.UnixMilli(seen).UTC()
 		out = append(out, v)
 	}

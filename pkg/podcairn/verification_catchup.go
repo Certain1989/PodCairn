@@ -81,7 +81,7 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		}
 		at.id = id
 		key := verificationKey{at.class, id}
-		if inUse[podcast] || r.rechecks.waits(key, now) {
+		if inUse[podcast] || r.leftOut.waits(key) || r.rechecks.waits(key, now) {
 			continue
 		}
 		status, n, e := verifyFile(ctx, r, key, podcast, maxEpisodeBytes)
@@ -89,19 +89,25 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 			inUse[podcast] = true
 			continue
 		}
-		switch {
-		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
-		case e != nil:
-			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[at.class])
-			r.rechecks.add(key, time.Now())
-		case status == "held" && n > 0:
-			r.rechecks.add(key, time.Now())
-		default:
-			r.rechecks.end(key)
+		if ctx.Err() == nil && !errors.Is(e, errWriterBusy) {
+			pauseRecheck(r, key, podcast, status, n, e)
 		}
 		return at, e
 	}
 	return verifyLeftOut(ctx, r, at, inUse)
+}
+
+// pauseRecheck keeps a file that gave no result from being read again at once.
+func pauseRecheck(r *archiveRoots, key verificationKey, podcast, status string, n int64, e error) {
+	switch {
+	case e != nil:
+		slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[key.class])
+		r.rechecks.add(key, time.Now())
+	case status == "held" && n > 0:
+		r.rechecks.add(key, time.Now())
+	default:
+		r.rechecks.end(key)
+	}
 }
 
 func verifyFile(ctx context.Context, r *archiveRoots, key verificationKey, podcast string, limit int64) (string, int64, error) {
@@ -118,14 +124,14 @@ func verifyFile(ctx context.Context, r *archiveRoots, key verificationKey, podca
 // because its podcast was in use.
 func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse map[string]bool) (catchUpCursor, error) {
 	for {
-		key, file, ok := r.leftOut.next(inUse)
+		key, file, ok := r.leftOut.next(inUse, &r.rechecks)
 		if !ok {
 			at.done = true
 			return at, nil
 		}
 		others, marked := r.leftOut.others(key)
 		podcast := file.podcast
-		status, _, e := verifyFile(ctx, r, key, podcast, file.size)
+		status, n, e := verifyFile(ctx, r, key, podcast, file.size)
 		mark := false
 		switch {
 		case ctx.Err() == nil && errors.Is(e, errPodcastInUse):
@@ -136,16 +142,21 @@ func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse
 		case errors.Is(e, errVerificationDeferred):
 			// It is larger than what was paid for. The next pass that comes to it
 			// pays for all of it.
-			r.leftOut.waited(key)
+			r.leftOut.tooLarge(key)
 			return at, nil
-		case e != nil && !errors.Is(e, sql.ErrNoRows):
-			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[key.class])
+		}
+		gone := errors.Is(e, sql.ErrNoRows)
+		if !gone {
+			pauseRecheck(r, key, podcast, status, n, e)
+		}
+		switch {
+		case e != nil && !gone:
 			mark = true
 		case status == "held":
 			r.leftOut.waited(key)
 			return at, nil
 		case !marked || others:
-			r.leftOut.checked(key) // or it is not there any more
+			r.leftOut.checked(key)
 			return at, nil
 		}
 		// It is the last one that was left out, or one more.
@@ -157,7 +168,6 @@ func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse
 		}
 		if mark {
 			r.leftOut.pass(key)
-			r.leftOut.waited(key)
 		} else {
 			r.leftOut.checked(key)
 		}

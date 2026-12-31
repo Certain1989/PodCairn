@@ -252,7 +252,7 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 				cursor.consumed, cursor.held = size, true
 				cursor.complete = st.bytes+size >= budget.bytes || st.objects+1 >= int64(budget.objects)
 				if err = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, cursor) }); err == nil {
-					r.leftOut.inUse(cursor.key(), laterFile{podcast, size})
+					r.leftOut.inUse(cursor.key(), laterFile{podcast: podcast, size: size})
 					return true, cursor.complete, 0, nil
 				}
 			}

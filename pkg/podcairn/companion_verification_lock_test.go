@@ -233,25 +233,54 @@ func TestGrownFileWaitsForTheNextPass(t *testing.T) {
 	ctx := t.Context()
 	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	catMust(t, runCompanionBoundaryBody(t, r, []byte("Ordinary synthetic transcript."), nil))
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `DELETE FROM companion_file_observations`)
-		return e
-	}))
+	forget := func() {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `DELETE FROM companion_file_observations`)
+			return e
+		}))
+	}
+	forget()
 	var key verificationKey
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&key.id)
 	}))
 	key.class = verificationClassCompanion
-	for _, v := range []struct {
-		paid int64
-		want int
-	}{{10, 0}, {30, 1}} {
-		r.leftOut.inUse(key, laterFile{testPodcastID, v.paid})
-		_, e := verifyCatchUp(ctx, r, catchUpCursor{class: verificationClassCount})
-		catMust(t, e)
-		catalogueCount(t, r.catalogue, "companion_file_observations", v.want)
-		if len(r.leftOut.later) != 0 || len(r.leftOut.files) != 0 {
-			t.Fatal("still noted", r.leftOut.later, r.leftOut.files)
+	round := func(waiting, checked int) {
+		t.Helper()
+		// The look for files that were never checked leaves it alone too.
+		for at := (catchUpCursor{}); !at.done; {
+			var e error
+			at, e = verifyCatchUp(ctx, r, at)
+			catMust(t, e)
+		}
+		catalogueCount(t, r.catalogue, "companion_file_observations", checked)
+		if len(r.leftOut.later) != waiting || len(r.leftOut.files) != 0 {
+			t.Fatal("waiting", r.leftOut.later, r.leftOut.files)
 		}
 	}
+	r.leftOut.inUse(key, laterFile{podcast: testPodcastID, size: 10})
+	round(1, 0)
+	round(1, 0)
+	r.leftOut.inUse(key, laterFile{podcast: testPodcastID, size: 30})
+	round(0, 1)
+	// One that gave no result has a pause and keeps its turn.
+	forget()
+	r.leftOut.inUse(key, laterFile{podcast: testPodcastID, size: 30})
+	r.rechecks.add(key, time.Now())
+	round(1, 0)
+	r.rechecks.end(key)
+	round(0, 1)
+	// The next pass checks a larger one, or another reason ends its wait.
+	forget()
+	r.leftOut.inUse(key, laterFile{podcast: testPodcastID, size: 10})
+	round(1, 0)
+	catMust(t, runScheduledVerification(ctx, r, time.Hour, time.Now().Add(100*24*time.Hour), verificationPassBytes, nil))
+	round(0, 1)
+	forget()
+	r.leftOut.inUse(key, laterFile{podcast: testPodcastID, size: 10})
+	r.leftOut.tooLarge(key)
+	r.leftOut.begin(false, true)
+	r.leftOut.begin(false, true)
+	round(0, 1)
 }

@@ -25,6 +25,8 @@ type leftOutFiles struct {
 type laterFile struct {
 	podcast string
 	size    int64 // that the pass has paid for
+	larger  bool  // so it waits for the pass that comes to it next
+	sweep   int
 }
 
 // errPodcastInUse says nothing about the catalogue or about other podcasts.
@@ -72,6 +74,11 @@ func (l *leftOutFiles) begin(failed, newSweep bool) {
 	l.known = true
 	if newSweep {
 		l.sweep++
+		for key, file := range l.later {
+			if file.larger && file.sweep < l.sweep-1 { // not there any more
+				delete(l.later, key)
+			}
+		}
 		for key, last := range l.files {
 			if last < l.sweep-1 { // not there any more
 				delete(l.files, key)
@@ -83,6 +90,7 @@ func (l *leftOutFiles) begin(failed, newSweep bool) {
 func (l *leftOutFiles) pass(key verificationKey) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	delete(l.later, key)
 	if l.files != nil {
 		l.files[key] = l.sweep
 	}
@@ -106,19 +114,39 @@ func (l *leftOutFiles) inUse(key verificationKey, file laterFile) {
 	if l.later == nil {
 		l.later = map[verificationKey]laterFile{}
 	}
+	file.sweep = l.sweep
 	l.later[key] = file
 }
 
-// next returns one of the files that wait for their podcast.
-func (l *leftOutFiles) next(without map[string]bool) (key verificationKey, file laterFile, ok bool) {
+// next returns one of the files that wait for their podcast. One whose check
+// ended without a result that could be saved has a pause first.
+func (l *leftOutFiles) next(without map[string]bool, pauses *recheckPauses) (key verificationKey, file laterFile, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key, file = range l.later {
-		if !without[file.podcast] {
+		if !file.larger && !without[file.podcast] && !pauses.waits(key, time.Now()) {
 			return key, file, true
 		}
 	}
 	return verificationKey{}, laterFile{}, false
+}
+
+// waits reports whether a file has its turn there, and nowhere else.
+func (l *leftOutFiles) waits(key verificationKey) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.later[key]
+	return ok
+}
+
+// tooLarge leaves a file to the pass that comes to it next.
+func (l *leftOutFiles) tooLarge(key verificationKey) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if file, ok := l.later[key]; ok {
+		file.larger = true
+		l.later[key] = file
+	}
 }
 
 // waited ends the wait of such a file, whatever came of it.

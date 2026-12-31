@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"regexp"
@@ -150,11 +151,12 @@ func confirmAudioChanges(ctx context.Context, c *catalogue, podcast string, now 
 }
 
 // audioChoice names one noted change by its episode and what stands for the
-// new address. A time would not do, because clocks are corrected.
+// new address and for how often the audio has changed by then. A time would not
+// do, because clocks are corrected.
 type audioChoice struct{ episode, version string }
 
-func newAudioChoice(episode, locator string) audioChoice {
-	sum := sha256.Sum256([]byte(locator))
+func newAudioChoice(episode, locator string, changes int64) audioChoice {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d %s", changes, locator))
 	return audioChoice{episode, hex.EncodeToString(sum[:16])}
 }
 
@@ -168,7 +170,7 @@ func parseAudioChoice(v string) (audioChoice, bool) {
 // openAudioChanges counts the open notes of a podcast. The second result
 // stands for exactly these.
 func openAudioChanges(ctx context.Context, q catalogueQuery, podcast string) (n int, all string, e error) {
-	rows, e := q.QueryContext(ctx, `SELECT episode_id,locator FROM audio_changes WHERE podcast_id=? AND state='open' ORDER BY episode_id`, podcast)
+	rows, e := q.QueryContext(ctx, `SELECT episode_id,locator,changes FROM audio_changes WHERE podcast_id=? AND state='open' ORDER BY episode_id`, podcast)
 	if e != nil {
 		return 0, "", e
 	}
@@ -176,10 +178,11 @@ func openAudioChanges(ctx context.Context, q catalogueQuery, podcast string) (n 
 	h := sha256.New()
 	for rows.Next() {
 		var episode, locator string
-		if e = rows.Scan(&episode, &locator); e != nil {
+		var changes int64
+		if e = rows.Scan(&episode, &locator, &changes); e != nil {
 			return 0, "", e
 		}
-		io.WriteString(h, newAudioChoice(episode, locator).String()+"\n")
+		io.WriteString(h, newAudioChoice(episode, locator, changes).String()+"\n")
 		n++
 	}
 	return n, hex.EncodeToString(h.Sum(nil)[:16]), rows.Err()
@@ -224,8 +227,9 @@ func decideAudioChanges(ctx context.Context, c *catalogue, podcast string, choic
 				return errSettings
 			}
 			var locator string
-			e = tx.QueryRowContext(ctx, `SELECT locator FROM audio_changes WHERE podcast_id=? AND episode_id=? AND `+from, podcast, episode).Scan(&locator)
-			if errors.Is(e, sql.ErrNoRows) || e == nil && newAudioChoice(episode, locator) != choice {
+			var changes int64
+			e = tx.QueryRowContext(ctx, `SELECT locator,changes FROM audio_changes WHERE podcast_id=? AND episode_id=? AND `+from, podcast, episode).Scan(&locator, &changes)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && newAudioChoice(episode, locator, changes) != choice {
 				return errStaleSettings
 			}
 			if e != nil {

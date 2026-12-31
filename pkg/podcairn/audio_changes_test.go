@@ -185,6 +185,21 @@ func TestReplacedAudioIsNotedKeptAndRemoved(t *testing.T) {
 		t.Fatal("a note the operator did not see was dismissed", e)
 	}
 	address("https://media.invalid/b/2.mp3")
+	// The same address is another question when it comes back later.
+	again := func(n int) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE audio_changes SET changes=changes+? WHERE episode_id=?`, n, two))
+		}))
+	}
+	again(2)
+	if e = decideAudioChanges(ctx, r.catalogue, id, page, "", false); !errors.Is(e, errStaleSettings) {
+		t.Fatal("decided about a later change to the same address", e)
+	}
+	if e = decideAudioChanges(ctx, r.catalogue, id, nil, all, false); !errors.Is(e, errStaleSettings) {
+		t.Fatal("decided about a later change with the others", e)
+	}
+	again(-2)
 	if e = decideAudioChanges(ctx, r.catalogue, id, nil, all, true); e == nil {
 		t.Fatal("all new versions kept at once")
 	}
