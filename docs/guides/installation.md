@@ -644,3 +644,20 @@ start once in between; its image stays available. For an archive of 2.0.0-beta.3
 version. Restore an older backup with that release, too. Archives of 2.0.0-beta.2 and
 earlier, also those of 1.0.0, can't be upgraded. How upgrades and restores are
 tried out is described under [What is tested](backup-and-restore.md#what-is-tested).
+
+## Removing PodCairn
+
+PodCairn keeps everything in the directories that you mounted; stopping or removing the
+container deletes no recordings.
+
+1. `docker compose down` stops and removes the containers. With the same Compose file and
+   directories, `docker compose up -d` continues with the archive later.
+2. The recordings stay as ordinary files in the podcast folders of the media directory, and
+   you can keep or copy them without PodCairn. Originals that were
+   [kept back](storage.md#media-qualification) are in `podcairn-private/`, without readable names.
+3. Only if you want to delete the archive for good, delete the config and media directories
+   yourself, and the directory for scheduled backups if you set one up. This can't be undone,
+   and a publisher may no longer offer old episodes.
+
+The config directory and its backups contain private feed addresses and logins, so delete
+them, too, before you pass the disk on.
