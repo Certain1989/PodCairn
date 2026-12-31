@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/Certain1989/PodCairn/security/advisories/new
+    about: Report it privately, not in a public issue.
+  - name: Documentation
+    url: https://github.com/Certain1989/PodCairn/blob/main/docs/operator-guide.md#choose-a-task
+    about: Installation, updates, backups, private RSS and what the messages mean.
