@@ -19,7 +19,7 @@
 
 PodCairn keeps podcasts on **your own storage** exactly as their publishers released them, and gives your podcast app a **clean private feed** of them.
 
-- **On your disk: the untouched originals.** Archived recordings, artwork, chapters and transcripts stay byte for byte as they were published, whatever the publisher changes or withdraws later. Sound recordings lie in readable folders. A damaged one, or one that can't safely be handed out, is kept too, but in a private place.
+- **On your disk: the untouched originals.** Archived recordings, artwork, chapters and transcripts stay byte for byte as they were published, whatever the publisher changes or withdraws later. Healthy recordings lie in readable folders. A damaged one, or one that can't safely be handed out, is kept too, but in a private place.
 - **In your app: a feed that works.** PodCairn writes the feed itself and lists only files that passed its checks. For many recordings that arrived complete but damaged, the app gets a [repaired copy](docs/guides/storage.md#repaired-copies-for-podcast-apps). It leaves out or silences what is broken, encodes nothing again and is put together during delivery, so the original doesn't change. If audio may be missing, the episode notes say how much.
 
 Subscribe to public or premium RSS feeds; PodCairn looks for new episodes, downloads and verifies them by itself. It is an **archive writer, not a player**, and needs no external database server or scheduler.
