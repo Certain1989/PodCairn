@@ -43,3 +43,31 @@ then most of it has been rewritten:
 Podstash is the better choice if you want something much smaller, with one directory and plain JSON
 files. An existing Podstash directory can't be imported into PodCairn; add
 the feeds again, for example with an [OPML export](../operator-guide.md#opml).
+
+## What is different from Uguisu
+
+[Uguisu](https://github.com/Suzora/Uguisu) has almost the same aim: it keeps the original files, checks
+them again regularly, also archives transcripts, chapters and images, and hands everything to your podcast
+app through private feeds. The two projects are independent of each other.
+
+What PodCairn does differently:
+
+- **Downloads are decoded.** PodCairn decodes a recording completely before it goes into the folder of
+  its podcast, so it notices a file that was already damaged or cut off at the publisher. Uguisu
+  refuses empty files and web pages, and compares checksums from then on.
+- **New episode IDs.** If a publisher gives old episodes new IDs, PodCairn holds back what it can't match
+  with certainty and asks. Uguisu recognizes episodes by their ID and archives such episodes again.
+- **Replaced audio.** PodCairn says when the publisher offers a new file and lets you decide for
+  each episode. In Uguisu, a setting per podcast decides whether new files are archived too.
+- **Feeds for each app.** Every app can have its own login or address, which you can withdraw without
+  affecting the others. In Uguisu, all apps share one address per podcast.
+- **Backups of everything.** While it is stopped, PodCairn can write a checked backup that includes the
+  recordings, and restore it. Uguisu copies its database every day and leaves the files to your backup program.
+
+What Uguisu offers and PodCairn doesn't:
+
+- An archive that explains itself: metadata, checksums and every version of the feed are plain files
+  next to the recordings, and the database can be rebuilt from them.
+- Import of episodes that you have already downloaded.
+- One feed with the newest episodes of all podcasts, search in transcripts, and an interface in
+  German.
