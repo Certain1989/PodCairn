@@ -75,7 +75,7 @@ Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and inc
 
 PodCairn keeps what a publisher released, unchanged, and leaves listening to your podcast app. If you want a player in the browser, several users or synced progress, [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or [PodFetch](https://github.com/SamTV12345/PodFetch) fit better.
 
-[**Comparison**](docs/guides/comparison.md) with Audiobookshelf, PodFetch, Podgrab and Podstash, including [what is different from Podstash](docs/guides/comparison.md#what-is-different-from-podstash), the project PodCairn is based on.
+[**Comparison**](docs/guides/comparison.md) with Podstash, Uguisu, Podcast Archiver, Audiobookshelf, PodFetch and Podgrab, including [what is different from Podstash](docs/guides/comparison.md#what-is-different-from-podstash), the project PodCairn is based on.
 
 ## How your archive is stored
 

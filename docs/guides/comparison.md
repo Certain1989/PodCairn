@@ -9,17 +9,17 @@ corrections are welcome.
 it to the podcast app you already use. If you want to listen in the browser, share one server
 with a family or sync your progress, Audiobookshelf or PodFetch fit better.
 
-| | PodCairn | [Podstash](https://github.com/lucasroesler/podstash) | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | [PodFetch](https://github.com/SamTV12345/PodFetch) | [Podgrab](https://github.com/akhilrex/podgrab) |
-| --- | --- | --- | --- | --- | --- |
-| Made for | Keeping podcasts | Keeping podcasts, simply | Audiobooks and podcasts | Listening to podcasts | Downloading podcasts |
-| Built-in player | No | No | Yes, also its own mobile apps | Yes, also its own Android app | Yes |
-| Users and synced progress | One administrator, no progress | No | Yes | Yes | No users; episodes can be marked as played |
-| Downloaded audio | Kept byte for byte | New tags and cover written into MP3 files | New tags written, audio not re-encoded | New tags written; optional conversion and volume adjustment | Kept as received |
-| Automatic deletion of old episodes | Never | No | Optional | Optional | No |
-| Feed for other podcast apps | Login or private address per podcast and app | Open to anyone who reaches the server | Per podcast on request; no login, the address is enough | With a key per user in the address when sign-in is on | Open, or with the password of the server |
-| Where its state is kept | SQLite | JSON files | SQLite | SQLite or PostgreSQL | SQLite |
-| License | MIT | MIT | GPL-3.0 | Apache-2.0 | GPL-3.0 |
-| Last change (as of December 2026) | December 2026, in beta | August 2026 | December 2026 | December 2026 | July 2022, apart from one dependency update |
+| | PodCairn | [Uguisu](https://github.com/Suzora/Uguisu) | [Podcast Archiver](https://github.com/prinzwalium/podcast-archiver) | [Podstash](https://github.com/lucasroesler/podstash) | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | [PodFetch](https://github.com/SamTV12345/PodFetch) | [Podgrab](https://github.com/akhilrex/podgrab) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Made for | Keeping podcasts | Keeping podcasts | Keeping podcasts, or mirroring their feeds | Keeping podcasts, simply | Audiobooks and podcasts | Listening to podcasts | Downloading podcasts |
+| Built-in player | No | No | No | No | Yes, also its own mobile apps | Yes, also its own Android app | Yes |
+| Users and synced progress | One administrator, no progress | One account, no progress | Several users with their own podcasts through OpenID Connect, no progress; without it no sign-in | No | Yes | Yes | No users; episodes can be marked as played |
+| Downloaded audio | Kept byte for byte | Kept as received | Kept as received; replaced when the publisher uploads a new file, unless turned off per podcast | New tags and cover written into MP3 files | New tags written, audio not re-encoded | New tags written; optional conversion and volume adjustment | Kept as received |
+| Automatic deletion of old episodes | Never | No | Episodes that the publisher removes are deleted too, unless the podcast is set to archive | No | Optional | Optional | No |
+| Feed for other podcast apps | Login or private address per podcast and app | Private address per podcast, and one for all podcasts | Private addresses per podcast or for several podcasts together | Open to anyone who reaches the server | Per podcast on request; no login, the address is enough | With a key per user in the address when sign-in is on | Open, or with the password of the server |
+| Where its state is kept | SQLite | SQLite, can be rebuilt from files in the archive | SQLite | JSON files | SQLite | SQLite or PostgreSQL | SQLite |
+| License | MIT | AGPL-3.0 or later | MIT | MIT | GPL-3.0 | Apache-2.0 | GPL-3.0 |
+| Last change (as of December 2026) | December 2026, in beta | December 2026, in early development | November 2026 | August 2026 | December 2026 | December 2026 | July 2022, apart from one dependency update |
 
 ## What is different from Podstash
 
