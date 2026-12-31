@@ -42,7 +42,7 @@ To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
 
 ## What it does
 
-| | Capability |
+| Area | Capability |
 | --- | --- |
 | **Acquire** | Direct RSS, OPML import, optional public feed discovery, scheduled acquisition, date and regex filters with previews, pause/resume. |
 | **Preserve** | Qualified original audio bytes, embedded metadata, chapters, chapter artwork, episode/show artwork, notes and transcripts where available and supported. No transcoding or mandatory retagging. |
@@ -53,6 +53,22 @@ To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
 | **Monitor** | Optional actionable administrator alerts via webhook, Gotify or ntfy, with a test notification, bounded retries and optional recovery notices. |
 | **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups, on-demand or scheduled database backups and a simple move to another machine. |
 | **Deploy** | Native Linux amd64/arm64 containers, non-root, ordinary files and embedded SQLite. Headless, Basic, trusted external identity or native OIDC management; opt-in trusted private HTTPS destinations. |
+
+## Version 1.0.0 or the 2.0.0 beta
+
+New in the beta, compared with [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0):
+
+- Many more audio formats than MP3, and transcripts, chapters, show notes and their pictures.
+- Private RSS, so that your podcast app plays from the archive.
+- Help when a publisher moves a feed or changes episode IDs, OIDC sign-in, notifications and scheduled database backups.
+
+Know before you test it:
+
+- An archive of v1.0.0 can't be converted. Start with new directories and add the feeds again.
+- Each beta opens archives of the current and the previous database version only, so [update regularly](docs/guides/installation.md#older-archives).
+- It isn't a stable release. Keep separate copies of what you can't download again.
+
+The [release notes](docs/releases/README.md) list the changes of each beta.
 
 ## Screenshots
 
@@ -79,6 +95,8 @@ PodCairn keeps what a publisher released, unchanged, and leaves listening to you
 
 ## How your archive is stored
 
+`config/` and `media/` are two directories on your server. The container sees them as `/config` and `/media`, the names that the guides use.
+
 ```text
 config/                     # private configuration and SQLite catalogue
   settings.sqlite
@@ -96,13 +114,13 @@ media/
     cover.jpg
 ```
 
-Episode paths are human-readable, collision-safe and stable. The catalogue records identity, ownership and integrity. PodCairn retains qualified original bytes across many formats using confined FFmpeg decoding for validation only. Some originals are private-only and not eligible for consumer delivery.
+Episode paths are human-readable, collision-safe and stable. The catalogue records identity, ownership and integrity. PodCairn retains qualified original bytes across many formats using confined FFmpeg decoding for validation only. A file that can't be decoded, or that can't safely be handed out, is still kept, but only in `podcairn-private/` and not in the private feed; [Media qualification](docs/guides/storage.md#media-qualification) says what decides that.
 
 [Storage and supported media profiles](docs/guides/storage.md) · [Integrity and repair](docs/guides/recovery.md)
 
 ## Backups, limitations and safe operation
 
-- Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time. [What is tested](docs/guides/backup-and-restore.md#what-is-tested) says how restoring, moving and upgrading are tried out.
+- Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots (`/backup/catalogue` in the container) and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time. [What is tested](docs/guides/backup-and-restore.md#what-is-tested) says how restoring, moving and upgrading are tried out.
 - Preserve original media and independent deployment secrets. An unavailable publisher episode cannot be reconstructed if it was never archived; verification records evidence, not a guarantee of complete health.
 - Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Select **Careful names** when you add a sensitive feed.
 - Filesystem consumers need a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging.
@@ -115,6 +133,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 | Get started on one page | [Quickstart](docs/guides/quickstart.md) |
 | Use it at home or over a VPN, without open ports | [At home or over a VPN](docs/guides/home-network.md) |
 | Install or configure | [Installation](docs/guides/installation.md) · [Resource budgets](docs/guides/installation.md#deployment-resource-budgets) |
+| Update, go back to an earlier version or remove PodCairn | [Updating](docs/guides/installation.md#updating) · [Removing PodCairn](docs/guides/installation.md#removing-podcairn) |
 | Authenticate, use OIDC or authorize private HTTPS | [Authentication](docs/guides/authentication.md) |
 | Subscribe, understand compatibility or reconcile a changed feed | [Ingestion](docs/guides/ingestion.md) |
 | Explore, manage, monitor and configure alerts | [Operator guide](docs/operator-guide.md) |
@@ -130,4 +149,4 @@ PodCairn is a hobby project developed with substantial LLM-assisted implementati
 
 [Architecture and design decisions](docs/guides/architecture.md) · [Development](DEVELOPMENT.md) · [Contributor conventions](AGENTS.md) · [Maintenance](docs/maintenance.md) · [Release notes](docs/releases/README.md)
 
-Application code is [MIT licensed](LICENSE), derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), with retained copyright and [third-party notices](THIRD_PARTY_NOTICES.md). The development image uses a separate LGPL-2.1-or-later FFmpeg CLI for validation only. Compliant distribution requires the exact build inputs, notices and corresponding source; no GPL or nonfree decoder build is admitted. See the [decoder documentation](tools/decoder/README.md).
+Application code is [MIT licensed](LICENSE), derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), with retained copyright and [third-party notices](THIRD_PARTY_NOTICES.md). The same license covers the documentation, the screenshots and the synthetic test files; the notices name the tools that generated test media. The development image uses a separate LGPL-2.1-or-later FFmpeg CLI for validation only. Compliant distribution requires the exact build inputs, notices and corresponding source; no GPL or nonfree decoder build is admitted. See the [decoder documentation](tools/decoder/README.md).
