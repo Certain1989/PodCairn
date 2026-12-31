@@ -282,7 +282,8 @@ func TestMissingRecordingAtTwoAddresses(t *testing.T) {
 			}
 			asked++
 			for _, status := range answers {
-				catMust(t, recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: status}, now))
+				_, e := recordEpisodeNotificationFailure(ctx, c, j, &mediaHTTPFailure{status: status}, now)
+				catMust(t, e)
 			}
 		}
 		return asked

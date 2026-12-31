@@ -21,7 +21,7 @@ func verifyOwnedCoverScheduled(ctx context.Context, r *archiveRoots, podcast str
 func verifyOwnedCoverWithSchedule(ctx context.Context, r *archiveRoots, podcast string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
-		return "", 0, errWriterBusy
+		return "", 0, errPodcastInUse
 	}
 	defer unlock()
 	return verifyOwnedCoverLockedWithSchedule(ctx, r, podcast, remaining, true, cursor)

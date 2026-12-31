@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -16,7 +17,13 @@ type leftOutFiles struct {
 	// so there is no other limit. The one without a name is the mark of an
 	// earlier run.
 	files map[verificationKey]int
+	// Those whose podcast was in use, with that podcast. They are looked at as
+	// soon as it is free, and not only in the next sweep.
+	later map[verificationKey]string
 }
+
+// errPodcastInUse says nothing about the catalogue or about other podcasts.
+var errPodcastInUse = fmt.Errorf("%w: the podcast is in use", errWriterBusy)
 
 type verificationKey struct {
 	class int
@@ -80,6 +87,40 @@ func (l *leftOutFiles) checked(key verificationKey) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.files, key)
+	delete(l.later, key)
+}
+
+// inUse passes over a file whose podcast is in use. That alone marks nothing as
+// incomplete, but a mark that the file has already stays.
+func (l *leftOutFiles) inUse(key verificationKey, podcast string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, left := l.files[key]; left {
+		l.files[key] = l.sweep
+	}
+	if l.later == nil {
+		l.later = map[verificationKey]string{}
+	}
+	l.later[key] = podcast
+}
+
+// next returns one of the files that wait for their podcast.
+func (l *leftOutFiles) next(without map[string]bool) (key verificationKey, podcast string, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key, podcast = range l.later {
+		if !without[podcast] {
+			return key, podcast, true
+		}
+	}
+	return verificationKey{}, "", false
+}
+
+// waited ends the wait of such a file, whatever came of it.
+func (l *leftOutFiles) waited(key verificationKey) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.later, key)
 }
 
 // others reports whether other files are left out, and whether this one was.

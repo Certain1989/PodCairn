@@ -1235,7 +1235,8 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		return
 	}
 	// One missing recording says nothing about the others.
-	if goneForNow(ctx, r.catalogue, id, j.id, e) {
+	var gone recordingGone
+	if errors.As(e, &gone) {
 		v.progress = true
 		return
 	}

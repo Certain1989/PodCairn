@@ -254,7 +254,7 @@ func verifyCatalogueEpisodeCursorWithSchedule(ctx context.Context, r *archiveRoo
 	}
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
-		return "", 0, errWriterBusy
+		return "", 0, errPodcastInUse
 	}
 	defer unlock()
 	v, e := loadVerificationTarget(ctx, r.catalogue, podcast, episode)
@@ -371,7 +371,7 @@ func (r *verificationReport) record(kind, status string, n int) {
 	default:
 		count(&r.CompanionOutcomes)
 		r.CompanionsObserved += n
-		if status != "verified" {
+		if status != "verified" && status != "held" {
 			r.CompanionsDamaged += n
 		}
 	}
@@ -407,7 +407,7 @@ func (r verificationReport) summary() string {
 // settle names the outcome of a finished verification.
 func (r *verificationReport) settle(episode string) {
 	r.Status = "complete"
-	if r.CompanionsDamaged > 0 || r.CoverStatus != "" && r.CoverStatus != "verified" {
+	if r.CompanionsDamaged > 0 || r.CompanionOutcomes["held"] > 0 || r.CoverStatus != "" && r.CoverStatus != "verified" {
 		r.Status = "degraded"
 		return
 	}

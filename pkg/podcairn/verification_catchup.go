@@ -54,6 +54,7 @@ func (c *verificationCatchUp) apply(next catchUpCursor, err error, now time.Time
 // archived, or could not be read the last time. It returns where to continue.
 func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catchUpCursor, error) {
 	now := time.Now()
+	inUse := map[string]bool{} // their files have their turn in the next round
 	for at.class < verificationClassCount {
 		var query string
 		switch at.class {
@@ -62,7 +63,7 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		case verificationClassCover:
 			query = `SELECT podcast_id,podcast_id FROM artwork_evidence WHERE (checked_at IS NULL OR verification_status ` + unreadStatusSQL + ` AND checked_at NOT BETWEEN ?2 AND ?3) AND ` + unheldSQL("artwork_evidence.podcast_id") + ` AND podcast_id>?1 ORDER BY podcast_id LIMIT 1`
 		case verificationClassCompanion:
-			query = `SELECT podcast_id,asset_id FROM companion_assets a WHERE state='retained' AND asset_id>?1 AND NOT EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM companion_file_observations f WHERE f.asset_id=a.asset_id AND NOT (f.status ` + unreadStatusSQL + ` AND f.checked_at NOT BETWEEN ?2 AND ?3)) ORDER BY asset_id LIMIT 1`
+			query = `SELECT podcast_id,asset_id FROM companion_assets a WHERE state='retained' AND ` + unheldSQL("a.podcast_id") + ` AND asset_id>?1 AND NOT EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM companion_file_observations f WHERE f.asset_id=a.asset_id AND NOT (f.status ` + unreadStatusSQL + ` AND f.checked_at NOT BETWEEN ?2 AND ?3)) ORDER BY asset_id LIMIT 1`
 		}
 		var podcast, id string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -80,18 +81,13 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		}
 		at.id = id
 		key := verificationKey{at.class, id}
-		if r.rechecks.waits(key, now) {
+		if inUse[podcast] || r.rechecks.waits(key, now) {
 			continue
 		}
-		var status string
-		var n int64
-		switch at.class {
-		case verificationClassAudio:
-			status, n, e = verifyCatalogueEpisode(ctx, r, podcast, id, maxEpisodeBytes)
-		case verificationClassCover:
-			status, n, e = verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
-		case verificationClassCompanion:
-			status, n, e = verifyCompanion(ctx, r, podcast, id, maxRetainedCompanionBytes)
+		status, n, e := verifyFile(ctx, r, key, podcast)
+		if ctx.Err() == nil && errors.Is(e, errPodcastInUse) {
+			inUse[podcast] = true
+			continue
 		}
 		switch {
 		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
@@ -105,6 +101,60 @@ func verifyCatchUp(ctx context.Context, r *archiveRoots, at catchUpCursor) (catc
 		}
 		return at, e
 	}
-	at.done = true
-	return at, nil
+	return verifyLeftOut(ctx, r, at, inUse)
+}
+
+func verifyFile(ctx context.Context, r *archiveRoots, key verificationKey, podcast string) (string, int64, error) {
+	switch key.class {
+	case verificationClassAudio:
+		return verifyCatalogueEpisode(ctx, r, podcast, key.id, maxEpisodeBytes)
+	case verificationClassCover:
+		return verifyOwnedCover(ctx, r, podcast, maxCoverBytes)
+	}
+	return verifyCompanion(ctx, r, podcast, key.id, maxRetainedCompanionBytes)
+}
+
+// verifyLeftOut makes up for one file that a scheduled verification passed over
+// because its podcast was in use.
+func verifyLeftOut(ctx context.Context, r *archiveRoots, at catchUpCursor, inUse map[string]bool) (catchUpCursor, error) {
+	for {
+		key, podcast, ok := r.leftOut.next(inUse)
+		if !ok {
+			at.done = true
+			return at, nil
+		}
+		others, marked := r.leftOut.others(key)
+		status, _, e := verifyFile(ctx, r, key, podcast)
+		mark := false
+		switch {
+		case ctx.Err() == nil && errors.Is(e, errPodcastInUse):
+			inUse[podcast] = true
+			continue
+		case ctx.Err() != nil || errors.Is(e, errWriterBusy):
+			return at, e
+		case e != nil && !errors.Is(e, sql.ErrNoRows):
+			slog.Warn("a file could not be verified", "reason", failureReason(e), "podcast", publicID(podcast), "kind", verificationKinds[key.class])
+			mark = true
+		case status == "held":
+			r.leftOut.waited(key)
+			return at, nil
+		case !marked || others:
+			r.leftOut.checked(key) // or it is not there any more
+			return at, nil
+		}
+		// It is the last one that was left out, or one more.
+		if we := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE archive SET verification_failed=? WHERE singleton=1`, mark)
+			return e
+		}); we != nil {
+			return at, we
+		}
+		if mark {
+			r.leftOut.pass(key)
+			r.leftOut.waited(key)
+		} else {
+			r.leftOut.checked(key)
+		}
+		return at, e
+	}
 }

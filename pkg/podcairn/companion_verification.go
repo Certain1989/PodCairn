@@ -22,7 +22,7 @@ func verifyCompanionScheduled(ctx context.Context, r *archiveRoots, podcast, ass
 func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, fileOnly bool, cursor *verificationScheduleCursor) (string, int64, error) {
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
-		return "", 0, errWriterBusy
+		return "", 0, errPodcastInUse
 	}
 	defer unlock()
 
@@ -198,6 +198,10 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
 			if e == nil {
 				report.record("companion", status, 1)
+				if status == "held" {
+					passed.ids = append(passed.ids, v.id)
+					passed.held.record("companion", status, 1)
+				}
 			}
 		}
 		report.Bytes += n

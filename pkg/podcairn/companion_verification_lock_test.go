@@ -2,9 +2,7 @@ package podcairn
 
 import (
 	"database/sql"
-	"errors"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -34,6 +32,21 @@ func TestScheduledFileCompanionRespectsPodcastLock(t *testing.T) {
 		}))
 		return v
 	}
+	incomplete := func() (failed bool) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT verification_failed FROM archive`).Scan(&failed)
+		}))
+		return failed
+	}
+	catchUp := func() {
+		t.Helper()
+		for at := (catchUpCursor{class: verificationClassCount}); !at.done; {
+			var e error
+			at, e = verifyCatchUp(ctx, r, at)
+			catMust(t, e)
+		}
+	}
 	before := read()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	budget := defaultVerificationPassBudget()
@@ -44,17 +57,24 @@ func TestScheduledFileCompanionRespectsPodcastLock(t *testing.T) {
 		}
 		defer unlock()
 		worked, complete, n, err := scheduledVerificationTurn(ctx, r, time.Hour, now, budget)
-		if !worked || complete || n != 0 || !errors.Is(err, errWriterBusy) {
+		if !worked || complete || n != 0 || err != nil {
 			t.Fatalf("busy verification: worked=%t complete=%t bytes=%d error=%v", worked, complete, n, err)
 		}
+		before.cursor = asset // other files have their turn
 		if after := read(); after != before {
-			t.Fatalf("busy verification changed observation or cursor: before=%+v after=%+v", before, after)
+			t.Fatalf("busy verification changed observation: before=%+v after=%+v", before, after)
+		}
+		if incomplete() || len(r.leftOut.later) != 1 {
+			t.Fatal("not only noted for later")
+		}
+		catchUp()
+		if after := read(); after != before || incomplete() || len(r.leftOut.later) != 1 {
+			t.Fatal("ended although the podcast is still in use")
 		}
 	}()
-	worked, _, n, err := scheduledVerificationTurn(ctx, r, time.Hour, now.Add(time.Second), budget)
-	catMust(t, err)
-	if !worked || n != int64(len(body)) {
-		t.Fatalf("released verification: worked=%t bytes=%d", worked, n)
+	catchUp()
+	if incomplete() || len(r.leftOut.later) != 0 {
+		t.Fatal("still noted")
 	}
 	if after := read(); after.cursor != asset || after.count != 1 || after.status != "verified" {
 		t.Fatalf("released verification did not record checked progress: %+v", after)
@@ -79,29 +99,25 @@ func TestScheduledCompanionDuringRepairAndDeletion(t *testing.T) {
 	catMust(t, err)
 	req.Action, req.Transaction, req.Token, req.Confirm = "companion-repair-confirm", preview.Transaction, preview.Token, true
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	checkBusy := func(newSweep bool) {
+	checkBusy := func() {
 		t.Helper()
 		read := func() string {
 			var state string
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-				return q.QueryRowContext(ctx, `SELECT verification_companion_cursor||':'||coalesce((SELECT status||':'||checked_at FROM companion_file_observations WHERE asset_id=?),'none') FROM archive WHERE singleton=1`, asset).Scan(&state)
+				return q.QueryRowContext(ctx, `SELECT coalesce((SELECT status||':'||checked_at FROM companion_file_observations WHERE asset_id=?),'none')`, asset).Scan(&state)
 			}))
 			return state
 		}
 		before := read()
-		if newSweep {
-			// Starting a new sweep resets the old cursor, independently of observation.
-			before = before[strings.IndexByte(before, ':'):]
-		}
 		worked, complete, n, err := scheduledVerificationTurn(ctx, r, time.Hour, now, defaultVerificationPassBudget())
-		if !worked || complete || n != 0 || !errors.Is(err, errWriterBusy) || read() != before {
+		if !worked || complete || n != 0 || err != nil || read() != before || len(r.leftOut.later) != 1 {
 			t.Fatalf("concurrent verification: worked=%t complete=%t bytes=%d error=%v", worked, complete, n, err)
 		}
 	}
 	checked := false
 	_, err = runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualifiedRepairExchange, func(step string) error {
 		if step == "companion-repair-approved" {
-			checkBusy(false)
+			checkBusy()
 			checked = true
 		}
 		return nil
@@ -111,10 +127,8 @@ func TestScheduledCompanionDuringRepairAndDeletion(t *testing.T) {
 		t.Fatal("repair boundary not exercised")
 	}
 	repairBytes(t, path, body)
-	worked, _, n, err := scheduledVerificationTurn(ctx, r, time.Hour, now.Add(time.Second), defaultVerificationPassBudget())
-	catMust(t, err)
-	if !worked || n != int64(len(body)) {
-		t.Fatal("no verification progress after repair", worked, n)
+	if _, err = verifyCatchUp(ctx, r, catchUpCursor{class: verificationClassCount}); err != nil || len(r.leftOut.later) != 0 {
+		t.Fatal("no verification progress after repair", err)
 	}
 	// Let the first sweep finish before beginning the next interval.
 	catMust(t, runScheduledVerification(ctx, r, time.Hour, now.Add(2*time.Second), verificationPassBytes, nil))
@@ -126,7 +140,7 @@ func TestScheduledCompanionDuringRepairAndDeletion(t *testing.T) {
 	checked = false
 	done, err := processDeletion(ctx, r, testPodcastID, func(step string) error {
 		if step == "deletion-unlinking" && !checked {
-			checkBusy(true)
+			checkBusy()
 			checked = true
 		}
 		return nil
@@ -137,4 +151,78 @@ func TestScheduledCompanionDuringRepairAndDeletion(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "companion_files", 0)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// Nothing can be found out about the extras of a podcast that is held, so
+// nothing is recorded about them, whoever verifies.
+func TestExtrasOfHeldPodcastWait(t *testing.T) {
+	ctx := t.Context()
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	catMust(t, runCompanionBoundaryBody(t, r, []byte("Ordinary synthetic transcript."), nil))
+	write := func(statement string) {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.ExecContext(ctx, statement); return e }))
+	}
+	write(`DELETE FROM companion_file_observations`)
+	write(`UPDATE podcasts SET held_reason='folder-unavailable'`)
+	catMust(t, runScheduledVerification(ctx, r, time.Hour, time.Now(), verificationPassBytes, nil))
+	for at := (catchUpCursor{}); !at.done; {
+		var e error
+		at, e = verifyCatchUp(ctx, r, at)
+		catMust(t, e)
+	}
+	report, e := verifyPodcast(ctx, r, testPodcastID, "")
+	catMust(t, e)
+	if report.CompanionOutcomes["held"] != 1 || report.CompanionsDamaged != 0 || report.Status != "degraded" {
+		t.Fatalf("%+v", report)
+	}
+	catalogueCount(t, r.catalogue, "companion_file_observations", 0)
+	write(`UPDATE podcasts SET held_reason=NULL`)
+	report, e = verifyPodcast(ctx, r, testPodcastID, "")
+	catMust(t, e)
+	if report.CompanionOutcomes["verified"] != 1 {
+		t.Fatalf("%+v", report)
+	}
+}
+
+// What a pass leaves for later because the podcast is in use counts against its
+// limits, and the round doesn't stop at each of these files.
+func TestFilesInUseCountInThePass(t *testing.T) {
+	ctx := t.Context()
+	r, _ := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	body := []byte("Ordinary synthetic transcript.")
+	catMust(t, runCompanionBoundaryBody(t, r, body, nil))
+	used := func() (n int64, failed bool) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT verification_bytes,verification_failed FROM archive`).Scan(&n, &failed)
+		}))
+		return
+	}
+	unlock, _ := tryLockPodcast(testPodcastID)
+	now := time.Now()
+	for range 4 {
+		_, _, _, e := scheduledVerificationTurn(ctx, r, time.Hour, now, defaultVerificationPassBudget())
+		catMust(t, e)
+	}
+	if n, failed := used(); n != int64(len(body)) || failed || len(r.leftOut.later) != 1 {
+		t.Fatal(n, failed, r.leftOut.later)
+	}
+	for at, turns := (catchUpCursor{}), 0; !at.done; turns++ {
+		var e error
+		if at, e = verifyCatchUp(ctx, r, at); e != nil || turns > 0 {
+			t.Fatal("stopped at a file in use", e)
+		}
+	}
+	// Meanwhile the podcast is held: that is not incomplete either.
+	unlock()
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='folder-unavailable'`)
+		return e
+	}))
+	_, e := verifyCatchUp(ctx, r, catchUpCursor{class: verificationClassCount})
+	catMust(t, e)
+	if _, failed := used(); failed || len(r.leftOut.later) != 0 {
+		t.Fatal("a held file is reported", failed)
+	}
 }

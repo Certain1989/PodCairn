@@ -107,9 +107,10 @@ type catalogue struct {
 	recoveryOnce       sync.Once
 	evidence           evidenceCache // guarded by mu
 	sending            sendingMessage
-	recordedFeeds      sync.Map // podcast to the source whose items this process recorded in full
-	fullReads          sync.Map // podcast, its last complete read of the feed in this process, a fullRead
-	factsRead          sync.Map // podcast whose publisher facts are complete, or were read in full by this process
+	acknowledgedTimes  map[int64]bool // that this process recorded or withdrew, guarded by saving
+	recordedFeeds      sync.Map       // podcast to the source whose items this process recorded in full
+	fullReads          sync.Map       // podcast, its last complete read of the feed in this process, a fullRead
+	factsRead          sync.Map       // podcast whose publisher facts are complete, or were read in full by this process
 	poisoned           chan struct{}
 	stopping           chan struct{} // closed once PodCairn stops, after setting stopBy
 	stopBy             time.Time

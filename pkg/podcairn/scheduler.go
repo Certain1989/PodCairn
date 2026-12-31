@@ -469,6 +469,9 @@ func (s *archiveScheduler) runVerify(ctx context.Context, job schedulerJob) {
 			for status, n := range p.passed.held.AudioOutcomes {
 				p.report.record("audio", status, n)
 			}
+			for status, n := range p.passed.held.CompanionOutcomes {
+				p.report.record("companion", status, n)
+			}
 			if status := p.passed.held.CoverStatus; status != "" {
 				p.report.record("cover", status, 1)
 			}

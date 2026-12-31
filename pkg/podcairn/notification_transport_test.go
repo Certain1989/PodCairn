@@ -324,9 +324,13 @@ func TestNotificationToAnotherPort(t *testing.T) {
 func TestReceiverRefusalWithAnyBody(t *testing.T) {
 	kind := ""
 	code := 429
+	location := ""
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Retry-After", "1800")
+		if location != "" {
+			w.Header().Set("Location", location)
+		}
 		if kind == "breaks off" {
 			w.Header().Set("Content-Length", "100")
 		}
@@ -392,6 +396,13 @@ func TestReceiverRefusalWithAnyBody(t *testing.T) {
 			if !got.receiverWide() {
 				t.Error(code, "with a body that is", kind, "is no refusal:", got.Status)
 			}
+		}
+	}
+	// The same holds for a redirect.
+	kind, location = "short", "https://"+host+"/other"
+	for _, code = range []int{301, 302, 303, 307, 308} {
+		if got := send(dest); got.Status != "redirect-rejected" {
+			t.Error(code, got.Status)
 		}
 	}
 }

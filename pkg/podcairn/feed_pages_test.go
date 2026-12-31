@@ -113,8 +113,11 @@ func TestPagedFeedLimits(t *testing.T) {
 	if feed, e := read(loop, maxFeedPages); e != nil || len(feed.Channel.Items) != 4 || feed.partial || len(loop.requests) != 2 {
 		t.Fatalf("loop: %v %v", e, loop.requests)
 	}
-	same := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 2, 1), "/feed?page=2": pagedFeed("/feed?page=3", 2, 1), "/feed?page=3": pagedFeed("/feed?page=4", 2, 1)}}
-	if feed, e := read(same, maxFeedPages); e != nil || !feed.partial || len(feed.Channel.Items) != 2 || len(same.requests) != 2 {
+	same := &pagedServer{pages: map[string][]byte{"/feed": pagedFeed("/feed?page=2", 2, 1)}}
+	for i := 2; i < 10; i++ {
+		same.pages[fmt.Sprintf("/feed?page=%d", i)] = pagedFeed(fmt.Sprintf("/feed?page=%d", i+1), 2, 1)
+	}
+	if feed, e := read(same, maxFeedPages); e != nil || !feed.partial || len(feed.Channel.Items) != 2 || len(same.requests) != 1+maxRepeatedPages {
 		t.Fatalf("repeated page: %v %v", e, same.requests)
 	}
 	if feed, e := read(same, 1); e != nil || !feed.morePages || len(feed.Channel.Items) != 2 {
@@ -230,4 +233,115 @@ func TestOlderFeedPageStoppedByUs(t *testing.T) {
 	if e := ownStop(&checkedClient{ctx: t.Context()}, context.DeadlineExceeded); e != nil {
 		t.Error("deadline of one page: ", e)
 	}
+}
+
+// New episodes that are published while a feed is read move the older ones, so
+// that a page can bring nothing new. The pages after it still count.
+func TestMovedPageDoesNotEndTheFeed(t *testing.T) {
+	feed, _, _, e := fetchFeedPages((&pagedServer{pages: map[string][]byte{
+		"/feed":        pagedFeed("/feed?page=2", 5, 5),
+		"/feed?page=2": pagedFeed("/feed?page=3", 5, 5),
+		"/feed?page=3": pagedFeed("/feed?page=4", 4, 4),
+		"/feed?page=4": pagedFeed("/feed?page=5", 5, 4),
+		"/feed?page=5": pagedFeed("", 3, 1),
+	}}).client(), "https://paged.example/feed", FeedValidators{}, maxFeedPages, nil)
+	if e != nil || feed.partial || len(feed.Channel.Items) != 5 {
+		t.Fatal(e, feed)
+	}
+	// A page that is sent again takes nothing of the limits.
+	body := pagedFeed("/feed?page=2", 5, 1)
+	s := &pagedServer{pages: map[string][]byte{"/feed": body, "/feed?page=2": pagedFeed("", 5, 1)}}
+	budget := defaultResourceBudgets()
+	budget.FeedBytes, budget.FeedItems = len(body)+10, 6
+	first, e := fetchFeedPage(s.client(), budget, "https://paged.example/feed", FeedValidators{}, nil)
+	catMust(t, e)
+	first.feed.redirectRefs = first.redirects
+	catMust(t, appendFeedPages(s.client(), budget, first.feed, "https://paged.example/feed", first.effective, first.size, maxFeedPages, nil))
+	if len(first.feed.Channel.Items) != 5 || first.feed.partial {
+		t.Fatal("repeated page", len(first.feed.Channel.Items))
+	}
+}
+
+// What the publisher added to an item between two pages belongs to it too.
+func TestItemOnTwoPagesKeepsBothDeclarations(t *testing.T) {
+	page := func(next, more string) []byte {
+		s := string(pagedFeed(next, 1, 1))
+		s = strings.Replace(s, "<rss ", `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" `, 1)
+		return []byte(strings.Replace(s, "</item>", more+"</item>", 1))
+	}
+	const both = `<podcast:transcript url="a.vtt" type="text/vtt"/><podcast:person img="p.jpg">First</podcast:person><itunes:episode>1</itunes:episode><itunes:image href="https://paged.example/one.jpg"/>`
+	s := &pagedServer{pages: map[string][]byte{
+		"/feed":        page("/feed?page=2", both),
+		"/feed?page=2": page("", both+`<podcast:transcript url="b.srt" type="application/srt"/><podcast:chapters url="c.json" type="application/json+chapters"/><podcast:person>Second</podcast:person><itunes:season>2</itunes:season><podcast:alternateEnclosure type="audio/opus" length="5"><podcast:source uri="https://paged.example/1.opus"/></podcast:alternateEnclosure>`),
+	}}
+	read := func() RSSItem {
+		t.Helper()
+		feed, _, _, e := fetchFeedPages(s.client(), "https://paged.example/feed", FeedValidators{}, maxFeedPages, nil)
+		if e != nil || len(feed.Channel.Items) != 1 {
+			t.Fatal(e)
+		}
+		return feed.Channel.Items[0]
+	}
+	item := read()
+	for _, v := range []struct {
+		in, want string
+		n        int
+	}{
+		{item.CompanionJSON, "https://paged.example/a.vtt", 1}, {item.CompanionJSON, "https://paged.example/b.srt", 1}, {item.CompanionJSON, "https://paged.example/c.json", 1},
+		{item.PublisherMetadata, `"First"`, 1}, {item.PublisherMetadata, `"Second"`, 1}, {item.PublisherMetadata, `"episode"`, 1}, {item.PublisherMetadata, `"season"`, 1}, {item.PublisherMetadata, `"alternateEnclosure"`, 1},
+		{item.AlternateJSON, "1.opus", 1},
+	} {
+		if n := strings.Count(v.in, v.want); n != v.n {
+			t.Errorf("%s: %d in %s", v.want, n, v.in)
+		}
+	}
+	// The other way round nothing is lost either, and no second value appears.
+	s.pages["/feed"], s.pages["/feed?page=2"] = page("/feed?page=2", `<itunes:episode>7</itunes:episode>`), page("", both)
+	if item = read(); !strings.Contains(item.CompanionJSON, "a.vtt") || strings.Count(item.PublisherMetadata, `"episode"`) != 1 || !strings.Contains(item.PublisherMetadata, `"7"`) || item.ITunesImage.Href == "" {
+		t.Fatalf("%+v", item)
+	}
+	s.pages["/feed"], s.pages["/feed?page=2"] = page("/feed?page=2", `<itunes:image href="https://paged.example/one.jpg"/>`), page("", `<itunes:image href="https://paged.example/two.jpg"/>`)
+	if item = read(); item.ITunesImage.Href != "https://paged.example/one.jpg" || !strings.Contains(item.CompanionJSON, "two.jpg") {
+		t.Fatalf("%+v", item)
+	}
+	// A relative photo belongs to the page that names it.
+	s.pages["/feed"], s.pages["/old/last.xml"] = page("/old/last.xml", ""), page("", `<podcast:person img="p.jpg">First</podcast:person>`)
+	s.pages["/old/last.xml"] = []byte(strings.Replace(string(s.pages["/old/last.xml"]), `"audio/`, `"/audio/`, 1))
+	photos, e := publisherSupplements(read().PublisherMetadata, "https://paged.example/feed", false, "")
+	if e != nil || len(photos) != 1 || photos[0].locator != "https://paged.example/old/p.jpg" {
+		t.Fatal(e, photos)
+	}
+	// The limit holds for both together, and says so.
+	var many strings.Builder
+	for i := range maxEpisodeCompanionDeclarations {
+		fmt.Fprintf(&many, `<podcast:transcript url="%d.vtt" type="text/vtt"/>`, i)
+	}
+	s.pages["/feed"], s.pages["/feed?page=2"] = page("/feed?page=2", both), page("", many.String())
+	if item = read(); !item.CompanionOverflow || !item.CompanionOverflowUnknown || strings.Count(item.CompanionJSON, `"transcript"`) != maxEpisodeCompanionDeclarations {
+		t.Fatal(item.CompanionOverflow, item.CompanionOverflowUnknown)
+	}
+}
+
+// What repeated pages add to the same episodes counts against the size limit.
+func TestAdditionsOfRepeatedPagesCount(t *testing.T) {
+	page := func(n int) []byte {
+		next := fmt.Sprintf("/feed?page=%d", n+1)
+		if n == 3 {
+			next = ""
+		}
+		return []byte(strings.Replace(string(pagedFeed(next, 1, 1)), "</item>", fmt.Sprintf(`<person xmlns="https://podcastindex.org/namespace/1.0">%d%s</person></item>`, n, strings.Repeat("x", 4000)), 1))
+	}
+	s := &pagedServer{pages: map[string][]byte{"/feed": page(1), "/feed?page=2": page(2), "/feed?page=3": page(3)}}
+	read := func(limit int) error {
+		budget := defaultResourceBudgets()
+		budget.FeedBytes = limit
+		first, e := fetchFeedPage(s.client(), budget, "https://paged.example/feed", FeedValidators{}, nil)
+		catMust(t, e)
+		first.feed.redirectRefs = first.redirects
+		return appendFeedPages(s.client(), budget, first.feed, "https://paged.example/feed", first.effective, first.size, maxFeedPages, nil)
+	}
+	if e := read(10000); !errors.Is(e, errFeedCapacity) {
+		t.Fatal("kept more than the limit", e)
+	}
+	catMust(t, read(20000))
 }

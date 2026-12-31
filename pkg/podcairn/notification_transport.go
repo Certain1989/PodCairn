@@ -249,7 +249,6 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	tr := &http.Transport{DialTLSContext: checked, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: notificationByteLimit, MaxConnsPerHost: 1, Protocols: new(http.Protocols)}
 	tr.Protocols.SetHTTP1(true)
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	title, message := event.words()
 	title = "PodCairn: " + title
 	body, e := json.Marshal(event.payload())
@@ -295,7 +294,8 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 		}
 		req.Header.Set("Priority", p)
 	}
-	resp, e := client.Do(req)
+	// One request, whose answer counts as it is.
+	resp, e := tr.RoundTrip(req)
 	if e != nil {
 		var cert *tls.CertificateVerificationError
 		var op net.Error

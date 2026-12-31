@@ -674,17 +674,26 @@ func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 type companionFileClaim struct {
 	podcast, id, hash string
 	size              int64
+	held              bool // the whole podcast is held; nothing can be said about its files
 }
 
 func companionClaim(ctx context.Context, c *catalogue, podcast, id string) (companionFileClaim, error) {
 	v := companionFileClaim{podcast: podcast, id: id}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.sha256,f.size FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained'`, podcast, id).Scan(&v.hash, &v.size)
+		return q.QueryRowContext(ctx, `SELECT a.sha256,f.size,p.held_reason IS NOT NULL FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained'`, podcast, id).Scan(&v.hash, &v.size, &v.held)
 	})
 	return v, e
 }
 
 func verifyCompanionFileWithSchedule(ctx context.Context, r *archiveRoots, v companionFileClaim, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
+	if v.held {
+		var e error
+		if cursor != nil {
+			cursor.held = true
+			e = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, *cursor) })
+		}
+		return "held", 0, e
+	}
 	if v.size > remaining {
 		return "", 0, errVerificationDeferred
 	}

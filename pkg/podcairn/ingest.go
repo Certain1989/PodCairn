@@ -188,19 +188,6 @@ func catalogueJobAvailable(ctx context.Context, c *catalogue, podcast string) er
 	return e
 }
 
-// goneForNow reports whether the publisher's server just said that it doesn't
-// have the recording of an episode, and that this is recorded.
-func goneForNow(ctx context.Context, c *catalogue, podcast, episode string, cause error) (gone bool) {
-	var failure *mediaHTTPFailure
-	if !errors.As(cause, &failure) || answerCause(failure.status) != causeGone {
-		return false
-	}
-	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=?1 AND e.episode_id=?2 AND `+goneEpisodeSQL("?3")+`)`, podcast, episode, time.Now().UnixMilli()).Scan(&gone)
-	})
-	return e == nil && gone
-}
-
 // recordingMissing reports whether an episode of the podcast is left out for now
 // because the publisher's server doesn't have its recording.
 func recordingMissing(ctx context.Context, c *catalogue, podcast string) (missing bool, e error) {
@@ -422,7 +409,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		return e
 	}
 	if notificationActualFailure(err) {
-		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
+		if err, e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
 			return errors.Join(err, e)
 		}
 	}

@@ -227,7 +227,7 @@ transaction, staging and recovery headroom reservations remain additional.
 Unknown capacity or insufficient headroom defers admission; existing work
 can retry when capacity returns. The reserve is kept from downloads, backups, repairs and
 prepared copies. What keeps the archive usable may use it, down to 64 MiB: starting, saving
-and settings, sending feeds, and deleting a podcast. PodCairn never deletes or evicts archive
+and settings, sending feeds, and deleting a podcast, each with free space of its own. PodCairn never deletes or evicts archive
 material to satisfy the reserve.
 
 Native feed and media passes walk the subscription registry in bounded keyset
@@ -294,7 +294,10 @@ so the whole history is archived rather than its newest part. At most 5000
 pages are followed; `FEED_MAX_BYTES` and `FEED_MAX_ITEMS` apply to all pages
 together. When the publisher's server doesn't deliver a further page, or a page can't
 be read, the pages before it are accepted and the next refresh reads the feed in full
-again. The episodes that were not shown do not count as withdrawn. When the feed exceeds
+again. The episodes that were not shown do not count as withdrawn. If new episodes appear
+meanwhile, a page can repeat an earlier one: the pages after it are still read, and what
+the publisher added to an episode in between, such as a transcript, is kept. Only after
+three such pages in a row does PodCairn take a feed to be at its end. When the feed exceeds
 one of these limits, or PodCairn itself ends the refresh, because it is being stopped or its
 transfer budget is used up, nothing of that refresh is accepted and the earlier state stays. A feed's validators cover only
 its first page. If they say that nothing changed, the older pages are not

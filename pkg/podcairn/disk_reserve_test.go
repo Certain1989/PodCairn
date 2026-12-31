@@ -135,3 +135,41 @@ func TestDiskReservationsAtTheSameTime(t *testing.T) {
 		t.Fatal("space still reserved", l.reserved)
 	}
 }
+
+// Two pieces of essential work don't count on the same free space. Downloads
+// don't take it from them.
+func TestEssentialWorkSharesTheReserve(t *testing.T) {
+	const total = 100 << 30
+	l := diskLedger{policy: diskReservePolicy{}}
+	rest := l.policy.essential(total)
+	space := func() (int64, int64, error) { return rest + 10<<20, total, nil }
+	reserve := func(n int64) func() {
+		release, e := l.reserveDeviceFor(1, space, n, true)
+		if e != nil {
+			return nil
+		}
+		return release
+	}
+	l.reserved = map[uint64]int64{1: 1 << 30} // a download
+	first := reserve(8 << 20)
+	if first == nil {
+		t.Fatal("refused because of a download")
+	}
+	if reserve(8<<20) != nil {
+		t.Fatal("promised twice")
+	}
+	if small := reserve(2 << 20); small == nil {
+		t.Fatal("still fits")
+	} else {
+		small()
+	}
+	first()
+	if again := reserve(8 << 20); again == nil {
+		t.Fatal("not given back")
+	} else {
+		again()
+	}
+	if l.needed[1] != 0 {
+		t.Fatal("left", l.needed)
+	}
+}

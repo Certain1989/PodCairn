@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -47,7 +48,8 @@ func failEpisode(t *testing.T, c *catalogue, podcast, episode string, status int
 	t.Helper()
 	m, e := loadCatalogueMeta(t.Context(), c, podcast)
 	catMust(t, e)
-	catMust(t, recordEpisodeNotificationFailure(t.Context(), c, catalogueJob{id: episode, podcast: podcast, source: int64(m.SourceGeneration), generation: int64(m.Generation)}, &mediaHTTPFailure{status: status}, now))
+	_, e = recordEpisodeNotificationFailure(t.Context(), c, catalogueJob{id: episode, podcast: podcast, source: int64(m.SourceGeneration), generation: int64(m.Generation)}, &mediaHTTPFailure{status: status}, now)
+	catMust(t, e)
 }
 
 func podcastItems(t *testing.T, c *catalogue, podcast string, now time.Time) []problemItem {
@@ -539,5 +541,85 @@ func TestUndoAfterEarlyTryAgain(t *testing.T) {
 	undo(t, c, id, problemEpisode, causeGone, now)
 	if open() != 1 {
 		t.Error("Undo doesn't bring it back under Needs you")
+	}
+}
+
+// Two decisions in the same moment, or after the clock was corrected, are still
+// two: Try again asks only for what was shown, and an old page undoes nothing.
+func TestDecisionsAtTheSameMoment(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c, now := app.Roots.catalogue, time.Now().Truncate(time.Millisecond)
+	missing := func(n int) {
+		failEpisode(t, c, id, episodes[n], http.StatusNotFound, now.Add(-2*time.Hour))
+		failEpisode(t, c, id, episodes[n], http.StatusNotFound, now.Add(-time.Minute))
+	}
+	missing(0)
+	open := func() []problemItem {
+		return openProblems(podcastItems(t, c, id, now), problemEpisode, causeGone)
+	}
+	page := func() string {
+		return acknowledgedSeen(acknowledgedHere(podcastItems(t, c, id, now), problemEpisode, causeGone))
+	}
+	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, problemsSeen(open()), false, now))
+	before := page()
+	missing(1)
+	catMust(t, askAgain(t.Context(), c, id, problemsSeen(open()), now))
+	asked := map[string]bool{}
+	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(t.Context(), `SELECT subject FROM server_answers WHERE kind=? AND last_at>?`, problemEpisode, now.Add(time.Hour).UnixMilli())
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var subject string
+			if e = rows.Scan(&subject); e != nil {
+				return e
+			}
+			asked[subject] = true
+		}
+		return rows.Err()
+	}))
+	if len(asked) != 1 || !asked[episodes[1]] {
+		t.Fatal("asked for", asked)
+	}
+	both := page()
+	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, both, true, now))
+	catMust(t, setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, problemsSeen(open()), false, now))
+	for _, old := range []string{before, both} {
+		if e := setAcknowledged(t.Context(), c, id, problemEpisode, causeGone, old, true, now); !errors.Is(e, errProblemsChanged) {
+			t.Fatal("an old page undid a new decision", e)
+		}
+	}
+}
+
+// Only a missing recording that is recorded as such holds nobody else up.
+func TestMissingRecordingIsRecordedFirst(t *testing.T) {
+	app, id, episodes := knownProblemArchive(t)
+	c := app.Roots.catalogue
+	m, e := loadCatalogueMeta(t.Context(), c, id)
+	catMust(t, e)
+	job := catalogueJob{id: episodes[0], podcast: id, source: int64(m.SourceGeneration), generation: int64(m.Generation)}
+	gone := func(j catalogueJob, status int, now time.Time) bool {
+		t.Helper()
+		cause, e := recordEpisodeNotificationFailure(t.Context(), c, j, &mediaHTTPFailure{status: status}, now)
+		catMust(t, e)
+		var failure *mediaHTTPFailure
+		if !errors.As(cause, &failure) {
+			t.Fatal("cause lost", cause)
+		}
+		var v recordingGone
+		return errors.As(cause, &v)
+	}
+	// It counts even if the next request is due already.
+	if !gone(job, http.StatusNotFound, time.Now().Add(-48*time.Hour)) || !gone(job, http.StatusGone, time.Now()) {
+		t.Error("recorded, but not passed on")
+	}
+	if gone(job, http.StatusForbidden, time.Now()) {
+		t.Error("another answer")
+	}
+	job.generation++
+	if gone(job, http.StatusNotFound, time.Now()) {
+		t.Error("nothing was recorded")
 	}
 }

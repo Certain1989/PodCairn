@@ -241,6 +241,22 @@ func scheduledVerificationTurnWithProbe(ctx context.Context, r *archiveRoots, in
 			}
 		}
 		cancelTurn()
+		if errors.Is(err, errPodcastInUse) && ctx.Err() == nil {
+			// Another file has its turn, and this one as soon as it can. This pass
+			// pays for it now, because that is not limited later.
+			var size int64
+			if size, err = scheduledFileSize(ctx, r.catalogue, cursor); err == nil && size > remaining && st.objects > 0 {
+				err = errVerificationDeferred
+			}
+			if err == nil {
+				cursor.consumed, cursor.held = size, true
+				cursor.complete = st.bytes+size >= budget.bytes || st.objects+1 >= int64(budget.objects)
+				if err = r.catalogue.write(ctx, func(tx *sql.Tx) error { return advanceScheduledVerificationCursor(ctx, tx, cursor) }); err == nil {
+					r.leftOut.inUse(cursor.key(), podcast)
+					return true, cursor.complete, 0, nil
+				}
+			}
+		}
 		if err != nil {
 			// Reconcile only the known unused part of the reservation. An
 			// uncertain write leaves the conservative charge in place.
@@ -419,6 +435,18 @@ func nextScheduledVerificationObject(ctx context.Context, c *catalogue, st sched
 		return verificationScheduleCursor{}, false, false, "", "", "", false, err
 	}
 	return verificationScheduleCursor{class: class, podcast: podcast, id: id, claim: claim, wrapped: wrapped}, true, wrapped, podcast, id, claim, file, nil
+}
+
+// scheduledFileSize is how much the verification of this file will read.
+func scheduledFileSize(ctx context.Context, c *catalogue, cursor verificationScheduleCursor) (size int64, e error) {
+	key := cursor.key()
+	query := map[int]string{
+		verificationClassAudio:     `SELECT final_size FROM episodes WHERE episode_id=?`,
+		verificationClassCover:     `SELECT size FROM artwork_evidence WHERE podcast_id=?`,
+		verificationClassCompanion: `SELECT coalesce(f.size,length(a.body)) FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.asset_id=?`,
+	}[key.class]
+	e = c.read(ctx, func(q *sql.Conn) error { return q.QueryRowContext(ctx, query, key.id).Scan(&size) })
+	return size, e
 }
 
 // advanceScheduledVerificationCursor is called in the same catalogue transaction

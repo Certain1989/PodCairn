@@ -49,8 +49,18 @@ func recordSubscriptionFailure(ctx context.Context, c *catalogue, id, rule strin
 		return e
 	})
 }
-func recordEpisodeNotificationFailure(ctx context.Context, c *catalogue, j catalogueJob, cause error, now time.Time) error {
-	return c.write(ctx, func(tx *sql.Tx) error {
+
+// recordingGone is a failed download about which it is recorded that the
+// publisher's server doesn't have the recording. It says nothing about others.
+type recordingGone struct{ error }
+
+func (e recordingGone) Unwrap() error { return e.error }
+
+// recordEpisodeNotificationFailure returns the cause, as recordingGone if that
+// is recorded.
+func recordEpisodeNotificationFailure(ctx context.Context, c *catalogue, j catalogueJob, cause error, now time.Time) (error, error) {
+	recorded := false
+	e := c.write(ctx, func(tx *sql.Tx) error {
 		var fresh bool
 		if e := tx.QueryRowContext(ctx, `SELECT e.acquisition_failures=0 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='pending' AND p.source_generation=? AND p.generation=? AND p.paused=0`, j.id, j.podcast, j.source, j.generation).Scan(&fresh); errors.Is(e, sql.ErrNoRows) {
 			return nil
@@ -60,9 +70,19 @@ func recordEpisodeNotificationFailure(ctx context.Context, c *catalogue, j catal
 		if e := recordServerAnswer(ctx, tx, j.podcast, problemEpisode, j.id, cause, fresh, now); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failed_at=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at IS NULL OR acquisition_failed_at>? THEN ? ELSE acquisition_failed_at END,acquisition_failures=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at>? THEN 1 ELSE min(acquisition_failures+1,2) END,acquisition_failure_state=? WHERE episode_id=? AND podcast_id=? AND phase='pending' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0)`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), notificationFailureState(cause), j.id, j.podcast, j.source, j.generation)
+		result, e := tx.ExecContext(ctx, `UPDATE episodes SET acquisition_failed_at=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at IS NULL OR acquisition_failed_at>? THEN ? ELSE acquisition_failed_at END,acquisition_failures=CASE WHEN acquisition_failure_state='stale' OR acquisition_failed_at>? THEN 1 ELSE min(acquisition_failures+1,2) END,acquisition_failure_state=? WHERE episode_id=? AND podcast_id=? AND phase='pending' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0)`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), notificationFailureState(cause), j.id, j.podcast, j.source, j.generation)
+		if e != nil {
+			return e
+		}
+		n, e := result.RowsAffected()
+		recorded = n == 1
 		return e
 	})
+	var failure *mediaHTTPFailure
+	if e == nil && recorded && errors.As(cause, &failure) && answerCause(failure.status) == causeGone {
+		cause = recordingGone{cause}
+	}
+	return cause, e
 }
 
 // Some publishers sign the address of an episode anew at every feed check. The

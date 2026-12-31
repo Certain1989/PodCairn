@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -137,23 +138,25 @@ var errProblemsChanged = errors.New("problems changed since they were shown")
 // brings the lasting problems in line within the same transaction, so that the
 // banner, the menu and the next notification agree at once.
 func setAcknowledged(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time) error {
-	return acknowledgeWith(ctx, c, id, kind, cause, seen, undo, now, func(*sql.Tx) error { return nil })
+	return acknowledgeWith(ctx, c, id, kind, cause, seen, undo, now, func(*sql.Tx, []problemItem) error { return nil })
 }
 
 // askAgain lets the missing recordings that the operator saw be asked for at once.
 // They are acknowledged with that: if they are still missing, there is nothing
 // more to do, and refused access is raised again.
 func askAgain(ctx context.Context, c *catalogue, id, seen string, now time.Time) error {
-	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx) error {
+	return acknowledgeWith(ctx, c, id, problemEpisode, causeGone, seen, false, now, func(tx *sql.Tx, items []problemItem) error {
 		// The end of time stands for an answer that counts no more, see
 		// goneEpisodeSQL. The next one takes its place. Since when the server has
 		// been answering like that, and the download failing, stays as it is.
-		_, e := tx.ExecContext(ctx, `UPDATE server_answers SET last_at=253402300799999 WHERE podcast_id=?1 AND kind=?2 AND subject IN (SELECT subject FROM acknowledged_problems WHERE podcast_id=?1 AND kind=?2 AND acknowledged_at=?3)`, id, problemEpisode, now.UnixMilli())
-		if e == nil {
-			// Another recording may have made the podcast wait. What the server
-			// itself asked for is kept apart and still holds.
-			_, e = tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation='media'`, id)
+		for _, i := range items {
+			if _, e := tx.ExecContext(ctx, `UPDATE server_answers SET last_at=253402300799999 WHERE podcast_id=? AND kind=? AND subject=?`, id, i.Kind, i.Subject); e != nil {
+				return e
+			}
 		}
+		// Another recording may have made the podcast wait. What the server
+		// itself asked for is kept apart and still holds.
+		_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation='media'`, id)
 		return e
 	})
 }
@@ -169,12 +172,15 @@ func acknowledgedHere(items []problemItem, kind, cause string) (out []problemIte
 	return out
 }
 
+var acknowledgementRun = rand.Text()
+
 // acknowledgedSeen identifies these acknowledgements, whatever the server
-// answers meanwhile. One that was withdrawn and made again is another one.
+// answers meanwhile. One that was withdrawn and made again is another one: within
+// one run no time is used twice, and a page of an earlier run is out of date.
 func acknowledgedSeen(items []problemItem) string {
 	parts := make([]string, len(items))
 	for n, i := range items {
-		parts[n] = i.Subject + "\x00" + strconv.FormatInt(i.Acknowledged.UnixMilli(), 10)
+		parts[n] = acknowledgementRun + i.Subject + "\x00" + strconv.FormatInt(i.Acknowledged.UnixMilli(), 10)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -184,7 +190,7 @@ func acknowledgedSeen(items []problemItem) string {
 }
 
 // undoAcknowledged withdraws the acknowledgements that the operator saw.
-func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause, seen string, now time.Time) error {
+func undoAcknowledged(ctx context.Context, c *catalogue, tx *sql.Tx, id, kind, cause, seen string, now time.Time) error {
 	v, e := readKnownProblems(ctx, tx, id, now)
 	if e != nil {
 		return e
@@ -207,6 +213,9 @@ func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause, seen str
 			withdraw[i.Subject] = true
 		}
 	}
+	for _, i := range shown {
+		c.acknowledgedTimes[i.Acknowledged.UnixMilli()] = true
+	}
 	for subject := range withdraw {
 		if _, e = tx.ExecContext(ctx, `DELETE FROM acknowledged_problems WHERE podcast_id=? AND kind=? AND subject=?`, id, kind, subject); e != nil {
 			return e
@@ -215,13 +224,17 @@ func undoAcknowledged(ctx context.Context, tx *sql.Tx, id, kind, cause, seen str
 	return nil
 }
 
-func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time, also func(*sql.Tx) error) error {
+func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen string, undo bool, now time.Time, also func(*sql.Tx, []problemItem) error) error {
 	if !slices.Contains(problemKinds, kind) {
 		return errSettings
 	}
 	return c.writeLook(ctx, func(tx *sql.Tx, s notificationSettings) error {
+		if c.acknowledgedTimes == nil {
+			c.acknowledgedTimes = map[int64]bool{}
+		}
+		var items []problemItem
 		if undo {
-			if e := undoAcknowledged(ctx, tx, id, kind, cause, seen, now); e != nil {
+			if e := undoAcknowledged(ctx, c, tx, id, kind, cause, seen, now); e != nil {
 				return e
 			}
 		} else {
@@ -234,17 +247,22 @@ func acknowledgeWith(ctx context.Context, c *catalogue, id, kind, cause, seen st
 				return e
 			}
 			matchAcknowledgements(known, acknowledged)
-			items := openProblems(known.items, kind, cause)
+			items = openProblems(known.items, kind, cause)
 			if len(items) == 0 || seen != problemsSeen(items) {
 				return errProblemsChanged
 			}
+			at := now.UnixMilli()
+			for c.acknowledgedTimes[at] {
+				at++ // the clock was corrected, or it was a very short moment
+			}
+			c.acknowledgedTimes[at] = true
 			for _, i := range items {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET cause=excluded.cause,acknowledged_at=excluded.acknowledged_at`, id, i.Kind, i.Subject, i.Cause, now.UnixMilli()); e != nil {
+				if _, e = tx.ExecContext(ctx, `INSERT INTO acknowledged_problems(podcast_id,kind,subject,cause,acknowledged_at) VALUES(?,?,?,?,?) ON CONFLICT(podcast_id,kind,subject) DO UPDATE SET cause=excluded.cause,acknowledged_at=excluded.acknowledged_at`, id, i.Kind, i.Subject, i.Cause, at); e != nil {
 					return e
 				}
 			}
 		}
-		if e := also(tx); e != nil {
+		if e := also(tx, items); e != nil {
 			return e
 		}
 		return observePodcastNotifications(ctx, tx, s, id, now)

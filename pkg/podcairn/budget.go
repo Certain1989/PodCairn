@@ -128,6 +128,7 @@ func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
 type diskLedger struct {
 	sync.Mutex
 	reserved map[uint64]int64
+	needed   map[uint64]int64 // the part of it for essential work
 	policy   diskReservePolicy
 	deferred map[uint64]diskDeferral
 }
@@ -183,7 +184,7 @@ const essentialDiskRest int64 = 64 << 20
 // reserveEssentialDisk is for what keeps the archive usable when space runs
 // out: saving what happened, starting, deleting and sending feeds. That is what
 // the reserve is kept for. It ignores the space promised to downloads, which
-// they count again while they write.
+// they count again while they write, but not what other such work was promised.
 func reserveEssentialDisk(d *os.File, n int64) (func(), error) {
 	return reserveDisk(d, n, true)
 }
@@ -211,7 +212,7 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 	}
 	fits := l.policy.fits(avail, total, l.reserved[device], n)
 	if essential {
-		fits = total >= avail && n <= avail-l.policy.essential(total)
+		fits = total >= avail && n <= avail-l.policy.essential(total)-l.needed[device]
 	}
 	if err != nil || !fits {
 		reason := "insufficient-headroom"
@@ -235,14 +236,24 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 	if l.reserved == nil {
 		l.reserved = make(map[uint64]int64)
 	}
+	if l.needed == nil {
+		l.needed = make(map[uint64]int64)
+	}
 	l.reserved[device] += n
+	var needed int64
+	if essential {
+		needed = n
+	}
+	l.needed[device] += needed
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			l.Lock()
 			l.reserved[device] -= n
+			l.needed[device] -= needed
 			if l.reserved[device] == 0 {
 				delete(l.reserved, device)
+				delete(l.needed, device)
 			}
 			l.Unlock()
 		})
