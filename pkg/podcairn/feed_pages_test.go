@@ -386,3 +386,42 @@ func TestKeptSizeCountsEveryText(t *testing.T) {
 		t.Fatal("nothing was tried", texts)
 	}
 }
+
+// The items of all pages together have one limit, also for the address of the
+// page that belongs to a relative one.
+func TestItemsOfAllPagesShareOneLimit(t *testing.T) {
+	const pages = 10
+	s := &pagedServer{pages: map[string][]byte{}}
+	address := func(n int) string { return fmt.Sprintf("/feed?page=%d&%s", n, strings.Repeat("a", 4000)) }
+	raw := 0
+	for n := 1; n <= pages; n++ {
+		next := ""
+		if n < pages {
+			next = address(n + 1)
+		}
+		page := []byte(strings.ReplaceAll(string(pagedFeed(next, 20*n, 20*n-19)), "</item>", `<person xmlns="https://podcastindex.org/namespace/1.0" img="p">A</person></item>`))
+		s.pages[address(n)], raw = page, raw+len(page)
+	}
+	budget := defaultResourceBudgets()
+	read := func() (*RSSFeed, error) {
+		first, e := fetchFeedPage(s.client(), budget, "https://paged.example"+address(1), FeedValidators{}, nil)
+		catMust(t, e)
+		first.feed.redirectRefs = first.redirects
+		return first.feed, appendFeedPages(s.client(), budget, first.feed, "https://paged.example"+address(1), first.effective, first.size, maxFeedPages, nil)
+	}
+	feed, e := read()
+	catMust(t, e)
+	kept := 0
+	for i := range feed.Channel.Items {
+		kept += feed.Channel.Items[i].keptSize()
+	}
+	for _, limit := range []int{kept / 3, kept / 5} {
+		if raw > limit {
+			t.Fatal("the pages have to be small enough for the other limit", raw, kept)
+		}
+		budget.FeedBytes = limit
+		if _, e = read(); errors.Is(e, errFeedCapacity) != (4*limit < kept) {
+			t.Fatalf("limit %d with %d kept: %v", limit, kept, e)
+		}
+	}
+}

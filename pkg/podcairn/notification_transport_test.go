@@ -398,11 +398,13 @@ func TestReceiverRefusalWithAnyBody(t *testing.T) {
 			}
 		}
 	}
-	// The same holds for a redirect.
-	kind, location = "short", "https://"+host+"/other"
+	// The same holds for a redirect, wherever it leads.
+	kind = "short"
 	for _, code = range []int{301, 302, 303, 307, 308} {
-		if got := send(dest); got.Status != "redirect-rejected" {
-			t.Error(code, got.Status)
+		for _, location = range []string{"https://" + host + "/other", "https://%zz/", "://"} {
+			if got := send(dest); got.Status != "redirect-rejected" {
+				t.Errorf("%d to %q: %s", code, location, got.Status)
+			}
 		}
 	}
 }

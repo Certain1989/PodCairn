@@ -16,7 +16,7 @@ published. The newest version below may still be in preparation.
 | [v2.0.0-beta.8](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.8) | [Beta notes](v2.0.0-beta.8.md). Schema 40; archives of beta 6 and beta 7 are upgraded at the first start. |
 | [v2.0.0-beta.9](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.9) | [Beta notes](v2.0.0-beta.9.md). Schema 40 as in beta 8; archives of beta 6 and beta 7 are upgraded at the first start. |
 | [v2.0.0-beta.10](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.10) | [Beta notes](v2.0.0-beta.10.md). Schema 40 as in beta 8 and beta 9; archives of beta 6 and beta 7 are upgraded at the first start. |
-| v2.0.0-beta.11 | [Beta notes](v2.0.0-beta.11.md). Schema 40 as in beta 8 to beta 10; archives of beta 6 and beta 7 are upgraded at the first start. Changes since then: [unreleased](unreleased.md). |
+| [v2.0.0-beta.11](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.11) | [Beta notes](v2.0.0-beta.11.md). Schema 40 as in beta 8 to beta 10; archives of beta 6 and beta 7 are upgraded at the first start. Changes since then: [unreleased](unreleased.md). |
 
 For each publication, maintain versioned notes covering actual changes,
 supported platforms, compatibility, limitations and verified image identity.
