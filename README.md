@@ -17,9 +17,12 @@
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
-PodCairn keeps successfully archived podcasts on **your own storage**, independent of later publisher changes or withdrawals. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and use your existing compatible podcast client.
+PodCairn keeps podcasts on **your own storage** exactly as their publishers released them, and gives your podcast app a **clean private feed** of them.
 
-It is an **archive writer, not a player**. Use your preferred compatible podcast client. PodCairn requires no external database server or scheduler.
+- **On your disk: the untouched originals.** Archived recordings, artwork, chapters and transcripts stay byte for byte as they were published, whatever the publisher changes or withdraws later. Sound recordings lie in readable folders. A damaged one, or one that can't safely be handed out, is kept too, but in a private place.
+- **In your app: a feed that works.** PodCairn writes the feed itself and lists only files that passed its checks. For many recordings that arrived complete but damaged, the app gets a [repaired copy](docs/guides/storage.md#repaired-copies-for-podcast-apps). It leaves out or silences what is broken, encodes nothing again and is put together during delivery, so the original doesn't change. If audio may be missing, the episode notes say how much.
+
+Subscribe to public or premium RSS feeds; PodCairn looks for new episodes, downloads and verifies them by itself. It is an **archive writer, not a player**, and needs no external database server or scheduler.
 
 ## Quick start
 
@@ -47,6 +50,7 @@ To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
 | **Acquire** | Direct RSS, OPML import, optional public feed discovery, scheduled acquisition, date and regex filters with previews, pause/resume. |
 | **Preserve** | Qualified original audio bytes, embedded metadata, chapters, chapter artwork, episode/show artwork, notes and transcripts where available and supported. No transcoding or mandatory retagging. |
 | **Handle publisher changes** | Stable local episode identities and paths; preview and confirm corroborated publisher mappings or distinct acquisitions, including source rotation. Preserve historical material without mandatory archive duplication. |
+| **Repair for apps** | Playable copies of many damaged recordings, without encoding again and without a second file. The original stays unchanged, and can be replaced once the publisher offers a healthy version. |
 | **Listen privately** | Opt-in authenticated RSS over HTTPS, enabled globally and per archive; Basic credentials or revocable private access URLs, separate from management access. |
 | **Manage** | Search and filter archives, inspect episodes and associated material, local labels, bulk refresh/verify/pause/resume, activity, storage and problem views; acknowledge problems that nobody can solve, and check a podcast for completeness before its subscription ends. Light, Dark and System themes. |
 | **Configure** | Built-in defaults, saved local preferences and explicit deployment overrides; configurable acquisition, interface and storage budgets. General, Resources and Storage changes take effect after restart, except how many versions of changed extras are kept. |
