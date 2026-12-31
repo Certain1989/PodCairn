@@ -300,7 +300,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	// Reconcile physical evidence before checking eligibility, including a
 	// previously unavailable folder. Never hold the podcast lock over I/O
@@ -316,7 +316,7 @@ func pollCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id s
 	}
 	p, e = loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Invalid {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if expected != nil && (p.Generation != expected.generation || p.SourceGeneration != expected.sourceGeneration) {
 		return errAcquisitionHeld

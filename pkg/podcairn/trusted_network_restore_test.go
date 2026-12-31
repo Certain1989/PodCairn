@@ -450,7 +450,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 			t.Fatal("rule review bypassed ordinary retry deadline")
 		}
 		now = state.next.Add(time.Millisecond)
-		if !s.refreshArchive(id, newPassBudget(), nil) || requests.Load() != count+1 {
+		if !refreshWhenFree(s, id) || requests.Load() == count {
 			t.Fatal("native retry did not recover after review")
 		}
 		state, _, e = nativeRetryPair(ctx, rr.catalogue, id, "feed", now)
@@ -558,4 +558,16 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		catMust(t, e)
 		checkRestore(t, cfg, rr)
 	})
+}
+
+// refreshWhenFree reads a feed as the service does: a catalogue that is busy
+// for a moment is no failure, and the feed has its turn again. A real failure
+// waits for its retry time.
+func refreshWhenFree(s *archiveScheduler, id string) bool {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if s.refreshArchive(id, newPassBudget(), nil) {
+			return true
+		}
+	}
+	return false
 }

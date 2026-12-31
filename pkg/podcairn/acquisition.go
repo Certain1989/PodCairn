@@ -88,6 +88,16 @@ func (r watchedReads) verdict(e error) error {
 	return errInspectionUncertain
 }
 
+// unlessBusy is the refusal for a read that failed or found an unusable state.
+// After a read that the catalogue had no time for, nothing is known, so it is
+// only busy.
+func unlessBusy(e, refusal error) error {
+	if errors.Is(e, errWriterBusy) {
+		return errWriterBusy
+	}
+	return refusal
+}
+
 // unseen reports whether a check ended without a result about the content: the
 // file could not be read, or the program has a fault. Whatever was checked is
 // left out this time, and nothing is given up or remembered.
@@ -276,7 +286,7 @@ func recordScratchIdentity(ctx context.Context, c *catalogue, record func(contex
 func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.stageID.inode != "" {
-		return nil, errAcquisitionHeld
+		return nil, unlessBusy(e, errAcquisitionHeld)
 	}
 	if e = tripAcquisition(fault, "before-stage-create"); e != nil {
 		return nil, e
@@ -375,7 +385,7 @@ func holdAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent, rea
 func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
 		return errAcquisitionHeld
@@ -869,7 +879,7 @@ func scratchPhase(v acquisitionIntent) bool {
 func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
-		return nil, errAcquisitionHeld
+		return nil, unlessBusy(e, errAcquisitionHeld)
 	}
 	name := id + ".raw"
 	if e = tripAcquisition(fault, "before-raw-create"); e != nil {
@@ -944,7 +954,7 @@ func removeAcquisitionRawWithFault(r *archiveRoots, v acquisitionIntent, fault a
 func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || (v.kind != "acquire" || v.phase != "acquiring") || v.hold != "" {
-		return errAcquisitionHeld
+		return unlessBusy(e, errAcquisitionHeld)
 	}
 	if e = removeAcquisitionRawWithFault(r, v, fault); e != nil {
 		return e

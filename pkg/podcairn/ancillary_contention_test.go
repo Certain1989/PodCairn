@@ -119,3 +119,38 @@ func TestQueuedCatalogueAdmissionCancellation(t *testing.T) {
 	}
 	catMust(t, c.read(t.Context(), func(*sql.Conn) error { return nil }))
 }
+
+// A catalogue that is busy for a moment refuses nothing. Whoever asked has its
+// turn again, without a retry time or a lasting result.
+func TestBusyCatalogueIsNoRefusal(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx := context.WithValue(t.Context(), schedulerCatalogueContext{}, true)
+	const id = "00000000000000000000000000000000"
+	tries := map[string]func() error{
+		"feed": func() error { return refreshCatalogue(ctx, r, nil, id, nil) },
+		"held": func() error {
+			return requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: id}, feedScope{}, acceptedFeed{})
+		},
+		"stage":   func() error { _, e := createAcquisitionStageWithFault(ctx, r, id, nil); return e },
+		"raw":     func() error { _, e := createAcquisitionRawWithFault(ctx, r, id, nil); return e },
+		"clear":   func() error { return clearAcquisitionRawWithFault(ctx, r, id, nil) },
+		"prepare": func() error { return prepareQualifiedAcquisition(ctx, r, id, "", "", qualifiedMedia{}, nil) },
+	}
+	holding, release, done := make(chan bool), make(chan bool), make(chan error)
+	go func() {
+		done <- r.catalogue.write(t.Context(), func(*sql.Tx) error { close(holding); <-release; return nil })
+	}()
+	<-holding
+	for name, try := range tries {
+		if e := try(); !errors.Is(e, errWriterBusy) || errors.Is(e, errAcquisitionHeld) {
+			t.Errorf("%s while busy: %v", name, e)
+		}
+	}
+	close(release)
+	catMust(t, <-done)
+	for name, try := range tries {
+		if e := try(); e == nil || errors.Is(e, errWriterBusy) {
+			t.Errorf("%s of something unknown: %v", name, e)
+		}
+	}
+}
