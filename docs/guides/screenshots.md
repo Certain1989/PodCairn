@@ -2,7 +2,7 @@
 
 [Project overview](../../README.md) · [Operator guide](../operator-guide.md)
 
-These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta. Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
+These are unmodified browser captures of synthetic fixtures from version 2.0.0. Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the interface of v1.0.0. Open images for full-size views.
 
 ## Podcasts
 
@@ -74,7 +74,7 @@ These are unmodified browser captures of synthetic fixtures from the 2.0.0 beta.
 
 ### Problems
 
-[![Dark problems page with a missing file, its repair actions and an acknowledged problem](../screenshots/current-problems.png)](../screenshots/current-problems.png)
+[![Dark problems page with a missing file and its repair actions](../screenshots/current-problems.png)](../screenshots/current-problems.png)
 
 ### Test notification and lasting problems
 

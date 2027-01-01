@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Version 2.0.0 (schema 40).** For version 1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery) · [What is tested](#what-is-tested)
 
@@ -373,12 +373,12 @@ upstream history can be downloaded again.
 
 ### What is tested
 
-Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.11:
+Restoring, moving and upgrading are tried out in three ways. As of 2.0.0:
 
 **With every change to the code**, automated tests with small synthetic archives:
 
 - Archives that the released versions themselves wrote, at present 2.0.0-beta.6 to
-  2.0.0-beta.10, are upgraded and used afterwards: new episodes, extras and private
+  2.0.0-beta.11, are upgraded and used afterwards: new episodes, extras and private
   RSS. Every recorded detail and every file is compared before and after.
 - A backup made by each of these versions is restored with the current one.
 - A move with a backup folder and a copied media directory, the complete backup and its
@@ -425,7 +425,7 @@ the user and, if you set one, the permission profile of your installation (a sha
 name: podcairn-trial
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    image: ghcr.io/certain1989/podcairn:2.0.0
     user: "12345:12345"
     read_only: true
     cap_drop: [ALL]

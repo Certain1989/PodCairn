@@ -12,9 +12,6 @@
   <a href="https://github.com/Certain1989/PodCairn/releases">Releases</a>
 </p>
 
-> [!WARNING]
-> **Beta for testing (2.0.0-beta.11).** This documentation describes the 2.0.0 beta (schema 40; beta 6 and beta 7 shipped schema 39), a pre-release, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. Archives of beta 6 and beta 7 are [upgraded at the first start](docs/guides/installation.md#updating); those of beta 3 to beta 5 need [one start with beta 6](docs/guides/installation.md#older-archives) first; earlier ones are refused. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this beta.
-
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn podcast list with the archive status and progress of each podcast"></a>
 
 PodCairn keeps podcasts on **your own storage** exactly as their publishers released them, and gives your podcast app a **clean private feed** of them.
@@ -32,7 +29,11 @@ Subscribe to public or premium RSS feeds; PodCairn looks for new episodes, downl
 2. Run `docker compose up -d`. The image is ready to use; nothing has to be compiled.
 3. Sign in, paste a feed address, and subscribe to the archived podcast in your podcast app.
 
-You need a Linux server (amd64 or arm64) with Docker Compose and a local ext4 or XFS disk, plus HTTPS, in one of these ways:
+> [!IMPORTANT]
+> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
+> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
+
+You also need a Linux server (amd64 or arm64) with Docker Compose, and HTTPS in one of these ways:
 
 | Your situation | Use |
 | --- | --- |
@@ -58,25 +59,21 @@ To build PodCairn yourself, see [Development](DEVELOPMENT.md#build-and-run).
 | **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups, on-demand or scheduled database backups and a simple move to another machine. |
 | **Deploy** | Native Linux amd64/arm64 containers, non-root, ordinary files and embedded SQLite. Headless, Basic, trusted external identity or native OIDC management; opt-in trusted private HTTPS destinations. |
 
-## Version 1.0.0 or the 2.0.0 beta
+## Coming from version 1.0.0
 
-New in the beta, compared with [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0):
+New in 2.0.0, compared with [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0):
 
 - Many more audio formats than MP3, and transcripts, chapters, show notes and their pictures.
 - Private RSS, so that your podcast app plays from the archive.
 - Help when a publisher moves a feed or changes episode IDs, OIDC sign-in, notifications and scheduled database backups.
 
-Know before you test it:
+An archive of v1.0.0 can't be converted. Start with new, empty directories and add the feeds again; keep the old archive for episodes that the publisher no longer offers.
 
-- An archive of v1.0.0 can't be converted. Start with new directories and add the feeds again.
-- Each beta opens archives of the current and the previous database version only, so [update regularly](docs/guides/installation.md#older-archives).
-- It isn't a stable release. Keep separate copies of what you can't download again.
-
-The [release notes](docs/releases/README.md) list the changes of each beta.
+Archives of 2.0.0-beta.6 and later continue with 2.0.0, see [Updating](docs/guides/installation.md#updating). The [release notes](docs/releases/README.md) list the changes of each version.
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures on the 2.0.0 beta. Pending and incomplete states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on version 2.0.0. Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>

@@ -2,9 +2,7 @@
 
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
-**Beta documentation.** This guide describes the 2.0.0 beta (canonical
-schema 40), a pre-release for testing, not the published v1.0.0 release. For
-v1.0.0 use the
+This guide describes version 2.0.0 (canonical schema 40). For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 Archives of beta 6 and beta 7 (schema 39) are [upgraded at the first
 start](guides/installation.md#updating); those of beta 3 to beta 5 need [one start with

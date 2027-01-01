@@ -173,8 +173,8 @@ tests.
 
 An upgrade does not lead through every schema there has ever been:
 
-- **2.0.0 betas** open archives and backups of the current and the previous schema.
-- **From 2.0.0 on**, a release opens every schema that was current in a stable release
+- **2.0.0** opens archives and backups of schema 39 and 40.
+- **Every later release** opens every schema that was current in a stable release
   during the last 12 months, and always at least the previous one. This counts from
   2.0.0: the storage format of 1.0.0 is a different one and can't be converted.
 - **An older archive** is refused unchanged, and the refusal names the release to start
@@ -230,10 +230,12 @@ The read-only job verifies the run, jobs, artifacts, provenance, source bundles
 and freshness. The source-stage job repeats those checks and creates only a
 draft GitHub release with the exact source assets, native source binding,
 SBOMs and scan receipts. It has no package-write permission. Review the draft
-and explicitly publish it without changing the source assets. Then separately
+and explicitly publish it without changing the source assets, a stable version at
+first without marking it latest. Then separately
 authorize and dispatch `publish` with the same exact candidate inputs. The
 registry job has no release-write permission. It verifies every source asset's
-actual anonymous download and checksum before any registry transfer. The
+actual anonymous download and checksum before any registry transfer. Mark a stable
+release as latest on GitHub only when its image is public and verified. The
 workflow does not publish a GitHub release automatically.
 The draft notes identify the approved image digest and explain that registry
 publication is separately authorized. Preserve the release and its source assets

@@ -5,11 +5,15 @@
 From an empty directory to your first podcast in your podcast app. This is the
 recommended setup only; every choice left out here is in the [installation guide](installation.md).
 
-**2.0.0 beta.** For a new archive only. For an existing one, see [Updating](installation.md#updating).
+**Version 2.0.0.** For a new archive only. For an existing one, see [Updating](installation.md#updating).
 
 ## You need
 
-- A Linux server (amd64 or arm64) with Docker Compose and a local ext4 or XFS disk.
+> [!IMPORTANT]
+> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
+> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
+
+- A Linux server (amd64 or arm64) with Docker Compose.
 - Free space on that disk: 8 GiB and 64 MiB before the first download starts, and on
   disks above 40 GiB 6 GiB and 64 MiB plus 5% of the disk. PodCairn sets this aside
   because one recording may have 2 GiB. If it is missing, episodes wait. **Storage**
@@ -52,7 +56,7 @@ PODCAIRN_PASSWORD='choose-a-long-password'
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    image: ghcr.io/certain1989/podcairn:2.0.0
     user: "12345:12345" # the owner from step 1
     command: ["--init-if-empty"] # first start only, see step 3
     restart: unless-stopped
