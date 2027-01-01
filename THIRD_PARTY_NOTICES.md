@@ -2,15 +2,15 @@
 
 ## Oat UI
 
-https://github.com/knadh/oat — MIT, v1.1.0
-(npm source commit 9e9338096548347644b5c4c5f800e5af058440fe).
-The vendored stylesheet matches the published `@knadh/oat@1.1.0` npm package
+https://github.com/knadh/oat — MIT, v1.1.1
+(npm source commit 760fa239b98efcef40e17c39cbdb1173c1ef0805).
+The vendored stylesheet matches the published `@knadh/oat@1.1.1` npm package
 byte for byte; the package archive passed its published SHA-512 integrity
 check. Stylesheet SHA-256:
 
 - oat.min.css: `129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b`
 
-Source: https://github.com/knadh/oat/tree/9e9338096548347644b5c4c5f800e5af058440fe
+Source: https://github.com/knadh/oat/tree/760fa239b98efcef40e17c39cbdb1173c1ef0805
 
 The MIT License
 
@@ -775,7 +775,7 @@ and license texts it points at are the ones you have to carry with you.
 | [github.com/remyoudompheng/bigfft](https://pkg.go.dev/github.com/remyoudompheng/bigfft) | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause | modernc.org/fileutil, modernc.org/libc, modernc.org/mathutil, modernc.org/memory, `go.mod` | [L2](#L2) |
 | [Go](https://github.com/golang/go) | -- | BSD-3-Clause | modernc.org/libc | [N1](#N1) |
 | [go-netdb](https://github.com/dominikh/go-netdb) | -- | MIT | modernc.org/libc | [N1](#N1) |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.50.0 | BSD-3-Clause | github.com/google/pprof, github.com/mattn/go-isatty, modernc.org/libc, modernc.org/memory, `go.mod` | [L3](#L3) |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.51.0 | BSD-3-Clause | github.com/google/pprof, github.com/mattn/go-isatty, modernc.org/libc, modernc.org/memory, `go.mod` | [L3](#L3) |
 | [modernc.org/libc](https://pkg.go.dev/modernc.org/libc) | v1.80.1 | BSD-3-Clause | `go.mod` | [L4](#L4) |
 | [modernc.org/mathutil](https://pkg.go.dev/modernc.org/mathutil) | v1.7.1 | BSD-3-Clause | modernc.org/fileutil, modernc.org/libc, modernc.org/memory, `go.mod` | [L4](#L4) |
 | [modernc.org/memory](https://pkg.go.dev/modernc.org/memory) | v1.12.1 | BSD-3-Clause, attribution reference | modernc.org/libc, `go.mod` | [L4](#L4), [L2](#L2), [L5](#L5), [L6](#L6) |
