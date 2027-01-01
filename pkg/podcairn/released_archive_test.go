@@ -30,6 +30,7 @@ var releasedArchives = []struct {
 	{"v2.0.0-beta.8", 40},
 	{"v2.0.0-beta.9", 40},
 	{"v2.0.0-beta.10", 40},
+	{"v2.0.0-beta.11", 40},
 }
 
 const (
@@ -183,6 +184,10 @@ func TestWriteReleasedArchive(t *testing.T) {
 	page := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, page, "enable", "", http.StatusSeeOther)
 	g.feed(t, id, g.action(t, page, "create", "", http.StatusOK), 5)
+	g.delivery.stopAndWait()
+	if !r.results.finish(ctx) {
+		t.Fatal("the checks of the feed were not stored")
+	}
 	for _, table := range []string{"delivery_checks", "feed_absences", "media_receipts", "media_assessments", "media_findings", "delivery_copies", "protected_originals", "companion_versions", "rss_grants", "artwork_evidence"} {
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			var n int
@@ -192,7 +197,6 @@ func TestWriteReleasedArchive(t *testing.T) {
 			return nil
 		}))
 	}
-	g.delivery.stopAndWait()
 	catMust(t, r.Close())
 	bundle := privateTestDir(t, filepath.Join(filepath.Dir(config), "backup"))
 	catMust(t, backupArchive(ctx, remapConfig(config, media, "shared"), bundle, false))
