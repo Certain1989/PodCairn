@@ -465,7 +465,8 @@ if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
                 code, calls = run(mode)
                 self.assertEqual(code, 0)
                 options = ["-o", "Acquire::Retries=2", "-o", "Acquire::http::Timeout=60", "-o", "Acquire::https::Timeout=60"]
-                self.assertEqual(calls, [["sudo", "apt-get", *options, "-o", "APT::Update::Error-Mode=any", "update", "-qq"],
+                ubuntu = ["-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", "-o", "Dir::Etc::sourceparts=-"]
+                self.assertEqual(calls, [["sudo", "apt-get", *options, *ubuntu, "-o", "APT::Update::Error-Mode=any", "update", "-qq"],
                                         *[["apt-cache", "policy", pkg] for pkg in packages],
                                         ["sudo", "timeout", "180s", "apt-get", *options, "install", "-y", "--download-only", "--no-install-recommends",
                                          *[pkg + "=1.2.3-1" for pkg in packages]],

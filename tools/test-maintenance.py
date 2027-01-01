@@ -65,9 +65,11 @@ class Maintenance(unittest.TestCase):
                                              TEST_LOG=str(log)), capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 42)
             self.assertEqual(log.read_text().splitlines(),
-                             ["apt-get -o APT::Update::Error-Mode=any update -qq"])
+                             ["apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- "
+                              "-o APT::Update::Error-Mode=any update -qq"])
         workflow = (root / ".github/workflows/validate.yaml").read_text()
-        self.assertIn("sudo apt-get -o APT::Update::Error-Mode=any update -qq", workflow)
+        self.assertIn("sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- "
+                      "-o APT::Update::Error-Mode=any update -qq", workflow)
 
     def test_repository_pins_and_runner_transport_versions(self):
         root = Path(__file__).resolve().parents[1]

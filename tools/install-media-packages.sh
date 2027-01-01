@@ -11,7 +11,10 @@ esac
 # Retry transient transport failures; time out stalled connections. The workflow
 # also bounds the complete provisioning step, including successful slow transfers.
 options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
-sudo apt-get "${options[@]}" -o APT::Update::Error-Mode=any update -qq
+# Only the Ubuntu repositories. The runner lists others, whose failures are no
+# reason to stop.
+sudo apt-get "${options[@]}" -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- \
+  -o APT::Update::Error-Mode=any update -qq
 versions=()
 for package in "${packages[@]}"; do
   candidate=$(apt-cache policy "$package" | awk '/Candidate:/ && !found {print $2; found=1}')

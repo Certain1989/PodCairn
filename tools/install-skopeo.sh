@@ -3,7 +3,9 @@
 set -euo pipefail
 fail(){ printf '%s\n' "$*" >&2; exit 1; }
 if [[ $(dpkg-query -W -f='${db:Status-Status}' skopeo 2>/dev/null || true) != installed ]]; then
-    sudo apt-get -o APT::Update::Error-Mode=any update -qq
+    # Only the Ubuntu repositories, not the others that the runner lists.
+    sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- \
+        -o APT::Update::Error-Mode=any update -qq
     candidate=$(apt-cache policy skopeo | awk '/Candidate:/ && !found {print $2; found=1}')
     [[ -n $candidate && $candidate != '(none)' ]] || fail 'No signed Skopeo package candidate'
     sudo apt-get install -y --no-install-recommends "skopeo=$candidate"

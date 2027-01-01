@@ -624,7 +624,8 @@ jobs:
           test "$(go env GOVERSION)" = go1.27.5
           go mod download
           go mod verify
-          sudo apt-get -o APT::Update::Error-Mode=any update -qq
+          # Only the Ubuntu repositories, not the others that the runner lists.
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update -qq
           for package in e2fsprogs xfsprogs; do
             candidate=$(apt-cache policy "$package" | awk '/Candidate:/ && !found {print $2; found=1}')
             test -n "$candidate" && test "$candidate" != '(none)'
