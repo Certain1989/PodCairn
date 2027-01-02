@@ -136,7 +136,7 @@ func failureCategory(cause error) string {
 	case errors.Is(cause, errBudget):
 		category = "not enough free space, or a limit was exceeded"
 	case errors.Is(cause, errFilesystem):
-		category = "the config, media or backup folder is on a file system that is not supported. Use a local disk with ext4, XFS or Btrfs"
+		category = "the config, media or backup folder is on a file system that is not supported. Use a local disk with ext4, XFS, Btrfs or ZFS; the log names the reason"
 	case errors.Is(cause, errSeparateVolume):
 		category = "a folder inside the media folder is a volume of its own; the log names it"
 	case errors.Is(cause, errUnsafePath):
@@ -176,7 +176,7 @@ func restoreRefusal(cause error) string {
 	case errors.Is(cause, errSnapshotMediaMismatch):
 		return "the media directory differs from the backup: a folder is missing, or files have another owner, other permissions, a second name or another type"
 	case errors.Is(cause, errFilesystem):
-		return "the config, media or backup directory is on a file system that is not supported. Use a local disk with ext4, XFS or Btrfs"
+		return "the config, media or backup directory is on a file system that is not supported. Use a local disk with ext4, XFS, Btrfs or ZFS; the log names the reason"
 	case errors.Is(cause, errSeparateVolume):
 		return "a folder inside the media directory is a volume of its own; the log names it"
 	case errors.Is(cause, errUnsafePath):

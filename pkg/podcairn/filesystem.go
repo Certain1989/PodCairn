@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -19,7 +21,7 @@ var errSeparateVolume = fmt.Errorf("the folder is a volume of its own: %w", errU
 
 func supportedFilesystem(magic int64) bool {
 	switch magic {
-	case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC:
+	case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, zfsMagic:
 		return true
 	}
 	return false
@@ -32,10 +34,44 @@ func checkFilesystem(d *os.File, path string) error {
 		return errUnsafePath
 	}
 	if !supportedFilesystem(fs.Type) {
-		slog.Error("a folder is on a file system that PodCairn does not support", "path", path, "filesystem", filesystemName(fs.Type), "action", "use a local disk with ext4, XFS or Btrfs")
+		slog.Error("a folder is on a file system that PodCairn does not support", "path", path, "filesystem", filesystemName(fs.Type), "action", "use a local disk with ext4, XFS, Btrfs or ZFS")
+		return errFilesystem
+	}
+	if fs.Type == zfsMagic {
+		return checkZFS(d, path)
+	}
+	return nil
+}
+
+// zfsVersion is where the running kernel module names its version.
+const zfsVersion = "/sys/module/zfs/version"
+
+// checkZFS explains the two reasons why an archive can't work on a dataset.
+// Before 2.2, ZFS can neither exchange two names in one step nor refuse to
+// replace one. And without POSIX access lists it does not tell whether a file
+// has additional ones, so nobody knows who else can read or change it.
+func checkZFS(d *os.File, path string) error {
+	version, e := os.ReadFile(zfsVersion)
+	if e != nil || !recentZFS(string(version)) {
+		slog.Error("a folder is on a ZFS that is older than 2.2 or does not tell its version", "path", path, "version", strings.TrimSpace(string(version)), "action", "update ZFS, and let the container read "+zfsVersion)
+		return errFilesystem
+	}
+	if _, e := unix.Fgetxattr(int(d.Fd()), "system.posix_acl_access", nil); errors.Is(e, unix.EOPNOTSUPP) {
+		slog.Error("a folder is on a ZFS dataset that does not support POSIX access lists, so its permissions can’t be checked", "path", path, "action", "set acltype=posix and xattr=sa for the dataset")
 		return errFilesystem
 	}
 	return nil
+}
+
+func recentZFS(version string) bool {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, e := strconv.Atoi(parts[0])
+	digits := strings.IndexFunc(parts[1]+"-", func(r rune) bool { return r < '0' || r > '9' })
+	minor, e2 := strconv.Atoi(parts[1][:digits])
+	return e == nil && e2 == nil && (major > 2 || major == 2 && minor >= 2)
 }
 
 func filesystemName(magic int64) string {

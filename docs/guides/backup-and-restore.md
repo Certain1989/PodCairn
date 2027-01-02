@@ -189,7 +189,7 @@ its private masks and read-only mounts are independently established.
 
 The native worker is disabled by default; the service does not require a backup
 volume. To enable it, provision a separate private, service-owned directory on
-a local ext4, XFS or Btrfs disk and mount it at `/backup` (0700, correct non-root
+a local disk with ext4, XFS, Btrfs or ZFS and mount it at `/backup` (0700, correct non-root
 UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
 mount is supported. Never share this mount with a consumer or expose it via RSS.
 For example, add to the writer's existing run arguments:
@@ -267,7 +267,7 @@ A move takes one backup folder and a copy of the media directory.
    not start it again: two running copies of one archive drift apart.
 3. Copy the complete media directory, including `podcairn-private`, with
    ownership, permissions and links, for example `rsync -aH` or `cp -a`, to
-   a local ext4, XFS or Btrfs disk.
+   a local disk with ext4, XFS, Btrfs or ZFS.
 4. Give the new installation an empty config directory and put only the
    newest `snapshot-…` folder into it, under its original name with all three files.
    Both directories must belong to the same numeric user and group as before.

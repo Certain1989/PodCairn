@@ -3,18 +3,23 @@ package podcairn
 import (
 	"hash/fnv"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// Btrfs gives every subvolume a device number of its own, although they all take
-// their space from one pool. Space that was promised in one of them is missing
-// in all others. So promises are counted by
+// Btrfs gives every subvolume a device number of its own, and ZFS every
+// dataset, although they all take their space from one pool. Space that was
+// promised in one of them is missing in all others. So promises are counted by
 // pool; everything else stays with the device number, because free space and
 // capacity can differ through quotas.
-const btrfsFilesystemInfo = 0x8400941f // BTRFS_IOC_FS_INFO
+const (
+	zfsMagic            = 0x2fc12fc1
+	btrfsFilesystemInfo = 0x8400941f // BTRFS_IOC_FS_INFO
+)
 
 var diskPools sync.Map // device number to pool
 
@@ -38,6 +43,8 @@ func notePool(d *os.File, device uint64) {
 	switch fs.Type {
 	case unix.BTRFS_SUPER_MAGIC:
 		name = "btrfs " + btrfsIdentity(d)
+	case zfsMagic:
+		name = "zfs " + zfsPool(d)
 	default:
 		diskPools.Delete(device)
 		return
@@ -60,4 +67,32 @@ func btrfsIdentity(d *os.File) string {
 		return ""
 	}
 	return string(info.fsid[:])
+}
+
+// zfsPool is the first part of the name of the dataset that is mounted there.
+func zfsPool(d *os.File) string {
+	id, e := mountIdentity(d)
+	if e != nil {
+		return ""
+	}
+	data, e := os.ReadFile("/proc/self/mountinfo")
+	if e != nil {
+		return ""
+	}
+	return mountedPool(string(data), id)
+}
+
+func mountedPool(mounts string, id uint64) string {
+	for line := range strings.Lines(mounts) {
+		mount, _, _ := strings.Cut(line, " ")
+		if mount != strconv.FormatUint(id, 10) {
+			continue
+		}
+		_, source, _ := strings.Cut(line, " - ")
+		if fields := strings.Fields(source); len(fields) > 1 && fields[0] == "zfs" {
+			pool, _, _ := strings.Cut(fields[1], "/")
+			return pool
+		}
+	}
+	return ""
 }

@@ -196,7 +196,7 @@ class Admission(unittest.TestCase):
         families = {"source-decoder": {"source-decoder (0)", "source-decoder (1)"},
                     "race-early": {f"race-early ({i})" for i in race.phase_shards("independent")},
                     "race": {f"race ({i})" for i in race.phase_shards("decoder")},
-                    "filesystem": {"filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)"},
+                    "filesystem": {"filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)", "filesystem (zfs)"},
                     "image-smoke": {"image-smoke (ubuntu-26.04, amd64)",
                                     "image-smoke (ubuntu-26.04-arm, arm64)"}}
         base = {"classify-security", "source-security", "source-check", "browser-forms", "check",
@@ -323,7 +323,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
         jobs = jobs_fixture()
-        for name in p.RACE_JOBS | {"classify", "source-check", "source-decoder (0)", "source-decoder (1)", "browser-forms", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)"}:
+        for name in p.RACE_JOBS | {"classify", "source-check", "source-decoder (0)", "source-decoder (1)", "browser-forms", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)", "filesystem (zfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)

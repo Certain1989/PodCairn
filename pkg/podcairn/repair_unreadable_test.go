@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -241,5 +242,35 @@ func TestUnreadableExtraRepair(t *testing.T) {
 			catalogueCount(t, r.catalogue, "companion_file_repairs", 0)
 			catalogueCount(t, r.catalogue, "companion_file_repair_history", 1)
 		})
+	}
+}
+
+// A file that differs can't stand for the unreadable one, so both stay. The
+// page says so before the approval, and the result names the kept file.
+func TestUnreadableRepairKeepsFileBesideReplacement(t *testing.T) {
+	r, cfg, episode, path, raw, original, item := upstreamRepairFixture(t)
+	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.Chmod(path, 0640))
+	ctx := refuseReads(t, path)
+	changed := append([]byte(nil), raw...)
+	changed[len(changed)-1] ^= 1
+	p, e := previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, changed), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if p.Mode != "missing-replacement" || !p.Unreadable {
+		t.Fatal(p)
+	}
+	app := &App{Tmpl: loadTemplates()}
+	for _, replacement := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		app.render(w, httptest.NewRequest("GET", "/", nil), "repair.html", repairPageData{Job: "synthetic", State: "complete", Report: p, CanConfirm: true, Replacement: replacement})
+		if body := w.Body.String(); !strings.Contains(body, "The disk can’t read the stored file.") || strings.Contains(body, "It stays there until you delete it.") != replacement {
+			t.Fatal(w.Code, body)
+		}
+	}
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, episode, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, changed)
+	repairBytes(t, filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction)), original)
+	if note := keptUnreadable(r, p.Transaction); !strings.Contains(note, unreadableName(p.Transaction)) {
+		t.Fatal(note)
 	}
 }

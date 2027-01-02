@@ -15,7 +15,7 @@ import (
 // requestedFilesystem refuses a qualification that runs on another file system.
 func requestedFilesystem(t *testing.T, name, path string) {
 	t.Helper()
-	magic, ok := map[string]int64{"ext4": unix.EXT4_SUPER_MAGIC, "xfs": unix.XFS_SUPER_MAGIC, "btrfs": unix.BTRFS_SUPER_MAGIC}[name]
+	magic, ok := map[string]int64{"ext4": unix.EXT4_SUPER_MAGIC, "xfs": unix.XFS_SUPER_MAGIC, "btrfs": unix.BTRFS_SUPER_MAGIC, "zfs": zfsMagic}[name]
 	if !ok {
 		t.Fatal("unexpected filesystem qualification request")
 	}

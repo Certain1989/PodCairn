@@ -123,7 +123,7 @@ func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
 }
 
 // All allocations on one underlying device share a ledger, even through
-// distinct bind mounts or subvolumes, see diskPool. Independent devices do not compete. Actual free
+// distinct bind mounts, subvolumes or datasets, see diskPool. Independent devices do not compete. Actual free
 // space includes previous orphan/temp files; no eviction or cleanup by guess.
 type diskLedger struct {
 	sync.Mutex

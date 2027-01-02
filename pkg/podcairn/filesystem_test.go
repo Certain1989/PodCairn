@@ -27,6 +27,20 @@ func TestFilesystemRefusalNamesReason(t *testing.T) {
 	}
 }
 
+func TestZFSVersionAndPool(t *testing.T) {
+	for version, want := range map[string]bool{"2.2.2-0ubuntu9.4\n": true, "2.4.1-1": true, "2.10.0": true, "3.0.0": true, "2.2-rc1": true, "2.1.16-1": false, "0.8.3": false, "1.9": false, "": false, "2": false, "2.": false, "x.5": false} {
+		if recentZFS(version) != want {
+			t.Error(version)
+		}
+	}
+	mounts := "36 25 0:44 / /config rw,noatime shared:1 - zfs tank/apps/config rw,xattr,posixacl\n37 25 0:45 / /media rw - zfs tank rw\n3 25 0:46 / /other rw - ext4 /dev/sda rw\n"
+	for id, want := range map[uint64]string{36: "tank", 37: "tank", 3: "", 4: ""} {
+		if got := mountedPool(mounts, id); got != want {
+			t.Error(id, got)
+		}
+	}
+}
+
 // Promises in two volumes of one pool add up, and the free space of each of
 // them still counts for itself.
 func TestDiskPromisesAddUpByPool(t *testing.T) {
