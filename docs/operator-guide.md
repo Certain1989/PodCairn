@@ -345,8 +345,6 @@ validation, and confirmation requirements. Never edit SQLite manually. Never mix
 SQLite database and journal files from different copies or generations; use
 the [supported backup and recovery procedure](guides/backup-and-restore.md#complete-backup).
 
-For a published version use an immutable verified image digest, not a moving tag.
-
 ## Exploring episodes and problems
 
 Open **Episodes** from the management navigation, or **Search and filter** on a
@@ -606,8 +604,7 @@ episode again. Unsubscribe, like Pause, lets the current episode finish. It stop
 metadata, and moves the subscription to **Unsubscribed, files kept**. Resubscribe
 explicitly restores it. **Export subscriptions (OPML)** under **Menu**
 exports private subscription URLs; store the file securely. OPML export contains
-current subscriptions (including paused ones); a full catalogue backup retains unsubscribed archives. Do not
-downgrade to an earlier writer that cannot recognize retirement.
+current subscriptions (including paused ones); a full catalogue backup retains unsubscribed archives.
 
 An explicitly confirmed, retired empty subscription can be removed from the
 catalogue if its folder is empty and it has no path claims, held state,

@@ -19,10 +19,5 @@ published. The newest version below may still be in preparation.
 | [v2.0.0-beta.11](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0-beta.11) | [Beta notes](v2.0.0-beta.11.md). Schema 40 as in beta 8 to beta 10; archives of beta 6 and beta 7 are upgraded at the first start. |
 | [v2.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v2.0.0) | [Release notes](v2.0.0.md). Stable. Schema 40 as in beta 8 to beta 11; archives of beta 6 and beta 7 are upgraded at the first start. Changes since then: [unreleased](unreleased.md). |
 
-For each publication, maintain versioned notes covering actual changes,
-supported platforms, compatibility, limitations and verified image identity.
-The release workflow records the exact OCI index digest and corresponding
-source evidence. A successful CI run, a version file or prepared notes do not
-establish release publication or deployment. The published v1.0.0 archive
-format and that of 2.0.0 are incompatible; do not use the setup
-instructions of 2.0.0 to convert such an archive.
+An archive of v1.0.0 can't be converted to 2.0.0. Start with new, empty directories and add
+the feeds again.

@@ -276,7 +276,6 @@ deadline. Per-object and network bounds
 still apply. Use a verified quiescent backup when reconciliation cannot
 establish proof.
 
-
 `companion-repair-confirm` requires the same archive, companion, mode,
 transaction, confirmation token and `confirm: true` before expiry;
 `companion-repair-cancel` discards an unapproved preview using its transaction.

@@ -159,7 +159,8 @@ for incompatible public interfaces or storage changes. Resolve the release
 version against the actual compatibility boundary before tagging; a prepared
 VERSION value does not settle that decision. The authoritative
 application version is `pkg/podcairn/VERSION`; update it and add matching
-release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR.
+release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR. The notes cover
+the changes, compatibility, the way back and limitations.
 Git tags use `vX.Y.Z`; GHCR image tags use `X.Y.Z` without `v`.
 
 A pre-release uses `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` in VERSION,
@@ -204,7 +205,7 @@ replace an existing release tag. Keep the validated original OCI archive and
 scan receipts, runtime and native CycloneDX SBOMs, native evidence and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
-Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
+Keep its corresponding-source assets available for as long as its image is distributed. No `latest` image tag is published.
 
 ### Read-only recovery
 

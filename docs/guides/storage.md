@@ -116,9 +116,8 @@ Keep complete stopped backups of both mounts.
 ### Media qualification
 
 Native acquisitions preserve the qualified original byte-for-byte. MP3 tags
-are not synthesized or canonicalized. The initial supported archive format
-does not include historical normalized MP3 baselines. Exact repair restores verified original bytes, not a
-reconstruction of an older tagging algorithm.
+are not synthesized or canonicalized. Exact repair restores the verified
+original bytes.
 
 | Format | Inspected variants |
 | --- | --- |
@@ -354,8 +353,7 @@ associations remain incomplete; no guessed `.wvc` URL is requested. Qualified
 correction originals are retained independently, before the base arrives if
 necessary. A matching ordered block envelope is tied to the exact acquired
 base digest and source locator. This establishes structural association, not
-runtime proof of lossless decoding; the synthetic tests independently decode
-hybrid pairs using Python and libwavpack. Previously archived bases lacking
+proof of lossless decoding. Previously archived bases lacking
 this acquisition evidence remain unconfirmed rather than being guessed paired.
 Corrections use the same immutable version, integrity, exact backup repair,
 restore and confirmed deletion lifecycle as other companions, including
@@ -419,8 +417,8 @@ declarations are counted once.
 **Selection for the feed.** RSS selects current companion representations in bounded catalogue
 pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes,
 chapters and artwork do not inflate the selected presentation. Older qualified candidates remain
-available as fallback. Response assembly has its own time and storage budgets (see private RSS
-delivery below); exhaustion fails the whole feed rather than truncating it. Pending companion
+available as fallback. Response assembly has its own time and storage budgets (see
+[private RSS](private-rss.md)); exhaustion fails the whole feed rather than truncating it. Pending companion
 work retries separately from audio, including selected episodes not yet published, with backoff
 and shared upstream throttling; previous declarations remain eligible after withdrawal within
 the same accepted source generation.

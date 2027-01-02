@@ -71,9 +71,9 @@ keeps the artifacts for this many days:
 
 | Artifact | Pull request | Other runs, such as `main` |
 | --- | --- | --- |
-| Native OCI images and test decoder | 7 | 7 |
-| Combined candidate, scan and SBOM evidence | 7 | 35 |
-| Common source bundle, FFmpeg source package per architecture | 10 | 38 |
+| Native OCI images and test decoder | 1 | 7 |
+| Combined candidate, scan and SBOM evidence | 1 | 35 |
+| Common source bundle, FFmpeg source package per architecture | 2 | 38 |
 
 This is separate from the seven days for which security evidence counts as current, and from the
 assets of a published release, which stay. The

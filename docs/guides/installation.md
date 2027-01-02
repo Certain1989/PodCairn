@@ -46,8 +46,7 @@ The [Compose example](#docker-compose) below uses the same user.
 Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
 file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 (private, mode 0700) and `/media` (media files and private transaction stage).
-Stop and exclude every other writer, including older binaries which do not
-honor the new locks. Explicitly initialize **empty** mounts once, as the
+Stop every other program that writes to these directories. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
 Podstash data and archives of PodCairn 1.0.0 can't be converted or imported; which
 beta archives can be updated is described under [older archives](#older-archives). Explicit `init-archive` refuses nonempty roots

@@ -27,8 +27,7 @@ media directory, staging and recovery paths, and incomplete backup markers.
 Visibility does not grant access: keep private permissions and explicitly mask
 `podcairn-private` from consumers. Do not copy a live SQLite archive with shell
 globs; use the supported complete both-root backup procedure. Unknown hidden
-files are not removed automatically. Earlier provisional dot-prefixed archive
-roots and incomplete restore markers are refused, not migrated or deleted.
+files are not removed automatically.
 
 > [!WARNING]
 > SQLite database and rollback-journal files form one recovery unit. Never
@@ -96,15 +95,12 @@ verifier and TLS file references must qualify; supported references to protected
 files within config are verified against the copied inventory. OIDC secret files
 remain external. Prefer separate private credential mounts for all modes and
 back them up independently. Correct deployment configuration without discarding
-archive files. The former ineffective `DOWNLOAD_WORKERS` variable is refused.
-Acquisition scheduling is native.
-Earlier provisional bundles and unknown/newer versions are
-not supported. Restore reconstructs the verified source schema using embedded
-DDL before any supported forward transition; no backup-supplied SQL runs.
-A release must retain each source schema that it admits and its complete table
-inventory, verify a private pre-transition database copy, and validate the
-exact destination schema and preserved records before committing. Schema
-39 upgrades to schema 40 this way, also when an older backup is restored. For a backup of
+archive files.
+
+Bundles of an unknown or newer version are refused. Restore reconstructs the
+verified source schema using embedded DDL before any supported forward
+transition; no backup-supplied SQL runs.
+Schema 39 upgrades to schema 40 this way, also when an older backup is restored. For a backup of
 an earlier schema, see [older archives](installation.md#older-archives). Keep this entire bundle private.
 
 The sibling `backup-health/v1` report is separate from the sealed bundle and

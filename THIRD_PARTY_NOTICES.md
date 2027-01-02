@@ -82,8 +82,7 @@ https://snapshot.debian.org/package/ca-certificates/
 
 The package's conversion utilities are not shipped in the scratch image. The
 certificate data and applicable notices retain their upstream license; the
-application remains MIT. Review the corresponding source availability for
-this exact package before registry distribution.
+application remains MIT.
 
 ## Embedded SQLite driver and linked dependencies
 
