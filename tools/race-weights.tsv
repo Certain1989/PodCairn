@@ -332,6 +332,7 @@ TestDirectoryManagementConfirmation	4
 TestDirectoryPreviewPublisherReferencePrivacy	3
 TestDirectoryProviderFailureAndRedirect	2
 TestDirectoryProviderIsolation	2
+TestDiskPromisesAddUpByPool	2
 TestDiskReservationsAtTheSameTime	2
 TestDiskReserveDeferralAndRecovery	2
 TestDistinctCompanionOverflowRecovery	7
@@ -467,6 +468,7 @@ TestFileBackedCompanionLifecycle	47
 TestFileBackedGIFCompleteFrames	7
 TestFileDateBefore1970	7
 TestFilesInUseCountInThePass	6
+TestFilesystemRefusalNamesReason	2
 TestFilterPreviewLargeCatalogue	81
 TestFilterPreviewRejectsConcurrentSettingsChange	3
 TestFilterPreviewWhileEpisodesArrive	18
@@ -1228,7 +1230,12 @@ TestUnreadPrivateValuesEndCheck	8
 TestUnreadRecordingHasNoReasonNative	8
 TestUnreadRulesDenyNothing	8
 TestUnreadStateKeepsResultsNative	6
+TestUnreadableExtraRepair	50
 TestUnreadableOwnedStageScopedRecovery	9
+TestUnreadableRepairKeepsFileBesideReplacement	9
+TestUnreadableRepairKeepsOccupant	7
+TestUnreadableRepairRefusals	8
+TestUnreadableRepairRestarts	116
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
 TestUnsafeOpenKeepsNewerResultNative	30
@@ -1293,3 +1300,4 @@ TestWriteReleasedArchive	2
 TestWriterLockAndRoot	4
 TestWrongServerTypeDeliveredNative	49
 TestXMLDeclarationPreservesPublisherContent	2
+TestZFSVersionAndPool	2
