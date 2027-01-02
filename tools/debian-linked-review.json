@@ -78,6 +78,14 @@
       "version": "14.2.0-19"
     },
     {
+      "affected": "code generation for Armv8-M secure state (-mcmse)",
+      "id": "CVE-2026-159686",
+      "reason": "The flaw is in the code that GCC's 32-bit Arm backend generates with -mcmse for Cortex-M microcontrollers with TrustZone-M. The decoder is compiled for 64-bit Linux on amd64 and arm64. Those compilers have neither this backend nor the option, so neither executable can contain the affected code.",
+      "record_sha256": "c02a7938886db5d7ec4bed5d209c7227e4a66266323ef8efe8f72ddaba74ef88",
+      "source": "gcc-14",
+      "version": "14.2.0-19"
+    },
+    {
       "affected": "libstdc++",
       "id": "CVE-2026-95619",
       "reason": "The affected C++ library code is absent from the exact C-only decoder build. The native compiler and complete link map contain no libstdc++ or libsupc++ inputs; both exact native build logs contain C/assembly compilation, not C++ compilation.",
