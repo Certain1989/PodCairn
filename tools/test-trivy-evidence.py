@@ -79,16 +79,6 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 t.validate(dict(receipt, builder_report_sha256="0" * 64), NOW, NOW)
 
-    def test_only_the_last_published_database_may_be_overdue(self):
-        item = dict({key: "0" * 64 for key in t.REPORT_KEYS}, source=t.SOURCES[0], metadata_sha256="0" * 64,
-                    sha256=t.LAST_PUBLISHED, updated=stamp(-dt.timedelta(days=6)),
-                    next_update=stamp(-dt.timedelta(days=5)), downloaded=stamp(-dt.timedelta(minutes=1)))
-        t.validate(item, NOW, NOW)
-        with self.assertRaisesRegex(ValueError, "overdue"):
-            t.validate(dict(item, sha256="a" * 64), NOW, NOW)
-        with self.assertRaisesRegex(ValueError, "too old"):
-            t.validate(item, NOW, NOW + dt.timedelta(days=1, minutes=1))
-
 
 if __name__ == "__main__":
     unittest.main()

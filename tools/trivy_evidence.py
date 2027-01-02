@@ -12,10 +12,6 @@ import sys
 SOURCES = ("mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2")
 KEYS = {"source", "sha256", "metadata_sha256", "updated", "next_update", "downloaded"}
 REPORT_KEYS = {"runtime_report_sha256"}
-# The database of 2026-12-31. Its publisher produced no successor when it was due:
-# https://github.com/aquasecurity/trivy-db/issues/731
-# Only these exact bytes may be overdue, and only within the seven-day age policy.
-LAST_PUBLISHED = "8fc6aee6ac06632189d18e6b1a30ded7aec23b5baca0c7223c8a9976ed11a135"
 
 
 def require(ok, message):
@@ -76,8 +72,7 @@ def validate(item, completed, now):
     # Demand a current download, the existing seven-day content age policy,
     # and a scan completed within one hour of retrieval. A new download alone
     # cannot make an overdue database current.
-    require(downloaded <= next_update + dt.timedelta(hours=1) or item["sha256"] == LAST_PUBLISHED,
-            "Trivy database refresh overdue")
+    require(downloaded <= next_update + dt.timedelta(hours=1), "Trivy database refresh overdue")
     require(now - updated <= dt.timedelta(days=7), "Trivy database content too old")
     require(completed - downloaded <= dt.timedelta(hours=1), "Trivy scan used an old download")
 
