@@ -33,10 +33,12 @@ func supportedFilesystem(magic int64) bool {
 // on another machine is worth more than none.
 func warnBackupDrive(d *os.File) {
 	var fs unix.Statfs_t
-	if unix.Fstatfs(int(d.Fd()), &fs) != nil {
-		return
+	name := "unknown"
+	known := unix.Fstatfs(int(d.Fd()), &fs) == nil
+	if known {
+		name = filesystemName(fs.Type)
 	}
-	if name := filesystemName(fs.Type); !supportedFilesystem(fs.Type) {
+	if !known || !supportedFilesystem(fs.Type) {
 		slog.Warn("the backup goes to a file system on which PodCairn is not tested", "filesystem", name, "action", "keep another complete backup on a local disk with ext4, XFS, Btrfs or ZFS, and try a restore from this one")
 	}
 }

@@ -210,6 +210,12 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 	// instead. Preserve approval and old baseline until durable cleanup.
 	if abandoning {
 		if v.phase != "repair_abandon_cleanup" {
+			if e = v.aside.settle(r, d, id, fault); e != nil {
+				if errors.Is(e, errRepairHeld) {
+					return hold("repair-prelink-changed")
+				}
+				return e
+			}
 			if !require(state) {
 				return hold("repair-prelink-changed")
 			}
@@ -264,6 +270,14 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 				return hold("repair-prelink-changed")
 			}
 			if e = tripAcquisition(fault, "after-repair-aside"); e != nil {
+				return e
+			}
+			if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_authority=? WHERE txn_id=? AND kind='repair' AND phase='repair_approved' AND held_reason IS NULL`, v.authority+v.aside.String(), id))
+			}); e != nil {
+				return e
+			}
+			if e = tripAcquisition(fault, "after-repair-aside-record"); e != nil {
 				return e
 			}
 			state = "pre"

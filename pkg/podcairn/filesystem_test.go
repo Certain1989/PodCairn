@@ -47,6 +47,14 @@ func TestBackupDriveWarning(t *testing.T) {
 			t.Error(path, log.String())
 		}
 	}
+	// Nor does it stay silent when the kind of the drive can't be told.
+	d, e := os.Open("/proc")
+	catMust(t, e)
+	d.Close()
+	log.Reset()
+	if warnBackupDrive(d); !strings.Contains(log.String(), "filesystem=unknown") {
+		t.Error(log.String())
+	}
 }
 
 // The log names files of the archive. Of others it gives only the number.
@@ -63,17 +71,21 @@ func TestStoppedBackupNamesOnlyArchive(t *testing.T) {
 	folder := filepath.Dir(name)
 	kept := asidePath(strings.Repeat("0a", 16))
 	log := captureLog(t)
-	for path, want := range map[string]bool{name: true, folder: true, kept: true, folder + "/private note.txt": false, archivePrivate + "/" + archiveRecovery + "/private note": false, "private folder": false, folder + "/deeper/" + filepath.Base(name): false} {
+	for path, want := range map[string]bool{name: true, folder: true, kept: false, folder + "/private note.txt": false, archivePrivate + "/" + archiveRecovery + "/private note": false, "private folder": false, folder + "/deeper/" + filepath.Base(name): false} {
 		log.Reset()
-		nameUnreadFile(withArchivedNames(t.Context(), r.catalogue), path, 4711, unix.EIO)
-		if got := strings.Contains(log.String(), filepath.Base(path)); got != want || strings.Contains(log.String(), "-inum 4711") == want || !strings.Contains(log.String(), "disk-read-error") {
+		nameUnreadFile(withArchivedNames(t.Context(), "media", r.catalogue), path, 4711, unix.EIO)
+		if got := strings.Contains(log.String(), filepath.Base(path)); got != want || strings.Contains(log.String(), "inode=4711") == want || strings.Contains(log.String(), "folder="+archivePrivate+"/"+archiveRecovery+" ") != strings.HasPrefix(path, archivePrivate) || !strings.Contains(log.String(), "disk-read-error") {
 			t.Error(path, log.String())
 		}
 	}
-	log.Reset()
-	nameUnreadFile(t.Context(), name, 4711, unix.EIO)
-	if strings.Contains(log.String(), filepath.Base(name)) {
-		t.Error("named without the archive", log.String())
+	// The same name in the config directory is not that recording, and nothing
+	// is known once the catalogue is closed.
+	for tree, c := range map[string]*catalogue{"config": r.catalogue, "media": nil} {
+		log.Reset()
+		nameUnreadFile(withArchivedNames(t.Context(), tree, c), name, 4711, unix.EIO)
+		if strings.Contains(log.String(), filepath.Base(name)) || !strings.Contains(log.String(), "folder="+tree+" inode=4711") {
+			t.Error(log.String())
+		}
 	}
 }
 
@@ -249,7 +261,7 @@ func TestBtrfsSubvolumes(t *testing.T) {
 	hidden := filepath.Join(folder, "private name")
 	catMust(t, os.MkdirAll(hidden, 0750))
 	subvolume(filepath.Join(hidden, "volume"))
-	if _, e := inventoryTree(withArchivedNames(ctx, r.catalogue), r.media); !errors.Is(e, errSeparateVolume) || !strings.Contains(log.String(), "inode=256") || strings.Contains(log.String(), "private name") {
+	if _, e := inventoryTree(withArchivedNames(ctx, "media", r.catalogue), r.media); !errors.Is(e, errSeparateVolume) || !strings.Contains(log.String(), "inode=256") || strings.Contains(log.String(), "private name") {
 		t.Fatal(e, log.String())
 	}
 	catMust(t, r.Close())

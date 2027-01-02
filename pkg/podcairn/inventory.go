@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -153,20 +152,23 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 }
 
 type archivedNames struct{}
-
-// withArchivedNames lets a complete copy name the files of the archive in the
-// log while the catalogue is open.
-func withArchivedNames(ctx context.Context, c *catalogue) context.Context {
-	return context.WithValue(ctx, archivedNames{}, c)
+type archivedTree struct {
+	name string // config or media
+	c    *catalogue
 }
 
-var keptName = regexp.MustCompile("^" + archivePrivate + "/" + archiveRecovery + "/[0-9a-f]{32}\\.unreadable$")
+// withArchivedNames tells the log which directory is being read. While the
+// catalogue is open, it also lets a complete copy name the files of the archive.
+func withArchivedNames(ctx context.Context, tree string, c *catalogue) context.Context {
+	return context.WithValue(ctx, archivedNames{}, archivedTree{tree, c})
+}
 
 // archivedName tells where something lies, for the log. Names that are not
 // from the archive can be private, so they are left out: the number finds them.
 func archivedName(ctx context.Context, path string, inode uint64) []any {
-	known := keptName.MatchString(path)
-	if c, _ := ctx.Value(archivedNames{}).(*catalogue); c != nil && !known {
+	known := false
+	tree, _ := ctx.Value(archivedNames{}).(archivedTree)
+	if c := tree.c; c != nil && tree.name == "media" {
 		folder, name, file := strings.Cut(path, "/")
 		_ = c.read(ctx, func(q *sql.Conn) error {
 			if !file {
@@ -178,7 +180,14 @@ func archivedName(ctx context.Context, path string, inode uint64) []any {
 	if known {
 		return []any{"path", path}
 	}
-	return []any{"inode", inode, "find", fmt.Sprintf("find <media or config folder> -inum %d", inode)}
+	folder := tree.name
+	if folder == "" {
+		folder = "config or media"
+	}
+	if folder == "media" && strings.HasPrefix(path, archivePrivate+"/"+archiveRecovery+"/") {
+		folder = archivePrivate + "/" + archiveRecovery
+	}
+	return []any{"folder", folder, "inode", inode}
 }
 
 // nameUnreadFile tells which file ends a complete copy or comparison. Its

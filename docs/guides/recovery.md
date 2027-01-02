@@ -210,7 +210,14 @@ PodCairn moves nothing, and you need a new preview. Otherwise it
 If you approve a file that differs (`missing-replacement`), the unreadable one stays there, and
 PodCairn never removes it. Delete it yourself when you no longer need it. Until then, a full
 backup stops at it. An interruption at any point loses neither file, and the next start goes on.
-It first checks that the file set aside is still there, and holds the repair if it is not.
+It first checks that the file set aside is still there and unchanged, and holds the repair if it is
+not. If the interruption came right after the move, before PodCairn had recorded it, nothing proves
+that the file is unchanged. Then it stays there after an exact repair, too, and the log names it.
+
+No other program may write to the config or media directory during a repair. PodCairn checks each
+file immediately before it moves or removes it, but Linux can't do both in one step. Finish or
+cancel open repairs before you go back to an older version: 2.0.0 can finish the one of an extra,
+but leaves the file that was set aside where it is, without a word.
 The plan and the preview name this case with `sets_unreadable_aside`.
 
 PodCairn sets a file aside only for a read error of the disk. For a file whose owner or

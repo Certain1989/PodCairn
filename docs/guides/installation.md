@@ -59,8 +59,9 @@ damage by themselves. Some things are different from ext4 and XFS:
   PodCairn and take the config and media directory from the same moment. On ZFS that is a recursive
   snapshot (`zfs snapshot -r`) of a dataset above both. A Btrfs snapshot leaves out every
   subvolume below it: instead of its files there is only an empty folder. So one snapshot holds
-  both directories only if they are ordinary folders in the same subvolume. If one of them is a
-  subvolume of its own, stop PodCairn, take a snapshot of each, and start it again. Keep the
+  both directories only if they are in the same subvolume. Otherwise stop PodCairn, take a snapshot
+  of each subvolume that one of them is in, and start it again. Only a whole subvolume can be
+  snapshotted, not an ordinary folder, so note where in it the directory is. Keep the
   snapshots outside both directories, also those of tools such as snapper, which puts them into a
   folder `.snapshots` inside; on ZFS, leave `snapdir` at `hidden`. Snapshots also keep the space of
   files that were deleted since.
@@ -71,7 +72,8 @@ damage by themselves. Some things are different from ext4 and XFS:
   can be a subvolume or dataset. One inside it, in place of a podcast folder or of a folder in
   `podcairn-private`, is a boundary that files can't cross in one step. PodCairn then holds the
   podcast or doesn't start. Any other one in there, also deeper down, ends a complete backup,
-  because its files never belonged to the archive. The log says where it is.
+  because its files never belonged to the archive. The log gives the number to
+  [find it with](backup-and-restore.md#finding-a-file-by-its-number).
 
 Only for **Btrfs**:
 

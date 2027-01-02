@@ -57,8 +57,8 @@ report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`
 are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
 was there before. The backup ends without a result if something can't be copied completely: a
 file that can't be read, even in part, one that changes meanwhile, a nested subvolume or dataset,
-or a problem on the backup drive. The log says where it stopped. It names files of the archive;
-for any other, whose name can be private, it gives the number to find it with. A file that the disk
+or a problem on the backup drive. The log says where it stopped, by name or
+[by number](#finding-a-file-by-its-number). A file that the disk
 refuses to read can be [repaired](recovery.md#files-that-the-disk-refuses-to-read) first. Then
 start PodCairn again, also if you want to repeat a failed backup later:
 
@@ -125,6 +125,20 @@ reports that the copy was verified and the report is unavailable; preserve the
 bundle and inspect the report path separately. A degraded audio baseline does
 not make a faithful bundle copy fail, and the copy result alone does not mean
 all archived bytes are healthy.
+
+### Finding a file by its number
+
+When a complete backup stops at a file, the log names it only if PodCairn knows it as a file of the
+archive. Any other name can be private, so the log gives the directory and the inode number instead,
+as in `folder=media inode=4711`. The same happens if a file fails only while it is being copied. Look for the
+number in that directory on the host, here for the media directory `/srv/podcairn/media`:
+
+```bash
+sudo find /srv/podcairn/media -inum 4711
+```
+
+The root of a Btrfs subvolume always has the number 256, so there can be several results. With
+`folder=podcairn-private/recovery`, look in that folder of the media directory.
 
 ### Restore a verified bundle
 

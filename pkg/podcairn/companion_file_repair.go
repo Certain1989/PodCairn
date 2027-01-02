@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -386,6 +387,10 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 	if v.restored || v.phase != "approved" && v.phase != "cleanup" {
 		return errRepairHeld
 	}
+	// A record of a file to set aside that can't be read covers nothing.
+	if strings.Contains(v.authority, asideMark) {
+		return holdCompanionRepair(ctx, r, v)
+	}
 	d, e := v.target(ctx, r)
 	if e != nil {
 		return holdCompanionRepair(ctx, r, v)
@@ -409,6 +414,12 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 			if current.generation != v.generation || current.source != v.source {
 				// The exact approved candidate is still unpublished; changed authority
 				// cannot authorize publication. Cancel only the known private candidate.
+				if e = v.aside.settle(r, d, v.txn, fault); e != nil {
+					if errors.Is(e, errRepairHeld) {
+						return holdCompanionRepair(ctx, r, v)
+					}
+					return e
+				}
 				if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 					return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_repairs SET phase='cancel_cleanup' WHERE txn_id=? AND phase='approved'`, v.txn))
 				}); e != nil {
@@ -429,6 +440,14 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 					return holdCompanionRepair(ctx, r, v)
 				}
 				if e = tripAcquisition(fault, "companion-repair-after-aside"); e != nil {
+					return e
+				}
+				if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+					return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_repairs SET authority=? WHERE txn_id=? AND phase='approved' AND restored=0`, v.authority+v.aside.String(), v.txn))
+				}); e != nil {
+					return e
+				}
+				if e = tripAcquisition(fault, "companion-repair-aside-recorded"); e != nil {
 					return e
 				}
 			}
@@ -519,6 +538,7 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 	if v.mode == "missing-exact" && v.aside.discard(r, v.txn) != nil {
 		return holdCompanionRepair(ctx, r, v)
 	}
+	v.aside.logKept(r, v.txn)
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_file_repairs WHERE txn_id=? AND phase='cleanup' AND restored=0`, v.txn))
 	})

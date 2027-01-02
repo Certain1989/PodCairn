@@ -453,9 +453,8 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 		return e
 	}
 	m.LogicalSHA256 = fmt.Sprintf("%x", h.Sum(nil))
-	named := withArchivedNames(ctx, r.catalogue)
 	for name, root := range map[string]*os.File{"config": r.config, "media": r.media} {
-		inv, e := inventoryTree(named, root)
+		inv, e := inventoryTree(withArchivedNames(ctx, name, r.catalogue), root)
 		if e != nil {
 			return e
 		}
@@ -525,7 +524,7 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 		if e != nil {
 			return e
 		}
-		e = copyInventoryTree(ctx, root, child, inv, nil)
+		e = copyInventoryTree(withArchivedNames(ctx, name, nil), root, child, inv, nil)
 		if e == nil {
 			var got treeInventory
 			got, e = inventoryTree(ctx, child)
