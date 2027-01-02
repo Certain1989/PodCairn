@@ -32,10 +32,16 @@ var (
 // explainReplacement turns such an answer into a finished report: the search
 // was done and changed nothing. Any other error remains one.
 func explainReplacement(c *catalogue, report *repairReport, e error) error {
-	if e == nil || c.recoveryRequired() || report.Mode != repairDefective && report.Status != "upstream-unavailable" {
+	if e == nil || c.recoveryRequired() || report.Mode != repairDefective && report.Status != "upstream-unavailable" && report.Status != "unreadable" {
 		return e
 	}
 	switch {
+	case report.Status == "unreadable" && !errors.Is(e, errRepairHeld):
+		return e
+	case report.Status == "unreadable" && repairDamaged(report.Mode):
+		report.Note = "The stored file can’t be read, so nobody can tell what is wrong with it. To put a good file in its place, choose “The file is missing or can’t be read”."
+	case report.Status == "unreadable":
+		report.Note = "PodCairn can’t read the stored file, but the disk reports no read error. Check the owner and the permissions of the file and its folder."
 	case report.Status == "upstream-unavailable" && report.Note != "":
 	case errors.Is(e, errReplacementSame):
 		report.Status, report.Note = "same-file", "The publisher still offers exactly the same file."
@@ -46,7 +52,7 @@ func explainReplacement(c *catalogue, report *repairReport, e error) error {
 	case errors.Is(e, errMediaHeld):
 		report.Status, report.Note = "not-healthy", "The publisher’s current file did not pass every check either, so it can’t replace the stored one."
 	case errors.Is(e, errRepairUnsupported):
-		report.Note = "The media folder’s file system can’t exchange two files safely. That needs ext4 or XFS."
+		report.Note = "The media folder’s file system can’t exchange two files safely. Use a local disk with a supported file system."
 	case report.Status == "missing" || report.Status == "mismatch":
 		report.Note = "The stored file is missing, or it is no longer the one that was archived. Repair that first."
 	case report.Status == "healthy":
@@ -75,6 +81,7 @@ type repairReport struct {
 	Observed      string `json:"observed_sha256,omitempty"`
 	ObservedSize  *int64 `json:"observed_size,omitempty"`
 	Note          string `json:"note,omitempty"`
+	Unreadable    bool   `json:"sets_unreadable_aside,omitempty"`
 }
 
 type repairIntent struct {
@@ -287,6 +294,7 @@ func planExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, roo
 		report.Observed = old.hash
 		report.ObservedSize = &old.size
 	}
+	report.Unreadable = old.aside.inode != ""
 
 	d, st, _, e := repairBackupEntry(ctx, r, root, v)
 	if e != nil {
@@ -383,6 +391,7 @@ func prepareRepairPreview(ctx context.Context, r *archiveRoots, req repairPrevie
 		report.Observed = old.hash
 		report.ObservedSize = &old.size
 	}
+	report.Unreadable = old.aside.inode != ""
 
 	var bd *os.File
 	var bs unix.Stat_t
@@ -704,16 +713,17 @@ func qualifiedRepairExchange(stage, target *os.File) error {
 	a, e := mountIdentity(stage)
 	b, e2 := mountIdentity(target)
 	var x, y unix.Statfs_t
-	if e != nil || e2 != nil || a != b || unix.Fstatfs(int(stage.Fd()), &x) != nil || unix.Fstatfs(int(target.Fd()), &y) != nil || x.Type != y.Type || (x.Type != unix.EXT4_SUPER_MAGIC && x.Type != unix.XFS_SUPER_MAGIC) {
+	if e != nil || e2 != nil || a != b || unix.Fstatfs(int(stage.Fd()), &x) != nil || unix.Fstatfs(int(target.Fd()), &y) != nil || x.Type != y.Type || !supportedFilesystem(x.Type) || checkSameVolume(stage, target) != nil {
 		return errRepairUnsupported
 	}
 	return nil
 }
 
 type damagedEvidence struct {
-	id   intentIdentity
-	hash string
-	size int64
+	id    intentIdentity
+	hash  string
+	size  int64
+	aside intentIdentity // of a file the disk can't read, see repair_unreadable.go
 }
 
 func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTarget, mode string, qualify exchangeQualification) (*os.File, damagedEvidence, string, error) {
@@ -734,7 +744,8 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 	if mode == repairDefective && !v.protected {
 		status = "healthy"
 	}
-	if status != want {
+	unreadable := status == "unreadable" && !repairDamaged(mode)
+	if status != want && !unreadable {
 		return nil, old, status, errRepairHeld
 	}
 	d, parent, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, intentIdentity{})
@@ -750,7 +761,12 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 	if e != nil || checkFinalNames(ctx, d, v.name, f != nil) != nil {
 		return fail("held", errRepairHeld)
 	}
-	if !repairDamaged(mode) {
+	if unreadable {
+		if f == nil || f.links != 1 || f.mode != r.permissions.fileMode(v.protected) || !diskRefuses(ctx, f) {
+			return fail(status, errRepairHeld)
+		}
+		old.aside = f.id
+	} else if !repairDamaged(mode) {
 		if f != nil {
 			return fail("held", errRepairHeld)
 		}
@@ -765,7 +781,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 		if e != nil || (h == v.hash && f.size == v.size) != (mode == repairDefective) {
 			return fail("held", errRepairHeld)
 		}
-		old = damagedEvidence{f.id, h, f.size}
+		old = damagedEvidence{id: f.id, hash: h, size: f.size}
 		named, e := inspectIntentFile(d, v.name)
 		if e != nil || !validRepairFile(ctx, named, old.id, old.hash, old.size, 1, r.permissions.fileMode(v.protected)) {
 			named.close()
@@ -882,10 +898,10 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	state, stage, final, e := inspectRepairTopology(ctx, r, d, v)
 	defer stage.close()
 	defer final.close()
-	if e != nil || state != "pre" {
+	if e != nil || state != "pre" && state != "unreadable" {
 		return errRepairHeld
 	}
-	if final != nil {
+	if final != nil && state == "pre" {
 		if e = final.file.Sync(); e != nil {
 			return e
 		}
@@ -1085,7 +1101,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 		if repairReplacement(mode) {
 			status = "replaced"
 		}
-		return repairReport{Episode: req.Episode, Status: status, Transaction: req.Transaction, Mode: mode}, nil
+		return repairReport{Episode: req.Episode, Status: status, Transaction: req.Transaction, Mode: mode, Note: keptUnreadable(r, req.Transaction)}, nil
 	case "repair-cancel":
 		unlock, ok := claimPodcast(ctx, podcast)
 		if !ok {

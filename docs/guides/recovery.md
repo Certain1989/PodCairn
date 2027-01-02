@@ -181,7 +181,7 @@ integrity qualification. Arbitrary source URLs and paths are not accepted.
 
 Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
 explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
-requires a same-mount ext4/XFS filesystem and atomic Linux exchange; no
+requires both folders on one mount and volume and an atomic Linux exchange; no
 unlink-first fallback is provided. Exact repair retains original acquisition
 provenance. An upstream preview whose final bytes differ returns
 `missing-replacement` or `damaged-replacement` instead. These modes require
@@ -192,6 +192,27 @@ retaining the previous and candidate digests and provenance in repair history.
 is intact but that the publisher had already delivered damaged, so that it is kept as a
 protected original. The candidate must pass every check without a protection of its own; see
 [Replacing a damaged original](storage.md#replacing-a-damaged-original-with-a-healthy-version).
+
+#### Files that the disk refuses to read
+
+When a disk finds no good copy of a part of a file, it reports a read error instead of wrong
+bytes. Nobody can tell then what is left of the file, so it is neither missing nor damaged in a
+way that could be compared. `missing-exact` covers this case, too; in the browser, choose **The
+file is missing or can't be read**. Until you approve, nothing is moved. Then PodCairn
+
+1. moves the unreadable file to `podcairn-private/recovery/<transaction>.unreadable`, in one step
+   that replaces nothing,
+2. puts the good file in its place and verifies it, and
+3. removes the unreadable file, but only if the good one is exactly the one that was archived.
+
+If you approve a file that differs (`missing-replacement`), the unreadable one stays there, and
+PodCairn never removes it. Delete it yourself when you no longer need it. Until then, a full
+backup stops at it. An interruption at any point loses neither file, and the next start goes on.
+The plan and the preview name this case with `sets_unreadable_aside`.
+
+PodCairn sets a file aside only for a read error of the disk. For a file whose owner or
+permissions were changed, correct those instead. Look at the disk as well: other files may be
+affected, and a good file on a failing disk does not last.
 
 Qualified originals are retained byte for byte. The same decoded audio does not
 establish that an upstream candidate is byte-identical to the archived original;
@@ -243,7 +264,7 @@ SQLite transaction. Copied restores invalidate pending BLOB approval tokens.
 For file-backed originals the manifest entry must match both recorded digest
 and length. The existing private staging directory holds the verified preview;
 missing originals use no-replace rename, and damaged originals use qualified
-atomic ext4/XFS exchange. The old inode is retained until exact publication,
+atomic exchange. The old inode is retained until exact publication,
 directory sync and immutable history commit have been proved. A copied file
 repair journal remains held, not automatically authorized on a new mount.
 

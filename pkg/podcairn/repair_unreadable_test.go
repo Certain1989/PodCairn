@@ -1,0 +1,245 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// refusedByDisk lets every read of one file fail with the error of a disk that
+// has no healthy copy, while its name, size and times stay as they are.
+type refusedByDisk struct {
+	context.Context
+	path string
+	ino  uint64
+}
+
+func refuseReads(t *testing.T, path string) refusedByDisk {
+	t.Helper()
+	real, e := filepath.EvalSymlinks(path)
+	catMust(t, e)
+	var st unix.Stat_t
+	catMust(t, unix.Stat(real, &st))
+	return refusedByDisk{t.Context(), real, st.Ino}
+}
+
+func (l refusedByDisk) Err() error {
+	// Only the loops that read a file ask at a moment that stands for a read.
+	callers := make([]uintptr, 6)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	reads := false
+	for more := true; more && !reads; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		for _, name := range []string{".observeVerification", ".digestIntentFileBounded", ".diskRefuses"} {
+			reads = reads || strings.HasSuffix(f.Function, name)
+		}
+		if !strings.HasSuffix(f.Function, ".Err") {
+			break
+		}
+	}
+	if !reads {
+		return l.Context.Err()
+	}
+	open, _ := os.ReadDir("/proc/self/fd")
+	for _, x := range open {
+		if name, _ := os.Readlink("/proc/self/fd/" + x.Name()); name != l.path {
+			continue
+		}
+		fd, _ := strconv.Atoi(x.Name())
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil || st.Ino != l.ino {
+			continue // another file has its name by now
+		}
+		// Its address 0 is never mapped, so reading there is a read error.
+		if bad, e := unix.Open("/proc/self/mem", unix.O_RDONLY|unix.O_CLOEXEC, 0); e == nil {
+			_ = unix.Dup3(bad, fd, unix.O_CLOEXEC)
+			_ = unix.Close(bad)
+		}
+	}
+	return l.Context.Err()
+}
+
+func unreadableRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte, context.Context) {
+	t.Helper()
+	r, cfg, backup, path, data := missingRepairFixture(t)
+	catMust(t, os.WriteFile(path, []byte("what is left of it"), 0640))
+	catMust(t, os.Chmod(path, 0640))
+	return r, cfg, backup, path, data, refuseReads(t, path)
+}
+
+// The unreadable file stays where it is until the approval. It is gone only
+// when the archived bytes are back, wherever the repair is interrupted.
+func TestUnreadableRepairRestarts(t *testing.T) {
+	for _, step := range []string{"", "after-repair-approval", "before-repair-aside", "after-repair-aside", "before-repair-link", "after-repair-link", "before-repair-history", "after-repair-history", "after-repair-stage-unlink", "after-repair-stage-sync", "after-repair-aside-removal"} {
+		t.Run(step, func(t *testing.T) {
+			r, cfg, backup, path, data, ctx := unreadableRepairFixture(t)
+			old, e := os.ReadFile(path)
+			catMust(t, e)
+			plan, _, e := planExactRepair(ctx, r, testPodcastID, testEpisodeID, backup, "missing-exact", qualifiedRepairExchange)
+			catMust(t, e)
+			p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+			catMust(t, e)
+			if !plan.Unreadable || !p.Unreadable || p.Observed != "" {
+				t.Fatal("the unreadable file is not named", plan, p)
+			}
+			repairBytes(t, path, old)
+			kept := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction))
+			fault, hit := errors.New("synthetic interruption"), false
+			e = confirmMissingRepair(ctx, r, testPodcastID, testEpisodeID, p.Transaction, p.Token, func(s string) error {
+				if s == step {
+					hit = true
+					return fault
+				}
+				return nil
+			})
+			if step == "" {
+				catMust(t, e)
+			} else if !hit || !errors.Is(e, fault) {
+				t.Fatalf("fault not reached: %v", e)
+			}
+			switch step {
+			case "after-repair-approval", "before-repair-aside":
+				repairBytes(t, path, old)
+				catMust(t, r.Close())
+				r, e = acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+				catMust(t, e)
+				catMust(t, finishExactRepair(ctx, r, p.Transaction, qualifiedRepairExchange, nil))
+			case "", "after-repair-aside-removal":
+				repairAbsent(t, kept)
+			default:
+				repairBytes(t, kept, old)
+			}
+			catMust(t, r.Close())
+			for range 2 {
+				r, e := acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+				catMust(t, e)
+				catMust(t, recoverAcquisitions(t.Context(), r))
+				repairBytes(t, path, data)
+				repairAbsent(t, kept)
+				assertExactHistory(t, r, p.Transaction, data)
+				catMust(t, r.Close())
+			}
+		})
+	}
+}
+
+// Nothing is moved when the file can be read after all, when its permissions
+// are the reason, or when the approval is obsolete.
+func TestUnreadableRepairRefusals(t *testing.T) {
+	r, cfg, backup, path, _, ctx := unreadableRepairFixture(t)
+	old, e := os.ReadFile(path)
+	catMust(t, e)
+	if p, e := previewExactRepair(ctx, r, testPodcastID, testEpisodeID, backup, "damaged-exact", qualifiedRepairExchange, nil); !errors.Is(e, errRepairHeld) || p.Status != "unreadable" || explainReplacement(r.catalogue, &p, e) != nil || !strings.Contains(p.Note, "missing or can’t be read") {
+		t.Fatal(p, e)
+	}
+	catMust(t, os.Chmod(path, 0600))
+	if p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil); !errors.Is(e, errRepairHeld) || p.Status != "unreadable" || explainReplacement(r.catalogue, &p, e) != nil || !strings.Contains(p.Note, "permissions") {
+		t.Fatal(p, e)
+	}
+	catMust(t, os.Chmod(path, 0640))
+	p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+	catMust(t, e)
+	if e = confirmMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, p.Transaction, p.Token, nil); !errors.Is(e, errRepairHeld) {
+		t.Fatal("a readable file was set aside", e)
+	}
+	fault := errors.New("synthetic interruption")
+	if e = confirmMissingRepair(ctx, r, testPodcastID, testEpisodeID, p.Transaction, p.Token, func(s string) error {
+		if s == "after-repair-approval" {
+			return fault
+		}
+		return nil
+	}); !errors.Is(e, fault) {
+		t.Fatal(e)
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
+		return exactlyOne(tx.Exec(`UPDATE podcasts SET generation=generation+1 WHERE podcast_id=?`, testPodcastID))
+	}))
+	catMust(t, finishExactRepair(ctx, r, p.Transaction, qualifiedRepairExchange, nil))
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catalogueCount(t, r.catalogue, "repair_history", 0)
+	repairBytes(t, path, old)
+	repairAbsent(t, filepath.Join(filepath.Dir(filepath.Dir(path)), archivePrivate, archiveRecovery, unreadableName(p.Transaction)))
+}
+
+// A file of this name that is in the way is neither replaced nor removed.
+func TestUnreadableRepairKeepsOccupant(t *testing.T) {
+	r, cfg, backup, path, _, ctx := unreadableRepairFixture(t)
+	old, e := os.ReadFile(path)
+	catMust(t, e)
+	p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+	catMust(t, e)
+	kept := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction))
+	catMust(t, os.WriteFile(kept, []byte("occupant"), 0600))
+	if e = confirmMissingRepair(ctx, r, testPodcastID, testEpisodeID, p.Transaction, p.Token, nil); !errors.Is(e, errRepairHeld) {
+		t.Fatal(e)
+	}
+	repairBytes(t, kept, []byte("occupant"))
+	repairBytes(t, path, old)
+}
+
+func TestUnreadableExtraRepair(t *testing.T) {
+	for _, step := range []string{"", "companion-repair-approved", "companion-repair-before-aside", "companion-repair-after-aside", "companion-repair-after-publication", "companion-repair-committed"} {
+		t.Run(step, func(t *testing.T) {
+			cfg, backup, asset, original := companionRepairFixture(t)
+			cfg.RepairBackupDir = backup
+			path := companionRepairPath(cfg, asset)
+			ctx := refuseReads(t, path)
+			r, e := acquireConfiguredRoots(t.Context(), cfg, false, false, false)
+			catMust(t, e)
+			req := localRequest{Archive: publicID(testPodcastID), Companion: asset, Action: "companion-repair-preview", RepairMode: "damaged-exact"}
+			run := func(fault acquisitionFault) (companionRepairReport, error) {
+				return runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualifiedRepairExchange, fault)
+			}
+			if v, e := run(nil); !errors.Is(e, errRepairHeld) || v.Status != "unreadable" {
+				t.Fatal(v, e)
+			}
+			req.RepairMode = "missing-exact"
+			v, e := run(nil)
+			catMust(t, e)
+			if !v.Unreadable {
+				t.Fatal("the unreadable file is not named")
+			}
+			repairBytes(t, path, original)
+			req.Action, req.Transaction, req.Token, req.Confirm = "companion-repair-confirm", v.Transaction, v.Token, true
+			kept := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(v.Transaction))
+			fault := errors.New("synthetic interruption")
+			_, e = run(func(s string) error {
+				if s == step {
+					return fault
+				}
+				return nil
+			})
+			if step == "" {
+				catMust(t, e)
+			} else {
+				if !errors.Is(e, fault) {
+					t.Fatal(e)
+				}
+				if step == "companion-repair-approved" || step == "companion-repair-before-aside" {
+					repairAbsent(t, kept)
+				} else {
+					repairBytes(t, kept, original)
+				}
+				catMust(t, reconcileCompanionFileRepair(ctx, r, v.Transaction, qualifiedRepairExchange))
+			}
+			defer r.Close()
+			repairBytes(t, path, original)
+			repairAbsent(t, kept)
+			catalogueCount(t, r.catalogue, "companion_file_repairs", 0)
+			catalogueCount(t, r.catalogue, "companion_file_repair_history", 1)
+		})
+	}
+}

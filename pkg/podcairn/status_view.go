@@ -424,7 +424,7 @@ func failureText(code string) string {
 	case "name-occupied", "physical-name-alias":
 		return "another file already has the name this one needs"
 	case "unsafe-path":
-		return "a folder has the wrong owner or permissions, or changed meanwhile"
+		return "a folder has the wrong owner or permissions, is a volume of its own, or changed meanwhile"
 	case "resource-budget":
 		return "it is put off, because the disk is too full or a limit in the settings was reached"
 	case "resource-budget-evidence-unavailable":
@@ -467,6 +467,8 @@ func repairWords(code string) string {
 		return "The file is missing"
 	case "mismatch":
 		return "The file is damaged"
+	case "unreadable":
+		return "The file can’t be read"
 	case "backup-unavailable":
 		return "Your full backup can’t be read, or does not contain this file"
 	case "backup-mismatch":

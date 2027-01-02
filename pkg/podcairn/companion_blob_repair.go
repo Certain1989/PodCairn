@@ -31,6 +31,7 @@ type companionRepairReport struct {
 	Transaction   string `json:"transaction,omitempty"`
 	Token         string `json:"confirmation_token,omitempty"`
 	Expires       string `json:"expires_at,omitempty"`
+	Unreadable    bool   `json:"sets_unreadable_aside,omitempty"`
 }
 type companionRepairTarget struct {
 	hash                         string

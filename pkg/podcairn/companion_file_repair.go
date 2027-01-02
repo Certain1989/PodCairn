@@ -83,7 +83,10 @@ func observeCompanionRepairFile(ctx context.Context, d *os.File, name string) (*
 	}
 	h, e := digestIntentFileBounded(ctx, f, maxRetainedCompanionBytes)
 	if e != nil {
-		return fail()
+		if !diskRefuses(ctx, f) {
+			return fail()
+		}
+		h = unreadableContent
 	}
 	other, e := inspectIntentFile(d, name)
 	defer other.close()
@@ -113,6 +116,12 @@ func observeCompanionRepairTarget(ctx context.Context, r *archiveRoots, v *compa
 	}
 	if f.size == v.size && h == v.hash {
 		return fail("already-exact", errRepairHeld)
+	}
+	if h == unreadableContent {
+		if v.mode != "missing-exact" {
+			return fail("unreadable", errRepairHeld)
+		}
+		return d, "unreadable", nil
 	}
 	if v.mode != "damaged-exact" {
 		return fail("mismatch", errRepairHeld)
@@ -211,7 +220,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 	}
 	v.expires = sql.NullInt64{Int64: time.Now().Add(repairPreviewLifetime).UnixMilli(), Valid: true}
 	v.token = companionFileRepairToken(v, token)
-	if state, e := companionRepairTopology(ctx, r, d, v); e != nil || state != "pre" {
+	if state, e := companionRepairTopology(ctx, r, d, v); e != nil || state != "pre" && state != "unreadable" {
 		return report, errRepairHeld
 	}
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -251,6 +260,9 @@ func companionRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v
 		}
 		if s == nil && candidate(f, fh) {
 			return "post", nil
+		}
+		if fh == unreadableContent && !f.matches(v.stage) && candidate(s, sh) {
+			return "unreadable", nil
 		}
 	}
 	if v.mode == "damaged-exact" && v.stage != v.old {
@@ -371,7 +383,7 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 	name := companionFilename(v.id)
 	stage := companionRepairStage(v.txn)
 	if v.phase == "approved" {
-		if state == "pre" {
+		if state == "pre" || state == "unreadable" {
 			if current.generation != v.generation || current.source != v.source {
 				// The exact approved candidate is still unpublished; changed authority
 				// cannot authorize publication. Cancel only the known private candidate.
@@ -385,6 +397,17 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 					return e
 				}
 				return errRepairHeld
+			}
+			if state == "unreadable" {
+				if e = tripAcquisition(fault, "companion-repair-before-aside"); e != nil {
+					return e
+				}
+				if setUnreadableAside(ctx, r, d, name, v.txn) != nil {
+					return holdCompanionRepair(ctx, r, v)
+				}
+				if e = tripAcquisition(fault, "companion-repair-after-aside"); e != nil {
+					return e
+				}
 			}
 			flags := uint(unix.RENAME_NOREPLACE)
 			if v.mode == "damaged-exact" {
@@ -464,6 +487,9 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 	if e != nil || v.mode == "damaged-exact" && state != "cleaned" || v.mode == "missing-exact" && state != "post" {
 		return holdCompanionRepair(ctx, r, v)
 	}
+	if v.mode == "missing-exact" && discardUnreadable(r, v.txn) != nil {
+		return holdCompanionRepair(ctx, r, v)
+	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_file_repairs WHERE txn_id=? AND phase='cleanup' AND restored=0`, v.txn))
 	})
@@ -510,6 +536,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 		report.CandidateSize = &v.size
 		d, status, e := observeCompanionRepairTarget(ctx, r, &v, qualify)
 		report.Status = status
+		report.Unreadable = e == nil && status == "unreadable"
 		report.Observed = v.oldHash
 		report.ObservedSize = v.oldSize
 		if e != nil {
@@ -539,7 +566,10 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			report.Status = "exact-backup-available"
 			return report, nil
 		}
-		return previewCompanionFileRepair(ctx, r, v, d, bd, bs, fault)
+		unreadable := report.Unreadable
+		report, e = previewCompanionFileRepair(ctx, r, v, d, bd, bs, fault)
+		report.Unreadable = unreadable
+		return report, e
 	case "companion-repair-confirm", "companion-repair-cancel":
 		if !validRootBinding(req.Transaction) {
 			return report, errSettings
@@ -571,7 +601,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			return report, e
 		}
 		defer d.Close()
-		if state, e := companionRepairTopology(ctx, r, d, v); e != nil || state != "pre" || v.mode == "damaged-exact" && (qualify == nil || qualify(r.staging, d) != nil) {
+		if state, e := companionRepairTopology(ctx, r, d, v); e != nil || state != "pre" && state != "unreadable" || v.mode == "damaged-exact" && (qualify == nil || qualify(r.staging, d) != nil) {
 			return report, errRepairHeld
 		}
 		if e = resumeCompanionRepair(ctx, r, &v); e != nil {

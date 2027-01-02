@@ -121,7 +121,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		if repairReplacement(spec.mode) {
 			status = "replaced"
 		}
-		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source}, nil
+		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source, Note: keptUnreadable(r, spec.transaction)}, nil
 	case "repair-cancel":
 		unlock, ok := claimPodcast(ctx, job.podcastID)
 		if !ok {
