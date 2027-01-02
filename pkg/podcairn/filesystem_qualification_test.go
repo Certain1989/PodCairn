@@ -12,29 +12,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Run only on an explicitly selected disposable ext4/XFS test mount. A
+// requestedFilesystem refuses a qualification that runs on another file system.
+func requestedFilesystem(t *testing.T, name, path string) {
+	t.Helper()
+	magic, ok := map[string]int64{"ext4": unix.EXT4_SUPER_MAGIC, "xfs": unix.XFS_SUPER_MAGIC, "btrfs": unix.BTRFS_SUPER_MAGIC}[name]
+	if !ok {
+		t.Fatal("unexpected filesystem qualification request")
+	}
+	var st unix.Statfs_t
+	catMust(t, unix.Statfs(path, &st))
+	if st.Type != magic {
+		t.Fatalf("requested %s, got filesystem magic %#x", name, st.Type)
+	}
+	t.Logf("verified test data filesystem %s (magic %#x)", name, st.Type)
+}
+
+// Run only on an explicitly selected disposable test mount. A
 // requested qualification cannot silently fall back to synthetic exchange.
 func TestCompanionActualFilesystemRepair(t *testing.T) {
 	fs := os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM")
 	if fs == "" {
-		t.Skip("requires an isolated ext4 or XFS test mount")
+		t.Skip("requires an isolated filesystem test mount")
 	}
-	var magic int64
-	switch fs {
-	case "ext4":
-		magic = unix.EXT4_SUPER_MAGIC
-	case "xfs":
-		magic = unix.XFS_SUPER_MAGIC
-	default:
-		t.Fatal("unexpected filesystem qualification request")
-	}
-	var st unix.Statfs_t
-	tmp := t.TempDir()
-	catMust(t, unix.Statfs(tmp, &st))
-	if int64(st.Type) != magic {
-		t.Fatalf("requested %s, got filesystem magic %#x", fs, st.Type)
-	}
-	t.Logf("verified test data filesystem %s (magic %#x)", fs, st.Type)
+	requestedFilesystem(t, fs, t.TempDir())
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	cfg.RepairBackupDir = backup

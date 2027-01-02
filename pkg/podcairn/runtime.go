@@ -1592,6 +1592,11 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if errors.Is(e, errSeparateVolume) {
+		if folder, lost := catalogueFolder(ctx, r.catalogue, id); lost == nil {
+			nameSeparateVolume(e, folder)
+		}
+	}
 	// Only a finding about the folder holds the podcast. A listing that did not
 	// finish, such as while files are being copied into it, says nothing: the
 	// caller gets the error, and the next one lists it again.

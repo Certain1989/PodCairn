@@ -327,7 +327,8 @@ SEPARATE = {
     "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
     "TestCatalogueSnapshotMountQualification": "requires disposable mounted snapshot qualification",
     "TestRestoreRemapIdentityQualification": "requires disposable distinct-UID restore qualification",
-    "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
+    "TestCompanionActualFilesystemRepair": "requires an isolated filesystem test mount",
+    "TestBtrfsSubvolumes": "requires an isolated filesystem test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
     "TestCollisionScansBeyondHistoricalDirectoryLimit": "opt-in large physical directory stress",
@@ -352,7 +353,8 @@ FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquis
               "TestSettingsStoreHotJournal", "TestSettingsStoreShortWrite",
               "TestSettingsFutureVersionRecoveryRefusal", "TestSettingsMissingRecovery",
               "TestSettingsExplicitRecoveryPreservesEvidence", "TestBackupOptionalDirectoryReferences",
-              "TestBackupRefusesOccupiedDirectoryReferences", "TestBackupDirectoryReferenceAppearsInInventory"}
+              "TestBackupRefusesOccupiedDirectoryReferences", "TestBackupDirectoryReferenceAppearsInInventory",
+              "TestUnreadableRepairRestarts", "TestUnreadableExtraRepair", "TestBtrfsSubvolumes"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")

@@ -1059,14 +1059,15 @@ func TestBackupThatNeverBegins(t *testing.T) {
 }
 
 // Only a drive or container that can't write files without a name gets another
-// way. Any other error ends the attempt.
+// way. Any other error ends the attempt. In a removed folder some file systems
+// still create the file and refuse its name, where the other way fails as well.
 func TestUnnamedOutputEndsWithOtherErrors(t *testing.T) {
 	path := privateTestDir(t, filepath.Join(t.TempDir(), "output"))
 	dir, e := openAbsoluteDir(path)
 	catMust(t, e)
 	defer dir.Close()
 	catMust(t, os.Remove(path))
-	if done, e := unnamedOutput(dir, "report", func(io.Writer) error { return nil }); !done || e == nil {
+	if done, e := unnamedOutput(dir, "report", func(io.Writer) error { return nil }); e == nil || !done && !errors.Is(e, unix.ENOENT) {
 		t.Fatal(done, e)
 	}
 	for _, e := range []error{unix.ENOSPC, unix.EMFILE, unix.EIO, unix.EDQUOT, nil} {

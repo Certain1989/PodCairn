@@ -246,12 +246,11 @@ func operationalStorage(r *archiveRoots) []operationalDevice {
 		dir  *os.File
 	}{{"config", r.config}, {"media", r.media}} {
 		v := operationalDevice{Roots: []string{root.name}, State: "unknown"}
-		var st unix.Stat_t
-		if root.dir == nil || unix.Fstat(int(root.dir.Fd()), &st) != nil {
+		device, known := rootDevice(root.dir)
+		if !known {
 			out = append(out, v)
 			continue
 		}
-		device := uint64(st.Dev)
 		if i, ok := devices[device]; ok {
 			out[i].Roots = append(out[i].Roots, root.name)
 			continue

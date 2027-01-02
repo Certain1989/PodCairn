@@ -9,8 +9,9 @@
 ## Before the first start
 
 > [!IMPORTANT]
-> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
-> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
+> **Both directories must be on a local ext4, XFS or Btrfs disk.** PodCairn doesn't start on
+> anything else, such as network storage (NFS, SMB/CIFS) or ZFS. Version 2.0.0 doesn't start on
+> Btrfs either; read [what to know about Btrfs](#btrfs) first.
 
 Two choices are fixed when the archive is created. Changing one later takes a
 full backup and a [restore with remapping](backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile)
@@ -41,9 +42,35 @@ sudo chmod 700 config media
 
 The [Compose example](#docker-compose) below uses the same user.
 
+<a id="btrfs"></a>
+### Btrfs
+
+Btrfs stores a checksum for everything it writes, and with a second copy on another disk it can
+mend damage by itself. Some things are different from ext4 and XFS:
+
+- **Only a second copy can be used for mending.** That takes the profile `raid1`, `raid1c3`,
+  `raid1c4` or `raid10` for data. On a single disk Btrfs notices the damage, but then refuses to
+  read the file. PodCairn shows it under **Problems** as a file that can't be read, and you can
+  [put a good one in its place](recovery.md#files-that-the-disk-refuses-to-read). Run
+  `btrfs scrub` regularly, so that damage is found while there is still a good copy.
+- **Don't use the profiles `raid5` and `raid6`.** The Btrfs project itself doesn't recommend them
+  for production.
+- **Don't turn off copy-on-write**, neither with the mount option `nodatacow` nor with
+  `chattr +C`. That also turns off the checksums. Compression is fine.
+- **Leave the folders inside the media directory ordinary folders.** The media directory itself
+  can be a subvolume. A subvolume inside it, in place of a podcast folder or of a folder in
+  `podcairn-private`, is a boundary that files can't cross in one step. PodCairn then holds the
+  podcast or doesn't start, and the log names the folder.
+- **A snapshot is no backup.** It is on the same disks and ends with them. To go back to one, stop
+  PodCairn and take the config and media directory from the same moment, which takes one snapshot
+  that holds both. Snapshots also keep the space of files that were deleted since.
+- **Both directories share their free space**, even as two subvolumes. PodCairn counts what it
+  has set aside for both together. After files were deleted, Btrfs can take a moment to report
+  the space as free.
+
 ## Running the archive writer
 
-Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
+Use Linux with `openat2`, `statx` mount IDs, local ext4, XFS or Btrfs, and working
 file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 (private, mode 0700) and `/media` (media files and private transaction stage).
 Stop every other program that writes to these directories. Explicitly initialize **empty** mounts once, as the

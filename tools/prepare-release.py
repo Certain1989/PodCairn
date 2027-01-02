@@ -33,7 +33,7 @@ PLATFORMS = {f"({runner}, {arch})" for runner, arch in
 NATIVE_JOBS = {f"qualification {platform}" for platform in PLATFORMS}
 SOURCE_DECODER_JOBS = {f"source-decoder ({part})" for part in range(RACE["DECODER_PARTS"])}
 CORE_JOBS = {"classify", "source-check", "browser-forms", "source-security", "check", "candidate", "deep", "race-compile", "native-admission",
-             *SOURCE_DECODER_JOBS, *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+             *SOURCE_DECODER_JOBS, *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)",
              *(f"image-smoke {platform}" for platform in PLATFORMS)}
 WEEKLY_JOB = "weekly-security"
 JOBS = CORE_JOBS | NATIVE_JOBS | {WEEKLY_JOB}
@@ -41,7 +41,7 @@ SKIPPED_MATRIX_FAMILIES = {
     "source-decoder": SOURCE_DECODER_JOBS,
     "race-early": RACE_EARLY_JOBS,
     "race": RACE_DECODER_JOBS,
-    "filesystem": {"filesystem (ext4)", "filesystem (xfs)"},
+    "filesystem": {"filesystem (ext4)", "filesystem (xfs)", "filesystem (btrfs)"},
     "image-smoke": {f"image-smoke {platform}" for platform in PLATFORMS},
 }
 LIMIT = 128 * 1024 * 1024

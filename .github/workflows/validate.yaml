@@ -589,7 +589,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fs: [ext4, xfs]
+        fs: [ext4, xfs, btrfs]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -626,12 +626,12 @@ jobs:
           go mod verify
           # Only the Ubuntu repositories, not the others that the runner lists.
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update -qq
-          for package in e2fsprogs xfsprogs; do
+          for package in e2fsprogs xfsprogs btrfs-progs; do
             candidate=$(apt-cache policy "$package" | awk '/Candidate:/ && !found {print $2; found=1}')
             test -n "$candidate" && test "$candidate" != '(none)'
             sudo apt-get install -y --no-install-recommends "$package=$candidate"
           done
-          dpkg-query -W e2fsprogs xfsprogs
+          dpkg-query -W e2fsprogs xfsprogs btrfs-progs
           # Disposable regular file, never a pre-existing block device or archive.
           scratch=$(mktemp -d /tmp/podcairn-fs.XXXXXXXX)
           image="$scratch/image"
@@ -651,6 +651,7 @@ jobs:
           case "$PODCAIRN_REQUIRE_FILESYSTEM" in
             ext4) mkfs.ext4 -F "$image" ;;
             xfs) mkfs.xfs -f "$image" ;;
+            btrfs) mkfs.btrfs -f "$image" ;;
             *) exit 1 ;;
           esac
           sudo mount -t "$PODCAIRN_REQUIRE_FILESYSTEM" -o loop,nodev,nosuid,noexec "$image" "$mountpoint"

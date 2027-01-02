@@ -337,7 +337,7 @@ and **Replace the file** makes the exchange. The approval is valid for 15 minute
 - PodCairn never looks or replaces on its own. A healthy original can't be
   replaced this way; for that, a changed recording can be kept as an additional version.
 
-Like every repair of an existing file this needs ext4 or XFS. An episode that is held, so
+An episode that is held, so
 that no file is stored, has **Try again** instead.
 
 ### Other material

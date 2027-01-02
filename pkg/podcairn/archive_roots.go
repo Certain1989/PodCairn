@@ -142,9 +142,11 @@ func qualifiedMount(dir *os.File, path string) (uint64, error) {
 	defer parent.Close()
 	a, e1 := mountIdentity(dir)
 	b, e2 := mountIdentity(parent)
-	var fs unix.Statfs_t
-	if e1 != nil || e2 != nil || a == b || unix.Fstatfs(int(dir.Fd()), &fs) != nil || (fs.Type != unix.EXT4_SUPER_MAGIC && fs.Type != unix.XFS_SUPER_MAGIC) {
+	if e1 != nil || e2 != nil || a == b {
 		return 0, errUnsafePath
+	}
+	if err = checkFilesystem(dir, path); err != nil {
+		return 0, err
 	}
 	return a, nil
 }
@@ -173,6 +175,9 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 	if requireMount {
 		cid, e1 := qualifiedMount(config, configPath)
 		mid, e2 := qualifiedMount(r.media, mediaPath)
+		if errors.Is(e1, errFilesystem) || errors.Is(e2, errFilesystem) {
+			return fail(errFilesystem)
+		}
 		if e1 != nil || e2 != nil || cid == mid {
 			return fail(errUnsafePath)
 		}
@@ -240,6 +245,10 @@ func (r *archiveRoots) openPrivateDirs(ctx context.Context) error {
 	if err != nil || !ownedPrivateDir(r.private) {
 		return unusableFolder(archivePrivate)
 	}
+	if err = checkSameVolume(r.media, r.private); err != nil {
+		nameSeparateVolume(err, archivePrivate)
+		return err
+	}
 	r.mediaLock, err = takeStableArchiveLock(r.private, false)
 	if err != nil {
 		return err
@@ -256,6 +265,15 @@ func (r *archiveRoots) openPrivateWorkDirs() error {
 	r.recovery, err = openChildDir(r.private, archiveRecovery)
 	if err != nil || !ownedPrivateDir(r.recovery) {
 		return unusableFolder(archivePrivate + "/" + archiveRecovery)
+	}
+	for _, d := range []struct {
+		dir  *os.File
+		name string
+	}{{r.staging, archiveStaging}, {r.recovery, archiveRecovery}} {
+		if err = checkSameVolume(r.private, d.dir); err != nil {
+			nameSeparateVolume(err, archivePrivate+"/"+d.name)
+			return err
+		}
 	}
 	return nil
 }

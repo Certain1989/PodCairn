@@ -135,6 +135,10 @@ func failureCategory(cause error) string {
 		category = "it was interrupted"
 	case errors.Is(cause, errBudget):
 		category = "not enough free space, or a limit was exceeded"
+	case errors.Is(cause, errFilesystem):
+		category = "the config, media or backup folder is on a file system that is not supported. Use a local disk with ext4, XFS or Btrfs"
+	case errors.Is(cause, errSeparateVolume):
+		category = "a folder inside the media folder is a volume of its own; the log names it"
 	case errors.Is(cause, errUnsafePath):
 		category = "a folder or file of the archive can’t be used, or has the wrong owner or permissions"
 	case errors.Is(cause, errOccupied):
@@ -171,6 +175,10 @@ func restoreRefusal(cause error) string {
 		return "archived files are missing or changed. If the media directory was not copied completely, copy it again. Otherwise run restore-catalogue with --accept-missing"
 	case errors.Is(cause, errSnapshotMediaMismatch):
 		return "the media directory differs from the backup: a folder is missing, or files have another owner, other permissions, a second name or another type"
+	case errors.Is(cause, errFilesystem):
+		return "the config, media or backup directory is on a file system that is not supported. Use a local disk with ext4, XFS or Btrfs"
+	case errors.Is(cause, errSeparateVolume):
+		return "a folder inside the media directory is a volume of its own; the log names it"
 	case errors.Is(cause, errUnsafePath):
 		return "a directory or file has the wrong owner or permissions, or config and media are not separate mounts"
 	case errors.Is(cause, errWriterBusy):
