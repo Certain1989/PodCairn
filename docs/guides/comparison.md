@@ -2,8 +2,8 @@
 
 [Project overview](../../README.md) · [Quickstart](quickstart.md)
 
-As of December 2026, from the documentation and source code of each project. They change;
-corrections are welcome.
+The other projects are described as of December 2026, from their documentation and source code.
+They change; corrections are welcome.
 
 **In short:** PodCairn keeps what a publisher released, unchanged, for as long as you want, and hands
 it to the podcast app you already use. If you want to listen in the browser, share one server
@@ -19,7 +19,7 @@ with a family or sync your progress, Audiobookshelf or PodFetch fit better.
 | Feed for other podcast apps | Login or private address per podcast and app | Private address per podcast, and one for all podcasts | Private addresses per podcast or for several podcasts together | Open to anyone who reaches the server | Per podcast on request; no login, the address is enough | With a key per user in the address when sign-in is on | Open, or with the password of the server |
 | Where its state is kept | SQLite | SQLite, can be rebuilt from files in the archive | SQLite | JSON files | SQLite | SQLite or PostgreSQL | SQLite |
 | License | MIT | AGPL-3.0 or later | MIT | MIT | GPL-3.0 | Apache-2.0 | GPL-3.0 |
-| Last change (as of December 2026) | December 2026, in beta | December 2026, in early development | November 2026 | August 2026 | December 2026 | December 2026 | July 2022, apart from one dependency update |
+| Last change | January 2027 | December 2026, in early development | November 2026 | August 2026 | December 2026 | December 2026 | July 2022, apart from one dependency update |
 
 ## What is different from Podstash
 

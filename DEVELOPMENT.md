@@ -1,9 +1,8 @@
 # Development
 
 This guide applies to the selected source revision, not necessarily a published
-release. Use a clean checkout and disposable synthetic archives. The development
-baseline uses schema 40 and upgrades archives of the previous schema 39, not earlier
-ones.
+release. Use a clean checkout and disposable synthetic archives. The catalogue
+uses schema 40; PodCairn upgrades archives of the previous schema 39, not earlier ones.
 
 ## Prerequisites
 

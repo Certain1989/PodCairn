@@ -7,8 +7,7 @@ subscription URLs, credentials, real archives, personal information or productio
 logs in public issues, pull requests or test fixtures. A minimal synthetic
 reproduction with the affected revision/image digest is preferred.
 
-Security fixes go into the newest release, including a pre-release of the 2.0.0 line, and
-into current main. Older releases and revisions may lack them. Unreleased development functionality is not
+Security fixes go into the newest release and into current main. Older releases and revisions may lack them. Unreleased development functionality is not
 an announcement of support or a security certification. There is no promised
 response time or support SLA.
 

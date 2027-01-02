@@ -2,11 +2,15 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Version 2.0.0 (schema 40).** For version 1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Before the first start](#before-the-first-start) · [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example) · [Updating](#updating)
 
 ## Before the first start
+
+> [!IMPORTANT]
+> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
+> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
 
 Two choices are fixed when the archive is created. Changing one later takes a
 full backup and a [restore with remapping](backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile)
@@ -42,8 +46,7 @@ The [Compose example](#docker-compose) below uses the same user.
 Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
 file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 (private, mode 0700) and `/media` (media files and private transaction stage).
-Stop and exclude every other writer, including older binaries which do not
-honor the new locks. Explicitly initialize **empty** mounts once, as the
+Stop every other program that writes to these directories. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
 Podstash data and archives of PodCairn 1.0.0 can't be converted or imported; which
 beta archives can be updated is described under [older archives](#older-archives). Explicit `init-archive` refuses nonempty roots
@@ -352,8 +355,11 @@ management operation; repeat operations to process larger selections.
 Images for Linux amd64 and arm64 are published with every release:
 
 ```bash
-image=ghcr.io/certain1989/podcairn:2.0.0-beta.11
+image=ghcr.io/certain1989/podcairn:2.0.0
 ```
+
+There is deliberately no `latest` tag. An update can change the database, so read the
+[release notes](../releases/README.md) first and then choose the new version yourself.
 
 To fix the exact bytes, use the digest instead of the tag; the
 [release page](https://github.com/Certain1989/PodCairn/releases) names it. To build the image
@@ -393,7 +399,7 @@ opens no web interface.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    image: ghcr.io/certain1989/podcairn:2.0.0
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -510,7 +516,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    image: ghcr.io/certain1989/podcairn:2.0.0
     user: "12345:12345"
     command: ["--init-if-empty"]
     restart: unless-stopped
@@ -601,7 +607,7 @@ After the update, PodCairn checks the archived files of podcasts with private RS
 the background. Until the podcast's *Private RSS* page says that the feed is ready, an app
 may have to wait for it, see [private RSS](private-rss.md#when-a-feed-is-ready).
 
-**Going back without a database change.** 2.0.0-beta.8 to 2.0.0-beta.11 use the same
+**Going back without a database change.** 2.0.0-beta.8 to 2.0.0 use the same
 database schema, 40. Between them, stop the container, select the old image and start it. The
 archive stays as it is now, with everything that was added since the update. A directory
 `config/backups/catalogue-v39-to-v40` comes from an earlier update then and doesn't matter.
@@ -633,8 +639,8 @@ from every one there has ever been. The same applies to restoring a backup:
 
 | Release | Opens directly |
 | --- | --- |
-| 2.0.0 betas | The current and the previous schema. 2.0.0-beta.11 therefore opens archives of beta 6 to beta 11. |
-| 2.0.0 and later | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. This counts from 2.0.0; archives of 1.0.0 are not included. |
+| 2.0.0 | Archives of 2.0.0-beta.6 to 2.0.0-beta.11, and its own. |
+| Later releases | Every schema that was current in a stable release during the last 12 months, and always at least the previous one. This counts from 2.0.0; archives of 1.0.0 are not included. |
 
 An older archive is refused and nothing in it is changed. The message names the release to
 start once in between; its image stays available. For an archive of 2.0.0-beta.3,

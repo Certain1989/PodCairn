@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Version 2.0.0 (schema 40).** For version 1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Review a restored archive](#review-a-restored-archive-before-resuming-service) · [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -275,7 +275,6 @@ cancellable with SIGINT or SIGTERM, not subject to a fixed whole-operation
 deadline. Per-object and network bounds
 still apply. Use a verified quiescent backup when reconciliation cannot
 establish proof.
-
 
 `companion-repair-confirm` requires the same archive, companion, mode,
 transaction, confirmation token and `confirm: true` before expiry;

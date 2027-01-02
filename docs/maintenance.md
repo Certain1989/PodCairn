@@ -72,7 +72,9 @@ retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
 its documented mirror or, if that can't deliver it, from the project's own
 registry; the receipt names the one used. It also binds the database and metadata
 hashes before and after scanning, refresh and download timestamps, and both
-report hashes; its seven-day content age policy remains in effect.
+report hashes; its seven-day content age policy remains in effect. An
+overdue database is refused, except for the one of 2026-12-31, accepted by its checksum
+because [no successor was published](https://github.com/aquasecurity/trivy-db/issues/731).
 
 ### Debian advisories for the native decoder
 
@@ -157,7 +159,8 @@ for incompatible public interfaces or storage changes. Resolve the release
 version against the actual compatibility boundary before tagging; a prepared
 VERSION value does not settle that decision. The authoritative
 application version is `pkg/podcairn/VERSION`; update it and add matching
-release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR.
+release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR. The notes cover
+the changes, compatibility, the way back and limitations.
 Git tags use `vX.Y.Z`; GHCR image tags use `X.Y.Z` without `v`.
 
 A pre-release uses `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` in VERSION,
@@ -173,8 +176,8 @@ tests.
 
 An upgrade does not lead through every schema there has ever been:
 
-- **2.0.0 betas** open archives and backups of the current and the previous schema.
-- **From 2.0.0 on**, a release opens every schema that was current in a stable release
+- **2.0.0** opens archives and backups of schema 39 and 40.
+- **Every later release** opens every schema that was current in a stable release
   during the last 12 months, and always at least the previous one. This counts from
   2.0.0: the storage format of 1.0.0 is a different one and can't be converted.
 - **An older archive** is refused unchanged, and the refusal names the release to start
@@ -202,7 +205,7 @@ replace an existing release tag. Keep the validated original OCI archive and
 scan receipts, runtime and native CycloneDX SBOMs, native evidence and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
-Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
+Keep its corresponding-source assets available for as long as its image is distributed. No `latest` image tag is published.
 
 ### Read-only recovery
 
@@ -230,10 +233,12 @@ The read-only job verifies the run, jobs, artifacts, provenance, source bundles
 and freshness. The source-stage job repeats those checks and creates only a
 draft GitHub release with the exact source assets, native source binding,
 SBOMs and scan receipts. It has no package-write permission. Review the draft
-and explicitly publish it without changing the source assets. Then separately
+and explicitly publish it without changing the source assets, a stable version at
+first without marking it latest. Then separately
 authorize and dispatch `publish` with the same exact candidate inputs. The
 registry job has no release-write permission. It verifies every source asset's
-actual anonymous download and checksum before any registry transfer. The
+actual anonymous download and checksum before any registry transfer. Mark a stable
+release as latest on GitHub only when its image is public and verified. The
 workflow does not publish a GitHub release automatically.
 The draft notes identify the approved image digest and explain that registry
 publication is separately authorized. Preserve the release and its source assets

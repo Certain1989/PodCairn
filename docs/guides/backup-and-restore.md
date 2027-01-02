@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Version 2.0.0 (schema 40).** For version 1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Catalogue backups](#catalogue-backups) · [Move to another installation](#move-to-another-installation) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery) · [What is tested](#what-is-tested)
 
@@ -27,8 +27,7 @@ media directory, staging and recovery paths, and incomplete backup markers.
 Visibility does not grant access: keep private permissions and explicitly mask
 `podcairn-private` from consumers. Do not copy a live SQLite archive with shell
 globs; use the supported complete both-root backup procedure. Unknown hidden
-files are not removed automatically. Earlier provisional dot-prefixed archive
-roots and incomplete restore markers are refused, not migrated or deleted.
+files are not removed automatically.
 
 > [!WARNING]
 > SQLite database and rollback-journal files form one recovery unit. Never
@@ -96,15 +95,12 @@ verifier and TLS file references must qualify; supported references to protected
 files within config are verified against the copied inventory. OIDC secret files
 remain external. Prefer separate private credential mounts for all modes and
 back them up independently. Correct deployment configuration without discarding
-archive files. The former ineffective `DOWNLOAD_WORKERS` variable is refused.
-Acquisition scheduling is native.
-Earlier provisional bundles and unknown/newer versions are
-not supported. Restore reconstructs the verified source schema using embedded
-DDL before any supported forward transition; no backup-supplied SQL runs.
-A release must retain each source schema that it admits and its complete table
-inventory, verify a private pre-transition database copy, and validate the
-exact destination schema and preserved records before committing. Schema
-39 upgrades to schema 40 this way, also when an older backup is restored. For a backup of
+archive files.
+
+Bundles of an unknown or newer version are refused. Restore reconstructs the
+verified source schema using embedded DDL before any supported forward
+transition; no backup-supplied SQL runs.
+Schema 39 upgrades to schema 40 this way, also when an older backup is restored. For a backup of
 an earlier schema, see [older archives](installation.md#older-archives). Keep this entire bundle private.
 
 The sibling `backup-health/v1` report is separate from the sealed bundle and
@@ -373,12 +369,12 @@ upstream history can be downloaded again.
 
 ### What is tested
 
-Restoring, moving and upgrading are tried out in three ways. As of 2.0.0-beta.11:
+Restoring, moving and upgrading are tried out in three ways. As of 2.0.0:
 
 **With every change to the code**, automated tests with small synthetic archives:
 
 - Archives that the released versions themselves wrote, at present 2.0.0-beta.6 to
-  2.0.0-beta.10, are upgraded and used afterwards: new episodes, extras and private
+  2.0.0-beta.11, are upgraded and used afterwards: new episodes, extras and private
   RSS. Every recorded detail and every file is compared before and after.
 - A backup made by each of these versions is restored with the current one.
 - A move with a backup folder and a copied media directory, the complete backup and its
@@ -425,7 +421,7 @@ the user and, if you set one, the permission profile of your installation (a sha
 name: podcairn-trial
 services:
   podcairn:
-    image: ghcr.io/certain1989/podcairn:2.0.0-beta.11
+    image: ghcr.io/certain1989/podcairn:2.0.0
     user: "12345:12345"
     read_only: true
     cap_drop: [ALL]

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**2.0.0 beta (schema 40).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Version 2.0.0 (schema 40).** For version 1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Limits for signing in](#limits-for-signing-in) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -223,8 +223,7 @@ grant itself remains an explicit separate authorization change.
 
 ![Restored network rules awaiting review (synthetic browser capture).](../screenshots/network-settings.png)
 
-The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
-2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
+Feed/cover/media deadlines are 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
 By default acquisition allows only HTTPS on port 443 to globally reachable
 DNS results. A publisher's plain `http://` feed, media or artwork address on
 the default port is requested as `https://` with the same host, path and
