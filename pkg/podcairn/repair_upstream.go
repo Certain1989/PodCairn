@@ -217,7 +217,7 @@ func planRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mo
 	if old.id.inode != "" {
 		report.Observed, report.ObservedSize = old.hash, &old.size
 	}
-	report.Unreadable = old.aside.inode != ""
+	report.Unreadable = old.aside.set()
 	if _, _, e = loadUpstreamRepairJob(ctx, r.catalogue, podcast, episode); e != nil {
 		report.Status, report.Note = "upstream-unavailable", upstreamRepairNote(ctx, r.catalogue, podcast)
 		return report, e

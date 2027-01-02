@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -27,8 +28,57 @@ func TestFilesystemRefusalNamesReason(t *testing.T) {
 	}
 }
 
+// A complete backup may go to any drive, but the owner is told when nobody has
+// tested that kind.
+func TestBackupDriveWarning(t *testing.T) {
+	log := captureLog(t)
+	for path, want := range map[string]bool{"/proc": true, t.TempDir(): false} {
+		log.Reset()
+		d, e := os.Open(path)
+		catMust(t, e)
+		var fs unix.Statfs_t
+		catMust(t, unix.Fstatfs(int(d.Fd()), &fs))
+		warnBackupDrive(d)
+		d.Close()
+		if !want && !supportedFilesystem(fs.Type) {
+			continue // the test folder itself is on such a drive
+		}
+		if got := strings.Contains(log.String(), "not tested"); got != want {
+			t.Error(path, log.String())
+		}
+	}
+}
+
+// The log names files of the archive. Of others it gives only the number.
+func TestStoppedBackupNamesOnlyArchive(t *testing.T) {
+	r, _, media := syntheticArchive(t)
+	defer r.Close()
+	id := seedAcquisition(t, r, media)
+	syntheticPrepared(t, r, id)
+	catMust(t, finishAcquisition(t.Context(), r, id, nil))
+	var name string
+	catMust(t, r.catalogue.read(t.Context(), func(q *sql.Conn) error {
+		return q.QueryRowContext(t.Context(), `SELECT p.folder_name||'/'||n.exact_name FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id WHERE n.reason='owned'`).Scan(&name)
+	}))
+	folder := filepath.Dir(name)
+	kept := asidePath(strings.Repeat("0a", 16))
+	log := captureLog(t)
+	for path, want := range map[string]bool{name: true, folder: true, kept: true, folder + "/private note.txt": false, archivePrivate + "/" + archiveRecovery + "/private note": false, "private folder": false, folder + "/deeper/" + filepath.Base(name): false} {
+		log.Reset()
+		nameUnreadFile(withArchivedNames(t.Context(), r.catalogue), path, 4711, unix.EIO)
+		if got := strings.Contains(log.String(), filepath.Base(path)); got != want || strings.Contains(log.String(), "-inum 4711") == want || !strings.Contains(log.String(), "disk-read-error") {
+			t.Error(path, log.String())
+		}
+	}
+	log.Reset()
+	nameUnreadFile(t.Context(), name, 4711, unix.EIO)
+	if strings.Contains(log.String(), filepath.Base(name)) {
+		t.Error("named without the archive", log.String())
+	}
+}
+
 func TestZFSVersionAndPool(t *testing.T) {
-	for version, want := range map[string]bool{"2.2.2-0ubuntu9.4\n": true, "2.4.1-1": true, "2.10.0": true, "3.0.0": true, "2.2-rc1": true, "2.1.16-1": false, "0.8.3": false, "1.9": false, "": false, "2": false, "2.": false, "x.5": false} {
+	for version, want := range map[string]bool{"2.2.2-0ubuntu9.4\n": true, "2.4.1-1": true, "2.10.0": true, "3.0.0": true, "2.2.0": true, "2.2.99-123_gabcdef": true, "2.3.0-rc1": true, "2.2.0-rc4": false, "2.2-rc1": false, "2.2garbage": false, "2.2.0garbage": false, "2.2.2 2.1.0": false, "-2.2.0": false, "2.1.16-1": false, "0.8.3": false, "1.9": false, "": false, "2": false, "2.": false, "x.5": false} {
 		if recentZFS(version) != want {
 			t.Error(version)
 		}
@@ -44,9 +94,9 @@ func TestZFSVersionAndPool(t *testing.T) {
 // Promises in two volumes of one pool add up, and the free space of each of
 // them still counts for itself.
 func TestDiskPromisesAddUpByPool(t *testing.T) {
-	const config, media, other, pool = 1<<40 + 1, 1<<40 + 2, 1<<40 + 3, 1<<63 + 7
-	diskPools.Store(uint64(config), uint64(pool))
-	diskPools.Store(uint64(media), uint64(pool))
+	const config, media, other = 1<<40 + 1, 1<<40 + 2, 1<<40 + 3
+	diskPools.Store(uint64(config), diskPool{kind: "zfs", name: "tank"})
+	diskPools.Store(uint64(media), diskPool{kind: "zfs", name: "tank"})
 	defer diskPools.Delete(uint64(config))
 	defer diskPools.Delete(uint64(media))
 	l := &diskLedger{policy: diskReservePolicy{absolute: 1, rest: 1}}
@@ -81,6 +131,56 @@ func TestDiskPromisesAddUpByPool(t *testing.T) {
 	}
 }
 
+// While the pool of a volume is not known, it can be any of its kind. So its
+// promises count for all of them, and theirs for it.
+func TestUnknownPoolPromisesNothingTwice(t *testing.T) {
+	const known, sibling, other, separate = 1<<41 + 1, 1<<41 + 2, 1<<41 + 3, 1<<41 + 4
+	tank := diskPool{kind: "zfs", name: "tank"}
+	set := func(device uint64, pool diskPool) { diskPools.Store(device, pool) }
+	for _, device := range []uint64{known, sibling, other, separate} {
+		defer diskPools.Delete(device)
+	}
+	set(other, diskPool{kind: "zfs", name: "backup"})
+	set(separate, diskPool{kind: "btrfs", name: "fs"})
+	space := func() (int64, int64, error) { return 256 << 20, 256 << 20, nil }
+	for _, essential := range []bool{false, true} {
+		for _, first := range []diskPool{tank, {kind: "zfs"}} {
+			l := &diskLedger{policy: diskReservePolicy{absolute: 1, rest: 1}}
+			second := diskPool{kind: "zfs"}
+			if first == second {
+				second = tank
+			}
+			set(known, first)
+			set(sibling, second)
+			release, e := l.reserveDeviceFor(known, space, 128<<20, essential)
+			catMust(t, e)
+			if f, e := l.reserveDeviceFor(sibling, space, 128<<20, essential); !errors.Is(e, errBudget) {
+				f()
+				t.Fatal("promised twice", first, essential)
+			}
+			// The same volume, whose pool can't be found out any more, or can again.
+			set(known, second)
+			if f, e := l.reserveDeviceFor(known, space, 128<<20, essential); !errors.Is(e, errBudget) {
+				f()
+				t.Fatal("forgotten", first, essential)
+			}
+			for device, free := range map[uint64]bool{other: first.name != "", separate: true} {
+				f, e := l.reserveDeviceFor(device, space, 128<<20, essential)
+				if (e == nil) != free {
+					t.Fatal(device, e)
+				}
+				if e == nil {
+					f()
+				}
+			}
+			release()
+			if len(l.reserved) != 0 || len(l.needed) != 0 {
+				t.Fatal("promises were left over")
+			}
+		}
+	}
+}
+
 // Btrfs allows an unprivileged user to create subvolumes, so this needs only a
 // test folder there.
 func TestBtrfsSubvolumes(t *testing.T) {
@@ -102,19 +202,19 @@ func TestBtrfsSubvolumes(t *testing.T) {
 	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
 	subvolume(a)
 	subvolume(b)
-	var pools [2]uint64
+	var pools [2]diskPool
 	var devices [2]uint64
 	for i, path := range []string{a, b} {
 		d, e := os.Open(path)
 		catMust(t, e)
 		defer d.Close()
 		devices[i], _ = rootDevice(d)
-		pools[i] = diskPool(devices[i])
+		pools[i] = poolOf(devices[i])
 		if btrfsIdentity(d) == "" {
 			t.Fatal("the file system has no identity")
 		}
 	}
-	if devices[0] == devices[1] || pools[0] != pools[1] || pools[0] == devices[0] {
+	if devices[0] == devices[1] || pools[0] != pools[1] || pools[0].name == "" {
 		t.Fatal(devices, pools)
 	}
 
@@ -136,11 +236,22 @@ func TestBtrfsSubvolumes(t *testing.T) {
 		t.Fatal(log.String())
 	}
 	catalogueCount(t, r.catalogue, "podcasts WHERE held_reason='folder-unavailable'", 1)
-	catMust(t, os.Rename(folder, folder+"-nested"))
+	catMust(t, os.Rename(folder, filepath.Join(filepath.Dir(media), "nested")))
 	catMust(t, os.Rename(folder+"-ordinary", folder))
 	catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
 	catalogueCount(t, r.catalogue, "podcasts WHERE held_reason IS NULL", 1)
 	catMust(t, finishAcquisition(ctx, r, id, nil))
+	// A complete copy does not take in what lies behind such a boundary,
+	// however deep, and does not write a private name into the log.
+	tree, e := inventoryTree(ctx, r.media)
+	catMust(t, e)
+	tree.close()
+	hidden := filepath.Join(folder, "private name")
+	catMust(t, os.MkdirAll(hidden, 0750))
+	subvolume(filepath.Join(hidden, "volume"))
+	if _, e := inventoryTree(withArchivedNames(ctx, r.catalogue), r.media); !errors.Is(e, errSeparateVolume) || !strings.Contains(log.String(), "inode=256") || strings.Contains(log.String(), "private name") {
+		t.Fatal(e, log.String())
+	}
 	catMust(t, r.Close())
 	replace(filepath.Join(media, archivePrivate, archiveRecovery), 0700)
 	if r, e := acquireArchiveRoots(ctx, config, media, false); !errors.Is(e, errSeparateVolume) {

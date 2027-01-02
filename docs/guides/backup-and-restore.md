@@ -55,8 +55,11 @@ docker compose run --rm --no-deps -v /mnt/backup/podcairn:/backups podcairn \
 Look at the result before you go on. The line `Backup complete and verified` must be there. The
 report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`, counts files that
 are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
-was there before. Only a file that can't be read at all ends the backup without a result; the log
-names it, and you can [repair it](recovery.md#files-that-the-disk-refuses-to-read) first. Then
+was there before. The backup ends without a result if something can't be copied completely: a
+file that can't be read, even in part, one that changes meanwhile, a nested subvolume or dataset,
+or a problem on the backup drive. The log says where it stopped. It names files of the archive;
+for any other, whose name can be private, it gives the number to find it with. A file that the disk
+refuses to read can be [repaired](recovery.md#files-that-the-disk-refuses-to-read) first. Then
 start PodCairn again, also if you want to repeat a failed backup later:
 
 ```bash
@@ -66,6 +69,10 @@ docker compose start podcairn
 - Mount the directory **above** the backup, as here, because the report is written beside it. If
   only the backup directory itself is mounted, the command ends with an error although the
   backup is complete.
+- Use a local disk with ext4, XFS, Btrfs or ZFS for the backup. Other drives, such as a network
+  share, are allowed here, unlike for the archive and for scheduled backups. But nobody has tested
+  whether they keep what they have confirmed, so the command warns you. Then try a
+  [restore](#what-is-tested) from that copy, and keep another one on a local disk.
 - Passwords in the environment and secret files outside the two archive directories are not in
   the backup. It records only which ones were in use, so keep them separately.
 - A one-off container with `MANAGEMENT_MODE=headless` can also write a complete backup of both

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -151,9 +152,38 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+type archivedNames struct{}
+
+// withArchivedNames lets a complete copy name the files of the archive in the
+// log while the catalogue is open.
+func withArchivedNames(ctx context.Context, c *catalogue) context.Context {
+	return context.WithValue(ctx, archivedNames{}, c)
+}
+
+var keptName = regexp.MustCompile("^" + archivePrivate + "/" + archiveRecovery + "/[0-9a-f]{32}\\.unreadable$")
+
+// archivedName tells where something lies, for the log. Names that are not
+// from the archive can be private, so they are left out: the number finds them.
+func archivedName(ctx context.Context, path string, inode uint64) []any {
+	known := keptName.MatchString(path)
+	if c, _ := ctx.Value(archivedNames{}).(*catalogue); c != nil && !known {
+		folder, name, file := strings.Cut(path, "/")
+		_ = c.read(ctx, func(q *sql.Conn) error {
+			if !file {
+				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE folder_name=?)`, folder).Scan(&known)
+			}
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id WHERE p.folder_name=? AND n.exact_name=? AND n.reason='owned')`, folder, name).Scan(&known)
+		})
+	}
+	if known {
+		return []any{"path", path}
+	}
+	return []any{"inode", inode, "find", fmt.Sprintf("find <media or config folder> -inum %d", inode)}
+}
+
 // nameUnreadFile tells which file ends a complete copy or comparison. Its
 // result says only that there was one.
-func nameUnreadFile(path string, e error) {
+func nameUnreadFile(ctx context.Context, path string, inode uint64, e error) {
 	reason := "changed-or-unsuitable"
 	switch {
 	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
@@ -163,7 +193,7 @@ func nameUnreadFile(path string, e error) {
 	case errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM):
 		reason = "permission-denied"
 	}
-	slog.Error("stopped at a file that could not be read completely", "path", path, "reason", reason)
+	slog.Error("stopped at a file that could not be read completely", append(archivedName(ctx, path, inode), "reason", reason)...)
 }
 
 func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
@@ -253,6 +283,12 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 				}
 				switch s.Mode & unix.S_IFMT {
 				case unix.S_IFDIR:
+					// A subvolume can be entered like any folder, but what is in
+					// it was never part of the archive.
+					if s.Dev != st.Dev {
+						slog.Error("stopped at a folder that is a volume of its own", append(archivedName(ctx, p, s.Ino), "action", "replace it by an ordinary folder, or move it out of the archive")...)
+						return errSeparateVolume
+					}
 					child, e := openChildDir(fresh, name)
 					if e != nil {
 						return e
@@ -268,6 +304,9 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 					}
 					e = walk(child, p, depth+1)
 					ce := child.Close()
+					if errors.Is(e, errSeparateVolume) {
+						return e
+					}
 					if e != nil || ce != nil {
 						return errAcquisitionHeld
 					}
@@ -286,7 +325,7 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 					if hash {
 						v.SHA256, e = hashInventoryFileMode(ctx, fresh, name, s, nil, expected != nil)
 						if e != nil && !(expected != nil && errors.Is(e, errInventoryUnreadable)) {
-							nameUnreadFile(p, e)
+							nameUnreadFile(ctx, p, s.Ino, e)
 							return e
 						}
 					}
@@ -668,7 +707,7 @@ func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, invento
 				defer f.Close()
 				h, e := hashInventoryFile(ctx, src, name, before, f)
 				if e != nil || h != v.SHA256 {
-					nameUnreadFile(v.Path, e)
+					nameUnreadFile(ctx, v.Path, before.Ino, e)
 					return errAcquisitionHeld
 				}
 				if e = setInventoryOwnership(f, target); e != nil {

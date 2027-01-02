@@ -198,7 +198,9 @@ protected original. The candidate must pass every check without a protection of 
 When a disk finds no good copy of a part of a file, it reports a read error instead of wrong
 bytes. Nobody can tell then what is left of the file, so it is neither missing nor damaged in a
 way that could be compared. `missing-exact` covers this case, too; in the browser, choose **The
-file is missing or can't be read**. Until you approve, nothing is moved. Then PodCairn
+file is missing or can't be read**. Until you approve, nothing is moved. The approval covers
+exactly the file that the preview found: if it changes, disappears or another one takes its place,
+PodCairn moves nothing, and you need a new preview. Otherwise it
 
 1. moves the unreadable file to `podcairn-private/recovery/<transaction>.unreadable`, in one step
    that replaces nothing,
@@ -208,6 +210,7 @@ file is missing or can't be read**. Until you approve, nothing is moved. Then Po
 If you approve a file that differs (`missing-replacement`), the unreadable one stays there, and
 PodCairn never removes it. Delete it yourself when you no longer need it. Until then, a full
 backup stops at it. An interruption at any point loses neither file, and the next start goes on.
+It first checks that the file set aside is still there, and holds the repair if it is not.
 The plan and the preview name this case with `sets_unreadable_aside`.
 
 PodCairn sets a file aside only for a read error of the disk. For a file whose owner or

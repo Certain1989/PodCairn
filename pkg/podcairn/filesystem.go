@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,19 @@ func supportedFilesystem(magic int64) bool {
 		return true
 	}
 	return false
+}
+
+// warnBackupDrive says so when a complete backup goes to a drive for which
+// nobody tested that it keeps what it has confirmed. That is allowed: a copy
+// on another machine is worth more than none.
+func warnBackupDrive(d *os.File) {
+	var fs unix.Statfs_t
+	if unix.Fstatfs(int(d.Fd()), &fs) != nil {
+		return
+	}
+	if name := filesystemName(fs.Type); !supportedFilesystem(fs.Type) {
+		slog.Warn("the backup goes to a file system on which PodCairn is not tested", "filesystem", name, "action", "keep another complete backup on a local disk with ext4, XFS, Btrfs or ZFS, and try a restore from this one")
+	}
 }
 
 // checkFilesystem tells the owner which folder is on the wrong kind of disk.
@@ -63,15 +77,22 @@ func checkZFS(d *os.File, path string) error {
 	return nil
 }
 
+var zfsRelease = regexp.MustCompile(`^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-([0-9A-Za-z.+~_-]+))?$`)
+
+// recentZFS accepts nothing that it can't read completely, and no release
+// candidate of 2.2.0.
 func recentZFS(version string) bool {
-	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
-	if len(parts) < 2 {
+	parts := zfsRelease.FindStringSubmatch(strings.TrimSpace(version))
+	if parts == nil {
 		return false
 	}
-	major, e := strconv.Atoi(parts[0])
-	digits := strings.IndexFunc(parts[1]+"-", func(r rune) bool { return r < '0' || r > '9' })
-	minor, e2 := strconv.Atoi(parts[1][:digits])
-	return e == nil && e2 == nil && (major > 2 || major == 2 && minor >= 2)
+	major, _ := strconv.Atoi(parts[1])
+	minor, _ := strconv.Atoi(parts[2])
+	patch, _ := strconv.Atoi(parts[3])
+	if major == 2 && minor == 2 && patch == 0 && strings.HasPrefix(parts[4], "rc") {
+		return false
+	}
+	return major > 2 || major == 2 && minor >= 2
 }
 
 func filesystemName(magic int64) string {

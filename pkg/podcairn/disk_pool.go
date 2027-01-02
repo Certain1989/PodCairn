@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"hash/fnv"
 	"os"
 	"strconv"
 	"strings"
@@ -21,40 +20,61 @@ const (
 	btrfsFilesystemInfo = 0x8400941f // BTRFS_IOC_FS_INFO
 )
 
+// diskPool is the device number, or a pool: what kind of one, and its identity
+// unless that could not be found out.
+type diskPool struct {
+	kind   string
+	name   string
+	device uint64
+}
+
+// shares reports whether both can take their space from the same place. A pool
+// without an identity can be any of its kind, which promises too little rather
+// than too much.
+func (p diskPool) shares(o diskPool) bool {
+	return p == o || p.kind != "" && p.kind == o.kind && (p.name == "" || o.name == "")
+}
+
+// promised adds up what is missing for p.
+func (p diskPool) promised(all map[diskPool]int64) (sum int64) {
+	for o, n := range all {
+		if p.shares(o) {
+			sum += n
+		}
+	}
+	return sum
+}
+
 var diskPools sync.Map // device number to pool
 
-func diskPool(device uint64) uint64 {
+func poolOf(device uint64) diskPool {
 	if pool, ok := diskPools.Load(device); ok {
-		return pool.(uint64)
+		return pool.(diskPool)
 	}
-	return device
+	return diskPool{device: device}
 }
 
 // notePool looks each time, since a device number can be used again after a
-// file system was mounted anew.
-func notePool(d *os.File, device uint64) {
+// file system was mounted anew. It fails when the kind can't be told.
+func notePool(d *os.File, device uint64) error {
 	var fs unix.Statfs_t
-	if unix.Fstatfs(int(d.Fd()), &fs) != nil {
-		return
+	if e := unix.Fstatfs(int(d.Fd()), &fs); e != nil {
+		return e
 	}
-	// A pool that can't be told apart counts as the same one as all others of
-	// its kind, which can only promise too little.
-	var name string
+	var pool diskPool
 	switch fs.Type {
 	case unix.BTRFS_SUPER_MAGIC:
-		name = "btrfs " + btrfsIdentity(d)
+		pool = diskPool{kind: "btrfs", name: btrfsIdentity(d)}
 	case zfsMagic:
-		name = "zfs " + zfsPool(d)
+		pool = diskPool{kind: "zfs", name: zfsPool(d)}
 	default:
 		diskPools.Delete(device)
-		return
+		return nil
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(name))
-	pool := h.Sum64() | 1<<63 // no device number
 	if old, ok := diskPools.Load(device); !ok || old != pool {
 		diskPools.Store(device, pool)
 	}
+	return nil
 }
 
 func btrfsIdentity(d *os.File) string {

@@ -48,36 +48,44 @@ The [Compose example](#docker-compose) below uses the same user.
 Both store a checksum for everything they write, and with redundancy on other disks they can mend
 damage by themselves. Some things are different from ext4 and XFS:
 
-- **Mending needs redundancy.** On Btrfs that is the profile `raid1`, `raid1c3`, `raid1c4` or
-  `raid10` for data, on ZFS a mirror or RAID-Z. On a single disk they notice the damage, but then
-  refuse to read the file. PodCairn shows it under **Problems** as a file that can't be read, and
+- **Mending needs a second good copy.** On Btrfs that is the profile `raid1`, `raid1c3`, `raid1c4`
+  or `raid10` for data, on ZFS a mirror or RAID-Z. Several copies on one disk (`dup`, `copies=2`)
+  help against single bad places, but not when the disk fails. Without a good copy they notice the
+  damage, but then refuse to read the file. PodCairn shows it under **Problems** as a file that can't be read, and
   you can [put a good one in its place](recovery.md#files-that-the-disk-refuses-to-read). Run
   `btrfs scrub` or `zpool scrub` regularly, so that damage is found while there is still a good
   copy.
 - **A snapshot is no backup.** It is on the same disks and ends with them. To go back to one, stop
-  PodCairn and take the config and media directory from the same moment: on Btrfs one snapshot
-  that holds both, on ZFS a recursive one (`zfs snapshot -r`) of a dataset above both. Snapshots
-  also keep the space of files that were deleted since.
+  PodCairn and take the config and media directory from the same moment. On ZFS that is a recursive
+  snapshot (`zfs snapshot -r`) of a dataset above both. A Btrfs snapshot leaves out every
+  subvolume below it: instead of its files there is only an empty folder. So one snapshot holds
+  both directories only if they are ordinary folders in the same subvolume. If one of them is a
+  subvolume of its own, stop PodCairn, take a snapshot of each, and start it again. Keep the
+  snapshots outside both directories, also those of tools such as snapper, which puts them into a
+  folder `.snapshots` inside; on ZFS, leave `snapdir` at `hidden`. Snapshots also keep the space of
+  files that were deleted since.
 - **Both directories share their free space** if they are in one Btrfs or ZFS pool, even as two
   subvolumes or datasets. PodCairn counts what it has set aside for both together. After files
   were deleted, it can take a moment until the space is reported as free.
 - **Leave the folders inside the media directory ordinary folders.** The media directory itself
   can be a subvolume or dataset. One inside it, in place of a podcast folder or of a folder in
   `podcairn-private`, is a boundary that files can't cross in one step. PodCairn then holds the
-  podcast or doesn't start.
+  podcast or doesn't start. Any other one in there, also deeper down, ends a complete backup,
+  because its files never belonged to the archive. The log says where it is.
 
 Only for **Btrfs**:
 
 - Don't use the profiles `raid5` and `raid6`. The Btrfs project itself doesn't recommend them for
   production.
 - Don't turn off copy-on-write, neither with the mount option `nodatacow` nor with `chattr +C`.
-  That also turns off the checksums. Compression is fine.
+  That also turns off the checksums, as `nodatasum` does. Compression is fine.
 
 Only for **ZFS**:
 
-- The datasets of both directories need `acltype=posix`, which is not the default, and should have
-  `xattr=sa`. Without it ZFS doesn't tell who else has access to a file, and PodCairn can't check
-  that. Set both before the first start, here for the dataset `tank/podcairn` and those below it:
+- The datasets of both directories need `acltype=posix`, which is not the default. Without it ZFS
+  doesn't tell who else has access to a file, and PodCairn can't check that. `xattr=sa` is not
+  required, but makes this faster. Set both before the first start, here for the dataset
+  `tank/podcairn` and those below it:
 
   ```bash
   sudo zfs set acltype=posix xattr=sa tank/podcairn

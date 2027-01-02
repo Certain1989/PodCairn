@@ -85,7 +85,7 @@ func (l *diskLedger) storageSnapshot(device uint64, space diskSpace, name string
 	if !l.TryLock() {
 		return v
 	}
-	v.Reserved = l.reserved[diskPool(device)]
+	v.Reserved = poolOf(device).promised(l.reserved)
 	policy := l.policy
 	if last, ok := l.deferred[device]; ok {
 		v.Deferral = &last
@@ -110,7 +110,9 @@ func rootDevice(d *os.File) (uint64, bool) {
 	if unix.Fstat(int(d.Fd()), &st) != nil {
 		return 0, false
 	}
-	notePool(d, uint64(st.Dev))
+	if notePool(d, uint64(st.Dev)) != nil {
+		return 0, false
+	}
 	return uint64(st.Dev), true
 }
 func rootStoragePair(r *archiveRoots) (filesystemStorage, filesystemStorage) {

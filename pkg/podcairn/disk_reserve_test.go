@@ -154,7 +154,7 @@ func TestEssentialWorkSharesTheReserve(t *testing.T) {
 		}
 		return release
 	}
-	l.reserved = map[uint64]int64{1: 1 << 30} // a download
+	l.reserved = map[diskPool]int64{{device: 1}: 1 << 30} // a download
 	first := reserve(8 << 20)
 	if first == nil {
 		t.Fatal("refused because of a download")
@@ -173,7 +173,7 @@ func TestEssentialWorkSharesTheReserve(t *testing.T) {
 	} else {
 		again()
 	}
-	if l.needed[1] != 0 {
+	if l.needed[diskPool{device: 1}] != 0 {
 		t.Fatal("left", l.needed)
 	}
 }

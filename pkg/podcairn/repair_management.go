@@ -112,6 +112,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		e = explainReplacement(r.catalogue, &report, e)
 		return report, e
 	case "repair-confirm":
+		aside := approvedAside(ctx, r.catalogue, spec.transaction)
 		e := confirmRepair(ctx, r, job.podcastID, job.episode, spec.transaction, spec.token, spec.mode, spec.authority, qualifiedRepairExchange, nil)
 		if e != nil {
 			return repairReport{}, e
@@ -121,7 +122,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		if repairReplacement(spec.mode) {
 			status = "replaced"
 		}
-		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source, Note: keptUnreadable(r, spec.transaction)}, nil
+		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source, Note: aside.note(r, spec.transaction)}, nil
 	case "repair-cancel":
 		unlock, ok := claimPodcast(ctx, job.podcastID)
 		if !ok {

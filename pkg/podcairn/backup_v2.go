@@ -418,6 +418,7 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 		if !emptyDir(d) {
 			return errOccupied
 		}
+		warnBackupDrive(d)
 		bootstrap, err = collectBootstrapEvidence(r)
 		if err != nil {
 			return err
@@ -452,8 +453,9 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 		return e
 	}
 	m.LogicalSHA256 = fmt.Sprintf("%x", h.Sum(nil))
+	named := withArchivedNames(ctx, r.catalogue)
 	for name, root := range map[string]*os.File{"config": r.config, "media": r.media} {
-		inv, e := inventoryTree(ctx, root)
+		inv, e := inventoryTree(named, root)
 		if e != nil {
 			return e
 		}

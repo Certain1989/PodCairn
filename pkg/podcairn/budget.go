@@ -127,8 +127,8 @@ func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
 // space includes previous orphan/temp files; no eviction or cleanup by guess.
 type diskLedger struct {
 	sync.Mutex
-	reserved map[uint64]int64 // by pool, all others by device
-	needed   map[uint64]int64 // the part of it for essential work
+	reserved map[diskPool]int64
+	needed   map[diskPool]int64 // the part of it for essential work
 	policy   diskReservePolicy
 	deferred map[uint64]diskDeferral
 }
@@ -194,7 +194,9 @@ func reserveDisk(d *os.File, n int64, essential bool) (func(), error) {
 	if unix.Fstat(int(d.Fd()), &st) != nil {
 		return nil, errBudget
 	}
-	notePool(d, uint64(st.Dev))
+	if notePool(d, uint64(st.Dev)) != nil {
+		return nil, errBudget
+	}
 	return sharedDisk.reserveDeviceFor(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n, essential)
 }
 
@@ -207,14 +209,14 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 		return nil, errBudget
 	}
 	defer l.Unlock()
-	pool := diskPool(device)
+	pool := poolOf(device)
 	avail, total, err := space()
 	if n <= 0 {
 		return nil, errBudget
 	}
-	fits := l.policy.fits(avail, total, l.reserved[pool], n)
+	fits := l.policy.fits(avail, total, pool.promised(l.reserved), n)
 	if essential {
-		fits = total >= avail && n <= avail-l.policy.essential(total)-l.needed[pool]
+		fits = total >= avail && n <= avail-l.policy.essential(total)-pool.promised(l.needed)
 	}
 	if err != nil || !fits {
 		reason := "insufficient-headroom"
@@ -236,10 +238,10 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 		delete(l.deferred, device)
 	}
 	if l.reserved == nil {
-		l.reserved = make(map[uint64]int64)
+		l.reserved = make(map[diskPool]int64)
 	}
 	if l.needed == nil {
-		l.needed = make(map[uint64]int64)
+		l.needed = make(map[diskPool]int64)
 	}
 	l.reserved[pool] += n
 	var needed int64

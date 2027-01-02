@@ -354,7 +354,8 @@ FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquis
               "TestSettingsFutureVersionRecoveryRefusal", "TestSettingsMissingRecovery",
               "TestSettingsExplicitRecoveryPreservesEvidence", "TestBackupOptionalDirectoryReferences",
               "TestBackupRefusesOccupiedDirectoryReferences", "TestBackupDirectoryReferenceAppearsInInventory",
-              "TestUnreadableRepairRestarts", "TestUnreadableExtraRepair", "TestBtrfsSubvolumes"}
+              "TestUnreadableRepairRestarts", "TestUnreadableExtraRepair", "TestBtrfsSubvolumes",
+              "TestUnreadableRepairNeedsItsApproval", "TestUnreadableRepairProvesWhatItKept"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")

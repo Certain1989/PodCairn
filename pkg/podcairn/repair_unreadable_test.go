@@ -80,7 +80,7 @@ func unreadableRepairFixture(t *testing.T) (*archiveRoots, Config, string, strin
 // The unreadable file stays where it is until the approval. It is gone only
 // when the archived bytes are back, wherever the repair is interrupted.
 func TestUnreadableRepairRestarts(t *testing.T) {
-	for _, step := range []string{"", "after-repair-approval", "before-repair-aside", "after-repair-aside", "before-repair-link", "after-repair-link", "before-repair-history", "after-repair-history", "after-repair-stage-unlink", "after-repair-stage-sync", "after-repair-aside-removal"} {
+	for _, step := range []string{"", "after-repair-approval", "before-repair-aside", "after-repair-aside", "after-aside-recovery-sync", "before-repair-link", "after-repair-link", "before-repair-history", "after-repair-history", "after-repair-stage-unlink", "after-repair-stage-sync", "after-repair-aside-removal"} {
 		t.Run(step, func(t *testing.T) {
 			r, cfg, backup, path, data, ctx := unreadableRepairFixture(t)
 			old, e := os.ReadFile(path)
@@ -192,7 +192,7 @@ func TestUnreadableRepairKeepsOccupant(t *testing.T) {
 }
 
 func TestUnreadableExtraRepair(t *testing.T) {
-	for _, step := range []string{"", "companion-repair-approved", "companion-repair-before-aside", "companion-repair-after-aside", "companion-repair-after-publication", "companion-repair-committed"} {
+	for _, step := range []string{"", "companion-repair-approved", "companion-repair-before-aside", "companion-repair-after-aside", "after-aside-recovery-sync", "companion-repair-after-publication", "companion-repair-committed"} {
 		t.Run(step, func(t *testing.T) {
 			cfg, backup, asset, original := companionRepairFixture(t)
 			cfg.RepairBackupDir = backup
@@ -267,10 +267,246 @@ func TestUnreadableRepairKeepsFileBesideReplacement(t *testing.T) {
 			t.Fatal(w.Code, body)
 		}
 	}
-	catMust(t, confirmExactRepair(ctx, r, testPodcastID, episode, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	aside := approvedAside(ctx, r.catalogue, p.Transaction)
+	// Also when the start after an interruption finishes the repair.
+	fault := errors.New("synthetic interruption")
+	if e := confirmExactRepair(ctx, r, testPodcastID, episode, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, func(s string) error {
+		if s == "after-repair-aside" {
+			return fault
+		}
+		return nil
+	}); !errors.Is(e, fault) {
+		t.Fatal(e)
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	defer r.Close()
+	log := captureFaultLog(t)
+	catMust(t, recoverAcquisitions(t.Context(), r))
+	if !strings.Contains(log.String(), asidePath(p.Transaction)) {
+		t.Fatal(log.String())
+	}
 	repairBytes(t, path, changed)
 	repairBytes(t, filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction)), original)
-	if note := keptUnreadable(r, p.Transaction); !strings.Contains(note, unreadableName(p.Transaction)) {
+	if note := aside.note(r, p.Transaction); !strings.Contains(note, unreadableName(p.Transaction)) {
 		t.Fatal(note)
 	}
+}
+
+// An approval covers exactly what its preview showed. A file that came later,
+// or another one in its place, was never approved and stays where it is.
+func TestUnreadableRepairNeedsItsApproval(t *testing.T) {
+	replace := func(t *testing.T, path string, content string) {
+		t.Helper()
+		catMust(t, os.WriteFile(path+".new", []byte(content), 0640))
+		catMust(t, os.Chmod(path+".new", 0640))
+		catMust(t, os.Rename(path+".new", path))
+	}
+	refused := func(t *testing.T, ctx context.Context, r *archiveRoots, p repairReport) {
+		t.Helper()
+		if e := confirmMissingRepair(ctx, r, testPodcastID, testEpisodeID, p.Transaction, p.Token, nil); !errors.Is(e, errRepairHeld) {
+			t.Fatal("repaired without approval", e)
+		}
+		repairAbsent(t, filepath.Join(anchorDir(r.recovery), unreadableName(p.Transaction)))
+	}
+	t.Run("appeared after the preview", func(t *testing.T) {
+		r, _, backup, path, _ := missingRepairFixture(t)
+		p, e := previewMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, backup, nil)
+		catMust(t, e)
+		replace(t, path, "came later")
+		refused(t, refuseReads(t, path), r, p)
+		repairBytes(t, path, []byte("came later"))
+	})
+	t.Run("appeared after the approval", func(t *testing.T) {
+		// So was every repair that an earlier version left unfinished.
+		r, cfg, backup, path, _ := missingRepairFixture(t)
+		p, e := previewMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, backup, nil)
+		catMust(t, e)
+		fault := errors.New("synthetic interruption")
+		if e = confirmMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, p.Transaction, p.Token, func(s string) error {
+			if s == "after-repair-approval" {
+				return fault
+			}
+			return nil
+		}); !errors.Is(e, fault) {
+			t.Fatal(e)
+		}
+		catMust(t, r.Close())
+		r, e = acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+		catMust(t, e)
+		defer r.Close()
+		replace(t, path, "came later")
+		if e = finishExactRepair(refuseReads(t, path), r, p.Transaction, qualifiedRepairExchange, nil); !errors.Is(e, errRepairHeld) {
+			t.Fatal(e)
+		}
+		repairBytes(t, path, []byte("came later"))
+	})
+	t.Run("another file", func(t *testing.T) {
+		r, _, backup, path, _, ctx := unreadableRepairFixture(t)
+		p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+		catMust(t, e)
+		replace(t, path, "another file")
+		refused(t, refuseReads(t, path), r, p)
+		repairBytes(t, path, []byte("another file"))
+	})
+	t.Run("gone", func(t *testing.T) {
+		r, _, backup, path, _, ctx := unreadableRepairFixture(t)
+		p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+		catMust(t, e)
+		catMust(t, os.Remove(path))
+		refused(t, t.Context(), r, p)
+		repairAbsent(t, path)
+	})
+}
+
+// A repair of a missing file has nothing in the recovery folder, so whatever
+// has such a name there is not its own.
+func TestMissingRepairIgnoresRecoveryFolder(t *testing.T) {
+	r, cfg, backup, path, data := missingRepairFixture(t)
+	p, e := previewMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, backup, nil)
+	catMust(t, e)
+	foreign := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction))
+	catMust(t, os.WriteFile(foreign, []byte("foreign"), 0600))
+	aside := approvedAside(t.Context(), r.catalogue, p.Transaction)
+	catMust(t, confirmMissingRepair(t.Context(), r, testPodcastID, testEpisodeID, p.Transaction, p.Token, nil))
+	repairBytes(t, path, data)
+	repairBytes(t, foreign, []byte("foreign"))
+	if aside.set() || aside.note(r, p.Transaction) != "" {
+		t.Fatal("a foreign file was taken for the old one")
+	}
+}
+
+// After an interruption the repair goes on only while the file that it set
+// aside is still there. Otherwise nobody would know that it was lost.
+func TestUnreadableRepairProvesWhatItKept(t *testing.T) {
+	for _, step := range []string{"after-repair-aside", "after-repair-link", "after-repair-history"} {
+		for _, foreign := range []bool{false, true} {
+			t.Run(step+"/"+strconv.FormatBool(foreign), func(t *testing.T) {
+				r, cfg, backup, path, _, ctx := unreadableRepairFixture(t)
+				p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
+				catMust(t, e)
+				fault := errors.New("synthetic interruption")
+				if e = confirmMissingRepair(ctx, r, testPodcastID, testEpisodeID, p.Transaction, p.Token, func(s string) error {
+					if s == step {
+						return fault
+					}
+					return nil
+				}); !errors.Is(e, fault) {
+					t.Fatal(e)
+				}
+				kept := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, unreadableName(p.Transaction))
+				catMust(t, os.Rename(kept, kept+".elsewhere"))
+				if foreign {
+					catMust(t, os.WriteFile(kept, []byte("foreign"), 0600))
+				}
+				catMust(t, r.Close())
+				r, e = acquireArchiveRoots(t.Context(), cfg.ConfigDir, cfg.MediaDir, false)
+				catMust(t, e)
+				defer r.Close()
+				e = finishExactRepair(t.Context(), r, p.Transaction, qualifiedRepairExchange, nil)
+				if !errors.Is(e, errRepairHeld) {
+					t.Fatal("went on without the file", e)
+				}
+				if foreign {
+					repairBytes(t, kept, []byte("foreign"))
+				}
+				if step == "after-repair-aside" {
+					repairAbsent(t, path)
+				}
+			})
+		}
+	}
+}
+
+func TestUnreadableExtraNeedsItsApproval(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		t.Run(strconv.FormatBool(present), func(t *testing.T) {
+			cfg, backup, asset, _ := companionRepairFixture(t)
+			cfg.RepairBackupDir = backup
+			path := companionRepairPath(cfg, asset)
+			r, e := acquireConfiguredRoots(t.Context(), cfg, false, false, false)
+			catMust(t, e)
+			defer r.Close()
+			var ctx context.Context = t.Context()
+			if present {
+				ctx = refuseReads(t, path)
+			} else {
+				catMust(t, os.Remove(path))
+			}
+			req := localRequest{Archive: publicID(testPodcastID), Companion: asset, Action: "companion-repair-preview", RepairMode: "missing-exact"}
+			v, e := runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualifiedRepairExchange, nil)
+			catMust(t, e)
+			catMust(t, os.WriteFile(path+".new", []byte("another file"), 0600))
+			catMust(t, os.Rename(path+".new", path))
+			req.Action, req.Transaction, req.Token, req.Confirm = "companion-repair-confirm", v.Transaction, v.Token, true
+			if _, e = runLocalCompanionFileRepair(refuseReads(t, path), r, testPodcastID, req, qualifiedRepairExchange, nil); !errors.Is(e, errRepairHeld) {
+				t.Fatal("repaired without approval", e)
+			}
+			repairBytes(t, path, []byte("another file"))
+			repairAbsent(t, filepath.Join(anchorDir(r.recovery), unreadableName(v.Transaction)))
+		})
+	}
+}
+
+func TestMissingExtraRepairIgnoresRecoveryFolder(t *testing.T) {
+	cfg, backup, asset, original := companionRepairFixture(t)
+	cfg.RepairBackupDir = backup
+	path := companionRepairPath(cfg, asset)
+	r, e := acquireConfiguredRoots(t.Context(), cfg, false, false, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, os.Remove(path))
+	req := localRequest{Archive: publicID(testPodcastID), Companion: asset, Action: "companion-repair-preview", RepairMode: "missing-exact"}
+	v, e := runLocalCompanionFileRepair(t.Context(), r, testPodcastID, req, qualifiedRepairExchange, nil)
+	catMust(t, e)
+	foreign := filepath.Join(anchorDir(r.recovery), unreadableName(v.Transaction))
+	catMust(t, os.WriteFile(foreign, []byte("foreign"), 0600))
+	req.Action, req.Transaction, req.Token, req.Confirm = "companion-repair-confirm", v.Transaction, v.Token, true
+	_, e = runLocalCompanionFileRepair(t.Context(), r, testPodcastID, req, qualifiedRepairExchange, nil)
+	catMust(t, e)
+	repairBytes(t, path, original)
+	repairBytes(t, foreign, []byte("foreign"))
+}
+
+// The record beside the authority is read only as it was written, and a read
+// error counts only while the look at the file still goes on.
+func TestAsideRecord(t *testing.T) {
+	a := asideFile{257, 1 << 30, 1<<60 + 1, -5}
+	if authority, got := splitAside(localRepairAuthority() + a.String()); authority != localRepairAuthority() || got != a {
+		t.Fatal(authority, got)
+	}
+	for _, rest := range []string{"", "1:2:3", "1:2:3:4:5", "01:2:3:4", "0:0:0:0", "1:2:3:4 ", "x"} {
+		if authority, got := splitAside(localRepairAuthority() + asideMark + rest); got.set() || validRepairAuthority(authority) {
+			t.Error(rest, authority, got)
+		}
+	}
+	_, _, _, path, _, broken := unreadableRepairFixture(t)
+	d, e := os.Open(filepath.Dir(path))
+	catMust(t, e)
+	defer d.Close()
+	f, e := inspectIntentFile(d, filepath.Base(path))
+	catMust(t, e)
+	defer f.close()
+	ctx, cancel := context.WithCancel(broken)
+	look := interruptedLook{broken.(refusedByDisk), cancel, ctx}
+	if diskRefuses(look, f) {
+		t.Fatal("an interrupted look was taken for a read error")
+	}
+}
+
+// interruptedLook ends right after the first question for it.
+type interruptedLook struct {
+	refusedByDisk
+	cancel context.CancelFunc
+	ended  context.Context
+}
+
+func (l interruptedLook) Err() error {
+	if e := l.ended.Err(); e != nil {
+		return e
+	}
+	e := l.refusedByDisk.Err()
+	l.cancel()
+	return e
 }

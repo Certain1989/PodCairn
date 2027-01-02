@@ -71,6 +71,7 @@ TestArgon2id	2
 TestArtworkIntentRecovery	132
 TestArtworkKillHelper	2
 TestArtworkPreparedCollisionAndPausedRecovery	6
+TestAsideRecord	5
 TestAudioAddress	2
 TestAudioChangeStates	2
 TestAudioFormatChangeKeepsArchivedEpisode	5
@@ -85,6 +86,7 @@ TestBackgroundCheckNoticesChangeNative	12
 TestBackgroundCheckRunsOncePerRequestNative	12
 TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
+TestBackupDriveWarning	2
 TestBackupEndsDespiteFrequentSaves	23
 TestBackupFailuresCanBeStored	1
 TestBackupHealthReportBoundToVerifiedCopy	11
@@ -637,6 +639,7 @@ TestMediaReaderQualification	2
 TestMediaReceipt	6
 TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
+TestMissingExtraRepairIgnoresRecoveryFolder	7
 TestMissingFileEndsPreparationNative	10
 TestMissingFolderIsNamed	8
 TestMissingRecordingAtTwoAddresses	30
@@ -644,6 +647,7 @@ TestMissingRecordingGoesQuiet	60
 TestMissingRecordingHoldsNobodyUp	66
 TestMissingRecordingIsRecordedFirst	3
 TestMissingRepairCopiedIntentHeld	22
+TestMissingRepairIgnoresRecoveryFolder	7
 TestMissingRepairPlanPreviewAndConfirmation	7
 TestMissingRepairPreviewInterruptions	39
 TestMissingRepairRefusesChangedEvidence	43
@@ -1159,6 +1163,7 @@ TestStartupInvalidInitialManagement	18
 TestStartupRefusesEarlierBrandedArchive	2
 TestStopDuringPreparationNative	28
 TestStoppedAdministratorRecoveryPreservesArchive	14
+TestStoppedBackupNamesOnlyArchive	5
 TestStoppedCompanionRecoveryAdmission	12
 TestStoppedLocalRecoveryAdmission	209
 TestStoppedPruneLeavesNoPart	45
@@ -1214,6 +1219,7 @@ TestUnfinishedNewArchiveNamesReason	5
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5
+TestUnknownPoolPromisesNothingTwice	2
 TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
@@ -1230,12 +1236,15 @@ TestUnreadPrivateValuesEndCheck	8
 TestUnreadRecordingHasNoReasonNative	8
 TestUnreadRulesDenyNothing	8
 TestUnreadStateKeepsResultsNative	6
-TestUnreadableExtraRepair	50
+TestUnreadableExtraNeedsItsApproval	13
+TestUnreadableExtraRepair	55
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnreadableRepairKeepsFileBesideReplacement	9
 TestUnreadableRepairKeepsOccupant	7
+TestUnreadableRepairNeedsItsApproval	24
+TestUnreadableRepairProvesWhatItKept	39
 TestUnreadableRepairRefusals	8
-TestUnreadableRepairRestarts	116
+TestUnreadableRepairRestarts	125
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
 TestUnsafeOpenKeepsNewerResultNative	30
