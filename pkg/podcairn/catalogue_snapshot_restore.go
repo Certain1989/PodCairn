@@ -556,7 +556,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 		return errCatalogueSnapshot
 	}
 	slog.Info("comparing all archived files with the backup before restoring it; a large archive takes a while")
-	inv, e := inventoryTree(ctx, r.media)
+	inv, e := inventoryTree(withArchivedNames(ctx, "media", nil), r.media)
 	if e != nil {
 		return e
 	}

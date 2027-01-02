@@ -390,6 +390,7 @@ TestFLACLogicalStreamLayoutEvidence	2
 TestFLACPictureAdvisoryFieldsZero	2
 TestFailedBackupNamesItsCopy	7
 TestFailedCommitDiscard	2
+TestFailedCopyNamesItsDrive	1
 TestFailedDocumentDoesNotIssueSession	4
 TestFailedReadAfterDownloadIsNoVerdictNative	3
 TestFailedReadAfterRequestIsNoVerdictNative	8
@@ -817,6 +818,7 @@ TestPollHeartbeatMarkAndRead	2
 TestPollHeartbeatNilIsSafe	2
 TestPollIntervalPerPodcast	4
 TestPollPassHonoursOwnInterval	9
+TestPoolNameIsRemembered	1
 TestPortableLogicalFormatAdmission	18
 TestPortableLogicalTableInventory	3
 TestPremiumLongBacklog	17
@@ -1237,7 +1239,7 @@ TestUnreadRecordingHasNoReasonNative	8
 TestUnreadRulesDenyNothing	8
 TestUnreadStateKeepsResultsNative	6
 TestUnreadableExtraNeedsItsApproval	13
-TestUnreadableExtraProvesWhatItKept	42
+TestUnreadableExtraProvesWhatItKept	52
 TestUnreadableExtraRepair	55
 TestUnreadableOwnedStageScopedRecovery	9
 TestUnreadableRepairGivenUpKeepsFile	9

@@ -103,6 +103,52 @@ func TestZFSVersionAndPool(t *testing.T) {
 	}
 }
 
+// The list of all mounts is read once for each mount, but again when a device
+// number belongs to another one or the pool was not found.
+func TestPoolNameIsRemembered(t *testing.T) {
+	var names poolNames
+	looked := 0
+	find := func(device, mount uint64, fsid int32, name string) string {
+		return names.find(device, zfsVolume{mount, unix.Fsid{Val: [2]int32{fsid}}}, func() string { looked++; return name })
+	}
+	for i, c := range []struct {
+		device, mount uint64
+		fsid          int32
+		found, want   string
+		looked        int
+	}{{1, 7, 1, "", "", 1}, {1, 7, 1, "tank", "tank", 2}, {1, 7, 1, "other", "tank", 2}, {1, 8, 1, "moved", "moved", 3}, {1, 8, 2, "new", "new", 4}, {2, 8, 2, "", "", 5}, {1, 8, 2, "", "new", 5}} {
+		if got := find(c.device, c.mount, c.fsid, c.found); got != c.want || looked != c.looked {
+			t.Error(i, got, looked)
+		}
+	}
+}
+
+// A copy that can't be written is no fault of the file that is being copied,
+// and what is read in a backup is not looked for in the archive.
+func TestFailedCopyNamesItsDrive(t *testing.T) {
+	source, full := t.TempDir(), "/dev/full"
+	catMust(t, os.WriteFile(filepath.Join(source, "private name"), []byte("content"), 0600))
+	d, e := os.Open(source)
+	catMust(t, e)
+	defer d.Close()
+	w, e := os.OpenFile(full, os.O_WRONLY, 0)
+	catMust(t, e)
+	defer w.Close()
+	var st unix.Stat_t
+	catMust(t, unix.Fstatat(int(d.Fd()), "private name", &st, unix.AT_SYMLINK_NOFOLLOW))
+	_, e = hashInventoryFile(t.Context(), d, "private name", st, w)
+	log := captureLog(t)
+	nameUnreadFile(t.Context(), "private name", 4711, e)
+	if text := log.String(); !strings.Contains(text, "could not be written") || !strings.Contains(text, "disk-full") || strings.Contains(text, "4711") || strings.Contains(text, "private name") {
+		t.Error(e, text)
+	}
+	log.Reset()
+	nameUnreadFile(withArchivedNames(t.Context(), "backup/media", nil), "private name", 4711, unix.EIO)
+	if !strings.Contains(log.String(), "folder=backup/media inode=4711") {
+		t.Error(log.String())
+	}
+}
+
 // Promises in two volumes of one pool add up, and the free space of each of
 // them still counts for itself.
 func TestDiskPromisesAddUpByPool(t *testing.T) {

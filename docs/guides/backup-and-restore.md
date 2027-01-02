@@ -138,7 +138,10 @@ sudo find /srv/podcairn/media -inum 4711
 ```
 
 The root of a Btrfs subvolume always has the number 256, so there can be several results. With
-`folder=podcairn-private/recovery`, look in that folder of the media directory.
+`folder=podcairn-private/recovery`, look in that folder of the media directory. With
+`folder=backup/media` or `folder=backup/config`, the file is in the backup itself, in its directory
+of that name. If a file can't be written to the backup drive, the log gives no file but the reason:
+`disk-full` or `write-error`.
 
 ### Restore a verified bundle
 

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -387,8 +386,9 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 	if v.restored || v.phase != "approved" && v.phase != "cleanup" {
 		return errRepairHeld
 	}
-	// A record of a file to set aside that can't be read covers nothing.
-	if strings.Contains(v.authority, asideMark) {
+	// What can't be read of an approval, such as a damaged record of the file to
+	// set aside, is left in the authority. It then covers nothing.
+	if !validRepairAuthority(v.authority) {
 		return holdCompanionRepair(ctx, r, v)
 	}
 	d, e := v.target(ctx, r)

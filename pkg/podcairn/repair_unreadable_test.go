@@ -532,7 +532,7 @@ func TestUnreadableRepairGivenUpKeepsFile(t *testing.T) {
 // An extra goes on after an interruption only with a file and a record that are
 // as it left them.
 func TestUnreadableExtraProvesWhatItKept(t *testing.T) {
-	for _, damage := range []string{"file", "record", "given up"} {
+	for _, damage := range []string{"file", "record", "mark", "given up"} {
 		t.Run(damage, func(t *testing.T) {
 			cfg, backup, asset, original := companionRepairFixture(t)
 			cfg.RepairBackupDir = backup
@@ -560,6 +560,8 @@ func TestUnreadableExtraProvesWhatItKept(t *testing.T) {
 			case "file":
 				want = amend(t, kept)
 				change = ""
+			case "mark":
+				change = `UPDATE companion_file_repairs SET authority=replace(authority,' unreadable:',' unreadable;')`
 			case "given up":
 				change = `UPDATE companion_file_repairs SET source_generation=source_generation+1`
 			}

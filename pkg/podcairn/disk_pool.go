@@ -66,7 +66,7 @@ func notePool(d *os.File, device uint64) error {
 	case unix.BTRFS_SUPER_MAGIC:
 		pool = diskPool{kind: "btrfs", name: btrfsIdentity(d)}
 	case zfsMagic:
-		pool = diskPool{kind: "zfs", name: zfsPool(d)}
+		pool = diskPool{kind: "zfs", name: zfsPool(d, device, fs.Fsid)}
 	default:
 		diskPools.Delete(device)
 		return nil
@@ -90,22 +90,50 @@ func btrfsIdentity(d *os.File) string {
 }
 
 // zfsPool is the first part of the name of the dataset that is mounted there.
-func zfsPool(d *os.File) string {
+func zfsPool(d *os.File, device uint64, fsid unix.Fsid) string {
 	id, e := mountIdentity(d)
 	if e != nil {
 		return ""
 	}
-	data, e := os.ReadFile("/proc/self/mountinfo")
-	if e != nil {
-		return ""
+	return zfsNames.find(device, zfsVolume{id, fsid}, func() string {
+		data, e := os.ReadFile("/proc/self/mountinfo")
+		if e != nil {
+			return ""
+		}
+		return mountedPool(string(data), id)
+	})
+}
+
+// zfsVolume is one mount of one dataset. Its pool can only get another name
+// while it is not mounted, so the list of all mounts is read once for each.
+type zfsVolume struct {
+	mount uint64
+	fsid  unix.Fsid
+}
+type poolName struct {
+	volume zfsVolume
+	name   string
+}
+type poolNames struct{ known sync.Map } // device number to poolName
+
+var zfsNames poolNames
+
+func (p *poolNames) find(device uint64, volume zfsVolume, look func() string) string {
+	if old, ok := p.known.Load(device); ok && old.(poolName).volume == volume {
+		return old.(poolName).name
 	}
-	return mountedPool(string(data), id)
+	name := look()
+	if name != "" {
+		p.known.Store(device, poolName{volume, name})
+	}
+	return name
 }
 
 func mountedPool(mounts string, id uint64) string {
+	want := strconv.FormatUint(id, 10)
 	for line := range strings.Lines(mounts) {
 		mount, _, _ := strings.Cut(line, " ")
-		if mount != strconv.FormatUint(id, 10) {
+		if mount != want {
 			continue
 		}
 		_, source, _ := strings.Cut(line, " - ")

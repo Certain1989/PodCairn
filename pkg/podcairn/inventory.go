@@ -134,7 +134,7 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 		}
 		written, we := w.Write(buf[:read])
 		if we != nil || written != read {
-			return "", errBodyRead
+			return "", errors.Join(errCopyWrite, we)
 		}
 		n += int64(read)
 	}
@@ -151,9 +151,12 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+// errCopyWrite is a failure of the drive that receives a copy.
+var errCopyWrite = fmt.Errorf("the copy could not be written: %w", errBodyRead)
+
 type archivedNames struct{}
 type archivedTree struct {
-	name string // config or media
+	name string // config or media, in a backup below backup/
 	c    *catalogue
 }
 
@@ -193,6 +196,14 @@ func archivedName(ctx context.Context, path string, inode uint64) []any {
 // nameUnreadFile tells which file ends a complete copy or comparison. Its
 // result says only that there was one.
 func nameUnreadFile(ctx context.Context, path string, inode uint64, e error) {
+	if errors.Is(e, errCopyWrite) {
+		reason := "write-error"
+		if errors.Is(e, unix.ENOSPC) || errors.Is(e, unix.EDQUOT) {
+			reason = "disk-full"
+		}
+		slog.Error("stopped because the copy of a file could not be written", "reason", reason)
+		return
+	}
 	reason := "changed-or-unsuitable"
 	switch {
 	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
@@ -725,7 +736,10 @@ func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, invento
 				if e = setInventoryTimes(dst, name, v); e != nil {
 					return e
 				}
-				return errors.Join(f.Sync(), f.Close())
+				if e = errors.Join(f.Sync(), f.Close()); e != nil {
+					nameUnreadFile(ctx, v.Path, before.Ino, errors.Join(errCopyWrite, e))
+				}
+				return e
 			default:
 				return errUnsafePath
 			}

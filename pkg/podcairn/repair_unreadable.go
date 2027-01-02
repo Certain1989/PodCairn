@@ -215,13 +215,13 @@ func (a asideFile) note(r *archiveRoots, txn string) string {
 	if kept, e := a.kept(r, txn); e != nil || !kept {
 		return ""
 	}
-	return "The file that was set aside is kept as " + asidePath(txn) + ". Delete it when you no longer need it: until then, a full backup stops at this file."
+	return "The file that was set aside is kept as " + asidePath(txn) + ". Delete it when you no longer need it. While the disk can’t read it, a full backup stops at this file."
 }
 
 // logKept does so in the log, for a repair that ends without an owner waiting.
 func (a asideFile) logKept(r *archiveRoots, txn string) {
 	if a.note(r, txn) != "" {
-		slog.Warn("a file that a repair set aside was kept", "path", asidePath(txn), "action", "delete it when you no longer need it; until then, a full backup stops at it")
+		slog.Warn("a file that a repair set aside was kept", "path", asidePath(txn), "action", "delete it when you no longer need it; while the disk can’t read it, a full backup stops at it")
 	}
 }
 

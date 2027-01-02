@@ -220,7 +220,7 @@ func readBackupMode(ctx context.Context, d *os.File, remap *restoreRemap) (m bac
 			child.Close()
 			return m, errUnsafePath
 		}
-		got, e := inventoryTree(ctx, child)
+		got, e := inventoryTree(withArchivedNames(ctx, "backup/"+name, nil), child)
 		child.Close()
 		if e != nil {
 			return m, e
@@ -527,7 +527,7 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 		e = copyInventoryTree(withArchivedNames(ctx, name, nil), root, child, inv, nil)
 		if e == nil {
 			var got treeInventory
-			got, e = inventoryTree(ctx, child)
+			got, e = inventoryTree(withArchivedNames(ctx, "backup/"+name, nil), child)
 			if e == nil {
 				if !samePortableInventory(ctx, inv, got) {
 					e = errCatalogue
@@ -709,7 +709,8 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		if e != nil {
 			return e
 		}
-		inv, e := inventoryTree(ctx, src)
+		inBackup := withArchivedNames(ctx, "backup/"+name, nil)
+		inv, e := inventoryTree(inBackup, src)
 		want := m.Trees[name]
 		var transport, destination inventoryMapping
 		if remap != nil {
@@ -733,14 +734,14 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 			inv = inv.without(settingsName)
 		}
 		if e == nil {
-			e = copyInventoryTreeMapped(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true}, destination)
+			e = copyInventoryTreeMapped(inBackup, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true}, destination)
 		}
 		inv.close()
 		src.Close()
 		if e != nil {
 			return e
 		}
-		got, e := inventoryTree(ctx, root)
+		got, e := inventoryTree(withArchivedNames(ctx, name, nil), root)
 		if e != nil {
 			return e
 		}
