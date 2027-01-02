@@ -27,7 +27,7 @@ func diskRefuses(ctx context.Context, f *intentFile) bool {
 	}
 	buf := make([]byte, 64<<10)
 	for at := int64(0); at < f.size && ctx.Err() == nil; {
-		n, e := f.file.ReadAt(buf, at)
+		n, e := f.data().ReadAt(buf, at)
 		if e != nil {
 			return e != io.EOF && errors.Is(e, unix.EIO)
 		}
