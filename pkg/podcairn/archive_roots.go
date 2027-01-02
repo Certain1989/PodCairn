@@ -162,6 +162,12 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 	if err != nil {
 		return fail(errUnsafePath)
 	}
+	if requireMount {
+		// This can be the reason why permissions can't be checked below.
+		if e := errors.Join(checkFilesystem(config, configPath), checkFilesystem(r.media, mediaPath)); e != nil {
+			return fail(e)
+		}
+	}
 	a, e1 := config.Stat()
 	b, e2 := r.media.Stat()
 	if e1 != nil || e2 != nil || os.SameFile(a, b) || !ownedPrivateDir(config) || !ownedMediaDirectory(r.media) {
@@ -175,9 +181,6 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 	if requireMount {
 		cid, e1 := qualifiedMount(config, configPath)
 		mid, e2 := qualifiedMount(r.media, mediaPath)
-		if errors.Is(e1, errFilesystem) || errors.Is(e2, errFilesystem) {
-			return fail(errFilesystem)
-		}
 		if e1 != nil || e2 != nil || cid == mid {
 			return fail(errUnsafePath)
 		}

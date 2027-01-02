@@ -636,10 +636,10 @@ func TestAddressSearchNeedsWholeFilesNative(t *testing.T) {
 	} {
 		probe := func(what string) {
 			if what == "addresses in an extra" {
+				time.Sleep(20 * time.Millisecond) // file times are coarse
 				_ = change()
 			}
 		}
-		time.Sleep(20 * time.Millisecond) // file times are coarse
 		faultProbe.Store(&probe)
 		e := search()
 		faultProbe.Store(nil)
