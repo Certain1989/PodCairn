@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -129,7 +130,7 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 			if report && localInventoryReadFailure(re) && unix.Fstat(int(f.Fd()), &b) == nil && statStable(a, b) {
 				return "", checkedInventoryReadFailure(d, name, before, re)
 			}
-			return "", errBodyRead
+			return "", errors.Join(errBodyRead, re)
 		}
 		written, we := w.Write(buf[:read])
 		if we != nil || written != read {
@@ -148,6 +149,21 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 		return "", errAcquisitionHeld
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// nameUnreadFile tells which file ends a complete copy or comparison. Its
+// result says only that there was one.
+func nameUnreadFile(path string, e error) {
+	reason := "changed-or-unsuitable"
+	switch {
+	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
+		return
+	case errors.Is(e, unix.EIO):
+		reason = "disk-read-error"
+	case errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM):
+		reason = "permission-denied"
+	}
+	slog.Error("stopped at a file that could not be read completely", "path", path, "reason", reason)
 }
 
 func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
@@ -270,6 +286,7 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 					if hash {
 						v.SHA256, e = hashInventoryFileMode(ctx, fresh, name, s, nil, expected != nil)
 						if e != nil && !(expected != nil && errors.Is(e, errInventoryUnreadable)) {
+							nameUnreadFile(p, e)
 							return e
 						}
 					}
@@ -651,6 +668,7 @@ func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, invento
 				defer f.Close()
 				h, e := hashInventoryFile(ctx, src, name, before, f)
 				if e != nil || h != v.SHA256 {
+					nameUnreadFile(v.Path, e)
 					return errAcquisitionHeld
 				}
 				if e = setInventoryOwnership(f, target); e != nil {

@@ -55,7 +55,9 @@ docker compose run --rm --no-deps -v /mnt/backup/podcairn:/backups podcairn \
 Look at the result before you go on. The line `Backup complete and verified` must be there. The
 report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`, counts files that
 are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
-was there before. Then start PodCairn again, also if you want to repeat a failed backup later:
+was there before. Only a file that can't be read at all ends the backup without a result; the log
+names it, and you can [repair it](recovery.md#files-that-the-disk-refuses-to-read) first. Then
+start PodCairn again, also if you want to repeat a failed backup later:
 
 ```bash
 docker compose start podcairn
@@ -187,7 +189,7 @@ its private masks and read-only mounts are independently established.
 
 The native worker is disabled by default; the service does not require a backup
 volume. To enable it, provision a separate private, service-owned directory on
-qualified ext4/XFS storage and mount it at `/backup` (0700, correct non-root
+a local ext4, XFS or Btrfs disk and mount it at `/backup` (0700, correct non-root
 UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
 mount is supported. Never share this mount with a consumer or expose it via RSS.
 For example, add to the writer's existing run arguments:
@@ -265,7 +267,7 @@ A move takes one backup folder and a copy of the media directory.
    not start it again: two running copies of one archive drift apart.
 3. Copy the complete media directory, including `podcairn-private`, with
    ownership, permissions and links, for example `rsync -aH` or `cp -a`, to
-   ext4 or XFS storage.
+   a local ext4, XFS or Btrfs disk.
 4. Give the new installation an empty config directory and put only the
    newest `snapshot-…` folder into it, under its original name with all three files.
    Both directories must belong to the same numeric user and group as before.
