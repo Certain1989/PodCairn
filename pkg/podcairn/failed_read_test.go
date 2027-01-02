@@ -629,16 +629,17 @@ func TestAddressSearchNeedsWholeFilesNative(t *testing.T) {
 	path = filepath.Join(anchorDir(v.r.private), protectedFolder(v.id), companionFilename(id))
 	whole, e := os.ReadFile(path)
 	catMust(t, e)
+	n := int64(0)
 	for name, change := range map[string]func() error{
-		"shorter":     func() error { return os.Truncate(path, 1) },
+		"shorter":     func() error { n++; return os.Truncate(path, n) }, // the same size again can be no change
 		"other bytes": func() error { return os.WriteFile(path, make([]byte, len(whole)), 0600) },
 	} {
 		probe := func(what string) {
 			if what == "addresses in an extra" {
+				time.Sleep(20 * time.Millisecond) // file times are coarse
 				_ = change()
 			}
 		}
-		time.Sleep(20 * time.Millisecond) // file times are coarse
 		faultProbe.Store(&probe)
 		e := search()
 		faultProbe.Store(nil)

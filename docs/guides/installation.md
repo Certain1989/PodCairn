@@ -9,8 +9,9 @@
 ## Before the first start
 
 > [!IMPORTANT]
-> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
-> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
+> **Both directories must be on a local disk with ext4, XFS, Btrfs or ZFS (2.2 or newer).**
+> PodCairn doesn't start on anything else, such as network storage (NFS, SMB/CIFS). Version 2.0.0
+> doesn't start on Btrfs and ZFS either; read [what to know about them](#btrfs-and-zfs) first.
 
 Two choices are fixed when the archive is created. Changing one later takes a
 full backup and a [restore with remapping](backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile)
@@ -41,9 +42,67 @@ sudo chmod 700 config media
 
 The [Compose example](#docker-compose) below uses the same user.
 
+<a id="btrfs-and-zfs"></a>
+### Btrfs and ZFS
+
+Both store a checksum for everything they write, and with redundancy on other disks they can mend
+damage by themselves. Some things are different from ext4 and XFS:
+
+- **Mending needs a second good copy.** On Btrfs that is the profile `raid1`, `raid1c3`, `raid1c4`
+  or `raid10` for data, on ZFS a mirror or RAID-Z. Several copies on one disk (`dup`, `copies=2`)
+  help against single bad places, but not when the disk fails. Without a good copy they notice the
+  damage, but then refuse to read the file. PodCairn shows it under **Problems** as a file that can't be read, and
+  you can [put a good one in its place](recovery.md#files-that-the-disk-refuses-to-read). Run
+  `btrfs scrub` or `zpool scrub` regularly, so that damage is found while there is still a good
+  copy.
+- **A snapshot is no backup.** It is on the same disks and ends with them. To go back to one, stop
+  PodCairn and take the config and media directory from the same moment. On ZFS that is a recursive
+  snapshot (`zfs snapshot -r`) of a dataset above both. A Btrfs snapshot leaves out every
+  subvolume below it: instead of its files there is only an empty folder. So one snapshot holds
+  both directories only if they are in the same subvolume. Otherwise stop PodCairn, take a snapshot
+  of each subvolume that one of them is in, and start it again. Only a whole subvolume can be
+  snapshotted, not an ordinary folder, so note where in it the directory is. Keep the
+  snapshots outside both directories, also those of tools such as snapper, which puts them into a
+  folder `.snapshots` inside; on ZFS, leave `snapdir` at `hidden`. Snapshots also keep the space of
+  files that were deleted since.
+- **Both directories share their free space** if they are in one Btrfs or ZFS pool, even as two
+  subvolumes or datasets. PodCairn counts what it has set aside for both together. After files
+  were deleted, it can take a moment until the space is reported as free.
+- **Leave the folders inside the media directory ordinary folders.** The media directory itself
+  can be a subvolume or dataset. One inside it, in place of a podcast folder or of a folder in
+  `podcairn-private`, is a boundary that files can't cross in one step. PodCairn then holds the
+  podcast or doesn't start. Any other one in there, also deeper down, ends a complete backup,
+  because its files never belonged to the archive. The log gives the number to
+  [find it with](backup-and-restore.md#finding-a-file-by-its-number).
+
+Only for **Btrfs**:
+
+- Don't use the profiles `raid5` and `raid6`. The Btrfs project itself doesn't recommend them for
+  production.
+- Don't turn off copy-on-write, neither with the mount option `nodatacow` nor with `chattr +C`.
+  That also turns off the checksums, as `nodatasum` does. Compression is fine.
+
+Only for **ZFS**:
+
+- The datasets of both directories need `acltype=posix`, which is not the default. Without it ZFS
+  doesn't tell who else has access to a file, and PodCairn can't check that. `xattr=sa` is not
+  required, but makes this faster. Set both before the first start, here for the dataset
+  `tank/podcairn` and those below it:
+
+  ```bash
+  sudo zfs set acltype=posix xattr=sa tank/podcairn
+  ```
+
+  A dataset with NFSv4 access lists (`acltype=nfsv4`), as TrueNAS creates them for SMB shares,
+  can't be used. Create one of its own for PodCairn.
+- ZFS 2.2 or newer is needed. PodCairn reads the version from `/sys/module/zfs/version`, which
+  containers can read unless that was restricted.
+- Leave `checksum` on and `sync` at `standard`. With `sync=disabled`, files that PodCairn has
+  already recorded as stored can be lost in a power cut.
+
 ## Running the archive writer
 
-Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
+Use Linux with `openat2`, `statx` mount IDs, local ext4, XFS, Btrfs or ZFS, and working
 file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 (private, mode 0700) and `/media` (media files and private transaction stage).
 Stop every other program that writes to these directories. Explicitly initialize **empty** mounts once, as the

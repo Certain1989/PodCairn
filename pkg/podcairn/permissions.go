@@ -205,7 +205,10 @@ func (r *archiveRoots) openMediaDirectory(name string) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = r.permissions.checkDirectory(d); e != nil {
+	if e = r.permissions.checkDirectory(d); e == nil {
+		e = checkSameVolume(root, d)
+	}
+	if e != nil {
 		d.Close()
 		return nil, e
 	}

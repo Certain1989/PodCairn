@@ -257,20 +257,7 @@ func TestCatalogueSnapshotMountQualification(t *testing.T) {
 	if os.Geteuid() != 0 || !filepath.IsAbs(root) {
 		t.Fatal("requires privileged disposable test supervisor")
 	}
-	var st unix.Statfs_t
-	catMust(t, unix.Statfs(root, &st))
-	switch os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM") {
-	case "ext4":
-		if int64(st.Type) != unix.EXT4_SUPER_MAGIC {
-			t.Fatal("wrong ext4 filesystem")
-		}
-	case "xfs":
-		if int64(st.Type) != unix.XFS_SUPER_MAGIC {
-			t.Fatal("wrong XFS filesystem")
-		}
-	default:
-		t.Fatal("actual filesystem qualification required")
-	}
+	requestedFilesystem(t, os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM"), root)
 	base, e := os.MkdirTemp(root, "snapshot-qualification-")
 	catMust(t, e)
 	// Mount qualification opens the immediate parent with a checked read-only

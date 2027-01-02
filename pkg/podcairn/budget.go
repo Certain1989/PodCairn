@@ -123,12 +123,12 @@ func newAcquisitionPassBudget(limits resourceBudgets) *passBudget {
 }
 
 // All allocations on one underlying device share a ledger, even through
-// distinct bind mounts. Independent devices do not compete. Actual free
+// distinct bind mounts, subvolumes or datasets, see diskPool. Independent devices do not compete. Actual free
 // space includes previous orphan/temp files; no eviction or cleanup by guess.
 type diskLedger struct {
 	sync.Mutex
-	reserved map[uint64]int64
-	needed   map[uint64]int64 // the part of it for essential work
+	reserved map[diskPool]int64
+	needed   map[diskPool]int64 // the part of it for essential work
 	policy   diskReservePolicy
 	deferred map[uint64]diskDeferral
 }
@@ -194,6 +194,9 @@ func reserveDisk(d *os.File, n int64, essential bool) (func(), error) {
 	if unix.Fstat(int(d.Fd()), &st) != nil {
 		return nil, errBudget
 	}
+	if notePool(d, uint64(st.Dev)) != nil {
+		return nil, errBudget
+	}
 	return sharedDisk.reserveDeviceFor(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n, essential)
 }
 
@@ -206,13 +209,14 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 		return nil, errBudget
 	}
 	defer l.Unlock()
+	pool := poolOf(device)
 	avail, total, err := space()
 	if n <= 0 {
 		return nil, errBudget
 	}
-	fits := l.policy.fits(avail, total, l.reserved[device], n)
+	fits := l.policy.fits(avail, total, pool.promised(l.reserved), n)
 	if essential {
-		fits = total >= avail && n <= avail-l.policy.essential(total)-l.needed[device]
+		fits = total >= avail && n <= avail-l.policy.essential(total)-pool.promised(l.needed)
 	}
 	if err != nil || !fits {
 		reason := "insufficient-headroom"
@@ -234,26 +238,26 @@ func (l *diskLedger) reserveDeviceFor(device uint64, space diskSpace, n int64, e
 		delete(l.deferred, device)
 	}
 	if l.reserved == nil {
-		l.reserved = make(map[uint64]int64)
+		l.reserved = make(map[diskPool]int64)
 	}
 	if l.needed == nil {
-		l.needed = make(map[uint64]int64)
+		l.needed = make(map[diskPool]int64)
 	}
-	l.reserved[device] += n
+	l.reserved[pool] += n
 	var needed int64
 	if essential {
 		needed = n
 	}
-	l.needed[device] += needed
+	l.needed[pool] += needed
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			l.Lock()
-			l.reserved[device] -= n
-			l.needed[device] -= needed
-			if l.reserved[device] == 0 {
-				delete(l.reserved, device)
-				delete(l.needed, device)
+			l.reserved[pool] -= n
+			l.needed[pool] -= needed
+			if l.reserved[pool] == 0 {
+				delete(l.reserved, pool)
+				delete(l.needed, pool)
 			}
 			l.Unlock()
 		})

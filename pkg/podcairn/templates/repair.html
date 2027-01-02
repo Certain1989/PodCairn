@@ -18,8 +18,8 @@
 <h2>The stored file is missing or has changed</h2>{{end}}
 <fieldset class="repair-choices">
 <legend>What is wrong?</legend>
-<label><input type="radio" name="mode" value="missing-exact" checked required><span>The file is missing</span></label>
-<label><input type="radio" name="mode" value="damaged-exact" required><span>The file is damaged</span></label>
+<label><input type="radio" name="mode" value="missing-exact" checked required><span>The file is missing or can’t be read</span></label>
+<label><input type="radio" name="mode" value="damaged-exact" required><span>The file is damaged, but can be read</span></label>
 </fieldset>
 <fieldset class="repair-choices">
 <legend>Where should the good file come from?</legend>
@@ -38,6 +38,7 @@
 <form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/preview"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit">Prepare the replacement</button></form>{{end}}
 {{if .CanConfirm}}
 <section class="confirmation-panel confirmation-block" aria-label="Repair approval">
+{{if .Report.Unreadable}}<p role="alert"><strong>The disk can’t read the stored file.</strong> If you approve, PodCairn first moves it to its private folder. {{if .Replacement}}It stays there until you delete it.{{else}}It is removed there only after the good file is safely stored and verified.{{end}}</p>{{end}}
 {{if .Defective}}<p role="alert"><strong>This version is complete and passed every check.</strong> If you approve it, it takes the place of the damaged file for good. The episode stays the same one in the feed and keeps its file name; the old checksum stays in the history. The damaged file is removed only after the new one is safely stored and verified.</p>{{else if .Replacement}}<p role="alert"><strong>Not an exact restoration.</strong> This file differs from the one that was archived. If you approve it, it becomes the archived file from now on; the old checksum and origin stay in the history. A damaged original is removed only after the new file is safely stored and verified.</p>{{else}}<p>This is exactly the file that was archived: checksum and size match. A damaged original is kept until the new file is safely stored and verified, then removed.</p>{{end}}
 <form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/confirm"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><input type="hidden" name="mode" value="{{.Report.Mode}}"><label><input type="checkbox" name="confirm" value="yes" required><span>{{if .Replacement}}I approve this {{if .Defective}}healthy version{{else}}different file{{end}} as the replacement.{{else}}I approve putting this file back.{{end}}</span></label><button type="submit">{{if .Replacement}}Replace the file{{else}}Put the file back{{end}}</button></form>
 </section>

@@ -10,8 +10,9 @@ recommended setup only; every choice left out here is in the [installation guide
 ## You need
 
 > [!IMPORTANT]
-> **Both directories must be on a local ext4 or XFS disk.** PodCairn doesn't start on anything
-> else: not on network storage such as NFS or SMB/CIFS, and not on Btrfs or ZFS.
+> **Both directories must be on a local disk with ext4, XFS, Btrfs or ZFS (2.2 or newer).**
+> PodCairn doesn't start on anything else, such as network storage (NFS, SMB/CIFS). Version 2.0.0
+> doesn't start on Btrfs and ZFS either; read [what to know about them](installation.md#btrfs-and-zfs) first.
 
 - A Linux server (amd64 or arm64) with Docker Compose.
 - Free space on that disk: 8 GiB and 64 MiB before the first download starts, and on

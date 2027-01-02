@@ -13,6 +13,7 @@ import (
 // Classify the two exact names from persisted physical identities, not from
 // equal bytes alone. Caller closes both descriptors on every return path.
 // "cleaned" is usable only in published_cleanup after durable history.
+// "unreadable" is "pre" with a file in the way that the disk can't read.
 func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v repairIntent) (string, *intentFile, *intentFile, error) {
 	s, e := inspectIntentFile(r.staging, v.stage)
 	if e != nil {
@@ -58,12 +59,24 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 	damaged := func(a *intentFile) bool {
 		return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1, r.permissions.fileMode(v.protected))
 	}
+	// The approved unreadable file is either in its place or set aside. Without
+	// one, what lies in the recovery folder is none of this repair's business.
+	kept := true
+	if v.aside.set() {
+		if kept, e = v.aside.kept(r, v.id); e != nil {
+			return "", s, f, errRepairHeld
+		}
+	}
+	unreadable := !repairDamaged(v.mode) && !kept && v.aside.inPlace(f) && f.mode == r.permissions.fileMode(v.protected)
 	if !repairDamaged(v.mode) {
-		if f == nil && candidate(s, 1) {
+		if f == nil && kept && candidate(s, 1) {
 			return proved("pre")
 		}
-		if candidate(f, 2) && candidate(s, 2) {
+		if kept && candidate(f, 2) && candidate(s, 2) {
 			return proved("post")
+		}
+		if unreadable && diskRefuses(ctx, f) && candidate(s, 1) {
+			return proved("unreadable")
 		}
 	} else if repairDamaged(v.mode) {
 		if v.old == v.stageID || v.old.inode == "" {
@@ -76,10 +89,11 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 			return proved("post")
 		}
 	}
-	if v.phase == "repair_abandon_cleanup" && s == nil && ((!repairDamaged(v.mode) && f == nil) || (repairDamaged(v.mode) && damaged(f))) {
+	if v.phase == "repair_abandon_cleanup" && s == nil && ((!repairDamaged(v.mode) && (f == nil && kept || unreadable)) || (repairDamaged(v.mode) && damaged(f))) {
 		return proved("abandoned")
 	}
-	if s == nil && candidate(f, 1) {
+	discarded := v.mode == "missing-exact" && v.phase == "published_cleanup"
+	if s == nil && (kept || discarded) && candidate(f, 1) {
 		return proved("cleaned")
 	}
 	return "", s, f, errRepairHeld
@@ -184,7 +198,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		return hold("repair-topology-uncertain")
 	}
 	stale := v.source != v.currentSource || v.generation != v.currentGeneration
-	abandoning := v.phase == "repair_abandon_cleanup" || (v.phase == "repair_approved" && state == "pre" && stale)
+	abandoning := v.phase == "repair_abandon_cleanup" || (v.phase == "repair_approved" && (state == "pre" || state == "unreadable") && stale)
 	if e = repairBaselineFor(ctx, r.catalogue, v, state == "post" || state == "cleaned" || abandoning); e != nil {
 		if errors.Is(e, errRepairHeld) {
 			return hold("repair-baseline-changed")
@@ -196,7 +210,13 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 	// instead. Preserve approval and old baseline until durable cleanup.
 	if abandoning {
 		if v.phase != "repair_abandon_cleanup" {
-			if !require("pre") {
+			if e = v.aside.settle(r, d, id, fault); e != nil {
+				if errors.Is(e, errRepairHeld) {
+					return hold("repair-prelink-changed")
+				}
+				return e
+			}
+			if !require(state) {
 				return hold("repair-prelink-changed")
 			}
 			if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -210,11 +230,11 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 			return e
 		}
 		state, e = topology()
-		if e != nil || (state != "pre" && state != "abandoned") {
+		if e != nil || (state != "pre" && state != "unreadable" && state != "abandoned") {
 			return hold("repair-cleanup-uncertain")
 		}
-		if state == "pre" {
-			if !require("pre") {
+		if state != "abandoned" {
+			if !require(state) {
 				return hold("repair-precleanup-changed")
 			}
 			if e = unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); e != nil {
@@ -230,6 +250,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		if !require("abandoned") {
 			return hold("repair-cleanup-uncertain")
 		}
+		v.aside.logKept(r, id)
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			if e := forgetOtherReceipts(ctx, tx, v.episode); e != nil {
 				return e
@@ -241,6 +262,33 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		return hold("repair-exchange-unqualified")
 	}
 	if v.phase == "repair_approved" {
+		if state == "unreadable" {
+			if e = tripAcquisition(fault, "before-repair-aside"); e != nil {
+				return e
+			}
+			if !require("unreadable") || v.aside.setAside(ctx, r, d, v.final, id) != nil {
+				return hold("repair-prelink-changed")
+			}
+			if e = tripAcquisition(fault, "after-repair-aside"); e != nil {
+				return e
+			}
+			if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_authority=? WHERE txn_id=? AND kind='repair' AND phase='repair_approved' AND held_reason IS NULL`, v.authority+v.aside.String(), id))
+			}); e != nil {
+				return e
+			}
+			if e = tripAcquisition(fault, "after-repair-aside-record"); e != nil {
+				return e
+			}
+			state = "pre"
+		}
+		// An earlier start can have ended between the move and its sync.
+		if e = v.aside.syncAside(r, d, id, fault); e != nil {
+			if errors.Is(e, errRepairHeld) {
+				return hold("repair-prelink-changed")
+			}
+			return e
+		}
 		if state == "pre" {
 			if damaged {
 				// Both files and directories are synced again on recovery, immediately
@@ -370,6 +418,15 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 	if !require("cleaned") {
 		return hold("repair-final-changed-after-cleanup")
 	}
+	if v.mode == "missing-exact" {
+		if v.aside.discard(r, id) != nil {
+			return hold("repair-cleanup-failed")
+		}
+		if e = tripAcquisition(fault, "after-repair-aside-removal"); e != nil {
+			return e
+		}
+	}
+	v.aside.logKept(r, id)
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='published_cleanup' AND held_reason IS NULL`, id))
 	})

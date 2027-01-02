@@ -33,6 +33,11 @@ func protectedDirectory(ctx context.Context, r *archiveRoots, podcast string, cr
 	}
 	e = checkPrivate(d, true)
 	if e == nil {
+		if e = checkSameVolume(r.private, d); e != nil {
+			nameSeparateVolume(e, archivePrivate+"/"+name)
+		}
+	}
+	if e == nil {
 		if e = checkFolderName(ctx, r.private, name); e != nil && !errors.Is(e, errUnsafePath) {
 			e = errInspectionUncertain
 		}

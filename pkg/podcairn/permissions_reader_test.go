@@ -200,11 +200,7 @@ func TestMediaReaderQualification(t *testing.T) {
 	}
 	fs := os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM")
 	if fs != "" {
-		var st unix.Statfs_t
-		catMust(t, unix.Statfs(root, &st))
-		if fs != "ext4" && fs != "xfs" || fs == "ext4" && int64(st.Type) != unix.EXT4_SUPER_MAGIC || fs == "xfs" && int64(st.Type) != unix.XFS_SUPER_MAGIC {
-			t.Fatal("wrong filesystem for reader qualification")
-		}
+		requestedFilesystem(t, fs, root)
 	}
 	base, e := os.MkdirTemp(root, "reader-qualification-")
 	catMust(t, e)

@@ -55,7 +55,12 @@ docker compose run --rm --no-deps -v /mnt/backup/podcairn:/backups podcairn \
 Look at the result before you go on. The line `Backup complete and verified` must be there. The
 report beside the backup, `sudo cat /mnt/backup/podcairn/2026-01-31.health.json`, counts files that
 are `missing` or have a `mismatch`: the backup holds the archive as it is, including damage that
-was there before. Then start PodCairn again, also if you want to repeat a failed backup later:
+was there before. The backup ends without a result if something can't be copied completely: a
+file that can't be read, even in part, one that changes meanwhile, a nested subvolume or dataset,
+or a problem on the backup drive. The log says where it stopped, by name or
+[by number](#finding-a-file-by-its-number). A file that the disk
+refuses to read can be [repaired](recovery.md#files-that-the-disk-refuses-to-read) first. Then
+start PodCairn again, also if you want to repeat a failed backup later:
 
 ```bash
 docker compose start podcairn
@@ -64,6 +69,10 @@ docker compose start podcairn
 - Mount the directory **above** the backup, as here, because the report is written beside it. If
   only the backup directory itself is mounted, the command ends with an error although the
   backup is complete.
+- Use a local disk with ext4, XFS, Btrfs or ZFS for the backup. Other drives, such as a network
+  share, are allowed here, unlike for the archive and for scheduled backups. But nobody has tested
+  whether they keep what they have confirmed, so the command warns you. Then try a
+  [restore](#what-is-tested) from that copy, and keep another one on a local disk.
 - Passwords in the environment and secret files outside the two archive directories are not in
   the backup. It records only which ones were in use, so keep them separately.
 - A one-off container with `MANAGEMENT_MODE=headless` can also write a complete backup of both
@@ -116,6 +125,23 @@ reports that the copy was verified and the report is unavailable; preserve the
 bundle and inspect the report path separately. A degraded audio baseline does
 not make a faithful bundle copy fail, and the copy result alone does not mean
 all archived bytes are healthy.
+
+### Finding a file by its number
+
+When a complete backup stops at a file, the log names it only if PodCairn knows it as a file of the
+archive. Any other name can be private, so the log gives the directory and the inode number instead,
+as in `folder=media inode=4711`. The same happens if a file fails only while it is being copied. Look for the
+number in that directory on the host, here for the media directory `/srv/podcairn/media`:
+
+```bash
+sudo find /srv/podcairn/media -inum 4711
+```
+
+The root of a Btrfs subvolume always has the number 256, so there can be several results. With
+`folder=podcairn-private/recovery`, look in that folder of the media directory. With
+`folder=backup/media` or `folder=backup/config`, the file is in the backup itself, in its directory
+of that name. If a file can't be written to the backup drive, the log gives no file but the reason:
+`disk-full` or `write-error`.
 
 ### Restore a verified bundle
 
@@ -187,7 +213,7 @@ its private masks and read-only mounts are independently established.
 
 The native worker is disabled by default; the service does not require a backup
 volume. To enable it, provision a separate private, service-owned directory on
-qualified ext4/XFS storage and mount it at `/backup` (0700, correct non-root
+a local disk with ext4, XFS, Btrfs or ZFS and mount it at `/backup` (0700, correct non-root
 UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
 mount is supported. Never share this mount with a consumer or expose it via RSS.
 For example, add to the writer's existing run arguments:
@@ -265,7 +291,7 @@ A move takes one backup folder and a copy of the media directory.
    not start it again: two running copies of one archive drift apart.
 3. Copy the complete media directory, including `podcairn-private`, with
    ownership, permissions and links, for example `rsync -aH` or `cp -a`, to
-   ext4 or XFS storage.
+   a local disk with ext4, XFS, Btrfs or ZFS.
 4. Give the new installation an empty config directory and put only the
    newest `snapshot-…` folder into it, under its original name with all three files.
    Both directories must belong to the same numeric user and group as before.

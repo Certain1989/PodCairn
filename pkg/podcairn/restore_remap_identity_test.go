@@ -152,11 +152,7 @@ func TestRestoreRemapIdentityQualification(t *testing.T) {
 		t.Fatal("requires privileged test supervisor and absolute disposable root")
 	}
 	if fs := os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM"); fs != "" {
-		var st unix.Statfs_t
-		catMust(t, unix.Statfs(root, &st))
-		if fs != "ext4" && fs != "xfs" || fs == "ext4" && int64(st.Type) != unix.EXT4_SUPER_MAGIC || fs == "xfs" && int64(st.Type) != unix.XFS_SUPER_MAGIC {
-			t.Fatal("wrong filesystem for restore qualification")
-		}
+		requestedFilesystem(t, fs, root)
 	}
 	base, e := os.MkdirTemp(root, "restore-qualification-")
 	catMust(t, e)

@@ -167,7 +167,7 @@ race tests, and static builds for Linux amd64 and arm64). Decoder-independent
 tests and most race shards start immediately; the decoder-dependent tests and
 remaining race shards, and in a parallel job the real browser forms, run after
 native qualification against the exact qualified decoder. Required CI additionally covers
-actual browser tests on synthetic state, real ext4/XFS, independent format
+actual browser tests on synthetic state, real ext4, XFS, Btrfs and ZFS, independent format
 fixtures, confined decoder/native source evidence, and exact image qualification.
 The deep archive-scale job runs on integrated main and applicable full dispatches,
 not ordinary PRs. Local checks and a compile-only browser check do not replace

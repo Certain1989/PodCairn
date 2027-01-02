@@ -71,6 +71,7 @@ TestArgon2id	2
 TestArtworkIntentRecovery	132
 TestArtworkKillHelper	2
 TestArtworkPreparedCollisionAndPausedRecovery	6
+TestAsideRecord	5
 TestAudioAddress	2
 TestAudioChangeStates	2
 TestAudioFormatChangeKeepsArchivedEpisode	5
@@ -85,6 +86,7 @@ TestBackgroundCheckNoticesChangeNative	12
 TestBackgroundCheckRunsOncePerRequestNative	12
 TestBackgroundReaderYields	2
 TestBackupDirectoryReferenceAppearsInInventory	4
+TestBackupDriveWarning	2
 TestBackupEndsDespiteFrequentSaves	23
 TestBackupFailuresCanBeStored	1
 TestBackupHealthReportBoundToVerifiedCopy	11
@@ -332,6 +334,7 @@ TestDirectoryManagementConfirmation	4
 TestDirectoryPreviewPublisherReferencePrivacy	3
 TestDirectoryProviderFailureAndRedirect	2
 TestDirectoryProviderIsolation	2
+TestDiskPromisesAddUpByPool	2
 TestDiskReservationsAtTheSameTime	2
 TestDiskReserveDeferralAndRecovery	2
 TestDistinctCompanionOverflowRecovery	7
@@ -387,6 +390,7 @@ TestFLACLogicalStreamLayoutEvidence	2
 TestFLACPictureAdvisoryFieldsZero	2
 TestFailedBackupNamesItsCopy	7
 TestFailedCommitDiscard	2
+TestFailedCopyNamesItsDrive	1
 TestFailedDocumentDoesNotIssueSession	4
 TestFailedReadAfterDownloadIsNoVerdictNative	3
 TestFailedReadAfterRequestIsNoVerdictNative	8
@@ -467,6 +471,7 @@ TestFileBackedCompanionLifecycle	47
 TestFileBackedGIFCompleteFrames	7
 TestFileDateBefore1970	7
 TestFilesInUseCountInThePass	6
+TestFilesystemRefusalNamesReason	2
 TestFilterPreviewLargeCatalogue	81
 TestFilterPreviewRejectsConcurrentSettingsChange	3
 TestFilterPreviewWhileEpisodesArrive	18
@@ -635,6 +640,7 @@ TestMediaReaderQualification	2
 TestMediaReceipt	6
 TestMetadataIndexEquivalentAndScoped	2
 TestMinimalOperationalProbes	3
+TestMissingExtraRepairIgnoresRecoveryFolder	7
 TestMissingFileEndsPreparationNative	10
 TestMissingFolderIsNamed	8
 TestMissingRecordingAtTwoAddresses	30
@@ -642,6 +648,7 @@ TestMissingRecordingGoesQuiet	60
 TestMissingRecordingHoldsNobodyUp	66
 TestMissingRecordingIsRecordedFirst	3
 TestMissingRepairCopiedIntentHeld	22
+TestMissingRepairIgnoresRecoveryFolder	7
 TestMissingRepairPlanPreviewAndConfirmation	7
 TestMissingRepairPreviewInterruptions	39
 TestMissingRepairRefusesChangedEvidence	43
@@ -811,6 +818,7 @@ TestPollHeartbeatMarkAndRead	2
 TestPollHeartbeatNilIsSafe	2
 TestPollIntervalPerPodcast	4
 TestPollPassHonoursOwnInterval	9
+TestPoolNameIsRemembered	1
 TestPortableLogicalFormatAdmission	18
 TestPortableLogicalTableInventory	3
 TestPremiumLongBacklog	17
@@ -1157,6 +1165,7 @@ TestStartupInvalidInitialManagement	18
 TestStartupRefusesEarlierBrandedArchive	2
 TestStopDuringPreparationNative	28
 TestStoppedAdministratorRecoveryPreservesArchive	14
+TestStoppedBackupNamesOnlyArchive	5
 TestStoppedCompanionRecoveryAdmission	12
 TestStoppedLocalRecoveryAdmission	209
 TestStoppedPruneLeavesNoPart	45
@@ -1212,6 +1221,7 @@ TestUnfinishedNewArchiveNamesReason	5
 TestUnicodeNamesLifecycle	13
 TestUnidentifiedScratch	2
 TestUniqueAudioAlternateEnclosure	5
+TestUnknownPoolPromisesNothingTwice	2
 TestUnknownPrivateOriginalKeepsItsName	5
 TestUnknownRSSActionNotLogged	3
 TestUnknownStagingReportedAcrossRestarts	7
@@ -1228,7 +1238,18 @@ TestUnreadPrivateValuesEndCheck	8
 TestUnreadRecordingHasNoReasonNative	8
 TestUnreadRulesDenyNothing	8
 TestUnreadStateKeepsResultsNative	6
+TestUnreadableExtraNeedsItsApproval	13
+TestUnreadableExtraProvesWhatItKept	52
+TestUnreadableExtraRepair	55
 TestUnreadableOwnedStageScopedRecovery	9
+TestUnreadableRepairGivenUpKeepsFile	9
+TestUnreadableRepairKeepsFileBesideReplacement	9
+TestUnreadableRepairKeepsOccupant	7
+TestUnreadableRepairKeepsWhatWasChanged	45
+TestUnreadableRepairNeedsItsApproval	24
+TestUnreadableRepairProvesWhatItKept	39
+TestUnreadableRepairRefusals	8
+TestUnreadableRepairRestarts	125
 TestUnrecognizedAudioDiagnostic	2
 TestUnresolvedAcquisitionRequiresRestart	40
 TestUnsafeOpenKeepsNewerResultNative	30
@@ -1293,3 +1314,4 @@ TestWriteReleasedArchive	2
 TestWriterLockAndRoot	4
 TestWrongServerTypeDeliveredNative	49
 TestXMLDeclarationPreservesPublisherContent	2
+TestZFSVersionAndPool	2

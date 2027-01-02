@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -129,11 +130,11 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 			if report && localInventoryReadFailure(re) && unix.Fstat(int(f.Fd()), &b) == nil && statStable(a, b) {
 				return "", checkedInventoryReadFailure(d, name, before, re)
 			}
-			return "", errBodyRead
+			return "", errors.Join(errBodyRead, re)
 		}
 		written, we := w.Write(buf[:read])
 		if we != nil || written != read {
-			return "", errBodyRead
+			return "", errors.Join(errCopyWrite, we)
 		}
 		n += int64(read)
 	}
@@ -148,6 +149,71 @@ func hashInventoryFileMode(ctx context.Context, d *os.File, name string, before 
 		return "", errAcquisitionHeld
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// errCopyWrite is a failure of the drive that receives a copy.
+var errCopyWrite = fmt.Errorf("the copy could not be written: %w", errBodyRead)
+
+type archivedNames struct{}
+type archivedTree struct {
+	name string // config or media, in a backup below backup/
+	c    *catalogue
+}
+
+// withArchivedNames tells the log which directory is being read. While the
+// catalogue is open, it also lets a complete copy name the files of the archive.
+func withArchivedNames(ctx context.Context, tree string, c *catalogue) context.Context {
+	return context.WithValue(ctx, archivedNames{}, archivedTree{tree, c})
+}
+
+// archivedName tells where something lies, for the log. Names that are not
+// from the archive can be private, so they are left out: the number finds them.
+func archivedName(ctx context.Context, path string, inode uint64) []any {
+	known := false
+	tree, _ := ctx.Value(archivedNames{}).(archivedTree)
+	if c := tree.c; c != nil && tree.name == "media" {
+		folder, name, file := strings.Cut(path, "/")
+		_ = c.read(ctx, func(q *sql.Conn) error {
+			if !file {
+				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE folder_name=?)`, folder).Scan(&known)
+			}
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id WHERE p.folder_name=? AND n.exact_name=? AND n.reason='owned')`, folder, name).Scan(&known)
+		})
+	}
+	if known {
+		return []any{"path", path}
+	}
+	folder := tree.name
+	if folder == "" {
+		folder = "config or media"
+	}
+	if folder == "media" && strings.HasPrefix(path, archivePrivate+"/"+archiveRecovery+"/") {
+		folder = archivePrivate + "/" + archiveRecovery
+	}
+	return []any{"folder", folder, "inode", inode}
+}
+
+// nameUnreadFile tells which file ends a complete copy or comparison. Its
+// result says only that there was one.
+func nameUnreadFile(ctx context.Context, path string, inode uint64, e error) {
+	if errors.Is(e, errCopyWrite) {
+		reason := "write-error"
+		if errors.Is(e, unix.ENOSPC) || errors.Is(e, unix.EDQUOT) {
+			reason = "disk-full"
+		}
+		slog.Error("stopped because the copy of a file could not be written", "reason", reason)
+		return
+	}
+	reason := "changed-or-unsuitable"
+	switch {
+	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
+		return
+	case errors.Is(e, unix.EIO):
+		reason = "disk-read-error"
+	case errors.Is(e, unix.EACCES) || errors.Is(e, unix.EPERM):
+		reason = "permission-denied"
+	}
+	slog.Error("stopped at a file that could not be read completely", append(archivedName(ctx, path, inode), "reason", reason)...)
 }
 
 func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
@@ -237,6 +303,12 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 				}
 				switch s.Mode & unix.S_IFMT {
 				case unix.S_IFDIR:
+					// A subvolume can be entered like any folder, but what is in
+					// it was never part of the archive.
+					if s.Dev != st.Dev {
+						slog.Error("stopped at a folder that is a volume of its own", append(archivedName(ctx, p, s.Ino), "action", "replace it by an ordinary folder, or move it out of the archive")...)
+						return errSeparateVolume
+					}
 					child, e := openChildDir(fresh, name)
 					if e != nil {
 						return e
@@ -252,6 +324,9 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 					}
 					e = walk(child, p, depth+1)
 					ce := child.Close()
+					if errors.Is(e, errSeparateVolume) {
+						return e
+					}
 					if e != nil || ce != nil {
 						return errAcquisitionHeld
 					}
@@ -270,6 +345,7 @@ func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql
 					if hash {
 						v.SHA256, e = hashInventoryFileMode(ctx, fresh, name, s, nil, expected != nil)
 						if e != nil && !(expected != nil && errors.Is(e, errInventoryUnreadable)) {
+							nameUnreadFile(ctx, p, s.Ino, e)
 							return e
 						}
 					}
@@ -651,6 +727,7 @@ func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, invento
 				defer f.Close()
 				h, e := hashInventoryFile(ctx, src, name, before, f)
 				if e != nil || h != v.SHA256 {
+					nameUnreadFile(ctx, v.Path, before.Ino, e)
 					return errAcquisitionHeld
 				}
 				if e = setInventoryOwnership(f, target); e != nil {
@@ -659,7 +736,10 @@ func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, invento
 				if e = setInventoryTimes(dst, name, v); e != nil {
 					return e
 				}
-				return errors.Join(f.Sync(), f.Close())
+				if e = errors.Join(f.Sync(), f.Close()); e != nil {
+					nameUnreadFile(ctx, v.Path, before.Ino, errors.Join(errCopyWrite, e))
+				}
+				return e
 			default:
 				return errUnsafePath
 			}
