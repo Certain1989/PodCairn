@@ -16,6 +16,7 @@ import urllib.request
 
 
 LIMIT = 8 * 1024 * 1024
+NVD = "https://services.nvd.nist.gov/"
 
 
 def require(ok, reason):
@@ -27,16 +28,18 @@ def fetch_bytes(url):
     # Public advisory endpoints occasionally return transient 503 responses.
     # Keep recovery bounded while giving a short outage time to clear; all
     # content identity and size checks still run on the successful response.
-    for attempt in range(5):
+    # NVD's outages last longer, so it gets three minutes of waiting.
+    waits = (1, 2, 4, 8, 15, 30, 60, 60) if url.startswith(NVD) else (1, 2, 4, 8)
+    for wait in (*waits, None):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PodCairn-maintenance"}), timeout=15) as response:
                 data = response.read(LIMIT + 1)
             require(len(data) <= LIMIT, "upstream response too large")
             return data
         except OSError:
-            if attempt == 4:
+            if wait is None:
                 raise
-            time.sleep(2 ** attempt)
+            time.sleep(wait)
 
 
 def fetch(url):
@@ -212,7 +215,7 @@ def nvd_records(cpe):
     start, total, records, seen = 0, None, [], set()
     while True:
         query = urllib.parse.urlencode({"cpeName": cpe, "resultsPerPage": 2000, "startIndex": start})
-        page = fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable")
+        page = fetch(NVD + "rest/json/cves/2.0?" + query + "&isVulnerable")
         entries = page["vulnerabilities"]
         require(type(page["totalResults"]) is int and 0 <= page["totalResults"] <= 20000
                 and page["startIndex"] == start and type(entries) is list, "invalid NVD page")

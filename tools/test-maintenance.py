@@ -47,6 +47,15 @@ class Maintenance(unittest.TestCase):
                 report.fetch_bytes('https://example.invalid/advisories')
         self.assertEqual(retrieve.call_count, 5)
 
+    def test_nvd_gets_more_time_and_still_fails_in_the_end(self):
+        error = report.urllib.error.HTTPError(report.NVD, 503, 'unavailable', {}, None)
+        with patch.object(report.urllib.request, 'urlopen', side_effect=error) as retrieve, \
+                patch.object(report.time, 'sleep') as sleep:
+            with self.assertRaises(report.urllib.error.HTTPError):
+                report.nvd_records("cpe:2.3:a:synthetic:synthetic:1:*:*:*:*:*:*:*")
+        self.assertEqual(retrieve.call_count, 9)
+        self.assertEqual(sum(call.args[0] for call in sleep.call_args_list), 180)
+
     def test_runner_apt_update_failure_stops_provisioning(self):
         root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as tmp:
